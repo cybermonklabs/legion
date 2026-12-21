@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { type PlanItem, type PlanItems, planItemsKey } from "../../api/plan-items";
+import type { PlanItem, PlanItems } from "../../api/plan-items";
 import type { StepRecord } from "../../api/types";
 import { joinPlanWork, usePlanWork } from "./plan-work";
 
@@ -77,7 +78,7 @@ test("a task keeps all runs of its document without interpreting its item ID", (
     [
       {
         document: former,
-        needs: null,
+        needs: ["prepare"],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [
           run("earlier", "compile", "p1", former),
@@ -107,12 +108,62 @@ test("a task keeps all runs of its document without interpreting its item ID", (
   expect(joined.byBlock.get("compile")?.runs?.planned).toEqual([
     { name: "reviewer", state: "not started", step: 1 },
   ]);
+  expect(joined.byBlock.get("compile")?.runs?.recordedTask?.needs).toEqual(["prepare"]);
   expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual([
     ["other-document"],
     ["no-document"],
     ["removed-task"],
   ]);
 });
+
+test.each([
+  ["no blocks", []],
+  ["a different block", ["retained"]],
+] as const)(
+  "a Legion item without a displayed block keeps its matching labelled runs (%s)",
+  (_shape, blocks) => {
+    const selected = { artifact_id: shownPlan.id, version: 5 };
+    const earlier = { artifact_id: shownPlan.id, version: 3 };
+    const other = { artifact_id: "other-plan", version: 3 };
+    const item: PlanItem = {
+      block_id: "compile",
+      issue: "CORE-1",
+      item_id: "unshown-item",
+      kind: "legion",
+      plan_document: selected,
+      plan_id: "p1",
+      task_id: "compile",
+      title: "Compile",
+      steps: [{ name: "implementer", state: "passed", step: 1 }],
+    };
+    const joined = joinPlanWork(
+      new Set<string>(blocks),
+      [item],
+      [
+        {
+          document: earlier,
+          needs: ["setup"],
+          steps: [
+            run("same-document", "compile", "p1", earlier),
+            run("different-document", "compile", "p2", other),
+          ],
+          task: "compile",
+        },
+      ],
+      shownPlan
+    );
+    expect(joined.byBlock.size).toBe(0);
+    expect(joined.extra[0]?.item).toBe(item);
+    expect(joined.extra[0]?.runs?.rows.map(({ id, planVersion }) => [id, planVersion])).toEqual([
+      ["same-document", 3],
+    ]);
+    expect(joined.extra[0]?.runs?.recordedTask?.needs).toEqual(["setup"]);
+    expect(joined.unmatched[0]?.recordedTask).toBeUndefined();
+    expect(joined.unmatched.map(({ rows }) => rows.map(({ id }) => id))).toEqual([
+      ["different-document"],
+    ]);
+  }
+);
 
 test("a current document's task keeps its runs without a Legion item response", () => {
   const former = { artifact_id: shownPlan.id, version: 3 };
@@ -142,6 +193,46 @@ test("a current document's task keeps its runs without a Legion item response", 
   }
 });
 
+test("a recorded task without a run or item keeps its selected plan's needs", () => {
+  const joined = joinPlanWork(
+    new Set(["compile"]),
+    undefined,
+    [
+      {
+        document: { artifact_id: shownPlan.id, version: 3 },
+        needs: null,
+        planned: [{ name: "reviewer", state: "not started", step: 1 }],
+        steps: [],
+        task: "compile",
+      },
+    ],
+    shownPlan
+  );
+  const runs = joined.byBlock.get("compile")?.runs;
+  expect(runs?.recordedTask?.needs).toBeNull();
+  expect(runs?.planned).toEqual([{ name: "reviewer", state: "not started", step: 1 }]);
+  expect(runs?.rows).toEqual([]);
+});
+
+test("a run of the displayed plan does not take needs from a different selected document", () => {
+  const displayed = { artifact_id: shownPlan.id, version: 5 };
+  const joined = joinPlanWork(
+    new Set(["compile"]),
+    undefined,
+    [
+      {
+        document: { artifact_id: "other-document", version: 5 },
+        needs: ["unrelated"],
+        steps: [run("known", "compile", "past-plan", displayed)],
+        task: "compile",
+      },
+    ],
+    shownPlan
+  );
+  expect(joined.byBlock.get("compile")?.runs?.rows.map(({ id }) => id)).toEqual(["known"]);
+  expect(joined.byBlock.get("compile")?.runs?.recordedTask).toBeUndefined();
+});
+
 test("a documentless default task does not acquire a run with no recorded plan", () => {
   const item: PlanItem = {
     block_id: "",
@@ -158,14 +249,17 @@ test("a documentless default task does not acquire a run with no recorded plan",
     [
       {
         document: null,
-        needs: null,
+        needs: [],
+        planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [run("unplanned", "default"), run("matched", "default", "default-plan")],
         task: "default",
       },
     ]
   );
   expect(joined.extra[0]?.runs?.rows.map(({ id }) => id)).toEqual(["matched"]);
+  expect(joined.extra[0]?.runs?.recordedTask?.needs).toEqual([]);
   expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["unplanned"]);
+  expect(joined.unmatched[0]?.recordedTask).toBeUndefined();
 });
 
 test("a Legion item missing explicit identity does not claim a run by its item ID", () => {
@@ -192,63 +286,85 @@ test("a Legion item missing explicit identity does not claim a run by its item I
   expect(joined.unmatched[0]?.rows.map(({ id }) => id)).toEqual(["known-run"]);
 });
 
-test("a new run refreshes recorded step badges without a new task-state snapshot", async () => {
-  const issue = "CORE-1";
-  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
-  const key = legionIssueQuery(issue).queryKey;
-  const live = {
-    configured: false,
-    issue,
-    plans_revision: 0,
-    project: "CORE",
-    read: null,
-    runs_revision: 0,
-    state: null,
-    task_state_revision: 0,
-  };
-  client.setQueryData(key, live);
-  const task: PlanItem = {
-    block_id: "",
-    issue,
-    item_id: "default item",
-    kind: "legion",
-    plan_id: "default-plan",
-    steps: [{ name: "reviewer", state: "not started", step: 2 }],
-    task_state: "running",
-    task_id: "default",
-    title: "default",
-  };
-  const items: PlanItems = {
-    closed: { done: 0, dropped: 0 },
-    goal: null,
-    items: [task],
-    latest_check_in: null,
-    legion_managed: true,
-  };
-  client.setQueryData(planItemsKey(issue), items);
-  const read = spyOn(api, "getPlanItems").mockResolvedValue({
-    ...items,
-    items: [{ ...task, steps: [{ name: "reviewer", state: "running", step: 2 }] }],
-  });
-  const runs = spyOn(api, "listSteps").mockResolvedValue({ issue, tasks: [] });
-  const view = renderHook(() => usePlanWork(issue), {
-    wrapper: ({ children }: { children: ReactNode }) =>
-      createElement(QueryClientProvider, { client }, children),
-  });
-  try {
-    await waitFor(() => expect(runs).toHaveBeenCalledTimes(1));
-    expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("not started");
-    act(() => {
-      client.setQueryData(key, { ...live, runs_revision: 1 });
+test.each(["runs_revision", "plans_revision", "task_state_revision"] as const)(
+  "opening Plan reads once at a nonzero baseline and follows a later %s",
+  async (revision) => {
+    await onFakeClock(async () => {
+      const issue = "CORE-1";
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const key = legionIssueQuery(issue).queryKey;
+      const live = {
+        configured: false,
+        issue,
+        plans_revision: 4,
+        project: "CORE",
+        read: null,
+        runs_revision: 8,
+        state: null,
+        task_state_revision: 3,
+      };
+      client.setQueryData(key, live);
+      const task: PlanItem = {
+        block_id: "",
+        issue,
+        item_id: "default item",
+        kind: "legion",
+        plan_id: "default-plan",
+        steps: [{ name: "reviewer", state: "not started", step: 2 }],
+        task_state: "running",
+        task_id: "default",
+        title: "default",
+      };
+      const items: PlanItems = {
+        closed: { done: 0, dropped: 0 },
+        goal: null,
+        items: [task],
+        latest_check_in: null,
+        legion_managed: true,
+      };
+      const read = spyOn(api, "getPlanItems").mockResolvedValue(items);
+      const runs = spyOn(api, "listSteps").mockResolvedValue({ issue, tasks: [] });
+      const view = renderHook(() => usePlanWork(issue), {
+        wrapper: ({ children }: { children: ReactNode }) =>
+          createElement(QueryClientProvider, { client }, children),
+      });
+      try {
+        // Cross the one-second refresh throttle but not the first scheduled two-second catch-up.
+        await tick(1_100, 100);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(runs).toHaveBeenCalledTimes(1);
+        expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("not started");
+        expect(view.result.current.steps.data?.tasks).toEqual([]);
+
+        read.mockResolvedValue({
+          ...items,
+          items: [{ ...task, steps: [{ name: "reviewer", state: "running", step: 2 }] }],
+        });
+        runs.mockResolvedValue({
+          issue,
+          tasks: [{ document: null, needs: [], steps: [run("new", "default")], task: "default" }],
+        });
+        act(() => {
+          client.setQueryData(key, { ...live, [revision]: live[revision] + 1 });
+        });
+        await tick(10, 1);
+
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("running");
+        expect(view.result.current.items.data?.items[0]?.task_state).toBe("running");
+        if (revision === "task_state_revision") {
+          expect(runs).toHaveBeenCalledTimes(1);
+          expect(view.result.current.steps.data?.tasks).toEqual([]);
+        } else {
+          expect(runs).toHaveBeenCalledTimes(2);
+          expect(view.result.current.tasks[0]?.steps?.[0]?.id).toBe("new");
+        }
+      } finally {
+        view.unmount();
+        client.clear();
+        read.mockRestore();
+        runs.mockRestore();
+      }
     });
-    await waitFor(() =>
-      expect(view.result.current.items.data?.items[0]?.steps?.[0]?.state).toBe("running")
-    );
-    expect(view.result.current.items.data?.items[0]?.task_state).toBe("running");
-  } finally {
-    view.unmount();
-    client.clear();
-    read.mockRestore();
-    runs.mockRestore();
   }
-});
+);

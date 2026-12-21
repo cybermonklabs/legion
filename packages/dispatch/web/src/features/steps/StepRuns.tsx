@@ -192,21 +192,15 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateLabel shown={step} />;
 }
 
-/** What a task's line of needs says, above its planned steps here and in Details: `Needs <task>,
- *  <task>` for the tasks of the plan it needs, `Needs not recorded` where its plan node recorded
- *  none (`needs` null while the plan gives it steps), and null - no line - for a task that needs
- *  none (`needs` []) or that the plan does not hold (`needs` null and no planned step). */
-export function taskNeedsLine({
-  needs,
-  planned,
-}: Pick<StepTaskRows, "needs" | "planned">): string | null {
-  return needs === null
-    ? planned.length === 0
-      ? null
-      : "Needs not recorded"
-    : needs.length === 0
-      ? null
-      : `Needs ${needs.join(", ")}`;
+interface RecordedTaskPlan {
+  needs?: readonly string[] | null;
+  planned?: readonly unknown[] | null;
+}
+
+/** A selected plan's recorded dependencies; no line for an empty list or an unplanned task. */
+export function taskNeedsLine({ needs, planned }: RecordedTaskPlan): string | null {
+  if (needs == null) return planned?.length ? "Needs not recorded" : null;
+  return needs.length === 0 ? null : `Needs ${needs.join(", ")}`;
 }
 
 /** The name of the list of the steps the plan gives `task`, as a reader hears it, here and in
@@ -222,11 +216,16 @@ export function noRunLine(task: string): string {
 
 export function TaskRuns({
   planned,
+  recordedTask,
   rows,
   task,
-}: Pick<StepTaskRows, "planned" | "rows" | "task">): ReactNode {
+}: Pick<StepTaskRows, "planned" | "rows" | "task"> & {
+  recordedTask?: RecordedTaskPlan | undefined;
+}): ReactNode {
+  const needsLine = recordedTask === undefined ? null : taskNeedsLine(recordedTask);
   return (
     <>
+      {needsLine === null ? null : <p className={`text-xs ${textMutedOnCanvas}`}>{needsLine}</p>}
       {planned.length === 0 ? null : (
         <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
           {planned.map((step) => (

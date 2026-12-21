@@ -1,16 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type { DispatchEvent, IssueSteps } from "../../api/types";
+import { useRecordedStepRuns } from "./StepRuns";
 import { stepRecord } from "./step-record-fixture";
-import { ObservedStepRuns } from "./step-runs-fixture";
 
 // A step record leaves the daemon on a lane of its own, which neither waits for the issue's events
 // nor sends one, so the event that comes with a phase moving can reach the page before its
@@ -45,11 +45,8 @@ const released: DispatchEvent = {
   type: "issue.released",
 };
 
-/** The Steps tab of CORE-1, shown or not, reading through `read`, which may hold its answer;
- *  `fetchedAt` holds the fake clock's time at each read. The client is the page's own, with its
- *  retry policy: a failed read is asked again twice, 500 ms apart, where nothing stops it
- *  (`main.tsx`). */
-function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
+/** The recorded runs query of CORE-1, active or not, with the page's retry policy. */
+function renderLiveRead(read: () => IssueSteps | Promise<IssueSteps>, shown = true) {
   const fetchedAt: number[] = [];
   const listSteps = spyOn(api, "listSteps").mockImplementation(async () => {
     fetchedAt.push(Date.now());
@@ -58,51 +55,38 @@ function renderLiveTab(read: () => IssueSteps | Promise<IssueSteps>, shown = tru
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
   });
-  const tab = (active: boolean) => (
-    <QueryClientProvider client={client}>
-      <ObservedStepRuns active={active} issueKey="CORE-1" />
-    </QueryClientProvider>
+  const view = renderHook(
+    (active) => {
+      // The run view reads these fields during render. Subscribe to error changes even when
+      // the query keeps the same data after a failed refresh.
+      const { data, error, isError, refetch } = useRecordedStepRuns("CORE-1", active);
+      return { data, error, isError, refetch };
+    },
+    {
+      initialProps: shown,
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
   );
-  const view = render(tab(shown));
   return {
-    deliver: () => refreshQueries(client, eventRefreshTargets(released)),
+    deliver: () => act(() => refreshQueries(client, eventRefreshTargets(released))),
     /** The feed's refresh of the whole cache after a gap, which names no target. */
-    deliverAll: () => refreshQueries(client),
+    deliverAll: () => act(() => refreshQueries(client)),
     fetchedAt,
     listSteps,
+    result: view.result,
     restore: () => {
       view.unmount();
       client.clear();
       listSteps.mockRestore();
     },
-    show: (active: boolean) => view.rerender(tab(active)),
+    show: view.rerender,
   };
 }
 
-/** The header of each column whose cell reads `text`, over every row of the task `default`'s
- *  table. A run that has not ended reads `running` under Result and under Answered by, so a third
- *  such cell, or one under another column, reads differently. */
-function columnsReading(text: string): string[] {
-  const table = screen.getByRole("table", { name: "Steps of task default" });
-  const headers = within(table)
-    .getAllByRole("columnheader")
-    .map((header) => header.textContent ?? "");
-  return within(table)
-    .getAllByRole("row")
-    .slice(1)
-    .flatMap((row) =>
-      within(row)
-        .getAllByRole("cell")
-        .flatMap((cell, index) => (cell.textContent === text ? [headers[index] ?? ""] : []))
-    );
-}
-
-// An event of the issue that comes with a phase moving redraws the tab with no reload: the
-// refresh is the event feed's own, so the read it reaches must be the very query the tab renders,
-// however that query names its key. The rows are read at 1.5 s: the event's read waits out the
-// second after the tab's first read, and the catch-up of the tab being shown reads again only at
-// 2 s, so only the event's read can have redrawn them.
-test("an event of the issue redraws the Steps tab's rows with what the records now hold", async () => {
+// The event read is visible at 1.5 s. The first read's catch-up would only revisit at 2 s.
+test("an issue event refreshes the recorded runs query with what the records now hold", async () => {
   await onFakeClock(async () => {
     let answer: IssueSteps = {
       issue: "CORE-1",
@@ -115,11 +99,10 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
         },
       ],
     };
-    const tab = renderLiveTab(() => answer);
+    const tab = renderLiveRead(() => answer);
     try {
       await tick(0);
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
-      expect(columnsReading("running")).toEqual(["Result", "Answered by"]);
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]?.result).toBe("");
 
       answer = {
         issue: "CORE-1",
@@ -134,8 +117,7 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
       };
       tab.deliver();
       await tick(1_500);
-      expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
-      expect(screen.queryByRole("cell", { name: "running" })).toBeNull();
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]?.result).toBe("passed");
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
     } finally {
       tab.restore();
@@ -146,13 +128,13 @@ test("an event of the issue redraws the Steps tab's rows with what the records n
 test("a record written 30 seconds after its event shows with no other event and no reload", async () => {
   await onFakeClock(async () => {
     let answer = NO_STEPS;
-    const tab = renderLiveTab(() => answer);
+    const tab = renderLiveRead(() => answer);
     try {
       // The catch-up of the tab being shown runs out first, so only the event's reads follow.
       await tick(301_000, 1_000);
       tab.deliver();
       await tick(0);
-      expect(screen.queryByRole("table")).toBeNull();
+      expect(tab.result.current.data?.tasks).toEqual([]);
 
       await tick(30_000, 1_000);
       answer = {
@@ -162,10 +144,12 @@ test("a record written 30 seconds after its event shows with no other event and 
         ],
       };
       await tick(14_000, 1_000);
-      expect(screen.queryByRole("table")).toBeNull();
+      expect(tab.result.current.data?.tasks).toEqual([]);
       await tick(1_000);
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
-      expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]).toMatchObject({
+        id: "late-run",
+        result: "passed",
+      });
     } finally {
       tab.restore();
     }
@@ -174,7 +158,7 @@ test("a record written 30 seconds after its event shows with no other event and 
 
 test("one event with nothing new makes seven reads in ten minutes and none after the 300th second", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS);
+    const tab = renderLiveRead(() => NO_STEPS);
     try {
       await tick(301_000, 1_000);
       const before = tab.listSteps.mock.calls.length;
@@ -192,12 +176,11 @@ test("one event with nothing new makes seven reads in ten minutes and none after
   });
 });
 
-// After a gap in the feed the page refreshes its whole cache, since no event says what moved. The
-// Steps query never fetches on its own, so the tab hears that refresh as it hears an event's, and
-// catches up.
+// After a gap in the feed the page refreshes its whole cache. The recorded runs query never fetches
+// on its own, so its owner starts a catch-up as it does for an issue event.
 test("a refresh of the whole cache, as after a gap in the feed, starts a catch-up", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS);
+    const tab = renderLiveRead(() => NO_STEPS);
     try {
       await tick(301_000, 1_000);
       const before = tab.listSteps.mock.calls.length;
@@ -215,7 +198,7 @@ test("a refresh of the whole cache, as after a gap in the feed, starts a catch-u
 
 test("a second event during a catch-up stops the first list and runs its own whole", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS);
+    const tab = renderLiveRead(() => NO_STEPS);
     try {
       await tick(301_000, 1_000);
       const before = tab.listSteps.mock.calls.length;
@@ -246,7 +229,7 @@ test("a second event during a catch-up stops the first list and runs its own who
 test("two events 100 ms apart read once, and again when the second ends with what the second brought", async () => {
   await onFakeClock(async () => {
     let answer = NO_STEPS;
-    const tab = renderLiveTab(() => answer);
+    const tab = renderLiveRead(() => answer);
     try {
       await tick(301_000, 1_000);
       const before = tab.fetchedAt.length;
@@ -268,13 +251,13 @@ test("two events 100 ms apart read once, and again when the second ends with wha
       tab.deliver();
       await tick(800, 100);
       expect(tab.fetchedAt.slice(before).map((at) => at - firstAt)).toEqual([0]);
-      expect(screen.queryByRole("table")).toBeNull();
+      expect(tab.result.current.data?.tasks).toEqual([]);
 
       // The read when the second ends draws what the second event brought, before the second
       // list's first read at 2 s.
       await tick(200, 100);
       expect(tab.fetchedAt.slice(before).map((at) => at - firstAt)).toEqual([0, 1_000]);
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]?.id).toBe("second-run");
 
       await tick(300_000, 100);
       const reads = tab.fetchedAt.slice(before);
@@ -289,7 +272,7 @@ test("two events 100 ms apart read once, and again when the second ends with wha
 
 test("an event 100 ms after a read of the catch-up reads when that read's second ends", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS);
+    const tab = renderLiveRead(() => NO_STEPS);
     try {
       await tick(301_000, 1_000);
       const before = tab.fetchedAt.length;
@@ -317,7 +300,7 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
   await onFakeClock(async () => {
     const held = Promise.withResolvers<IssueSteps>();
     let read: () => IssueSteps | Promise<IssueSteps> = () => NO_STEPS;
-    const tab = renderLiveTab(() => read());
+    const tab = renderLiveRead(() => read());
     try {
       await tick(301_000, 1_000);
       const before = tab.fetchedAt.length;
@@ -326,7 +309,7 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
       tab.deliver();
       await tick(3_000, 100);
       expect(tab.fetchedAt.slice(before).map((at) => at - firstAt)).toEqual([0]);
-      expect(screen.queryByRole("table")).toBeNull();
+      expect(tab.result.current.data?.tasks).toEqual([]);
 
       read = () => ({
         issue: "CORE-1",
@@ -352,13 +335,13 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
         ],
       });
       await tick(0);
-      expect(columnsReading("running")).toEqual(["Result", "Answered by"]);
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]?.result).toBe("");
 
       await tick(100, 100);
       const reads = tab.fetchedAt.slice(before);
       expect(reads).toHaveLength(2);
       expect(reads[1]).toBeGreaterThanOrEqual(landedAt);
-      expect(screen.getByRole("cell", { name: "passed" })).toBeDefined();
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]?.result).toBe("passed");
     } finally {
       held.resolve(NO_STEPS);
       tab.restore();
@@ -374,7 +357,7 @@ test("a read still out at the next deadline lands and is drawn, and the deadline
 // comes and goes with the renders, the tab never shown included.)
 test("a tab not shown and a hidden page read nothing, and each catches up once shown", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS, false);
+    const tab = renderLiveRead(() => NO_STEPS, false);
     try {
       // Not shown: no read, and an event starts none.
       await tick(0);
@@ -420,7 +403,7 @@ test("a tab not shown and a hidden page read nothing, and each catches up once s
 // fails.
 test("a tab left during a catch-up and shown again reads on its new list alone", async () => {
   await onFakeClock(async () => {
-    const tab = renderLiveTab(() => NO_STEPS);
+    const tab = renderLiveRead(() => NO_STEPS);
     try {
       // The catch-up of the tab being shown runs out first, so only the event's reads follow.
       await tick(301_000, 1_000);
@@ -452,7 +435,7 @@ test("a tab left during a catch-up and shown again reads on its new list alone",
 test("a tab left after a failed read reads nothing more, and reads at once when shown again", async () => {
   await onFakeClock(async () => {
     let failing = true;
-    const tab = renderLiveTab(() => {
+    const tab = renderLiveRead(() => {
       if (failing) {
         throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
       }
@@ -470,23 +453,19 @@ test("a tab left after a failed read reads nothing more, and reads at once when 
       tab.show(true);
       await tick(0);
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(tab.result.current.isError).toBe(false);
+      expect(tab.result.current.data?.tasks).toEqual([]);
     } finally {
       tab.restore();
     }
   });
 });
 
-// The rows a read drew stay when a later read fails: the failure shows as a line with Retry above
-// them, and the next read that answers takes the line away. A failed last read of the list, at
-// 300 s, leaves the rows and the line until the next start or Retry, an hour on included.
-// Control: with the failure drawn in place of the tables, the table is gone at 2 s and this row
-// fails.
-test("a catch-up read that fails after one that answered keeps the rows, under the failure and Retry", async () => {
+// The last unsuccessful catch-up keeps its error and the previous successful answer.
+test("a catch-up read that fails after one that answered keeps the previous answer", async () => {
   await onFakeClock(async () => {
-    const user = userOnFakeClock();
     let failing = false;
-    const tab = renderLiveTab(() => {
+    const tab = renderLiveRead(() => {
       if (failing) {
         throw new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" });
       }
@@ -502,28 +481,29 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
         ],
       };
     });
-    const rowsUnderFailure = () => {
-      const alert = screen.getByRole("alert");
-      expect(alert.textContent).toContain("Could not load Legion runs: the database is busy");
-      const table = screen.getByRole("table", { name: "Steps of task default" });
-      expect(within(table).getByRole("cell", { name: "passed" })).toBeDefined();
-      expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      return alert;
+    const expectPreviousAnswer = () => {
+      expect(tab.result.current.data?.tasks?.[0]?.steps?.[0]).toMatchObject({
+        id: "implement-1",
+        result: "passed",
+      });
     };
     try {
       await tick(0);
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expectPreviousAnswer();
+      expect(tab.result.current.error).toBeNull();
 
       // The read at 2 s fails, and the one at 5 s answers.
       failing = true;
       await tick(2_000, 1_000);
       expect(tab.listSteps).toHaveBeenCalledTimes(2);
-      rowsUnderFailure();
+      expect(tab.result.current.isError).toBe(true);
+      expect(tab.result.current.error?.message).toBe("the database is busy");
+      expectPreviousAnswer();
       failing = false;
       await tick(3_000, 1_000);
       expect(tab.listSteps).toHaveBeenCalledTimes(3);
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(tab.result.current.isError).toBe(false);
+      expectPreviousAnswer();
 
       // The reads at 15, 45, 120 and 300 s fail, and nothing reads for the hour after.
       failing = true;
@@ -531,14 +511,18 @@ test("a catch-up read that fails after one that answered keeps the rows, under t
       expect(tab.listSteps).toHaveBeenCalledTimes(7);
       await tick(3_600_000, 60_000);
       expect(tab.listSteps).toHaveBeenCalledTimes(7);
-      const alert = rowsUnderFailure();
+      expect(tab.result.current.isError).toBe(true);
+      expect(tab.result.current.error?.message).toBe("the database is busy");
+      expectPreviousAnswer();
 
       failing = false;
-      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      act(() => {
+        void tab.result.current.refetch();
+      });
       await tick(0);
       expect(tab.listSteps).toHaveBeenCalledTimes(8);
-      expect(screen.queryByRole("alert")).toBeNull();
-      expect(screen.getByRole("table", { name: "Steps of task default" })).toBeDefined();
+      expect(tab.result.current.isError).toBe(false);
+      expectPreviousAnswer();
     } finally {
       tab.restore();
     }

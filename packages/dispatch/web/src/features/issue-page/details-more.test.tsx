@@ -126,10 +126,8 @@ const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-// Details' history reads the issue's step records, each run an entry, each time Details opens,
-// whatever the cache holds, through the Steps tab's catch-up (`IssueHistory.tsx`), and the list
-// of its handoffs: each case answers both with none, as `readsHeld` holds the runs, so it reaches
-// no network and draws nothing new, unless it answers them itself (`stepsReads`, `handoffsReads`).
+// Opening Details refreshes the shared runs read even with cached rows.
+// The default answers in `readsHeld` keep the runs and handoff reads off the network.
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [

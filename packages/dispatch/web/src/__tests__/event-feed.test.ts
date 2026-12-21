@@ -11,9 +11,10 @@ import {
   prependEventToLog,
   useEventFeed,
 } from "../api/event-feed";
-import { askThreadsIssue, eventRefreshTargets } from "../api/event-refresh";
+import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "../api/event-refresh";
 import { issueMapQuery } from "../api/issue-map";
 import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
+import { planItemsKey, planUpdatesKey } from "../api/plan-items";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
@@ -36,10 +37,19 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { refreshQueries } from "../api/query-refresh";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+import type {
+  Artifact,
+  Ask,
+  AskRead,
+  DispatchEvent,
+  EventType,
+  InboxRow,
+  IssueDetails,
+} from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
+import { artifact, issueDetails } from "../features/issue-page/decisions-filter/decisions-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
   askQuery,
@@ -184,7 +194,7 @@ const READS = {
     },
     key: blockQuery("dispatch://CORE-1/spec#b-outro").queryKey,
   },
-  // Another issue's step records, which the Steps tab of CORE-9 reads.
+  // Another issue's step records, shared by Plan and Details for CORE-9.
   otherSteps: { key: issueStepsQuery("CORE-9").queryKey },
   parent: { key: issueQuery("CORE-0").queryKey },
   parentMap: { key: issueMapQuery("CORE-0").queryKey },
@@ -255,7 +265,7 @@ const READS = {
     data: { edges: [], node: { id: "artifact-3", kind: "artifact" } },
     key: ["references", "to", "dispatch://CORE-1/artifact/spec"],
   },
-  // The Steps tab's read of CORE-1's step records.
+  // The step records shared by Plan and Details for CORE-1.
   steps: { key: issueStepsQuery("CORE-1").queryKey },
   summary: { key: issueSummaryQuery("CORE-1").queryKey },
   // The Reply-thread card's reads (`askThreadQuery`, `GET /asks/{id}`), each cut to the fields
@@ -1763,6 +1773,173 @@ test.each(Object.entries(rules))("%s", (_name, rule) => {
     });
   }
 });
+
+const planIssue = "CORE-1";
+const planReads = {
+  child: planItemsKey("CORE-2"),
+  grandchild: planItemsKey("CORE-3"),
+  history: planUpdatesKey(planIssue),
+  items: planItemsKey(planIssue),
+  otherProject: planItemsKey("OTHER-1"),
+  sameProject: planItemsKey("CORE-4"),
+  unknownParent: planItemsKey("CORE-5"),
+};
+
+const planArtifact = { ...artifact("plan", "plan-md"), role: "plan" } satisfies Artifact;
+const specArtifact = artifact("spec", "spec");
+const noteArtifact = artifact("note", "plan-md-2");
+const formerPlanFile = { ...artifact("file", "plan-md"), kind: "file" } satisfies Artifact;
+
+function refreshedPlanReads(
+  incoming: DispatchEvent,
+  details: {
+    artifacts: readonly Artifact[];
+    plan_artifact_id: IssueDetails["plan_artifact_id"];
+  } | null = {
+    artifacts: [planArtifact, specArtifact, noteArtifact],
+    plan_artifact_id: planArtifact.id,
+  }
+): (keyof typeof planReads)[] {
+  const client = new QueryClient();
+  const base = issueDetails();
+  if (details !== null) {
+    client.setQueryData(issueQuery(planIssue).queryKey, {
+      ...base,
+      ...details,
+      artifacts: [...details.artifacts],
+    });
+  }
+  for (const [key, parent] of [
+    ["CORE-2", planIssue],
+    ["CORE-3", "CORE-2"],
+    ["CORE-4", null],
+  ] as const) {
+    client.setQueryData(issueQuery(key).queryKey, { ...base, key, parent });
+  }
+  const names = Object.keys(planReads) as (keyof typeof planReads)[];
+  for (const name of names) client.setQueryData(planReads[name], {});
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  return names.filter((name) => client.getQueryState(planReads[name])?.isInvalidated);
+}
+
+test.each([
+  ["a spec version", event("artifact.version", { artifact_id: specArtifact.id, name: "Spec" })],
+  ["a note with a Plan-like name", event("artifact.created", { artifact: noteArtifact })],
+  ["a renamed plan", event("artifact.renamed", { artifact: planArtifact, previous_name: "Plan" })],
+  ["a removed note", event("artifact.removed", { artifact: noteArtifact })],
+  ["a restored note", event("artifact.restored", { artifact: noteArtifact })],
+  [
+    "a retired decisions document",
+    event("document.retired", {
+      artifact_id: "decisions",
+      ref_key: "CORE-1/decisions-md",
+      role: "decisions",
+    }),
+  ],
+  [
+    "a notice of a settled plan edit",
+    event("artifact.human_edited", { artifact_id: planArtifact.id }),
+  ],
+  ["a plan approval", event("artifact.approved", { artifact_id: planArtifact.id, version: 2 })],
+] as const)("%s leaves Plan items and check-in history alone", (_name, incoming) => {
+  expect(refreshedPlanReads(incoming)).toEqual([]);
+});
+
+test.each([
+  ["retitling", event("issue.updated", issue({ changed: ["title"] }))],
+  ["closing", event("issue.closed", issue({ changed: ["status", "closed_at"] }))],
+] as const)("%s refreshes issue history but not Plan items", (_name, incoming) => {
+  expect(refreshedPlanReads(incoming)).toEqual(["history"]);
+});
+
+test.each([
+  [
+    "a new plan document",
+    event("artifact.created", { artifact: planArtifact }),
+    { artifacts: [specArtifact], plan_artifact_id: "" },
+  ],
+  [
+    "a version of the renamed plan",
+    event("artifact.version", { artifact_id: planArtifact.id, name: "Work to do" }),
+    undefined,
+  ],
+  [
+    "publishing a plan in place of its old file",
+    event("artifact.version", { artifact_id: formerPlanFile.id, name: "Plan.md" }),
+    { artifacts: [specArtifact, formerPlanFile], plan_artifact_id: "" },
+  ],
+  ["removing the plan", event("artifact.removed", { artifact: planArtifact }), undefined],
+  [
+    "restoring a plan before the issue details have it",
+    event("artifact.restored", { artifact: planArtifact }),
+    { artifacts: [specArtifact], plan_artifact_id: "" },
+  ],
+  [
+    "retiring the plan",
+    event("document.retired", {
+      artifact_id: planArtifact.id,
+      ref_key: "CORE-1/plan-md",
+      role: "plan",
+    }),
+    undefined,
+  ],
+  [
+    "an artifact version before the issue details can identify it",
+    event("artifact.version", { artifact_id: planArtifact.id, name: "Work to do" }),
+    null,
+  ],
+  [
+    "a role-holder change",
+    event("issue.role_holders_changed", { key: planIssue, holders: {}, previous_holders: {} }),
+    undefined,
+  ],
+] as const)("%s refreshes only the affected issue's Plan items", (_name, incoming, details) => {
+  expect(refreshedPlanReads(incoming, details)).toEqual(["items"]);
+});
+
+test("a binary version of the old plan file does not refresh Plan items", () => {
+  const incoming = event("artifact.version", {
+    artifact_id: formerPlanFile.id,
+    name: "Plan.md",
+    version: { number: 2, sha256: "ab".repeat(32) },
+  });
+  expect(
+    refreshedPlanReads(incoming, { artifacts: [formerPlanFile], plan_artifact_id: "" })
+  ).toEqual([]);
+});
+
+test.each(["goal.started", "goal.moved", "goal.stopped", "goal.ended"] as const)(
+  "%s refreshes the issue's Plan items",
+  (type) => {
+    const incoming = event(type as EventType, { issue: planIssue });
+    expect(refreshedPlanReads(incoming)).toEqual(["items"]);
+    expect(unknownEventTargets(incoming)).toEqual(eventRefreshTargets(incoming, "alice"));
+  }
+);
+
+test("a Plan check-in refreshes Plan items and check-in history", () => {
+  const incoming = event("plan.updated", { changes: [], note: "Read back" });
+  expect(refreshedPlanReads(incoming)).toEqual(["history", "items"]);
+  // The existing issue-wide target also happens to reach history.
+  expect(eventRefreshTargets(incoming, "alice")).toContainEqual({
+    exact: true,
+    queryKey: planUpdatesKey(planIssue),
+  });
+});
+
+test.each([["labels"], ["parent"], [undefined]] as const)(
+  "an issue update with changed=%j refreshes Plan items for the issue and possible descendants",
+  (field) => {
+    const changed = field === undefined ? undefined : [field];
+    expect(refreshedPlanReads(event("issue.updated", issue({ changed })))).toEqual([
+      "child",
+      "grandchild",
+      "history",
+      "items",
+      "unknownParent",
+    ]);
+  }
+);
 
 test.each([
   ["an issue root", "CORE-1", "role:planner", ["issue-messages", "CORE-1"], false],

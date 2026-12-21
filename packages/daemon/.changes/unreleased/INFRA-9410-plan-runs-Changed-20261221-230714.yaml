@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  New step starts name their recorded plan when one is known. A forward-only migration stores that binding outside the queued and saved-start JSON so an older daemon can still read both records.
+time: 2026-12-21T23:07:14Z
+custom:
+  Issue: INFRA-9410

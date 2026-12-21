@@ -157,14 +157,19 @@ export function ViewPlanSlot({
     [planBlocksRead]
   );
   const items = work.items.data?.items;
+  // No document and a refused first read both let the extra work draw.
+  // A first read still out says nothing about whether an item or run has a block.
+  const planPending =
+    planId !== undefined && planBlocksRead === undefined && !standsFailed(planBlocks);
   const joined = useMemo(
-    () => joinPlanWork(blocks, items, work.tasks, planDocument),
-    [blocks, items, planDocument, work.tasks]
+    () => (planPending ? undefined : joinPlanWork(blocks, items, work.tasks, planDocument)),
+    [blocks, items, planDocument, planPending, work.tasks]
   );
   const prefix = `${planDocument?.slug}#b-`;
   const filter = address.filter.toLowerCase();
-  const extra = joined.extra.filter(({ title }) => title.toLowerCase().includes(filter));
-  const unmatched = joined.unmatched.filter(({ task }) => task.toLowerCase().includes(filter));
+  const extra = joined?.extra.filter(({ title }) => title.toLowerCase().includes(filter)) ?? [];
+  const unmatched =
+    joined?.unmatched.filter(({ task }) => task.toLowerCase().includes(filter)) ?? [];
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
   const request = useOutlineRequest();
   // The document a step is being edited in, and that document's one editor, which the view draws
@@ -212,7 +217,7 @@ export function ViewPlanSlot({
           rootRow={view.rootRow}
           rowExtra={(id) => {
             if (!id.startsWith(prefix)) return null;
-            const row = joined.byBlock.get(id.slice(prefix.length));
+            const row = joined?.byBlock.get(id.slice(prefix.length));
             return row === undefined ? null : <PlanItemDetails row={row} />;
           }}
         />

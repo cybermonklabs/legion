@@ -99,6 +99,7 @@ test("Legion start ignores a prior box pick and sends a bodyless PUT", async () 
     http.put(GOAL, async ({ request }) => {
       writes.push({ body: await request.text(), contentType: request.headers.get("content-type") });
       current = goal("legion-goal", null);
+      current.holder.session_id = "planner-session";
       return Response.json({ goal: current });
     })
   );
@@ -109,8 +110,9 @@ test("Legion start ignores a prior box pick and sends a bodyless PUT", async () 
   legion = true;
   await act(() => client.invalidateQueries({ queryKey: planItemsQuery(ISSUE).queryKey }));
   expect(screen.queryByRole("button", { name: pickNamed("Goal session") })).toBeNull();
-  await user.click(start);
-  await screen.findByRole("button", { name: "Stop goal" });
+  act(() => start.focus());
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("button", { name: "Stop goal" })).toHaveFocus();
   expect(writes).toEqual([{ body: "", contentType: null }]);
 });
 
@@ -323,6 +325,7 @@ test("older check-ins do not replace an in-flight refresh and use its new cursor
     await screen.findByText("An older note");
     expect(screen.getByText("Refreshed note")).toBeVisible();
     expect(cursors).toEqual([null, null, "21"]);
+    expect(screen.getByRole("button", { name: "Check-in history" })).toHaveFocus();
   } finally {
     refresh.resolve(Response.json({ items: [], next_before: null }));
   }

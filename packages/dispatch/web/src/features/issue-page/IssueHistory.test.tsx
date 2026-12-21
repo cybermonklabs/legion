@@ -95,10 +95,7 @@ const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 beforeEach(() => setSystemTime(NOON));
 afterEach(() => setSystemTime());
 
-// The history reads the issue's runs, each an entry, through the Steps tab's catch-up while
-// Details is open (here, with no drawer, always), and the list of its handoffs. Each case answers
-// both with none unless it answers them itself, through the spies `stepsRead` and `handoffsRead`
-// give, so no read reaches the network.
+// Each case answers the shared runs read and the handoff read with no rows unless it supplies its own.
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [
@@ -4564,8 +4561,7 @@ function secondsAgo(seconds: number): string {
   return new Date(Date.now() - seconds * 1000).toISOString();
 }
 
-/** What the history draws of the instant `iso`, as the Steps tab draws it: the date and the time
- *  of day in the reader's locale. */
+/** The date and time of `iso` in the reader's locale. */
 function drawnAt(iso: string): string {
   const date = new Date(iso);
   const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
@@ -5264,13 +5260,7 @@ describe("the history is the issue's one timeline", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------
-// What today's Steps tab draws of a task besides its runs (decision 559 of INFRA-1196), which
-// the Steps section drew and the history now draws: the group of each task under the History
-// heading, above the entries - the tasks it needs, the steps the plan gives it, and the line of a
-// task with no run. The cases are part M's of the Steps section, each assertion where the thing
-// it reads now stands.
-// ---------------------------------------------------------------------------------------------
+// The task groups shown above History entries.
 
 /** One task of a read of the steps, as the server answers it. */
 type StepTask = NonNullable<IssueSteps["tasks"]>[number];
@@ -5347,13 +5337,7 @@ function found<T>(value: T | null, what: string): T {
   return value;
 }
 
-// Each task draws the tasks of the plan it needs on a line of its own in its group, above its
-// planned steps and its runs' entries, in the Steps tab's words (`taskNeedsLine`): `Needs docs,
-// default` for the task that needs two, and `Needs not recorded` for a task of the plan whose node
-// recorded no needs. A task that needs none, and one the plan does not hold, draw no such line:
-// the one the plan does not hold ran and has nothing else the plan says of a task, so it draws no
-// group, and the history draws it as its run's entry alone. The line holds the record's task
-// names inside the tab's words, so it is text the page did not author.
+// History uses recorded task dependencies. An absent field differs from an empty list.
 test("each task names the tasks of the plan it needs above its runs, and says where its plan node recorded none", async () => {
   const steps = drawRuns(async () => ({
     issue: KEY,
@@ -5440,11 +5424,7 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
   }
 });
 
-// Each task of the plan draws the steps the plan gives it in its group, above its runs' entries,
-// as a list named as the Steps tab names it (`plannedStepsName`), which names the task: each
-// step's place, its name and where it stands - `not started` before any run of it, else its newest
-// run's state, in the words a run's result is drawn in. The place and the name are the plan's, the
-// state the page's own words. A task the plan gives no step draws no such list.
+// A group's planned-step list uses the plan order and reports the latest run's state.
 test("each task lists the steps the plan gives it, each with its place, its name and its state, above its runs", async () => {
   const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
   const steps = drawRuns(async () => ({
@@ -5528,10 +5508,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
   }
 });
 
-// A task none of whose steps has run draws the Steps tab's line saying so in its group
-// (`noRunLine`), under its planned steps, and a task with a run draws none. A read whose tasks
-// hold no run at all draws those tasks, each with that line, and no run entry: None stands only
-// for a read that holds no task.
+// A task with no run still has a group; History says None only when no task or run is recorded.
 test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
   const ran = drawRuns(async () => ({
     issue: KEY,

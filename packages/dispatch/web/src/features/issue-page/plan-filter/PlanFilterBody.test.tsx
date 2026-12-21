@@ -886,7 +886,6 @@ test("both Plan trees leave their run disclosure and links to the row's keyboard
           row={{
             item: undefined,
             runs: {
-              needs: null,
               planned: [],
               rows: [stepRow(stepRecord({ id: "run-t1", task: "t1" }))],
               task: "t1",
@@ -1404,6 +1403,77 @@ test("the saved Steps address and t e focus the first unmatched run control in P
   }
 });
 
+test("a saved Steps address keeps focus when a recorded run moves to the default item", async () => {
+  setViewport(1440);
+  const client = slotClient();
+  client.removeQueries({ queryKey: planItemsKey(KEY) });
+  const items = Promise.withResolvers<Response>();
+  answerRequests(http.get(`/api/v2/issues/${KEY}/items`, () => items.promise));
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const steps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: KEY,
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "default-run", plan_id: "default-plan" })],
+        task: "default",
+      },
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ id: "other-run", task: "other" })],
+        task: "other",
+      },
+    ],
+  });
+  const issue = {
+    ...issueRead(),
+    plan_artifact_id: "",
+    artifacts: [artifact(SPEC_ARTIFACT, SPEC, true)],
+  };
+  const view = renderSlot(client, issue, `/issues/${KEY}/steps`);
+  try {
+    const name = "Runs of default (1)";
+    const unmatched = within(
+      await view.findByRole("region", { name: "Runs without a matching plan task" })
+    );
+    const original = await unmatched.findByRole("button", { name });
+    await waitFor(() => expect(original).toHaveFocus());
+    items.resolve(
+      Response.json({
+        closed: { done: 0, dropped: 0 },
+        goal: null,
+        items: [
+          {
+            block_id: "",
+            issue: KEY,
+            item_id: "default-item",
+            kind: "legion",
+            plan_id: "default-plan",
+            task_id: "default",
+            title: "Default task",
+          },
+        ],
+        latest_check_in: null,
+        legion_managed: true,
+      })
+    );
+    const extra = within(await view.findByRole("list", { name: "Items without a plan block" }));
+    const relocated = extra.getByRole("button", { name });
+    expect(unmatched.queryByRole("button", { name })).toBeNull();
+    expect(unmatched.getByRole("button", { name: "Runs of other (1)" })).toBeVisible();
+    await waitFor(() => expect(relocated).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    expect(extra.getByRole("table", { name: "Steps of task default" })).toBeVisible();
+  } finally {
+    view.unmount();
+    items.resolve(Response.json(null));
+    names.mockRestore();
+    steps.mockRestore();
+  }
+});
+
 test("the stage focuses the marked control when it becomes eligible, not an earlier nested button", async () => {
   const view = render(
     <ViewStage>
@@ -1470,6 +1540,98 @@ test("a cleared Plan Retry hands focus to the existing unmatched run disclosure"
     steps.mockRestore();
   }
 });
+
+test.each(["answer", "failure"] as const)(
+  "Plan waits for its blocks before placing loaded items and runs: %s",
+  async (outcome) => {
+    setViewport(1440);
+    const client = slotClient({ planHeld: false });
+    client.removeQueries({ queryKey: planItemsKey(KEY) });
+    const plan = Promise.withResolvers<ArtifactBlock[]>();
+    const blocks = spyOn(api, "getArtifactBlocks").mockReturnValue(plan.promise);
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const recordedPlan = { artifact_id: PLAN_ARTIFACT, version: 1 };
+    const steps = spyOn(api, "listSteps").mockResolvedValue({
+      issue: KEY,
+      tasks: ["t1", "t2"].map((task) => ({
+        document: recordedPlan,
+        needs: null,
+        steps: [
+          stepRecord({
+            experiment: "check-plan-load",
+            id: `run-${task}`,
+            plan_document: recordedPlan,
+            plan_id: "plan",
+            task,
+            variant: "recorded",
+          }),
+        ],
+        task,
+      })),
+    });
+    answerRequests(
+      http.get(`/api/v2/issues/${KEY}/items`, () =>
+        Response.json({
+          closed: { done: 0, dropped: 0 },
+          goal: null,
+          items: [
+            {
+              block_id: "t1",
+              issue: KEY,
+              item_id: "task-record-one",
+              kind: "legion",
+              plan_document: recordedPlan,
+              plan_id: "plan",
+              task_id: "t1",
+              title: "Task t1",
+            },
+          ],
+          latest_check_in: null,
+          legion_managed: true,
+        } satisfies PlanItems)
+      )
+    );
+    const view = renderSlot(client, issueRead(), `/issues/${KEY}/plan`);
+    const extra = { name: "Items without a plan block" };
+    const unmatched = { name: "Runs without a matching plan task" };
+    try {
+      await view.findByRole("region", { name: "Plan goal and check-ins" });
+      await view.findByText("Experiment check-plan-load: variant recorded");
+      expect(view.getByRole("tree")).toHaveAttribute("aria-busy", "true");
+      expect(view.queryByRole("list", extra)).toBeNull();
+      expect(view.queryByRole("region", unmatched)).toBeNull();
+
+      if (outcome === "failure") {
+        plan.reject(new Error("refused"));
+        await waitFor(() => expect(retryOf(view, "plan")).toBeVisible());
+        expect(within(await view.findByRole("list", extra)).getByText("Task t1")).toBeVisible();
+        expect(
+          within(await view.findByRole("region", unmatched)).getByRole("button", {
+            name: "Runs of t2 (1)",
+          })
+        ).toBeVisible();
+      } else {
+        plan.resolve([taskBlock("t1"), taskBlock("t2")]);
+        await waitFor(() => {
+          expect(
+            within(rowOf(view, "t1")).getByRole("button", { name: "Runs of t1 (1)" })
+          ).toBeVisible();
+          expect(
+            within(rowOf(view, "t2")).getByRole("button", { name: "Runs of t2 (1)" })
+          ).toBeVisible();
+        });
+        expect(view.queryByRole("list", extra)).toBeNull();
+        expect(view.queryByRole("region", unmatched)).toBeNull();
+      }
+    } finally {
+      view.unmount();
+      plan.resolve([]);
+      blocks.mockRestore();
+      names.mockRestore();
+      steps.mockRestore();
+    }
+  }
+);
 
 test("Plan draws a labelled run from an earlier version under the same task", async () => {
   setViewport(1440);

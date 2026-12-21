@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch shows recorded Legion runs alongside their tasks in Plan, and the saved Steps address opens Plan. The step routes accept and return optional plan IDs and document versions even when a run reaches Dispatch before its plan.
+time: 2026-12-21T23:07:14Z
+custom:
+  Issue: INFRA-9410

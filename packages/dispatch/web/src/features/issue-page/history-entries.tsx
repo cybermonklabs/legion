@@ -456,8 +456,7 @@ function IdentifierValue({ value }: { value: string }): ReactNode {
   );
 }
 
-/** When a run started or ended, as the Steps tab writes it (`Time`), or None for a time the
- *  record does not hold. */
+/** When the run started or ended, or None for a time the record does not hold. */
 export function TimeValue({ at }: { at: string | null }): ReactNode {
   return at === null ? (
     <NoValue />
@@ -469,13 +468,9 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
 }
 
 /**
- * One run's task and the ten values the Steps section drew of it (the plan's D10), as a list of
- * labelled values rather than a row of a table, so each value has the width of Details to wrap
- * in: its step, role, type, agent, model, attempt, start, end and result, and where a failed or
- * stopped run sent its task back, where it sent it (`StepEnd.returnedTo`), which wraps at any
- * width. Its agent, model, start and end are drawn as the Steps tab draws them (`Identifier`,
- * `Time`), as text the page did not author, and one the record does not hold reads None. A
- * result this build has no word for shows the server's own.
+ * The run's fields use a list instead of a table so each value can use the width of Details.
+ * The record supplies agent, model and time values; those fields are not text the page author wrote.
+ * A missing field reads None, and a result this build does not know keeps the server's words.
  */
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (

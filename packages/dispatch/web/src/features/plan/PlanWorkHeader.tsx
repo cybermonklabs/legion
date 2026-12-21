@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
 import {
@@ -20,7 +20,8 @@ import {
 import { whoAmIQuery } from "../../api/queries";
 import { Chip } from "../../components/Chip";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
-import { heldPress } from "../../components/held-press";
+import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
@@ -134,7 +135,13 @@ function GoalControls({
       }),
     [client, issue, subject, writes]
   );
-  const pending = write.isPending || write.keptPending || !itemsReady;
+  const pendingWrite = useHeldThroughAnswer(write.isPending || write.keptPending);
+  const pending = pendingWrite || !itemsReady;
+  const controls = useRef<HTMLDivElement>(null);
+  const noteFocus = useFocusPlace(
+    () => controls.current,
+    () => null
+  );
   const error = conflict ?? write.error;
   const goalId = goal?.goal_id;
   const send = (act: GoalAct) => {
@@ -152,7 +159,13 @@ function GoalControls({
     write.mutate(act);
   };
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+    // biome-ignore lint/a11y/noStaticElementInteractions: this records focus for presses on the controls inside it.
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-sm"
+      {...ARM_ON_PRESS}
+      onFocus={noteFocus}
+      ref={controls}
+    >
       {holder ? (
         <span className="min-w-0 [overflow-wrap:anywhere]">
           Goal holder:{" "}
@@ -173,15 +186,6 @@ function GoalControls({
           value={picked}
         />
       ) : null}
-      {canAct && goal === null && !closed ? (
-        <Chip
-          {...heldPress(pending || (choosing && picked === undefined), () =>
-            send(picked === undefined ? { kind: "start" } : { kind: "start", session: picked })
-          )}
-        >
-          Start goal
-        </Chip>
-      ) : null}
       {moving ? (
         <Chip
           {...heldPress(pending || picked === undefined, () => {
@@ -191,13 +195,21 @@ function GoalControls({
           Move goal
         </Chip>
       ) : null}
-      {canAct && goal !== null ? (
+      {/* Keep the same focused button when a successful write changes its next action. */}
+      {canAct && (goal !== null || !closed) ? (
         <Chip
-          {...heldPress(pending || !goalId, () => {
-            if (goalId) send({ kind: "stop", goalId });
-          })}
+          {...heldPress(
+            pending || (goal === null ? choosing && picked === undefined : !goalId),
+            () => {
+              if (goal === null) {
+                send(picked === undefined ? { kind: "start" } : { kind: "start", session: picked });
+              } else if (goalId) {
+                send({ kind: "stop", goalId });
+              }
+            }
+          )}
         >
-          Stop goal
+          {goal === null ? "Start goal" : "Stop goal"}
         </Chip>
       ) : null}
       {error ? (
@@ -303,9 +315,21 @@ function CheckInHistory({ data, issue }: { data: PlanItems; issue: string }): Re
     queryFn: ({ pageParam }) => api.listPlanUpdates(issue, pageParam),
     queryKey: planUpdatesKey(issue),
   });
+  const section = useRef<HTMLElement>(null);
+  const noteFocus = useFocusPlace(
+    () => section.current,
+    () => null
+  );
+  const paging = useHeldThroughAnswer(history.isFetchingNextPage);
   const latest = data.latest_check_in;
   return latest ? (
-    <section aria-label="Plan check-ins" className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+    <section
+      aria-label="Plan check-ins"
+      className="min-w-0 space-y-1 [overflow-wrap:anywhere]"
+      {...ARM_ON_PRESS}
+      onFocus={noteFocus}
+      ref={section}
+    >
       <p className="whitespace-pre-wrap text-sm">
         <strong>Latest check-in:</strong> {latest.note}
       </p>
@@ -351,7 +375,7 @@ function CheckInHistory({ data, issue }: { data: PlanItems; issue: string }): Re
           {history.hasNextPage ? (
             <Chip
               {...heldPress(
-                history.isFetching,
+                history.isFetching || paging,
                 () => void history.fetchNextPage({ cancelRefetch: false })
               )}
             >

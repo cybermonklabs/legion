@@ -38,6 +38,9 @@ generated.
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the
   candidate shapes a refusal carries, and `ReferenceSourceKind` is read off that route's own
   query schema. Each is derived from the document rather than declared beside it.
+- **`plan-items.ts`'s `PlanGoal` and `goalRequest`** — the items read in the task-state base
+  declares `goal` as an empty object or null. The goal server supplies the generated
+  response and write shapes in [PR #11741](https://github.com/cybermonklabs/legion/pull/11741).
 - **`types.ts`'s `IssueCollaboratorLegionAgent`** — the generated `IssueCollaboratorAgent` with
   its `legion` entry narrowed to non-null. The two readers that keep the registry's sessions
   apart from the rest - the Collaborators tab's Legion sections and the composer's "Not running"

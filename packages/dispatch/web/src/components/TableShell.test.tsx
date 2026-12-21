@@ -292,7 +292,7 @@ test("a box whose rows hold a control takes tabindex -1, and its controls keep t
 });
 
 // A table whose rows hold no control keeps the browser's default at every density, the fading box
-// of the Steps tables included: where the browser makes such a box a Tab stop, the reader scrolls
+// of the run tables included: where the browser makes such a box a Tab stop, the reader scrolls
 // it by keys from there, and -1 would take that stop away.
 test("a box whose rows hold no control takes no tabindex at any density", () => {
   for (const size of ["comfortable", "compact", "dense", "tight"] as const) {

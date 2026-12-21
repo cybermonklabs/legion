@@ -1,12 +1,18 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
-import { api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api } from "../../api/client";
+import type { PlanItem } from "../../api/plan-items";
+import { issueStepsQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactApproval,
@@ -92,15 +98,18 @@ const blocks: ArtifactBlock[] = [
 function renderTab(
   artifact: Artifact | undefined,
   artifactBlocks: ArtifactBlock[] | Error = blocks,
-  runs: IssueSteps = { issue: "CORE-1", tasks: [] }
+  readSteps: IssueSteps | (() => Response | Promise<Response>) = { issue: "CORE-1", tasks: [] },
+  items: readonly PlanItem[] = []
 ) {
   answerRequests(
-    http.get("/api/v1/issues/CORE-1/steps", () => Response.json(runs)),
+    http.get("/api/v1/issues/CORE-1/steps", () =>
+      typeof readSteps === "function" ? readSteps() : Response.json(readSteps)
+    ),
     http.get("/api/v2/issues/CORE-1/items", () =>
       Response.json({
         closed: { done: 0, dropped: 0 },
         goal: null,
-        items: [],
+        items,
         latest_check_in: null,
         legion_managed: true,
       })
@@ -123,7 +132,13 @@ function renderTab(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { getArtifactBlocks, getReferences, view };
+  restore = () => {
+    view.unmount();
+    client.clear();
+    getArtifactBlocks.mockRestore();
+    getReferences.mockRestore();
+  };
+  return { client, getArtifactBlocks, getReferences };
 }
 
 let restore: (() => void) | undefined;
@@ -133,12 +148,7 @@ afterEach(() => {
 });
 
 test("a plan task shows the requirements it serves and the tasks it needs", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan());
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
+  renderTab(plan());
 
   // Only the `plan_task` blocks are tasks; the plan's prose is the document's to draw.
   const tasks = await screen.findAllByTestId("plan-task");
@@ -154,7 +164,7 @@ test("a plan task shows the requirements it serves and the tasks it needs", asyn
 });
 
 test("a task that serves and needs nothing says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  renderTab(plan(), [
     {
       from: 0,
       id: "t9",
@@ -164,11 +174,6 @@ test("a task that serves and needs nothing says so", async () => {
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
@@ -181,7 +186,7 @@ test("a task that serves and needs nothing says so", async () => {
 // and no size, which a reader could neither see nor click.
 test("a pointer to a block whose text is empty reads as the reference's short form", async () => {
   const empty = "dispatch://CORE-1/artifact/plan-md#b-t8";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { getReferences } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" },
@@ -195,11 +200,6 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   // The serving block's words are drawn once its read lands, and the empty block's read lands
@@ -219,7 +219,7 @@ test("a pointer to a block whose text is empty reads as the reference's short fo
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  const { getReferences } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: comment },
@@ -233,11 +233,6 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
       type: "plan_task",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const task = within(await screen.findByTestId("plan-task"));
   // The task's own block is read and drawn; the two values beside it are not.
@@ -250,7 +245,7 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
 
 // A plan is approved by its plan review, never by a person, and the chip beside it says so.
 test("the plan review's approval shows on the tab", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(
+  renderTab(
     plan({
       carries_version: null,
       kind: "plan_review",
@@ -259,18 +254,13 @@ test("the plan review's approval shows on the tab", async () => {
       version: 2,
     })
   );
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   expect(screen.getByTestId("plan-approval").textContent).toContain("Approved by plan review v2");
   await screen.findAllByTestId("plan-task");
 });
 
 test("a plan that marks no tasks says so", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(plan(), [
+  renderTab(plan(), [
     {
       from: 0,
       id: "p1",
@@ -280,11 +270,6 @@ test("a plan that marks no tasks says so", async () => {
       type: "paragraph",
     },
   ]);
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   expect((await screen.findByTestId("plan-no-tasks")).textContent).toContain(
     "This plan marks no tasks."
@@ -292,13 +277,8 @@ test("a plan that marks no tasks says so", async () => {
 });
 
 test("an issue with no plan document shows the command that makes one", async () => {
-  const { getArtifactBlocks, getReferences, view } = renderTab(undefined);
+  const { getArtifactBlocks } = renderTab(undefined);
   await screen.findByRole("button", { name: "Start goal" });
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
 
   const empty = screen.getByTestId("plan-empty");
   expect(empty.textContent).toContain("CORE-1 has no plan document.");
@@ -311,7 +291,7 @@ test("an issue with no plan document shows the command that makes one", async ()
 
 test("the legacy Plan keeps recorded runs visible after its document read fails", async () => {
   const document = plan();
-  const { getArtifactBlocks, getReferences, view } = renderTab(document, new Error("refused"), {
+  renderTab(document, new Error("refused"), {
     issue: "CORE-1",
     tasks: [
       {
@@ -328,14 +308,262 @@ test("the legacy Plan keeps recorded runs visible after its document read fails"
       },
     ],
   });
-  restore = () => {
-    getArtifactBlocks.mockRestore();
-    getReferences.mockRestore();
-    view.unmount();
-  };
   await screen.findByText("Could not load the plan's tasks.");
   const unmatched = within(
     await screen.findByRole("region", { name: "Runs without a matching plan task" })
   );
   expect(unmatched.getByRole("button", { name: "Runs of t1 (1)" })).toBeVisible();
+  expect(screen.queryByText(/^Experiment /)).toBeNull();
+});
+
+test("the Plan shows loading until the steps read confirms an issue has no recorded runs", async () => {
+  const read = Promise.withResolvers<Response>();
+  renderTab(undefined, blocks, () => read.promise);
+  expect(screen.getByText("Loading steps…")).toBeVisible();
+  expect(screen.queryByText("No step of this issue has run in Legion.")).toBeNull();
+
+  read.resolve(Response.json({ issue: "CORE-1", tasks: [] }));
+  const empty = await screen.findByText("No step of this issue has run in Legion.");
+  expect(empty).toBeVisible();
+  expect(screen.queryByText("Loading steps…")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+test.each([
+  { label: "recorded", line: "Needs prior-task, prepare", needs: ["prior-task", "prepare"] },
+  { label: "unknown", line: "Needs not recorded", needs: null },
+  { label: "empty", line: null, needs: [] },
+])(
+  "the Plan draws $label needs from the recorded plan, not the document's pointers",
+  async ({ line, needs }) => {
+    const user = userEvent.setup();
+    const document = {
+      ...plan(),
+      versions: [
+        {
+          authors: null,
+          created_at: "2026-10-01T00:00:00Z",
+          named: false,
+          number: 2,
+          summary: null,
+        },
+      ],
+    };
+    const recordedDocument = { artifact_id: document.id, version: 1 };
+    const item: PlanItem = {
+      block_id: "t1",
+      issue: "CORE-1",
+      item_id: "selected-plan/t1",
+      kind: "legion",
+      plan_document: recordedDocument,
+      plan_id: "selected-plan",
+      steps: [{ name: "reviewer", state: "not started", step: 3 }],
+      task_id: "t1",
+      title: "Draw the panel.",
+    };
+    renderTab(
+      document,
+      blocks,
+      {
+        issue: "CORE-1",
+        tasks: [
+          {
+            document: recordedDocument,
+            needs: needs === null ? null : [...needs],
+            planned: [{ name: "reviewer", state: "not started", step: 3 }],
+            steps: [
+              stepRecord({
+                id: "known-run",
+                plan_document: recordedDocument,
+                plan_id: "selected-plan",
+                task: "t1",
+              }),
+            ],
+            task: "t1",
+          },
+        ],
+      },
+      [item]
+    );
+
+    const task = within(await screen.findByTestId("plan-task"));
+    await within(task.getByTestId("plan-task-needs")).findByRole("link", {
+      name: "Add the routes.",
+    });
+    await user.click(await task.findByRole("button", { name: "Runs of t1 (1)" }));
+    const table = task.getByRole("table", { name: "Steps of task t1" });
+    expect(within(table).getByText("Plan version 1")).toBeVisible();
+    if (line === null) {
+      expect(task.queryByText(/^Needs /)).toBeNull();
+    } else {
+      expect(task.getByText(line)).toBeVisible();
+    }
+    expect(screen.queryByText("No step of this issue has run in Legion.")).toBeNull();
+  }
+);
+
+test("the Plan shows a planned task with no run rather than an issue-level empty state", async () => {
+  const user = userEvent.setup();
+  const document = plan();
+  renderTab(document, blocks, {
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: { artifact_id: document.id, version: 1 },
+        needs: ["prepare"],
+        planned: [{ name: "reviewer", state: "not started", step: 3 }],
+        steps: [],
+        task: "t1",
+      },
+    ],
+  });
+
+  const task = within(await screen.findByTestId("plan-task"));
+  await user.click(await task.findByRole("button", { name: "Runs of t1 (0)" }));
+  expect(task.getByText("Needs prepare")).toBeVisible();
+  expect(task.getByText("No step of task t1 has run yet.")).toBeVisible();
+  expect(screen.queryByText("No step of this issue has run in Legion.")).toBeNull();
+});
+
+test("the Plan reports a steps read failure and draws the issue's variant after Retry", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const read = spyOn(api, "listSteps").mockRejectedValue(
+      new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" })
+    );
+    try {
+      renderTab(undefined);
+      await tick(0);
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not load Legion runs: the database is busy");
+      expect(screen.queryByText("Loading steps…")).toBeNull();
+      expect(screen.queryByText("No step of this issue has run in Legion.")).toBeNull();
+      expect(screen.queryByText(/^Experiment /)).toBeNull();
+
+      read.mockResolvedValue({
+        issue: "CORE-1",
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [
+              stepRecord({
+                experiment: "planning",
+                id: "docs-implement-1",
+                task: "docs",
+                variant: "b",
+              }),
+              stepRecord({
+                attempt: 2,
+                experiment: "planning",
+                id: "docs-review-1",
+                result: "stopped",
+                role: "reviewer",
+                step: 3,
+                task: "docs",
+                type: "review",
+                variant: "b",
+              }),
+            ],
+            task: "docs",
+          },
+          {
+            document: null,
+            needs: null,
+            steps: [stepRecord({ id: "default-plan-1", role: "planner", step: 1, type: "plan" })],
+            task: "default",
+          },
+        ],
+      });
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledWith("CORE-1");
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      const variant = screen.getByText("Experiment planning: variant b");
+      const runs = within(
+        screen.getByRole("region", { name: "Runs without a matching plan task" })
+      );
+      await user.click(runs.getByRole("button", { name: "Runs of docs (2)" }));
+      await user.click(runs.getByRole("button", { name: "Runs of default (1)" }));
+      const tables = runs.getAllByRole("table");
+      expect(tables.map((table) => table.getAttribute("aria-label"))).toEqual([
+        "Steps of task docs",
+        "Steps of task default",
+      ]);
+      expect(
+        tables.map((table) =>
+          within(table)
+            .getAllByRole("row")
+            .slice(1)
+            .map((row) => {
+              const cells = within(row).getAllByRole("cell");
+              return [0, 1, 2, 5, 8].map((column) => cells[column]?.textContent);
+            })
+        )
+      ).toEqual([
+        [
+          ["2", "implementer", "implementation", "1", "passed"],
+          ["3", "reviewer", "review", "2", "stopped"],
+        ],
+        [["1", "planner", "plan", "1", "passed"]],
+      ]);
+      const first = runs.getByRole("table", { name: "Steps of task docs" });
+      expect(
+        variant.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      expect(screen.getAllByText(/^Experiment /)).toHaveLength(1);
+    } finally {
+      restore?.();
+      restore = undefined;
+      read.mockRestore();
+    }
+  });
+});
+
+test("the Plan keeps previously drawn runs under a later steps read failure", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const answer: IssueSteps = {
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [stepRecord({ id: "implement-1" })],
+          task: "default",
+        },
+      ],
+    };
+    const read = spyOn(api, "listSteps").mockResolvedValue(answer);
+    try {
+      const { client } = renderTab(undefined);
+      await tick(0);
+      await user.click(screen.getByRole("button", { name: "Runs of default (1)" }));
+      const table = screen.getByRole("table", { name: "Steps of task default" });
+      expect(within(table).getByRole("cell", { name: "passed" })).toBeVisible();
+
+      read.mockRejectedValue(
+        new ApiError(503, { code: "DATABASE_BUSY", error: "the database is busy" })
+      );
+      refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery("CORE-1").queryKey }]);
+      await tick(1_000, 100);
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not load Legion runs: the database is busy");
+      expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(within(table).getByRole("cell", { name: "passed" })).toBeVisible();
+
+      read.mockResolvedValue(answer);
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(within(table).getByRole("cell", { name: "passed" })).toBeVisible();
+    } finally {
+      restore?.();
+      restore = undefined;
+      read.mockRestore();
+    }
+  });
 });

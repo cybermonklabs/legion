@@ -216,6 +216,11 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(new RegExp(`/api/v2/issues/${issue.key}/plan-updates(?:\\?|$)`), (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    return route.continue({ url: url.href });
+  });
   await page.goto(`/issues/${issue.key}/steps`);
   const body = page.locator("[data-plan-body]");
   const row = (id: string) => body.locator(`[data-node-id="${plan.slug}#b-${id}"]`);
@@ -305,6 +310,17 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   ]);
   await expect(row("t5")).toContainText(planTaskText(5));
   await expect(row("t5").getByRole("link", { name: "Requested by alice" })).toBeVisible();
+  const history = body.getByRole("region", { name: "Plan check-ins" });
+  const older = history.getByRole("button", { name: "Older check-ins" });
+  await expect(entries.getByText("Accepted the rollout link check")).toBeVisible();
+  await older.click();
+  await expect(entries.getByText(updated)).toBeVisible();
+  await older.click();
+  await expect(entries.getByText("Waiting for the rollout window", { exact: true })).toBeVisible();
+  await expect(older).toHaveCount(0);
+  await expect
+    .poll(() => history.evaluate((section) => section.contains(document.activeElement)))
+    .toBe(true);
 
   await page.screenshot({ fullPage: true, path: info.outputPath("plan-phone.png") });
   const after = await readItems(issue.key);
@@ -339,6 +355,69 @@ test("Plan follows recorded task states, check-ins, and accepted work in one ope
   await row("t1").getByRole("button", { name: "Runs of t1 (1)" }).click();
   await expect(taskRuns.getByRole("cell", { name: "Plan version 1" })).toBeVisible();
   await expect(taskRuns.getByRole("cell", { name: "reviewer", exact: true })).toHaveCount(0);
+
+  await patchIssue(parent.key, { labels: ["legion"] });
+  await expect(row("t1").locator("[data-plan-item-state]")).toHaveText("Done");
+  await editArtifact(plan.id, { ops: [{ block: "t1", op: "delete" }] });
+  const stillRegistered = (await readItems(issue.key)).items.find(
+    ({ task_id }) => task_id === "t1"
+  );
+  expect(stillRegistered?.plan_document).toEqual({ artifact_id: plan.id, version: 2 });
+  await expect(row("t1")).toHaveCount(0);
+  await removedRow.getByRole("button", { name: "Runs of t1 (1)" }).click();
+  await expect(removedRow.getByRole("cell", { name: "Plan version 1" })).toBeVisible();
+  await expect(removedRow.getByRole("list", { name: "Planned steps of task t1" })).toContainText(
+    "implementer passed"
+  );
+});
+
+// SLOW(>=2s): waits for the real run and item reads in the opposite order to their delivery.
+test("the Steps address hands focus to a default plan when its items read answers", async ({
+  context,
+  page,
+}) => {
+  test.skip(!usesFakeBroker, "this run's Dispatch does not read the fixture broker");
+  await createProject({ key: PROJECT, name: "Goal fixture" });
+  const issue = await createIssue({ labels: ["legion"], project: PROJECT, title: "Default task" });
+  const daemon = await brokerCaller(`legion-daemon:${PROJECT}`, "legion-status");
+  const planId = crypto.randomUUID();
+  await daemon("PUT", `/api/v1/issues/${issue.key}/plans/${planId}`, {
+    generation: 1,
+    source: "default",
+    tasks: [{ id: "default", needs: [], steps: ["implementer"] }],
+  });
+  await daemon("PUT", `/api/v1/issues/${issue.key}/steps/${crypto.randomUUID()}`, {
+    generation: 1,
+    kind: "step",
+    plan_id: planId,
+    role: "implementer",
+    started_at: new Date().toISOString(),
+    step: 1,
+    task: "default",
+    type: "implementation",
+  });
+  expect((await readItems(issue.key)).items).toContainEqual(
+    expect.objectContaining({ kind: "legion", plan_id: planId, task_id: "default" })
+  );
+  const reply = Promise.withResolvers<void>();
+  await withIssuePage(context, "alice");
+  await page.route(`**/api/v2/issues/${issue.key}/items`, async (route) => {
+    await reply.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(`/issues/${issue.key}/steps`);
+    const unmatched = page.getByRole("region", { name: "Runs without a matching plan task" });
+    await expect(unmatched.getByRole("button", { name: "Runs of default (1)" })).toBeFocused();
+    reply.resolve();
+    const extra = page.getByRole("list", { name: "Items without a plan block" });
+    await expect(extra.getByRole("button", { name: "Runs of default (1)" })).toBeFocused();
+    await expect(unmatched).toHaveCount(0);
+    await page.keyboard.press("Enter");
+    await expect(extra.getByRole("table", { name: "Steps of task default" })).toBeVisible();
+  } finally {
+    reply.resolve();
+  }
 });
 
 // SLOW(>=2s): creates a Legion claim and exercises both goal writes through the Plan header.
@@ -362,18 +441,20 @@ test("a person restarts and stops a Legion goal without picking a session", asyn
   );
   await body.getByRole("button", { name: "Stop goal" }).click();
   expect(new URL((await stopping).url()).searchParams.get("goal_id")).toBe(prior?.goal_id ?? "");
-  await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
+  const startGoal = body.getByRole("button", { name: "Start goal" });
+  await expect(startGoal).toBeFocused();
+  await expect(startGoal).toBeEnabled();
   await expect(body.getByRole("button", { name: /^Goal session/ })).toHaveCount(0);
   const starting = page.waitForRequest(
     (request) => request.method() === "PUT" && new URL(request.url()).pathname === path
   );
-  await body.getByRole("button", { name: "Start goal" }).click();
+  await page.keyboard.press("Enter");
   const start = await starting;
   expect(start.postData()).toBeNull();
   expect(await start.headerValue("content-type")).toBeNull();
-  await expect(body.getByRole("button", { name: "Stop goal" })).toBeVisible();
+  await expect(body.getByRole("button", { name: "Stop goal" })).toBeFocused();
   await body.getByRole("button", { name: "Stop goal" }).click();
-  await expect(body.getByRole("button", { name: "Start goal" })).toBeVisible();
+  await expect(startGoal).toBeFocused();
 });
 
 // SLOW(>=2s): opens an empty Plan and makes real person-authenticated goal writes.

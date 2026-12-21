@@ -2,6 +2,7 @@ import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
+  type RefCallback,
   useId,
   useLayoutEffect,
   useRef,
@@ -10,8 +11,10 @@ import {
 
 import { api } from "../../api/client";
 import type { OwnerState, PlanItem, PlanWait, TaskState } from "../../api/plan-items";
+import type { IssueSteps } from "../../api/types";
 import { CONTROL, controlIn } from "../../components/control-names";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { safeExternalHref } from "../../lib/external-href";
 import { pageStateText, textMutedOnCanvas } from "../../theme/classes";
@@ -22,7 +25,6 @@ import { EVENT_FRESH } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { TaskRuns } from "../steps/StepRuns";
-import type { StepTaskRows } from "../steps/steps-model";
 import type { JoinedPlanWork, PlanWorkRow } from "./plan-work";
 
 export const ownerStateWords: Record<OwnerState, string> = {
@@ -125,7 +127,13 @@ export function WaitValue({ wait }: { wait: PlanWait }): ReactNode {
 
 const landingHooks = { "data-stage-landing": "" };
 
-function RecordedRuns({ landing, runs }: { landing?: boolean; runs: StepTaskRows }): ReactNode {
+function RecordedRuns({
+  landing,
+  runs,
+}: {
+  landing?: boolean;
+  runs: NonNullable<PlanWorkRow["runs"]>;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -167,13 +175,26 @@ function RecordedRuns({ landing, runs }: { landing?: boolean; runs: StepTaskRows
         onToggle={() => setOpen(!open)}
       />
       <div className="min-w-0 space-y-2" hidden={!open} id={id} ref={panel}>
-        {open ? <TaskRuns planned={runs.planned} rows={runs.rows} task={runs.task} /> : null}
+        {open ? (
+          <TaskRuns
+            planned={runs.planned}
+            recordedTask={runs.recordedTask}
+            rows={runs.rows}
+            task={runs.task}
+          />
+        ) : null}
       </div>
     </div>
   );
 }
 
-export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
+export function PlanItemDetails({
+  landing,
+  row,
+}: {
+  landing?: boolean;
+  row: PlanWorkRow;
+}): ReactNode {
   const { item, runs } = row;
   return (
     <div className={`min-w-0 text-xs [overflow-wrap:anywhere] ${textMutedOnCanvas}`}>
@@ -228,16 +249,21 @@ export function PlanItemDetails({ row }: { row: PlanWorkRow }): ReactNode {
           {taskStateWords[item.task_state]}
         </span>
       ) : null}
-      {runs ? <RecordedRuns runs={runs} /> : null}
+      {runs ? <RecordedRuns landing={landing} runs={runs} /> : null}
     </div>
   );
 }
 
 export function AdditionalPlanWork({
   extra,
-  landOnUnmatchedRun,
+  landOnRun,
+  refOnLeaving,
   unmatched,
-}: Pick<JoinedPlanWork, "extra" | "unmatched"> & { landOnUnmatchedRun?: boolean }): ReactNode {
+}: Pick<JoinedPlanWork, "extra" | "unmatched"> & {
+  landOnRun?: boolean;
+  refOnLeaving?: RefCallback<HTMLElement>;
+}): ReactNode {
+  const firstExtra = landOnRun ? extra.find((row) => row.runs !== undefined) : undefined;
   return (
     <>
       {extra.length === 0 ? null : (
@@ -246,9 +272,10 @@ export function AdditionalPlanWork({
             <li
               className="min-w-0 space-y-1 border-b border-page-line p-2 [overflow-wrap:anywhere]"
               key={row.key}
+              ref={refOnLeaving}
             >
               <p className="text-sm">{row.title}</p>
-              <PlanItemDetails row={row} />
+              <PlanItemDetails landing={row === firstExtra} row={row} />
             </li>
           ))}
         </ul>
@@ -257,13 +284,16 @@ export function AdditionalPlanWork({
         <section aria-label="Runs without a matching plan task" className="mt-4 min-w-0 space-y-2">
           <h2 className="text-sm font-semibold">Runs without a matching plan task</h2>
           {unmatched.map((runs, index) => (
-            <div className="min-w-0" key={runs.key}>
+            <div className="min-w-0" key={runs.key} ref={refOnLeaving}>
               <p className="text-xs">
                 {runs.document
                   ? `Plan version ${runs.document.version}`
                   : "No recorded plan document"}
               </p>
-              <RecordedRuns landing={landOnUnmatchedRun && index === 0} runs={runs} />
+              <RecordedRuns
+                landing={landOnRun && firstExtra === undefined && index === 0}
+                runs={runs}
+              />
             </div>
           ))}
         </section>
@@ -276,19 +306,29 @@ export function PlanRunsStatus({
   steps,
   variant,
 }: {
-  steps: UseQueryResult;
+  steps: UseQueryResult<IssueSteps>;
   variant: string | null;
 }): ReactNode {
+  const failure = steps.isError ? (
+    <QueryError
+      message={`Could not load Legion runs: ${steps.error.message}`}
+      onRetry={() => void steps.refetch()}
+      retrying={steps.isFetching}
+    />
+  ) : null;
+  if (steps.data === undefined) {
+    return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
+  }
   return (
     <>
-      {steps.isError ? (
-        <QueryError
-          message={`Could not load Legion runs: ${steps.error.message}`}
-          onRetry={() => void steps.refetch()}
-          retrying={steps.isFetching}
+      {failure}
+      {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
+      {(steps.data.tasks?.length ?? 0) === 0 ? (
+        <EmptyState
+          label="Legion runs empty state"
+          message="No step of this issue has run in Legion."
         />
       ) : null}
-      {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
     </>
   );
 }

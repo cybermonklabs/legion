@@ -596,9 +596,7 @@ export function watchStepsReads(page: Page, key: string): StepsReads {
   };
 }
 
-/** What the history draws of the instant `at` in a run's start or end, worked out in the page
- *  from the browser's own locale, zone and clock, as the Steps tab draws a run's start and end:
- *  the date, with its year where it is not this one, and the time of day. */
+/** The date and time of a run's start or end in the browser's locale and time zone. */
 export function drawnInstant(page: Page, at: string): Promise<string> {
   return page.evaluate((iso) => {
     const date = new Date(iso);

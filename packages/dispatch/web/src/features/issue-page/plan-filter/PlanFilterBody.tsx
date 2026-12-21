@@ -253,16 +253,11 @@ export function PlanFilterBody({
   // slot's line, which describes the tree.
   const saysEmpty = empty && answered && emptyLine !== undefined;
   const emptyLineId = useId();
-  // A copy of `FailedReadLine`'s ref callback (`slots/failed-read-line.tsx`), for a box that is
-  // no failed line: when the empty tree leaves the page with the focus on it - a reader rested
-  // there, then tasks came - it calls the failed-line context (`FailedLineLeaves`) as a failed
-  // line leaving with the focus does, and leans on the stage's order of fallbacks for that line
-  // (`slots/stage.tsx`'s `StageBox`) to put the focus back in the view: on the tree's tab-stop
-  // row, since no Retry is left once tasks came. It stays a copy until that ref callback is
-  // exported for other boxes.
+  // When an empty tree or a run group leaves with focus in it, the stage can place
+  // focus on the task or run control that the same render draws in its place.
   const leaves = useContext(FailedLineLeaves);
-  const treeBox = useCallback(
-    (element: HTMLDivElement | null) =>
+  const focusLeaves = useCallback(
+    (element: HTMLElement | null) =>
       element === null
         ? undefined
         : () => {
@@ -336,7 +331,7 @@ export function PlanFilterBody({
         // tree in the view to put the focus on. It reads busy while a read is out, still waiting
         // for its first answer or running again (`PlanReads`' `out`), and not while each read
         // not yet answered is refused and waits, for its Retry or for the network.
-        <div className="mb-3 flex min-w-0 flex-col" ref={treeBox}>
+        <div className="mb-3 flex min-w-0 flex-col" ref={focusLeaves}>
           <div
             aria-busy={reads.state === "waiting" || (reads.state === "failed" && reads.out)}
             aria-describedby={saysEmpty ? emptyLineId : undefined}
@@ -380,7 +375,11 @@ export function PlanFilterBody({
         />
       )}
       {additionalWork == null ? null : (
-        <AdditionalPlanWork {...additionalWork} landOnUnmatchedRun={empty && answered} />
+        <AdditionalPlanWork
+          {...additionalWork}
+          landOnRun={empty && answered}
+          refOnLeaving={focusLeaves}
+        />
       )}
     </div>
   );

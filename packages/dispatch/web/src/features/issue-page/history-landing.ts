@@ -29,8 +29,7 @@ export interface AddressedTurn {
 
 /** What a page address names in the history (`DetailsHistory`), with the following of that
  *  address it was named at (`useFollowing`): a handoff, by its id, at
- *  `/issues/<key>/handoffs/<id>`, or the newest run, at `/issues/<key>/steps`
- *  (`HistoryInput.addressed`). */
+ *  `/issues/<key>/handoffs/<id>` (`HistoryInput.addressed`). */
 export type AddressedHistory = NonNullable<HistoryInput["addressed"]> & {
   readonly following: string;
 };

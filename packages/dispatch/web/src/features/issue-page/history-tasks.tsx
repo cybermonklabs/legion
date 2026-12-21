@@ -104,14 +104,8 @@ export function HistoryTasks({
 }
 
 /**
- * One task's group under the History heading, above the list (decision 559 of INFRA-1196): its
- * heading; the tasks of the plan it needs and the steps the plan gives it, as today's Steps tab
- * says them (`taskNeedsLine`, `PlannedSteps`); and, for a task none of whose steps has run, the
- * tab's line saying so (`noRunLine`). Its runs are entries of the list, not of the group, so each
- * line names its task as the tab's do: the list and the line of no run in their own words, and
- * the line of needs under the group's heading. The tab's two lines hold the record's task names
- * inside the tab's own words, as the experiment line does, so each is text the page did not
- * author.
+ * A task's dependencies, planned steps and empty-run line share a group above its individual runs.
+ * The task and dependency names come from the record, not from the page author.
  */
 function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   const needs = taskNeedsLine(task);
@@ -158,11 +152,7 @@ function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   return <StateWords shown={step} />;
 }
 
-/** The steps the plan gives a task, in the plan's order, each its place, its name and where it
- *  stands (`PlannedState`), named as the Steps tab names the list (`plannedStepsName`), which
- *  names the task, since the list stands in the task's group above the entries and not beside its
- *  runs; nothing for a task the plan gives no step. A step's place and name are the plan's, so
- *  text the page did not author. */
+/** Names the task in the list because the group stands above the History entries, not beside its runs. */
 function PlannedSteps({
   planned,
   task,

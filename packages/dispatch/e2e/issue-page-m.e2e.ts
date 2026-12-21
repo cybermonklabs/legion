@@ -7572,12 +7572,9 @@ async function seedPlannedAndUnrunSteps(): Promise<{ planned: string; unrun: str
 }
 
 // Each task of the plan draws the tasks of the plan it needs on a line of its own, in its group
-// under the History heading, directly under the group's heading and above its planned steps, in
-// the words of today's Steps tab: "Needs docs, default" for `release`, which needs both, and
-// "Needs not recorded" for `cleanup`, whose plan node was written with no needs. `docs` and
-// `default`, which need none, and `earlier`, a task the plan does not hold, draw no such line;
-// `earlier` holds a run and nothing the plan says of a task, so the history draws it as its run's
-// entry alone, with no group.
+// under the History heading and above its planned steps: "Needs docs, default" for `release`,
+// which needs both, and "Needs not recorded" for `cleanup`, whose plan node has no needs field.
+// `docs` and `default` need none. `earlier`, a task the plan does not hold, draws only a run entry.
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
 test("the history names the tasks of the plan each task needs, and says where its plan recorded none", async ({
   browser,
@@ -7615,9 +7612,8 @@ test("the history names the tasks of the plan each task needs, and says where it
 });
 
 // Each task of the plan lists the steps the plan gives it in its group under the History
-// heading, named as today's Steps tab names the list, above its runs' entries: each step's place,
-// its name and where it stands - its newest run's state, in the words a run's result is drawn in,
-// or not started before any run of it. `earlier`, a task the plan does not hold, lists none.
+// heading, above its runs' entries. Each step shows its place, name and latest state.
+// A planned step with no run reads "not started". `earlier`, which is not in the plan, lists none.
 // SLOW(>=2s): a plan and four step records written, and the issue loaded and Details opened.
 test("the history lists the steps the plan gives each task, each with its place, name and state, above its runs", async ({
   browser,
@@ -7659,8 +7655,8 @@ test("the history lists the steps the plan gives each task, each with its place,
 });
 
 // A task of the plan none of whose steps has run says so in its group under the History heading,
-// in the words of today's Steps tab, directly under its planned steps, and a task with a run says
-// nothing of the kind. An issue whose plan's tasks hold no run at all draws those tasks, each with
+// directly under its planned steps, and a task with a run says nothing of the kind.
+// An issue whose plan's tasks hold no run at all draws those tasks, each with
 // that line, and no run, and not the None of an issue that holds no task.
 // SLOW(>=2s): two plans and four step records written, and two issues loaded and Details opened.
 test("the history says a task of the plan has no run yet in place of its runs, and draws a plan none of whose steps ran rather than None", async ({
@@ -8580,10 +8576,9 @@ async function seedAddresses(): Promise<AddressSeed> {
 // the history has landed, grow above it and leave it in view; a handoff of three days ago, with
 // yesterday drawn open between; and a handoff older than the log's first page of 200 events and
 // the history's first 20 entries, drawn with no older page of the log read. An id that is no
-// handoff of the issue opens Details and says no such handoff exists, and `/steps` opens Details
-// at the newest run. On a phone Details stays open at each. With the new page off, the same
-// address opens today's Conversation tab with the handoff's card open and in view, though it
-// stands below the tab's first screen.
+// handoff of the issue opens Details and says no such handoff exists. On a phone Details stays
+// open at each handoff address. The saved `/steps` address opens Plan. With the new page off,
+// the handoff's address opens its card on the Conversation tab even below the first screen.
 // SLOW(>=2s): two issues of 236 writes, four handoffs of 200,000 bytes read, and six loads.
 test("a handoff page address opens its entry in the history @phone", async ({ browser }) => {
   test.setTimeout(240_000);

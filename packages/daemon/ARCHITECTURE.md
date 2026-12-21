@@ -97,14 +97,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The task state sent to Dispatch comes from the committed task rows, not from step runs: an attestation can finish a task without a new run of that task.
   The same transaction queues the snapshot, and the board lane sends it with a revision that does not depend on the plan document's version.
   If Dispatch does not serve the route yet, the board lane keeps retrying the newest pending snapshot rather than discarding the task's last change.
-  At the start of a step run, the daemon records the plan ID and, for an owner's plan, its document and version. Dispatch can place the run under its task even if the run arrives before the plan.
-  The run's saved start and queued payload keep these fields in separate columns rather than their JSON. An older daemon can read the saved start and send the queued payload without them.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.
   The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch, and it goes on with the same pull request.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
+  When a new start has a plan registered in the daemon, it keeps the plan ID and, for an owner's plan, its document and version.
+  Dispatch can place the run under its task even if the run arrives first.
+  The saved start and the queued write keep the binding in separate columns so an older daemon can still read both JSON records.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.

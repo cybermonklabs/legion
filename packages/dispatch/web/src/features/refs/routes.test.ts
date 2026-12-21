@@ -702,7 +702,7 @@ test("the collaborators tab owns its path, its reference and its short form", ()
   ).toEqual(route);
 });
 
-test("the steps tab owns its path, its reference and its short form", () => {
+test("the saved steps address keeps its path, reference and short form", () => {
   const route = { key: "CORE-1", kind: "steps" as const };
 
   expect(parseDispatchReference("dispatch://CORE-1/steps")).toEqual(route);

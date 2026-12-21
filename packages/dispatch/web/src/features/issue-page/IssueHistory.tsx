@@ -122,8 +122,8 @@ export function IssueHistory({
    *  address: each following of `/activity` brings the history's heading into Details' view
    *  once. */
   activityFollowing: string | undefined;
-  /** The handoff or the newest run the address names, which the list draws and brings into view
-   *  once for each following of that address, the handoff's entry marked. */
+  /** The handoff the address names, which the list marks and brings into view once for each
+   *  following of that address. */
   addressed: AddressedHistory | undefined;
   /** The handoffs the reader folded on the issue's page, which `DetailsHistory` holds
    *  (`useHandoffFold`), so a fold outlives this list. */
@@ -318,7 +318,7 @@ export function IssueHistory({
     [days, itemId]
   );
   // The entry the address names, or last named on this page (`kept`): the one that holds the
-  // handoff, or the newest run. It is drawn however far under the entries drawn it stands, with
+  // handoff. It is drawn however far under the entries drawn it stands, with
   // every entry above it, and where it is older than the log read so far (`loadedFrom`) it stands
   // under every entry read, and the history reads on for none of them until a press asks.
   const keptPlace = useMemo(
@@ -359,7 +359,7 @@ export function IssueHistory({
   // to every entry read, as to the thread of the turn an address names where that thread is the
   // oldest entry read, reads the next page only when Show more is pressed, and Show more says
   // "0+" until then (R9). Nor do the first entries read on where the history is drawn down to the
-  // entry a handoff's address or `/steps` names that stands older than the log read so far
+  // entry a handoff's address names that stands older than the log read so far
   // (`keptBeyond`), whose pages between are read at a press.
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
   // The failure of the last read of the log's next page, which the history holds itself until a
@@ -398,7 +398,7 @@ export function IssueHistory({
   const pressWaits = asked && !stopped;
   // Each move of the place is drawn in the render that finds it, before React commits anything:
   // to the thread of the turn the address names, else, once the threads' reads have settled, to
-  // the entry a handoff's address or `/steps` names, else to the thread of the writer's landing,
+  // the entry a handoff's address names, else to the thread of the writer's landing,
   // where it stands under the entries drawn.
   const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
@@ -863,7 +863,7 @@ export function IssueHistory({
             // address or of the writer's landing that the history does not hold yet): the history
             // drawn down to the thread of the turn an address names, or of the writer's landing,
             // where that thread is the oldest entry read; the history drawn down to the entry a
-            // handoff's address or `/steps` names that stands older than the log read so far
+            // handoff's address names that stands older than the log read so far
             // (`keptBeyond`); a first view whose reading on a refetch that failed over the pages
             // held stopped; or the entries left under the last one drawn gone from the history,
             // as a thread a person wrote in goes to the outline.

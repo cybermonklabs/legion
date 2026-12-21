@@ -313,10 +313,9 @@ export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNod
  * `/issues/<key>/activity`, and the address of a turn of a thread the history holds, open
  * Details at the history - its heading brought into view, or that turn marked, drawn and brought
  * into view; a handoff's page address, `/issues/<key>/handoffs/<id>`, opens it at the entry that
- * holds that handoff, marked, with the handoff open (`useHandoffFold`), and `/issues/<key>/steps`
- * at the newest run (`IssueHistory`'s `addressed`); `/issues/<key>/collaborators` opens Details
- * at the collaborators' row of the People section (`useOpenDetailsAt`), whose list
- * `DetailsPeople` opens. Each address opens Details once per following of it (`useFollowing`),
+ * holds that handoff, marked and open (`useHandoffFold`).
+ * `/issues/<key>/collaborators` opens Details at the collaborators' row (`useOpenDetailsAt`).
+ * Each address opens Details once per following of it (`useFollowing`),
  * and the reader's own Close is the later word for as long as they stay there. This place is
  * drawn outside every section Details can collapse, so it is mounted for the life of the panel
  * and keeps the following it last opened for, the reader's read mark for the visit, which the

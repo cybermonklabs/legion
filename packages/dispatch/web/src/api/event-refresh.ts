@@ -91,6 +91,31 @@ function field(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
+function isGoalEventType(type: unknown): boolean {
+  return (
+    type === "goal.started" ||
+    type === "goal.moved" ||
+    type === "goal.stopped" ||
+    type === "goal.ended"
+  );
+}
+
+function issueOwnerReadTargets(key: string, project: string | undefined): RefreshTarget[] {
+  return [
+    // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
+    { exact: true, queryKey: ["issue", key] },
+    { queryKey: ["events", key] },
+    // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
+    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+  ];
+}
+
+function goalReadTargets(key: string, project: string | undefined): RefreshTarget[] {
+  const targets = issueOwnerReadTargets(key, project);
+  targets.push({ exact: true, queryKey: planItemsKey(key) });
+  return targets;
+}
+
 /**
  * The reads an event this build cannot read changes, as far as the ids its JSON carries say:
  * every read whose key names its issue or document, the backlink panels whose node is in either,
@@ -104,6 +129,11 @@ export function unknownEventTargets(raw: unknown): RefreshTarget[] {
   const issue = [field(raw, "issue_key"), field(payload, "issue_key"), field(payload, "key")].find(
     (value): value is string => typeof value === "string" && ISSUE_KEY_PATTERN.test(value)
   );
+  // During a rollout these goal writes can arrive before the browser knows their payload shapes.
+  if (issue !== undefined && isGoalEventType(field(raw, "type"))) {
+    const project = field(raw, "project");
+    return goalReadTargets(issue, typeof project === "string" ? project : undefined);
+  }
   const document = [
     field(raw, "artifact_id"),
     field(payload, "artifact_id"),
@@ -1015,6 +1045,97 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
   return changed === undefined ? undefined : new Set(changed);
 }
 
+/** Items inherit Legion management down the issue's parent chain, within its project. */
+function planItemsUnder(key: string): RefreshTarget {
+  const project = issueProject(key);
+  return {
+    queryKey: ["plan-items"],
+    when: (_data, { queryKey }, client) => {
+      const issue = queryKey[1];
+      if (queryKey.length !== 2 || typeof issue !== "string" || issueProject(issue) !== project) {
+        return false;
+      }
+      // The server's Legion management walk reads at most 32 parents.
+      let ancestor = issue;
+      for (let depth = 0; depth < 32; depth++) {
+        if (ancestor === key) return true;
+        const parent = client?.getQueryData<IssueDetails>(["issue", ancestor])?.parent;
+        if (parent === undefined) return true; // The cached chain cannot rule out this issue.
+        if (parent === null) return false;
+        ancestor = parent;
+      }
+      return ancestor === key;
+    },
+  };
+}
+
+const PLAN_DOCUMENT_SLUG = "plan-md";
+
+/** Check-ins, role-holder changes and writes affecting the selected plan can change its items. */
+function appendPlanReadTargets(targets: RefreshTarget[], event: DispatchEvent, key: string): void {
+  switch (event.type) {
+    case "issue.role_holders_changed":
+      targets.push({ exact: true, queryKey: planItemsKey(key) });
+      break;
+    case "plan.updated":
+      targets.push(
+        { exact: true, queryKey: planItemsKey(key) },
+        { exact: true, queryKey: planUpdatesKey(key) }
+      );
+      break;
+    case "issue.updated":
+    case "issue.closed": {
+      const changes = issueChanges(event);
+      if (changes === undefined || changes.has("labels") || changes.has("parent")) {
+        targets.push(planItemsUnder(key));
+      }
+      break;
+    }
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.restored": {
+      const { kind, role, slug } = event.payload.artifact;
+      if (kind === "doc" && (role === "plan" || (!role && slug === PLAN_DOCUMENT_SLUG))) {
+        targets.push({ exact: true, queryKey: planItemsKey(key) });
+      }
+      break;
+    }
+    case "document.retired": {
+      const { ref_key: ref, role } = event.payload;
+      if (role === "plan" || (!role && ref === `${key}/${PLAN_DOCUMENT_SLUG}`)) {
+        targets.push({ exact: true, queryKey: planItemsKey(key) });
+      }
+      break;
+    }
+    case "artifact.version": {
+      const id = event.payload.artifact_id ?? event.artifact_id;
+      // A file version cannot change the Markdown plan, even under its reserved slug.
+      if (event.payload.version?.sha256 != null) break;
+      targets.push({
+        exact: true,
+        queryKey: planItemsKey(key),
+        when: (_data, _query, client) => {
+          const details = client?.getQueryData<IssueDetails>(["issue", key]);
+          const selected = details?.plan_artifact_id;
+          if (id == null || id === selected) return true;
+          const artifact =
+            details?.artifacts?.find((row) => row.id === id) ??
+            client?.getQueryData<Artifact[]>(["artifacts", key])?.find((row) => row.id === id);
+          // A version can turn an old file at the reserved slug into the plan document.
+          if (artifact !== undefined) {
+            return (
+              artifact.role === "plan" || (!artifact.role && artifact.slug === PLAN_DOCUMENT_SLUG)
+            );
+          }
+          // Neither a version's name nor an empty selection identifies a newly converted plan.
+          return !selected;
+        },
+      });
+      break;
+    }
+  }
+}
+
 /**
  * Every event whose server path rewrites the issue's own reference edges: a document version,
  * upload or title correction, which moves the title every reference to the document shows; an
@@ -1487,6 +1608,10 @@ export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
     }
     case "none":
       return [];
+    default:
+      // Goal writes do not move question maps, even when their event types are not in this build.
+      if (isGoalEventType(event.type)) return [];
+      throw new Error(`No question-map rule for ${event.type}`);
   }
 }
 
@@ -1837,38 +1962,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
 
   const key = event.issue_key;
   const project = event.project;
+  if (isGoalEventType(event.type)) return goalReadTargets(key, project);
   const issueReference = buildDispatchReference({ key, kind: "issue" });
-  const targets: RefreshTarget[] = [
-    // The issue's own detail; a read under it (`["issue", key, "references"]`) has its own rule.
-    { exact: true, queryKey: ["issue", key] },
-    { queryKey: ["events", key] },
-    // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
-    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
-  ];
-  const type: string = event.type;
-  if (type === "plan.updated") {
-    targets.push(
-      { exact: true, queryKey: planItemsKey(key) },
-      { exact: true, queryKey: planUpdatesKey(key) }
-    );
-  } else if (
-    type === "goal.started" ||
-    type === "goal.moved" ||
-    type === "goal.stopped" ||
-    type === "goal.ended" ||
-    type === "issue.updated" ||
-    type === "issue.closed" ||
-    type === "issue.role_holders_changed" ||
-    type.startsWith("artifact.")
-  ) {
-    targets.push({ exact: true, queryKey: planItemsKey(key) });
-  }
-  if (event.type === "issue.updated" || event.type === "issue.closed") {
-    const changes = issueChanges(event);
-    if (changes === undefined || changes.has("labels") || changes.has("parent")) {
-      targets.push({ queryKey: ["plan-items"] });
-    }
-  }
+  const targets = issueOwnerReadTargets(key, project);
+  appendPlanReadTargets(targets, event, key);
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
