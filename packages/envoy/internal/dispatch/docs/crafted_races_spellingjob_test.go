@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,10 +100,49 @@ func steadyDocument(t *testing.T, target, crafted int) *pmdoc.Node {
 }
 
 // steadyRun is one settlement run of the steady-edit row: from its start to its last
-// transaction's end, its tries before the lock, and when it wrote a version.
+// transaction's end, its first read before the lock, its tries before the lock, and when it wrote
+// a version; and, for the read its transaction went on with (afterSettleTreeRead), the last
+// keystroke that read holds and the document's head version under its lock (head -1 where no
+// read went on, or the head's query failed).
 type steadyRun struct {
-	start, end, versioned time.Time
-	tries                 int
+	start, read, end, versioned time.Time
+	tries, readKey, head        int
+}
+
+// keystroke is a keystroke the steady-edit row types, " k<n>.", whose n counts up from 1.
+var keystroke = regexp.MustCompile(` k(\d+)\.`)
+
+// lastKeystroke is the highest n of the keystrokes text holds, 0 where it holds none.
+func lastKeystroke(text string) int {
+	last := 0
+	for _, match := range keystroke.FindAllStringSubmatch(text, -1) {
+		if n, _ := strconv.Atoi(match[1]); n > last {
+			last = n
+		}
+	}
+	return last
+}
+
+// treeText is the text of tree's nodes, joined with nothing between them.
+func treeText(tree *pmdoc.Node) string {
+	var text strings.Builder
+	var walk func(node *pmdoc.Node)
+	walk = func(node *pmdoc.Node) {
+		text.WriteString(node.Text)
+		for _, child := range node.Children {
+			walk(child)
+		}
+	}
+	walk(tree)
+	return text.String()
+}
+
+// goroutineID is the id of the calling goroutine, the number its stack's first line names.
+func goroutineID() uint64 {
+	var buf [64]byte
+	line := string(buf[:runtime.Stack(buf[:], false)])
+	id, _ := strconv.ParseUint(strings.Fields(strings.TrimPrefix(line, "goroutine "))[0], 10, 64)
+	return id
 }
 
 // timeField is the time= field of a text log line.
@@ -117,16 +158,20 @@ func timeField(t *testing.T, line string) time.Time {
 }
 
 // A minute of bursts of keystrokes in the room of a document of the larger real document's size
-// and candidate count, built here: each burst is followed by a pause until a settlement reads the
-// room, and the next burst lands while it spells. Its first settlement must repair an HTML value no
-// markdown spells, and each of its first two tries works past half the budget, so a second try
-// needs a budget of its own. After 20 s of bursts (8 s at the reduced size, whose minute is 30 s)
-// one pause lasts until a settlement versions the room. Every edit is kept, no settlement versions
-// before that pause and one versions during it, a settlement before it starts again at least once,
-// every settlement after the pause versions, none defers after the first version, and no line logs
-// cause=work-bound. An API edit of another block, made inside a burst after the long pause that
-// types before each of its tries, spells under the lock, is stored, and logs a spelling under 2 s;
-// before the long pause it would version the repaired room itself.
+// and candidate count, built here: after the first burst, each burst lands as a settlement has read
+// and spelled the room before its lock (afterSettleReadBeforeLock), so it lands while that
+// settlement spells, and the burst after it waits for the next settlement's read. Its first
+// settlement must repair an HTML value no markdown spells, and each of its first two tries works
+// past half the budget, so a second try needs a budget of its own. After 20 s of bursts (8 s at the
+// reduced size, whose minute is 30 s) one pause lasts until a settlement has versioned the room and
+// no settlement runs or is armed, and the bursts then resume until the minute ends. Every edit is
+// kept, no settlement versions before that pause and one versions during it, a settlement before
+// it starts again at least once, every settlement that read the room after the repair committed,
+// holding a keystroke its head version lacks, versions the tree it read, none of them defers, and
+// no line logs cause=work-bound. An API edit of another block, made inside the first burst after
+// the long pause, with no settlement started until it is stored, types before each of its tries,
+// spells under the lock, is stored, and logs a spelling under 2 s; before the long pause it would
+// version the repaired room itself.
 func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
 	// SpellingsForTest, OwnerLockHoldsForTest), which a test beside it would add its own to.
@@ -144,59 +189,29 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	seedServiceText(t, service, artifactID, "Start.\n")
 	settleBrowserWrite(t, service, artifactID)
 
+	// Two settlements of the room can overlap: a timer armed by a keystroke starts the next while
+	// the last still runs. Each runs its hooks on its own goroutine, so each hook names its run by
+	// the calling goroutine (goroutineID).
 	var mu sync.Mutex
 	var runs []*steadyRun
-	var reads atomic.Int32
-	current := func() *steadyRun {
-		if len(runs) == 0 {
-			return &steadyRun{}
+	active := map[uint64]*steadyRun{}
+	runOf := func() *steadyRun {
+		if run := active[goroutineID()]; run != nil {
+			return run
 		}
-		return runs[len(runs)-1]
+		return &steadyRun{}
 	}
-	// A settlement's last transaction can end after the next settlement has started, which only
-	// opens a transaction after its read before the lock: a version write or a transaction's end
-	// belongs to the latest run that has made that read.
-	reading := func() *steadyRun {
-		for index := len(runs) - 1; index >= 0; index-- {
-			if runs[index].tries > 0 {
-				return runs[index]
-			}
-		}
-		return current()
-	}
-	versioned := func() bool {
+	// settledSince reports whether a settlement has written a version since since and ended its
+	// transaction: one whose transaction is still open can version keystrokes typed after its
+	// read, which it reads again after its repairs.
+	settledSince := func(since time.Time) bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return slices.ContainsFunc(runs, func(run *steadyRun) bool { return !run.versioned.IsZero() })
+		return slices.ContainsFunc(runs, func(run *steadyRun) bool {
+			return run.versioned.After(since) && run.end.After(run.versioned)
+		})
 	}
-	service.beforeSettleStart = func(string) {
-		mu.Lock()
-		runs = append(runs, &steadyRun{start: time.Now()})
-		mu.Unlock()
-	}
-	service.afterSettleReadBeforeLock = func(string) {
-		mu.Lock()
-		current().tries++
-		mu.Unlock()
-		reads.Add(1)
-	}
-	service.afterSettleVersionWrite = func(string) error {
-		mu.Lock()
-		reading().versioned = time.Now()
-		mu.Unlock()
-		return nil
-	}
-	service.afterSettleTransaction = func(string) {
-		mu.Lock()
-		reading().end = time.Now()
-		mu.Unlock()
-	}
-	service.settle = DefaultSettle
-	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return doc })
-	waitForLandedAppends(t, service, artifactID)
-	record.take()
-
-	typing := newTypist(t, service, artifactID, len(doc.Children)-1)
+	var typing *typist
 	var typed []string
 	var keys atomic.Int32
 	key := func() error {
@@ -206,6 +221,70 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		mu.Unlock()
 		return typing.key(service, artifactID, token)
 	}
+	var bursting atomic.Bool
+	var bursts atomic.Int32
+	burst := func() {
+		for range 10 {
+			if err := key(); err != nil {
+				t.Errorf("type: %v", err)
+				return
+			}
+		}
+		bursts.Add(1)
+	}
+	// While the API edit runs, a settlement that arms waits to start until the edit is stored: the
+	// edit's commits would outdate that settlement's read, and it would start again and defer.
+	var apiGate atomic.Pointer[chan struct{}]
+	service.beforeSettleStart = func(string) {
+		if gate := apiGate.Load(); gate != nil {
+			<-*gate
+		}
+		mu.Lock()
+		run := &steadyRun{start: time.Now(), head: -1}
+		runs = append(runs, run)
+		active[goroutineID()] = run
+		mu.Unlock()
+	}
+	service.afterSettleReadBeforeLock = func(string) {
+		mu.Lock()
+		run := runOf()
+		run.tries++
+		if run.read.IsZero() {
+			run.read = time.Now()
+		}
+		mu.Unlock()
+		if bursting.Load() {
+			burst()
+		}
+	}
+	// It runs under the document's owner lock, where no other write can version the document.
+	service.afterSettleTreeRead = func(_ string, read *pmdoc.Node) {
+		head := -1
+		if err := service.store.Pool.QueryRow(context.Background(), `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&head); err != nil {
+			head = -1
+		}
+		mu.Lock()
+		run := runOf()
+		run.readKey, run.head = lastKeystroke(treeText(read)), head
+		mu.Unlock()
+	}
+	service.afterSettleVersionWrite = func(string) error {
+		mu.Lock()
+		runOf().versioned = time.Now()
+		mu.Unlock()
+		return nil
+	}
+	service.afterSettleTransaction = func(string) {
+		mu.Lock()
+		runOf().end = time.Now()
+		mu.Unlock()
+	}
+	service.settle = DefaultSettle
+	editLiveTree(t, service, artifactID, func(*pmdoc.Node) *pmdoc.Node { return doc })
+	waitForLandedAppends(t, service, artifactID)
+	record.take()
+
+	typing = newTypist(t, service, artifactID, len(doc.Children)-1)
 	var stopTyping atomic.Bool
 	service.beforeSpellingTry = func(int, *spellRun) {
 		if stopTyping.Load() {
@@ -221,35 +300,36 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 		err   error
 	}
 	api := make(chan apiOutcome, 1)
-	var apiStarted atomic.Bool
 	minute, longAt := jobSize(60*time.Second, 30*time.Second), jobSize(20*time.Second, 8*time.Second)
-	var longStart, longEnd time.Time
 	began := time.Now()
-	for burst := 0; time.Since(began) < minute; burst++ {
-		for range 10 {
-			if err := key(); err != nil {
-				t.Fatalf("type: %v", err)
-			}
-			if !longEnd.IsZero() && time.Since(longEnd) > time.Second && apiStarted.CompareAndSwap(false, true) {
-				go func() {
-					started := time.Now()
-					tries, err := editRequestOf(service, artifactID, []model.EditOp{{Op: "replace", Find: "API target.", With: "API edited."}})
-					api <- apiOutcome{tries, time.Since(started), err}
-				}()
-			}
+	bursting.Store(true)
+	burst()
+	testwait.Until(t, "the bursts up to the long pause, each landing while a settlement spells", func() (int32, bool) {
+		return bursts.Load(), time.Since(began) >= longAt
+	})
+	bursting.Store(false)
+	longStart := time.Now()
+	// The pause also outlasts every settlement that overlapped the one versioning in it, so none
+	// is still running when the bursts and the API edit resume.
+	testwait.Until(t, "a settlement versioning the room in the long pause, and no settlement running or armed", func() (string, bool) {
+		if !settledSince(longStart) {
+			return "no version yet", false
 		}
-		if longStart.IsZero() && time.Since(began) >= longAt {
-			longStart = time.Now()
-			testwait.Eventually(t, "a settlement versioning the room in the long pause", versioned)
-			longEnd = time.Now()
-			continue
-		}
-		read := reads.Load()
-		testwait.Eventually(t, "a settlement reading the room after the burst", func() bool { return reads.Load() > read })
-	}
-	if !apiStarted.Load() {
-		t.Fatal("no burst ran after the long pause to make the API edit in")
-	}
+		err := service.IdleForTest(context.Background())
+		return fmt.Sprint(err), err == nil
+	})
+	longEnd := time.Now()
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	apiGate.Store(&gate)
+	bursting.Store(true)
+	burst()
+	apiStarted := time.Now()
+	go func() {
+		tries, err := editRequestOf(service, artifactID, []model.EditOp{{Op: "replace", Find: "API target.", With: "API edited."}})
+		api <- apiOutcome{tries, time.Since(apiStarted), err}
+	}()
 	// Each of the API edit's tries finds the tree typed into, so after its tries before the lock it
 	// spells under the lock; a request that never did would retry for as long as the typing ran.
 	var edit apiOutcome
@@ -263,6 +343,13 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	if edit.err != nil {
 		t.Fatalf("the API edit ended with %v, want it stored", edit.err)
 	}
+	// A burst after the edit's version gives the settlement it held off a tree to version.
+	burst()
+	release()
+	testwait.Until(t, "the bursts to the minute's end", func() (int32, bool) {
+		return bursts.Load(), time.Since(began) >= minute
+	})
+	bursting.Store(false)
 	waitFor(t, 0, "the last burst's settlement", func() bool {
 		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
 		return err == nil && !owed
@@ -274,6 +361,9 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	duration, durationErr := strconv.Atoi(lossField(strings.TrimSpace(under), "duration_ms"))
 	mu.Lock()
 	defer mu.Unlock()
+	// A settlement whose arming a later keystroke replaced stops before its read and settles
+	// nothing; the row's settlements are those that read the room.
+	runs = slices.DeleteFunc(runs, func(run *steadyRun) bool { return run.tries == 0 })
 	repair := -1
 	for index, run := range runs {
 		if !run.versioned.IsZero() {
@@ -297,6 +387,12 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			}
 			return inHolds, inSpellings
 		}
+		sinceBegan := func(at time.Time) int64 {
+			if at.IsZero() {
+				return -1
+			}
+			return at.Sub(began).Milliseconds()
+		}
 		for index, run := range runs {
 			end := run.end
 			if end.IsZero() {
@@ -304,7 +400,7 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 			}
 			runHolds, runSpellings := within(run.start, end)
 			printRow("steady-edits", jobWrite{path: "room", took: end.Sub(run.start), holds: runHolds, spellings: runSpellings},
-				fmt.Sprintf("run=%d tries=%d versioned=%t repair=%t ended=%t at_ms=%d first_choice=%d half_budget=%d", index, run.tries, !run.versioned.IsZero(), index == repair, !run.end.IsZero(), run.start.Sub(began).Milliseconds(), first, half))
+				fmt.Sprintf("run=%d tries=%d versioned=%t repair=%t ended=%t at_ms=%d read_ms=%d read_key=%d head=%d first_choice=%d half_budget=%d", index, run.tries, !run.versioned.IsZero(), index == repair, !run.end.IsZero(), run.start.Sub(began).Milliseconds(), sinceBegan(run.read), run.readKey, run.head, first, half))
 		}
 		var apiSpellings []jobSpelling
 		for _, s := range spellings {
@@ -312,8 +408,12 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 				apiSpellings = append(apiSpellings, s)
 			}
 		}
+		repairCommit := time.Time{}
+		if repair >= 0 {
+			repairCommit = runs[repair].end
+		}
 		printRow("steady-edits", jobWrite{path: "edit", took: edit.took, spellings: apiSpellings},
-			fmt.Sprintf("tries=%d under_lock_ms=%d long_pause_ms=%d own_spelling_ms=%d long_pause_at_ms=%d", edit.tries, duration, longEnd.Sub(longStart).Milliseconds(), spelling.Milliseconds(), longStart.Sub(began).Milliseconds()), countsField(counts))
+			fmt.Sprintf("tries=%d under_lock_ms=%d long_pause_ms=%d own_spelling_ms=%d long_pause_at_ms=%d repair_commit_ms=%d", edit.tries, duration, longEnd.Sub(longStart).Milliseconds(), spelling.Milliseconds(), longStart.Sub(began).Milliseconds(), sinceBegan(repairCommit)), countsField(counts))
 	}()
 
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -337,16 +437,49 @@ func TestJobRowSteadyEditsForAMinute(t *testing.T) {
 	if again == 0 {
 		t.Fatal("no settlement started again before the first version")
 	}
-	// A settlement during the long pause after the first version finds no edit to version; every
-	// one after it follows a burst.
+	// The settlements after the repair are those whose read before the lock came after the
+	// repairing settlement's commit: one that read the room before it holds the unrepaired value,
+	// repairs it again, and is the repairing settlement's own overlap. Each of them that read a
+	// keystroke its head version lacks versions the tree it read, and none defers.
+	repairCommit := runs[repair].end
+	timeline := func() string {
+		var lines []string
+		for index, run := range runs {
+			lines = append(lines, fmt.Sprintf("run %d: start %s read %s versioned %s end %s tries %d read_key %d head %d", index, run.start.Format(time.StampMilli),
+				run.read.Format(time.StampMilli), run.versioned.Format(time.StampMilli), run.end.Format(time.StampMilli), run.tries, run.readKey, run.head))
+		}
+		return fmt.Sprintf("the repair committed at %s\n%s", repairCommit.Format(time.StampMilli), strings.Join(lines, "\n"))
+	}
 	for index, run := range runs[repair+1:] {
-		if run.start.After(longEnd) && run.versioned.IsZero() {
-			t.Fatalf("settlement %d after the long pause made %d tries and versioned nothing, want it versioning", index, run.tries)
+		if !run.read.After(repairCommit) || !run.versioned.IsZero() || run.readKey == 0 {
+			continue
+		}
+		if run.head < 0 {
+			t.Fatalf("settlement %d read the room after the repair committed and versioned nothing, and its head version is unknown\n%s", repair+1+index, timeline())
+		}
+		var markdown string
+		if err := service.store.Pool.QueryRow(context.Background(), `select markdown from artifact_versions where artifact_id = $1 and number = $2`, artifactID, run.head).Scan(&markdown); err != nil {
+			t.Fatalf("read version %d: %v", run.head, err)
+		}
+		if held := lastKeystroke(markdown); held < run.readKey {
+			t.Fatalf("settlement %d read the room after the repair committed, holding keystrokes to k%d, and versioned nothing over its head version %d, which holds them to k%d: it did not version the tree it read\n%s",
+				repair+1+index, run.readKey, run.head, held, timeline())
 		}
 	}
 	for _, line := range strings.SplitAfter(linesHolding(logs.String(), "a settlement deferred its version"), "\n") {
-		if line != "" && timeField(t, line).After(runs[repair].versioned) {
-			t.Fatalf("a settlement deferred after the repair: %s", line)
+		if line == "" || !timeField(t, line).After(runs[repair].versioned) {
+			continue
+		}
+		// A settlement logs its deferral once its last transaction has ended: the deferring one
+		// is the unversioned settlement whose last transaction ended last before the line.
+		at, deferring := timeField(t, line), -1
+		for index, run := range runs {
+			if run.versioned.IsZero() && !run.end.IsZero() && !run.end.After(at) && (deferring < 0 || run.end.After(runs[deferring].end)) {
+				deferring = index
+			}
+		}
+		if deferring < 0 || runs[deferring].read.After(repairCommit) {
+			t.Fatalf("a settlement deferred after the repair, run %d: %s\n%s", deferring, line, timeline())
 		}
 	}
 	var settled []jobSpelling
