@@ -163,6 +163,7 @@ go_test(
         "architect_start_test.go",
         "architect_sweep_test.go",
         "ask_mirror_test.go",
+        "attestation_onmain_test.go",
         "attestation_round_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",
@@ -211,6 +212,7 @@ go_test(
         "cleared_merge_test.go",
         "close_doors_test.go",
         "close_events_test.go",
+        "close_root_held_test.go",
         "close_root_test.go",
         "close_test.go",
         "close_wait_failed_read_test.go",
@@ -310,6 +312,7 @@ go_test(
         "late_synchronize_test.go",
         "left_tree_stops_test.go",
         "line_test.go",
+        "linger_member_pod_test.go",
         "link_read_before_the_run_test.go",
         "linked_pull_request_holds_test.go",
         "linked_pull_request_round10_reopen_test.go",
@@ -602,8 +605,8 @@ go_test(
     # Its tests use a Postgres server and a pool of JetStream nats-servers of the target's own
     # (services), eight since its pool tests run in parallel, and reach no server a job runs. It
     # inherits no variable: no Go file reads LEGION_E2E_PG_DSN, and only classify's fuzz tests read
-    # LEGION_RUN_FUZZ_ITERS, which a pull request's run sets and a merge group's leaves empty, so its
-    # cache key is one for both. Both servers have arm64 builds, so it needs no x86_64 runner.
+    # LEGION_RUN_FUZZ_ITERS, which CI leaves empty and a developer may set by hand. Both servers
+    # have arm64 builds, so it needs no x86_64 runner.
     services = [
         "nats_jetstream_pool",
         "postgres",

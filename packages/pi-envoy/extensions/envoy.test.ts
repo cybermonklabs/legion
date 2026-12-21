@@ -110,6 +110,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -17507,10 +17508,10 @@ describe("envoy OMP extension", () => {
       ).toEqual(Array(3).fill({ deliverAs: "aside", triggerTurn: true }));
     });
 
-    // An idle session starts a turn for an aside with `triggerTurn`, after an interrupt (an Esc,
-    // or the RPC `abort` a Legion daemon sends) and in plan mode too, unless the person interrupts
-    // after the send; a steer would join the steering queue a person's message waits in whenever
-    // the host turned busy before it checked.
+    // An idle session starts a turn for an aside with `triggerTurn`, in plan mode too, whatever
+    // interrupt (an Esc, or the RPC `abort` a Legion daemon sends) came before or after the send;
+    // a steer would join the steering queue a person's message waits in whenever the host turned
+    // busy before it checked.
     test("sends a card that reaches an idle session as an aside that starts a turn", async () => {
       const { agent, delivered, sends } = await bootDirectSession("idle-card-starts-a-turn", {
         idle: () => true,
@@ -19991,6 +19992,7 @@ describe("envoy OMP extension", () => {
       // as that session, must still go out on the token the accept traded for, rather than trade
       // again under a session this process no longer runs.
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
+        useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
         const other = otherSessionDirectory();
         const gate = mkdtempSync(join(tmpdir(), "envoy-shell-gate-"));
@@ -23182,7 +23184,7 @@ describe("envoy OMP extension", () => {
     });
 
     // An ACP host serves several top-level sessions in one process, each with its own pi-envoy,
-    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1951-1972
+    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1956-1977
     // at the pin). The fork's instance leaving the source id must not forget the turns the source
     // session's own instance sent in: that instance still serves the id and still asks under it.
     test("a typed turn's note survives another instance in the process passing through its session", async () => {
@@ -27211,6 +27213,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
   }
 
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
+    useRowGuard(120_000);
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
@@ -27300,6 +27303,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
+      useRowGuard(60_000);
       const decoder = new TextDecoder();
       const originalSeed = process.env.NATS_NKEY_SEED;
       process.env.ENVOY_NATS_URL = server.url;

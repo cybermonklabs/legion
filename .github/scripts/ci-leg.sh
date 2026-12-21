@@ -41,14 +41,20 @@
 #             script's steps, while an empty part whose entry says docker (targets.py gives the
 #             test Docker's canary, a ci-step test in no part, to its class's one empty leg where
 #             the class selects nothing else) sets up, runs the canary's step, and is then passed
-#             by validate, ordinary and verdict as a validated empty part; go-envoy-infra=true
-#             where it holds one of that entry's two host-go readers,
+#             by validate, ordinary and verdict as a validated empty part; host-go=true and
+#             buildx=true where the part holds a label and the leg's ordinary run executes more
+#             than its fast tests (every route but pull_request), else false, so a pull request's
+#             leg restores none of the host Go caches (go-daemon, go-envoy-test, go-envoy-race),
+#             whose every reader is external, and sets up no buildx builder, whose every user builds
+#             an image the route leaves out; go-envoy-infra=true where host-go is true and the part
+#             holds one of that entry's two host-go readers,
 #             //packages/envoy/infra:go_vet_darwin or //packages/envoy/infra/host:host_pulumilive_test,
 #             else go-envoy-infra=false, so no other leg downloads the entry (its size since the fill
 #             split its builds by runner is unmeasured; it was 1.2 to 1.6 GB before the split);
-#             go-envoy-darwin-vet=true where it holds //packages/envoy:go_vet_darwin, else
-#             go-envoy-darwin-vet=false, so only the leg that runs that vet restores its own darwin
-#             build cache (about 1 GB, ci.yaml's test-x86_64); dispatch-build-cache, the entry's
+#             go-envoy-darwin-vet=true where host-go is true and the part holds
+#             //packages/envoy:go_vet_darwin, else go-envoy-darwin-vet=false, so only the leg that
+#             runs that vet restores its own darwin build cache (about 1 GB, ci.yaml's test-x86_64);
+#             dispatch-build-cache, the entry's
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
@@ -118,7 +124,7 @@
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
 #             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
 #             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
@@ -154,21 +160,21 @@
 #             NATS) are in neither: a test that reads one is external, so it
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
-#             browser container), the two identities of `runtime-inputs browser <lane>` in their
-#             place instead: the bytes those targets run that no target declares (the contracts
-#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
-#             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
-#             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
-#             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             browser container), the two identities of `runtime-inputs browser` in their place
+#             instead: the bytes those targets run that no target declares (the contracts bundle
+#             prepare built, the generated API types and OpenAPI document, the leg's tools, the
+#             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
+#             its PostgreSQL server), as main's dispatch-browser workflow declared them before each
+#             shard, built and run from the checkout's root, which it reads, so they enter the
+#             shards' keys; a failed run, or an output other than the two assignments, fails the
+#             leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
-#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, which reach their targets from the
-#             test steps' environment alone, and no --test_env name may be set twice. Then it makes
-#             the file read-only and records its SHA-256 in leg/runtime.bazelrc.sha256.
+#             LEGION_RUN_FUZZ_ITERS or LEGION_KEPT_PROPERTY_RUNS, the reduced counts a developer
+#             may set by hand, since CI runs every test at its full count, and no --test_env name
+#             may be set twice. Then it makes the file read-only and records its SHA-256 in
+#             leg/runtime.bazelrc.sha256.
 #   ordinary  The ordinary run: `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over
 #             the part, its BEP in leg/ordinary/bep.json, with file:// paths for leg-evidence.sh and
 #             unzipped test outputs, and --nocache_test_results where CI_LEG_FRESH is true (a fresh
@@ -387,6 +393,13 @@ validate_selection() {
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -496,7 +509,7 @@ cmd_prepare() {
     build_envoy_stack "$stack"
   fi
   # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
+  # variables. Oh My Pi's only Linux build is linux-x64.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
@@ -716,13 +729,10 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
-# <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
-# set to its runfiles, so the step builds it and runs it from the checkout's root.
+# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser`
+# (the header's service step). The program reads the checkout from its working directory, which
+# `bazel run` would set to its runfiles, so the step builds it and runs it from the checkout's root.
 browser_identities() {
-  local lane=full
-  [ "$(field route)" != pull_request ] || lane=pull-request
   local root files program lines
   bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
     fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
@@ -730,13 +740,13 @@ browser_identities() {
   files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
     fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
   program=$root/$files
-  lines=$("$program" browser "$lane") ||
-    fail "runtime-inputs browser $lane failed (its error is above), so the browser shards' runtime inputs are unknown"
+  lines=$("$program" browser) ||
+    fail "runtime-inputs browser failed (its error is above), so the browser shards' runtime inputs are unknown"
   local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
   [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser $lane printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
+    fail "runtime-inputs browser printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
   sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs of the $lane lane are this leg's service identities"
+  echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
 }
 
 cmd_service() {
@@ -761,7 +771,7 @@ cmd_service() {
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
+  # Playwright browser leg's by `runtime-inputs browser`, its container's image and
   # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,
@@ -894,6 +904,14 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A pull request's legs run the reached fast tests alone: targets.py's pull_request route leaves
+  # out each test whose timeout is long or eternal and each external one, and these filters hold
+  # Bazel to the same rule, so the merge group or the train runs those once.
+  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
+  local fast=()
+  if fast_only; then
+    fast=(--test_timeout_filters=short,moderate --test_tag_filters=-external)
+  fi
   mkdir -p "$legdir/ordinary"
   # The leg's own deadline, CI_LEG_DEADLINE_MARGIN_SECONDS (60) before the step's limit, from this
   # shell's start (SECONDS), which is the step's: the step runs this script with exec. In a job
@@ -927,7 +945,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
   # simple command would start it with SIGINT ignored.
-  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
+  (exec bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
     --nozip_undeclared_test_outputs --target_pattern_file="$part") &
   pid=$!
@@ -1151,22 +1169,44 @@ cmd_failed_targets() {
   bash "$script_dir/leg-failed-targets.sh" "$job" "$leg" "$rc" || status=$?
   exit "$status"
 }
+# fast_only: whether the leg's ordinary run executes its part's fast tests alone, none tagged
+# external and none whose timeout is long or eternal (cmd_ordinary's filters), as on the
+# pull_request route.
+fast_only() {
+  [ "$(field route)" = pull_request ]
+}
+
 # The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
 # <restores output>=<the variable its tests declare in env_inherit>.
 VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
-  local empty=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
+  # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
+  # builder. Every test that runs the job's host go over its module cache is external: it runs in
+  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
+  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
+  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
+  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
+  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
+  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
+  # listener image, which targets.py leaves out of a pull request.
+  # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
+  if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
+    whole=true
+  fi
   for label in "${labels[@]}"; do
     case "$label" in
-      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=true ;;
-      //packages/envoy:go_vet_darwin) darwin_vet=true ;;
+      //packages/envoy/infra:go_vet_darwin | //packages/envoy/infra/host:host_pulumilive_test) infra=$whole ;;
+      //packages/envoy:go_vet_darwin) darwin_vet=$whole ;;
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  echo "host-go=$whole" >> "$GITHUB_OUTPUT"
+  echo "buildx=$whole" >> "$GITHUB_OUTPUT"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
@@ -1184,7 +1224,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

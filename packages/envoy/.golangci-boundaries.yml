@@ -1394,6 +1394,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -1612,6 +1613,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
             - github.com/sjawhar/envoy/poolguard$
+            - github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - github.com/sjawhar/envoy/dispatchbody$
@@ -1793,6 +1795,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -2038,6 +2041,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
             - pkg: github.com/sjawhar/envoy/poolguard$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/telemetry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
             - pkg: github.com/sjawhar/envoy/dispatchbody$
@@ -2090,6 +2094,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '!**/packages/envoy/internal/dispatch/telemetry/telemetrytest/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -2672,6 +2677,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/internal/dispatch/model/posts_model.go'
@@ -2857,6 +2863,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/store/migrations/**.go'
             - '**/packages/envoy/internal/dispatch/asof/**.go'
             - '**/packages/envoy/poolguard/**.go'
+            - '**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '**/packages/envoy/internal/dispatch/telemetry/**.go'
             - '**/packages/envoy/internal/dispatch/outbox/copyrule/**.go'
             - '**/packages/envoy/internal/dispatch/model/posts_model.go'
@@ -2910,6 +2917,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
+            - '!**/packages/envoy/internal/dispatch/xidwindowtest/**.go'
             - '!**/packages/envoy/internal/dispatch/embed/embedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/textversions/textversionstest/**.go'
             - '!$test'
@@ -2951,6 +2959,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
@@ -3135,6 +3144,9 @@ linters:
       - path: ^cmd/dispatch/boot_config_features\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^cmd/dispatch/merge_state\.go$ # bus and mergestate: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|mergestate)'
       - path: ^cmd/dispatch/startup_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'

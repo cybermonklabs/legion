@@ -91,7 +91,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
 	return raw
 }
@@ -532,6 +532,17 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 				t.Fatalf("%s changed %d rows, want 1", statement, tag.RowsAffected())
 			}
 		}
+	}
+}
+
+// RejectRevisions makes every insert into st's policy_revisions fail, by a trigger of the test's
+// own that raises 'fixture insert refused', so a commit that would write a revision fails at that
+// insert and rolls back whole.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
 	}
 }
 

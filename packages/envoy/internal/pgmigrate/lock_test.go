@@ -2705,6 +2705,27 @@ func countCancelReadings(n int32) (signIn func(context.Context, *pgx.ConnConfig)
 	}, ch
 }
 
+// cuttingQueryTracer calls started, where it is set, with the connection's backend pid as each
+// cutting reading's query (cancelWaitQuery) starts on a connection it traces, and ended with that
+// query's error, nil where it succeeded, once it has ended.
+type cuttingQueryTracer struct {
+	started func(backend uint32)
+	ended   func(err error)
+}
+
+func (t *cuttingQueryTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == cancelWaitQuery && t.started != nil {
+		t.started(conn.PgConn().PID())
+	}
+	return context.WithValue(ctx, tracedSQLKey{}, data.SQL)
+}
+
+func (t *cuttingQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sql, _ := ctx.Value(tracedSQLKey{}).(string); sql == cancelWaitQuery {
+		t.ended(data.Err)
+	}
+}
+
 type tracedSQLKey struct{}
 
 func (t *watchQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -3115,8 +3136,25 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 // (the watch's context ends while the query is in flight), and the reading must still finish and
 // say that it signalled the backend, with the wait it read.
 //
-// Control: run the cutting reading on a context derived from the watch's, and the query is
-// never sent, so the blocked statement is never cancelled and this fails.
+// The reading is bounded at one second on the wall clock (deadlineCancelTimeout), its dial
+// included, and a loaded database can spend that second. A dial that outlasts it sends nothing and
+// stops nothing, and the next tick, which only the test can reach on the fake clock, reads again. A
+// query that outlasts it may be cut before Postgres runs it, and the stop at its start then leaves
+// no watch to read again. So each attempt is a watch of its own, and the row passes only on an
+// attempt whose reading returned its row: the statement must end with 57014, and the watch must
+// report the cancel and the wait it read. A reading may fail only at its bound
+// (context.DeadlineExceeded); any other error fails the row. A reading that reached its bound may
+// have signalled the backend before it did, which it cannot tell, so its watch must report the
+// cancel; where the statement ended, the row blocks it again, so that a later reading can name the
+// wait.
+//
+// Controls: run the cutting reading on a context derived from the watch's, and the stop cancels
+// its query (context.Canceled), which fails the row at its first attempt. Make the cutting Scan
+// fail after its row has come, and the reading loses the wait it read, which fails the row. Drop
+// the cancel a failed cutting reading keeps, and the row fails at the first reading that reaches
+// its bound. Make the first cutting reading's dial outlast its bound, or cut the first cutting
+// query at its bound before it is sent, as a starved database does, and a row that moved the fake
+// only to the cut, or judged its first attempt, would wait to its give-up.
 func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -3135,53 +3173,139 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := connect(t, ctx, url)
-	blockedErr := goUntilCleanup(t, ctx, func(ctx context.Context) error {
-		_, err := blocked.Exec(ctx, "alter table t add column c int")
-		return err
-	})
 	pid := blocked.PgConn().PID()
-	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
-		var waiting bool
-		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
-			t.Fatal(err)
+	// block starts the blocked statement and waits until Postgres shows it queued for ACCESS
+	// EXCLUSIVE on t; it returns where the statement's error comes.
+	block := func(what string) <-chan error {
+		blockedErr := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+			_, err := blocked.Exec(ctx, "alter table t add column c int")
+			return err
+		})
+		testwait.Until(t, what, func() (bool, bool) {
+			var waiting bool
+			if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
+				t.Fatalf("read whether the statement waits for ACCESS EXCLUSIVE on t: %v", err)
+			}
+			return waiting, waiting
+		})
+		return blockedErr
+	}
+	requireCancelled := func(err error, why string) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+			t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s: %s", err, queryCanceled, why)
 		}
-		return waiting, waiting
-	})
+	}
+	blockedErr := block("the statement to wait for ACCESS EXCLUSIVE on t")
 
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each attempt is one watch, stopped as its first cutting reading starts (the tracer), and
+	// readingEnded carries that reading's error once its query has ended.
 	var running atomic.Pointer[watch]
-	config.Tracer = &watchQueryTracer{onStart: func(sql string) {
-		if strings.Contains(sql, "pg_cancel_backend") {
+	var readingBackend atomic.Uint32
+	readingEnded := make(chan error, 1)
+	config.Tracer = &cuttingQueryTracer{
+		started: func(backendPID uint32) {
+			readingBackend.Store(backendPID)
 			running.Load().cancel()
-		}
-	}}
+		},
+		ended: func(err error) { readingEnded <- err },
+	}
 	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
 		conn, err := pgx.ConnectConfig(ctx, config)
 		return conn, nil, err
 	}
-	start := time.Unix(0, 0).UTC()
-	fake := clocktest.New(start)
-	deadline := start.Add(time.Second)
-	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
-	running.Store(w)
-	defer w.stop()
-	fake.AwaitArmedAt(t, "the attempt's cut", deadline)
-	fake.Advance(time.Second)
-
-	err = testwait.Receive(t, "the blocked statement to be cancelled by the cutting reading", blockedErr)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
-		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s", err, queryCanceled)
+	// timedOut says a cutting reading reached its bound since the statement was last blocked, with
+	// the statement not yet seen ending: its late signal may end the statement before a later
+	// reading reads it. Each such reading's watch reported the cancel when it ended.
+	timedOut := false
+	// reblock blocks the statement again once a reading that reached its bound ended it, so that a
+	// reading which returns its row can name the wait.
+	reblock := func(attempt int) {
+		t.Helper()
+		blockedErr = block(fmt.Sprintf("the statement to wait for ACCESS EXCLUSIVE on t again after attempt %d", attempt))
+		timedOut = false
 	}
-	wait, cancelled, watchErr := w.stop()
-	if !cancelled {
-		t.Errorf("the watch reports no cancel (watch error %v), want one: the cutting reading signalled the backend", watchErr)
-	}
-	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
-		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the cutting reading read", wait)
+	for attempt := 1; ; attempt++ {
+		if end, bounded := testwait.GiveUpAt(t); bounded && !time.Now().Before(end) {
+			t.Fatalf("no cutting reading of %d attempts returned its row before the test's give-up", attempt-1)
+		}
+		start := time.Unix(0, 0).UTC()
+		fake := clocktest.New(start)
+		deadline := start.Add(time.Second)
+		w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
+		running.Store(w)
+		defer w.stop()
+		fake.AwaitArmedAt(t, fmt.Sprintf("attempt %d's cut", attempt), deadline)
+		fake.Advance(time.Second)
+		// A cutting reading whose dial outlasts its bound sends no query, stops nothing, and leaves
+		// the next tick armed, every deadlineInterval from the cut on; production's clock would reach
+		// it, so the row moves the fake there, each time the watch arms it, until a reading's query
+		// has ended.
+		readingErr := testwait.Until(t, fmt.Sprintf("attempt %d's cutting reading's query to end", attempt), func() (error, bool) {
+			select {
+			case err := <-readingEnded:
+				return err, true
+			default:
+			}
+			if next := fake.Now().Add(deadlineInterval); slices.ContainsFunc(fake.Armed(), next.Equal) {
+				fake.Advance(deadlineInterval)
+			}
+			return nil, false
+		})
+		wait, cancelled, watchErr := w.stop()
+		if readingErr != nil {
+			// The one failure the reading may have is its bound running out, which the stop cannot
+			// cause: the reading runs on a context that does not end with the watch's.
+			if !errors.Is(readingErr, context.DeadlineExceeded) {
+				t.Fatalf("attempt %d's cutting reading failed with %v, want its row or the end of its bound (context.DeadlineExceeded)", attempt, readingErr)
+			}
+			// A cutting query that failed may have run and signalled the backend, which the
+			// reading cannot tell, so the watch must keep the cancel.
+			if !cancelled {
+				t.Errorf("attempt %d's watch reports no cancel (watch error %v), want one: its cutting reading reached its bound, and may have signalled the backend before it did", attempt, watchErr)
+			}
+			// Once the reading's backend has ended, no signal from its query can still come.
+			testwait.Until(t, fmt.Sprintf("attempt %d's watch backend to end", attempt), func() (bool, bool) {
+				var gone bool
+				if err := admin.QueryRow(ctx, `select not exists(select 1 from pg_stat_activity where pid = $1)`, readingBackend.Load()).Scan(&gone); err != nil {
+					t.Fatalf("read whether attempt %d's watch backend ended: %v", attempt, err)
+				}
+				return gone, gone
+			})
+			select {
+			case err := <-blockedErr:
+				requireCancelled(err, fmt.Sprintf("a cutting reading that reached its bound, attempt %d's or an earlier one, signalled it", attempt))
+				t.Logf("attempt %d's cutting reading reached its bound (%v) and the statement ended; blocking the statement again", attempt, readingErr)
+				reblock(attempt)
+			default:
+				t.Logf("attempt %d's cutting reading reached its bound (%v) with the statement not yet seen ending; attempting again", attempt, readingErr)
+				timedOut = true
+			}
+			continue
+		}
+		if !cancelled {
+			// The reading returned and signalled nothing: the statement was not waiting, so the
+			// late signal of an earlier reading that reached its bound had ended it.
+			if !timedOut {
+				t.Fatalf("attempt %d's watch reports no cancel and no wait (wait %+v, watch error %v), and no earlier reading can have signalled the statement", attempt, wait, watchErr)
+			}
+			err := testwait.Receive(t, fmt.Sprintf("the blocked statement to end once an earlier cutting reading signalled it, before attempt %d", attempt), blockedErr)
+			requireCancelled(err, fmt.Sprintf("a cutting reading before attempt %d that reached its bound signalled it", attempt))
+			t.Logf("attempt %d's cutting reading found the statement ended by an earlier reading's late signal; blocking the statement again", attempt)
+			reblock(attempt)
+			continue
+		}
+		err = testwait.Receive(t, fmt.Sprintf("the blocked statement to end once attempt %d's cutting reading signalled it", attempt), blockedErr)
+		requireCancelled(err, fmt.Sprintf("attempt %d's cutting reading signalled it", attempt))
+		if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
+			t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait attempt %d's cutting reading read", wait, attempt)
+		}
+		return
 	}
 }
 

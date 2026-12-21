@@ -657,8 +657,11 @@ describe("a session's end", () => {
       source: null,
       transcript_path: "/t",
     })
+    // The record is stamped 10 s in the past, so the mark's touch moves its mtime forward without
+    // a wait for the clock to tick past the write.
+    const past = new Date(Date.now() - 10_000)
+    utimesSync(record, past, past)
     const before = statSync(record).mtimeMs
-    await Bun.sleep(20)
     await markSessionEnded(root, 7, "s-1")
     expect(await sessionEnded(codexEndedFile(root, 7, "s-1"))).toBe(true)
     expect(statSync(record).mtimeMs).toBeGreaterThan(before)

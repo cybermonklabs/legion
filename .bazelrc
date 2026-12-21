@@ -65,18 +65,31 @@ build:ci --lockfile_mode=error
 # A remote cache hit leaves its outputs in the cache (build without the bytes); when an action run
 # here later needs one the cache no longer serves, Bazel runs the actions that make it again in the
 # same command (action rewinding) instead of failing the build. Without it a lost input fails the
-# build, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)", and every
-# test not yet run in that command goes unjudged.
+# action that needed it, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable
+# recovery)", and every target that action reaches fails to build.
 # why: .github/ci-notes/ci-caches.md#the-remote-cache
 build:ci --rewind_lost_inputs
+# A failed build stops no other target of the command (a failing test never did: --test_keep_going
+# is Bazel's default): the targets the failure does not reach still build and run, and those it
+# reaches are FAILED TO BUILD, so one leg's run reports every failing test. Without it the first
+# failed build ends the command, and every test not yet run is NO STATUS, which the leg's verdict
+# reads as incomplete. Bazel still exits non-zero: 1 if any target failed to build, else 3 if a test
+# failed; a crash or an interrupt still ends the command. The verdict reads the BEP.
+build:ci --keep_going
 # The memory Bazel hands out to the local actions it runs at once. Bazel's default is 67% of the
-# machine's, about 10.7 GB of a hosted runner's 16 GB, and it counts only its own actions: a test
-# that runs the host go compiles inside the one slot its test counts for, and those compiles
-# reached 7.2 GB in a test-arm64 leg, which then swapped and lost its runner (run 49293949881).
-# Half the runner's memory leaves the other half for them. An action whose own reservation is
-# larger still runs, alone.
+# machine's, and it counts only what each action reserves: a test that names no size reserves
+# 100 MB and another action 250 MB. Non-exclusive tests and builds that held 1,000 MB or more in
+# group runs 50592398535 and 50601219288 reserve their own measured peak and a tenth more. A build
+# moved out of a test reserves its peak on the separate action (a resources:memory tag for tests,
+# or a resource_set for builds: patches/rules_go-action-memory.patch, bazel/bun,
+# packages/envoy/cmd/dispatch/checkout_builds.bzl).
+# The runner leaves at least 11,690 MB for actions: over those runs' 54 test legs, MemAvailable at
+# a leg's first machine line plus the processes then listed, less the largest Bazel server,
+# bazel-remote and runner seen later in the leg. The reservations still missed at most 2,060 MB at
+# once (an unattributed node beside a test, in an arm64 leg of run 50601219288). 11,690 less 2,060
+# is 9,630, rounded down here. An action whose own reservation is larger still runs, alone.
 # why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
-build:ci --local_resources=memory=8000
+build:ci --local_resources=memory=9600
 # CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
 # adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
 # that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
