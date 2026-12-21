@@ -567,13 +567,14 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
 // held since its launch, its turn and its session as they were. A pane whose process exited
 // (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
-// new daemon launches its claim again, and relaunched comes up in that launch.
+// new daemon launches its claim again, and relaunched comes up in that launch. A claim the daemon
+// retired, such as one a closed tree's cleanup ended, has no pane to connect either.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
-		if !c.exited.Load() {
+		if !c.exited.Load() && r.d.claim(c.token).State != string(supervise.StateRetired) {
 			c.reconnect()
 		}
 	}
