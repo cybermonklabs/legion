@@ -53,8 +53,8 @@ func (d drawnDocument) latest() indexedVersion { return d.indexed[len(d.indexed)
 // record is given each version's number, its markdown and the schema version that reads its tree
 // (pmdoc.DocumentSince): an indexed version's from the tree it was rendered from, and, where record
 // is set and the database stores versions with their form (seedRun.form), every other's from its
-// markdown read back (pmdoc.ParseRendering), one parse a version; 0 on the previous release's
-// schema, which records none. record's error ends the draw.
+// markdown read back (pmdoc.ParseRendering), one parse a version; on the previous release's
+// schema, which records none, every other version's is 0. record's error ends the draw.
 func (r *seedRun) drawDocument(index int, record func(number int, markdown string, schemaVersion int) error) (drawnDocument, error) {
 	document := r.plan.documents[index]
 	drawn := drawnDocument{title: r.plan.vocabulary.phrase(r.random, 4)}
