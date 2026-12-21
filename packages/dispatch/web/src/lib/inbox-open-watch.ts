@@ -107,7 +107,8 @@ function paintedOutOfView(entry: ElementPaint): boolean {
  *  cannot check: each box of the result that holds words of its own carries its owner's tag,
  *  no result fades in from opacity 0, and the Inbox loads no web font. Break one and the watch
  *  awaits no entry for those words, or Chromium makes none in time (it records nothing painted
- *  at opacity 0 or before its font), so the open ends early or at a frame estimate. */
+ *  at opacity 0 or before its font), so the open ends early or at a frame estimate. The cancel it
+ *  returns stops a watch still running, and says whether it did. */
 export function waitForInboxOpen(
   draws: BrowserDraws,
   isCurrent: () => boolean,
@@ -134,7 +135,7 @@ export function waitForInboxOpen(
       readonly held?: InboxPaintHold;
     };
   }
-): () => void {
+): () => boolean {
   let frameBound: Draw | undefined;
   let painted = false;
   const own = (identifier: string | null | undefined): identifier is string =>

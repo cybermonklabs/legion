@@ -440,10 +440,10 @@ function recent(press: NamedPress): boolean {
   return pressInTime(press) && stillHere(press.visit);
 }
 
-/** Arms `press`'s bound, at its start plus `PRESS_LIMIT_MS`, once: `reached` runs there unless the
- *  bound ends first. A page hidden at any moment from the arming to the bound ends it, since the
- *  person was not shown the whole wait. A new visit and an identity change end every bound
- *  (`clearNamedPresses`). */
+/** Arms `press`'s bound, at its start plus `PRESS_LIMIT_MS`, unless the press holds the cancel of
+ *  one already (`cancelBound`): `reached` runs there unless the bound ends first. A page hidden at
+ *  any moment from the arming to the bound ends it, since the person was not shown the whole wait.
+ *  A new visit and an identity change end every bound (`clearNamedPresses`). */
 function armBound(press: NamedPress, reached: () => void): () => void {
   if (press.cancelBound !== undefined) return press.cancelBound;
   if (pressBounds.size === PRESS_LIMIT) pressBounds.values().next().value?.();
@@ -520,10 +520,11 @@ export function armInboxOpenBound(
           : { request_pending: true as const, request_route: out }),
     });
   };
-  const cancelBound = armBound(press, press.markOverBound);
+  armBound(press, press.markOverBound);
+  // A watch can have armed the bound again (`drawInboxOpenResult`).
   return () => {
     releaseInboxPaints(press);
-    cancelBound();
+    press.cancelBound?.();
   };
 }
 
@@ -708,6 +709,7 @@ export function drawInboxOpenResult(
           // late-content run; the watch itself ends one still incomplete at the bound (`overBound`).
           estimated = true;
           press.cancelBound?.();
+          delete press.cancelBound;
         },
         overBound: () => press.markOverBound?.(),
         support: elementTimingSupport(),
@@ -722,7 +724,25 @@ export function drawInboxOpenResult(
   );
   const watcher = { cancel, leaveView: cancel, press };
   namedDraws.add(watcher);
-  return cancel;
+  // An estimate turns the press's bound off while its watch waits, and leaves the press with no
+  // bound's cancel. The page can stop a watch before it decides and arm none in its place: the
+  // result's data turns undefined, or its inputs change past the bound. The open's last watch so
+  // stopped arms the bound again, for the time left.
+  return () => {
+    const { markOverBound } = press;
+    if (
+      !cancel() ||
+      press.cancelBound !== undefined ||
+      markOverBound === undefined ||
+      press.marked ||
+      !isCurrent() ||
+      !stillHere(press.visit)
+    ) {
+      return;
+    }
+    for (const draw of namedDraws) if (draw.press === press) return;
+    armBound(press, markOverBound);
+  };
 }
 
 /** A measured mark's request fields: the answering request's, and the attempts it took from the
