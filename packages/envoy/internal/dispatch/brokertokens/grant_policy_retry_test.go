@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var calls atomic.Int32
+			var mu sync.Mutex
 			var staleAt time.Time
 			var firstConnection string
 			const payload = `{"state":"success"}`
@@ -40,6 +42,8 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 				if err != nil || string(body) != payload {
 					t.Errorf("proxy did not get the original request body: %v", err)
 				}
+				mu.Lock()
+				defer mu.Unlock()
 				if calls.Add(1) == 1 {
 					staleAt, firstConnection = time.Now(), r.RemoteAddr
 					w.Header().Set("Cipher-Proxy-Code", row.code)
@@ -75,6 +79,9 @@ func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
 				require.EqualValues(t, 1, calls.Load())
 			}
 			require.Equal(t, row.want, response.StatusCode)
+			if row.want == http.StatusOK {
+				require.EqualValues(t, 2, calls.Load())
+			}
 		})
 	}
 }

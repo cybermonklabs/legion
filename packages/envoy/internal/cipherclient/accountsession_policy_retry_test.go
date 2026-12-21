@@ -32,6 +32,7 @@ func (b policyRetryBroker) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestPolicyStaleAccountGrant(t *testing.T) {
+	// Not parallel: the budget cases set the process environment with t.Setenv.
 	for _, row := range []struct {
 		name, path     string
 		status         int

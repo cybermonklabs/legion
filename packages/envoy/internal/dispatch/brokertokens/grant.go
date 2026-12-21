@@ -6,11 +6,17 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // Grant is one profile's grant as released to Dispatch's session: the placeholder GitHub's calls
@@ -72,6 +78,8 @@ var errNoGrant = errors.New("brokertokens: a GitHub call through the airlock pro
 // included, so a tunnel one grant opened never carries another grant's call: an HTTP/2
 // connection would be pooled by its target host, and taken before the proxy is chosen. Protocols
 // and an empty TLSNextProto each turn HTTP/2 off, so neither alone is what keeps it off.
+// A replayable request is retried only when the proxy confirms it was not forwarded and names
+// POLICY_STALE.
 func (c *Client) HTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = func(req *http.Request) (*url.URL, error) {
@@ -85,5 +93,75 @@ func (c *Client) HTTPClient() *http.Client {
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: &policyProxyTransport{Transport: transport, log: c.log}}
+}
+
+type policyProxyTransport struct {
+	*http.Transport
+	log *slog.Logger
+}
+
+func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	retry := cipherclient.NewPolicyRetry()
+	resp, err := t.Transport.RoundTrip(req)
+	if err != nil || !unforwardedPolicyStale(resp) {
+		return resp, err
+	}
+	hasBody := req.Body != nil && req.Body != http.NoBody
+	if hasBody && req.GetBody == nil {
+		return resp, nil
+	}
+
+	ctx, cancel := retry.Context(req.Context())
+	for {
+		after, _ := serverwait.Read(resp.Header, time.Now())
+		// Do not drain the proxy's refusal body. Closing it unread keeps the stale HTTP/1.1
+		// tunnel out of the connection pool.
+		_ = resp.Body.Close()
+		next := req.WithContext(ctx)
+		if hasBody {
+			next.Body, err = req.GetBody()
+			if err != nil {
+				cancel()
+				return nil, fmt.Errorf("reopen the request body after airlock HTTP 503 POLICY_STALE: %w", err)
+			}
+		}
+		if err := retry.Wait(ctx, after, t.log, "send a request through the airlock proxy"); err != nil {
+			if hasBody {
+				_ = next.Body.Close()
+			}
+			cancel()
+			return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", err)
+		}
+		resp, err = t.Transport.RoundTrip(next)
+		if err != nil {
+			cause := context.Cause(ctx)
+			retryEnded := ctx.Err() != nil && errors.Is(err, ctx.Err())
+			cancel()
+			if retryEnded {
+				return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", cause)
+			}
+			return resp, err
+		}
+		if !unforwardedPolicyStale(resp) {
+			resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+			return resp, nil
+		}
+	}
+}
+
+func unforwardedPolicyStale(resp *http.Response) bool {
+	return cipherclient.IsPolicyStale(resp.StatusCode, resp.Header.Get("Cipher-Proxy-Code")) &&
+		resp.Header.Get("Cipher-Proxy-Forwarded") == "false"
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *cancelOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
 }

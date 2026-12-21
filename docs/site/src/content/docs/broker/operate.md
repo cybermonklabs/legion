@@ -3162,6 +3162,17 @@ generation 1. A new pod checks its generation and its first complete load agains
 it serves, and an equal generation with other bytes fails its start; recover by deploying the
 corrected content, or the earlier content, at a greater generation. No pod ever lowers the head.
 
+When a broker answers `503 POLICY_STALE` to a grant request or release, `agent-secrets` and
+Dispatch retry that operation. Dispatch also retries a replayable GitHub HTTP request if the
+airlock proxy says it did not forward the request. The clients log each retry, increase the
+delay between attempts, and wait at least as long as `Retry-After` asks.
+
+The retry budget is `5m` per operation. Set `CIPHER_POLICY_STALE_RETRY_BUDGET` in the client
+process's environment to a Go duration from `3m` to `1h`. An unset or invalid value uses `5m`.
+A shorter caller deadline still applies. This budget is separate from `agent-secrets --wait`,
+which is the wait for approval. A tool that `agent-secrets` launches owns its own HTTP requests.
+It can still receive `503 POLICY_STALE` when the airlock proxy has not cached the grant's value.
+
 ## Changing the proxy's hosts
 
 Every intermediate Cipher's proxy signs with carries name constraints, marked critical, of two

@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serverwait",
     ],
 )
 
