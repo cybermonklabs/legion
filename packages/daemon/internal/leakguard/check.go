@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
@@ -631,7 +632,7 @@ func stopped(ctx context.Context, c child, started time.Time) *stoppedError {
 	// its last argument is one: the read a person looks at.
 	if stop.stalled = stalledBy(ctx); stop.stalled > 0 && stop.program == "git" {
 		stop.program += " " + gitCommand(c.argv[1:])
-		if last := c.argv[len(c.argv)-1]; isObjectID(last) {
+		if last := c.argv[len(c.argv)-1]; commitid.Valid(last) {
 			stop.program += " " + short(last)
 		}
 	}
