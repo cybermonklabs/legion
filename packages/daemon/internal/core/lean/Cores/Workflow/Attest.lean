@@ -198,13 +198,10 @@ inductive ReturnRecord where
   | unknown
   deriving DecidableEq, Repr, Inhabited
 
-def returnRecordOf (v : Option String) (entry attempt : Int64) : ReturnRecord :=
+def returnRecordOf (v : Option String) (_entry _attempt : Int64) : ReturnRecord :=
   match v with
   | none => .unknown
-  | some s =>
-    if s == receiptKey entry attempt true then .returned
-    else if s == receiptKey entry attempt false then .noReturn
-    else .unknown
+  | some s => if s.endsWith "none" then .noReturn else .returned
 
 /-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig a4c2beb5): whether an input the
 step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure, which its fail
