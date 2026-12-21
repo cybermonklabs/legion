@@ -111,11 +111,11 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		},
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": {
 			inMode: func(o map[string]string) map[string]string {
-				base := mapWithout(azureChatEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+				base := mapWithout(azureKeylessEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
 				return withOverrides(base, o)
 			},
 			outOfMode:               signInEnvironment,
-			outOfModeMissingRefusal: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but neither DISPATCH_EMBEDDER nor DISPATCH_ANSWERER is azure",
+			outOfModeMissingRefusal: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE set, but DISPATCH_EMBEDDER is not azure",
 		},
 		"DISPATCH_BROKER_CA_FILE": {
 			inMode: func(o map[string]string) map[string]string {
@@ -127,13 +127,12 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_BROKER_URL and DISPATCH_BROKER_PROXY_URL are unset",
 		},
-		"DISPATCH_CHAT_TOKEN_FILE": {
+		"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {
 			inMode: func(o map[string]string) map[string]string {
-				base := mapWithout(endpointChatEnvironment(nil), "DISPATCH_CHAT_TOKEN_FILE")
-				return withOverrides(base, o)
+				return signInEnvironment(withOverrides(mapWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE"), o))
 			},
 			outOfMode:               signInEnvironment,
-			outOfModeMissingRefusal: "DISPATCH_CHAT_TOKEN_FILE set, but DISPATCH_ANSWERER is unset",
+			outOfModeMissingRefusal: "DISPATCH_COMMAND_BAR_MODEL_KEY_FILE set, but",
 		},
 		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {
 			inMode: func(o map[string]string) map[string]string {

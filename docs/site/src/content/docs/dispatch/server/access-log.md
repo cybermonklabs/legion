@@ -42,7 +42,7 @@ The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 
 A server fault writes an ERROR line beside the request's access-log line: `dispatch: API handler failed`.
 A `500` the handler named also records its answer's `code`.
-An unreadable document writes a WARN line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
+An unreadable document writes a WARNING line: `dispatch: API document outside Proof schema` for a stored tree outside the schema, `dispatch: API document history cannot load` for unloadable history, or `dispatch: API refused a document too large to store` for an oversized write.
 A schema refusal from a tree the server produced is logged at ERROR instead.
 A document holding an unknown element writes a separate warning naming those elements; an unknown enum value is named by its block and attribute, not its text.
 
