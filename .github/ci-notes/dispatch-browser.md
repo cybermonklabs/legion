@@ -147,7 +147,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
   multiprocess             431 s                9 min     10   1,899 s, 31 min 39 s        33, 81 s left
   multiprocess-witness   1,079 s                21 min     21   1,723 s, 28 min 43 s        37, 497 s left
   embedder                  94 s                2 min      3     1,035 s, 17 min 15 s        19, 105 s left
-  visual                   267 s                6 min      6       883 s, 14 min 43 s        17, 137 s left
+  visual                   267 s                6 min      6       943 s, 15 min 43 s        17, 77 s left
 
 The browser step's longest is the most over the runs its own section reads, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs above.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the three steps added at their maxima, 32 + 32 + 296 = 360 s; the verified GitHub and two-process witness jobs, which publish no install, add the other two, 32 + 296 = 328 s; each job's head comment writes it out.
@@ -167,8 +167,9 @@ The verified GitHub job's budgets are estimates, which [its section](#verified-g
 The two-process witness job's browser step runs the two-process witness file's rows in one target (//packages/dispatch:e2e_multiprocess_witness); its longest, 1,079 s, is a pod figure, and its bound is that longest plus 15 per cent, 21 minutes, which its ceiling leaves ([its section](#two-process-witness-job) derives both and counts its sum).
 Every job's sum fits its ceiling; the shard job's leaves room for two steps no census has read yet ([its section](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
 The shard job's browser step has 34 minutes, the hang guard its own section derives, under the 42 its ceiling leaves beside the steps the job counts (3,360 - 792 = 2,568 s), and 31 minutes (the longest plus 15 per cent) is under the guard.
-The alone and visual jobs carry no bound beside the browser step's, and the rest of each sum is the measured maxima its section counts.
-So the alone and visual ceilings of 22 and 17 minutes are 47 s and 137 s above their sums, and the shard job's 56 minutes leave 528 s for its two unread steps.
+The alone and visual jobs carry no bound beside the browser step's; their sections explain the
+maxima and estimates for the other steps.
+So the alone and visual ceilings of 22 and 17 minutes are 47 s and 77 s above their sums, and the shard job's 56 minutes leave 528 s for its two unread steps.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The shard script runs its own file store, writes reports and diagnostics into Bazel test
 outputs, and uses the image's browsers through `PLAYWRIGHT_BROWSERS_PATH`. The nightly restores
@@ -1843,14 +1844,14 @@ contracts in that copy. Its readings, in seconds, of whole test attempts of the 
   a dev box shared by about 70 agents, host Docker               247.6, 202.4
   the same box, inside one docker-in-docker container            266.8, 219.4, 196.4, 194.8
 
-The longest, 266.8 s, read on the slower machine, is the bound's basis: 266.8 x 1.15 = 307 s ->
-6 min, which also holds the one attempt on that box that ran past the 300 s of the target's old
-`moderate` timeout. The steps without a budget are counted at these maxima: the checkout 8 s and
-the upload 2 s (the table above), the outputs' path 5 s (an estimate: one `bazel info`), "Set up
-Bazel" 32 s with the test Docker's start at its own bound, 60 s (test-docker.sh's wait_for), the
-data build 296 s ([the Bazel steps](#bazel-budgets)), and the image's fetch inside it at the 120 s
-this job gave its pull of the same image. So the sum is 360 + 8 + 2 + 5 + 32 + 60 + 296 + 120 =
-883 s, 14 min 43 s, 137 s under the job's ceiling of 17 minutes.
+The longest completed attempt took 266.8 s, so 266.8 x 1.15 = 307 s -> 6 min.
+Count the steps without a budget at 8 s for checkout and 2 s for upload (the table above),
+5 s for one `bazel info` to find the outputs, and 32 s for Bazel setup.
+The test Docker's start can spend two 60 s waits, first for the containerd socket, then for
+the daemon (`test-docker.sh`). Count 296 s for the data build ([the Bazel steps](#bazel-budgets))
+and an extra 120 s for its cold image fetch: the old Playwright pull took up to 35 s, but the
+new Bazel fetch has not been measured in this job. The sum is
+360 + 8 + 2 + 5 + 32 + 120 + 296 + 120 = 943 s, 15 min 43 s, 77 s under the 17-minute limit.
 
 ## Visual Docker
 
