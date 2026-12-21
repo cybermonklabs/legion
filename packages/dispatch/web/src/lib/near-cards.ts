@@ -129,9 +129,9 @@ export function useNearCards(
  * (`kept`, `FIRST_CARDS`), which never hold; always where the browser reports no intersections.
  * A card that comes near draws again the component that reads it, and nothing else. The
  * subscription is taken in the commit that draws the card, and a report that came between that
- * render and its commit draws the card again too, so none is missed. `comingNear` is called in
- * the report's own call, before the component draws again: what must happen before the card's
- * work changes the page, such as a hold on the reader's line.
+ * render and its commit draws the card again too, so none is missed. `comingNear` is called
+ * before the component draws again, in the report's call or in that commit: what must happen
+ * before the card's work changes the page, such as a hold on the reader's line.
  */
 export function useCardNear(
   cards: NearCards,
