@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -248,7 +249,7 @@ func wantReadFailed(t *testing.T, read issueResults, check string) {
 // close does not wait out the client's own bound.
 func holdUntilGivenUp(t *testing.T, rig *diagnosticsRig, matches func(r *http.Request, key string) bool) {
 	ended := make(chan struct{})
-	t.Cleanup(func() { close(ended) })
+	testcleanup.Add(t, func() { close(ended) })
 	rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
 		if !matches(r, key) {
 			return false

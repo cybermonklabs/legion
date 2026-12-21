@@ -227,7 +227,8 @@ var _ = declareRoute(routeDecl{
 		"never answers still answers inside the client's bound, while a whole history, whose pages after the first are " +
 		"read side by side, is read far inside the deadline. " +
 		"A Dispatch process keeps at most " + countWord(resultsCallPoolSize) + " GitHub calls of its results reads in " +
-		"flight, one pool that the reads of its API and of its merge bot's gate share. Each GitHub call a read makes " +
+		"flight, one pool that the reads of its API and of its merge bot's gate share; the installation-token mint a " +
+		"read waits on takes none. Each GitHub call a read makes " +
 		"for its comparison, a page of a commit's pull requests, of a pull request or of its history, a branch or holds " +
 		"compare, or a read of a repository's default branch, takes one call of the pool for its own length, at most " +
 		countWord(resultsReadCallCap) + " of them for one read at once, and within them the read asks about its result " +
