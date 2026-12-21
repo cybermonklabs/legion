@@ -17,8 +17,7 @@ import (
 // answer, or null where it must refuse the value. So a change to this rule that the web's rule
 // does not follow fails here, naming the row, where the table holds a row of the kind of value
 // the change reads otherwise; no row holds a value the server reads more loosely than the web's
-// rule (that module's comment names those). The table's one reader is githubtest.RepositoryNames,
-// which the proxy's name tests share; a read with no accepted or no refused row fails there.
+// rule (that module's comment names those).
 func TestSharedRepositoryNameTable(t *testing.T) {
 	t.Parallel()
 	for _, row := range githubtest.RepositoryNames(t, "testdata/github-repository-names.json") {
