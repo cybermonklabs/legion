@@ -339,20 +339,28 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 	t.Parallel()
 	const token = "ghs_http_quota_gzip_fixture"
 	const path = "/repos/acme/widgets/pulls/7"
+	const refusal = `You have exceeded a secondary rate limit."}`
+	const beyondBound = 96 << 10
 	for _, row := range []struct {
 		name, tail, class string
 		truncated         bool
+		padding, level    int
 	}{
-		{"rate refusal", `You have exceeded a secondary rate limit."}`, "secondary", false},
-		{"permission only", `Resource not accessible by integration"}`, "", false},
-		{"truncated refusal", `You have exceeded a secondary rate limit."}`, "", true},
+		{"rate refusal", refusal, "secondary", false, 0, gzip.DefaultCompression},
+		{"permission only", `Resource not accessible by integration"}`, "", false, 0, gzip.DefaultCompression},
+		{"truncated refusal", refusal, "", true, 0, gzip.DefaultCompression},
+		{"decoded limit before broken trailer", refusal, "", true, beyondBound, gzip.DefaultCompression},
+		{"wire limit before broken trailer", refusal, "", true, beyondBound, gzip.NoCompression},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env, proxy := ghRelayRig(t)
 			writeQuotaFixtureHosts(t, env["GH_CONFIG_DIR"], "101", token, token)
 			var encoded bytes.Buffer
-			for _, member := range []string{`{"message":"`, row.tail} {
-				gz := gzip.NewWriter(&encoded)
+			for _, member := range []string{`{"message":"`, row.tail + strings.Repeat(" ", row.padding)} {
+				gz, err := gzip.NewWriterLevel(&encoded, row.level)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if _, err := io.WriteString(gz, member); err != nil {
 					t.Fatal(err)
 				}
@@ -392,7 +400,7 @@ func TestLegionGhQuotaInspectsConcatenatedGzipRefusal(t *testing.T) {
 			if row.truncated {
 				gap := map[string]any{"msg": "legion_gh_quota_gap", "source": "response", "uninspected": float64(1)}
 				if !reflect.DeepEqual(receipts[1], gap) {
-					t.Errorf("truncated HTTP refusal gap = %v, want %v", receipts[1], gap)
+					t.Errorf("uninspected HTTP refusal gap = %v, want %v", receipts[1], gap)
 				}
 			}
 		})

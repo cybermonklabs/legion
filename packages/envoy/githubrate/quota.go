@@ -185,13 +185,10 @@ func readHTTPQuota(reader io.Reader, compressed bool, status int, kind LimitKind
 		reader = gz
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
-	if err != nil && (wire.N != 0 || err != io.ErrUnexpectedEOF) {
+	if err != nil || wire.N == 0 || len(body) > limitPeek {
 		return quotaBodyResult{kind, false}
 	}
-	return quotaBodyResult{
-		limitWithRefusalWording(status, kind, body[:min(len(body), limitPeek)]),
-		wire.N != 0 && len(body) <= limitPeek,
-	}
+	return quotaBodyResult{limitWithRefusalWording(status, kind, body), true}
 }
 
 func quotaResponseHeaders(installation, path string, response *http.Response, at time.Time) QuotaResponse {
