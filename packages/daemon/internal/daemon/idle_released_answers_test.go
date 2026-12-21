@@ -120,10 +120,12 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 		return answer.Reply{Kind: answer.Answered, Text: "Answered: " + req.Question.Text}
 	}
 
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, releasedIssue, claim.RoleArchitect), Project: "legion",
-		Tree: releasedIssue, Issue: releasedIssue, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-architect"}, ""); err != nil {
+	_, releaseArchitect, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, releasedIssue, claim.RoleArchitect), Project: "legion",
+		Tree: releasedIssue, Issue: releasedIssue, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-architect"}, "")
+	if err != nil {
 		t.Fatalf("create the architect's claim: %v", err)
 	}
+	releaseArchitect()
 	start := mustOutboxRow(t, releasedIssue, record.SuperviseRequest{Op: "start", Tree: releasedIssue, Role: claim.RoleImplementer,
 		Task: "Implement it.", Generation: 1}, time.Now())
 	start.ID = 57
