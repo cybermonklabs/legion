@@ -201,9 +201,9 @@ func bazelEntries(report bazelReport, stderr io.Writer) ([]bazelEntry, int, bool
 			continue
 		}
 		for _, problem := range result.problems {
-			consequence := "so this target is not reported"
-			if problem.reportWithoutCases {
-				consequence = "so this target's report omits its cases"
+			consequence := problem.reportDetail
+			if consequence == "" {
+				consequence = "so this target is not reported"
 			}
 			entries = append(entries, bazelEntry{
 				line: checkLine{Check: "Bazel target " + problem.label + " of " + invocation, Test: unit, Outcome: "unknown",

@@ -70,10 +70,12 @@ type configuredTarget struct {
 var errNoBuildEvents = errors.New("holds no build events")
 
 type targetProblem struct {
-	label              string
-	err                error
-	reportWithoutCases bool
+	label        string
+	err          error
+	reportDetail string
 }
+
+const reportWithoutCases = "so this target's report omits its cases"
 
 type bazelInvocation struct {
 	batches  []citarget.TargetReportInput
@@ -215,14 +217,20 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 	if len(results) != 0 {
 		return bazelInvocation{}, fmt.Errorf("per-result capture holds %d identities, but BEP holds %d; incomplete capture", len(records), resultCount)
 	}
-	recorded := map[[2]string]bool{}
+	recorded := map[[2]string]int{}
 	for _, record := range records {
-		recorded[[2]string{record.ID.Label, record.ID.Configuration.ID}] = true
+		recorded[[2]string{record.ID.Label, record.ID.Configuration.ID}] = 0
 	}
-	for _, summary := range summaries {
-		if !recorded[[2]string{summary.Label, summary.Configuration}] {
+	for i, summary := range summaries {
+		key := [2]string{summary.Label, summary.Configuration}
+		previous, present := recorded[key]
+		if !present {
 			return bazelInvocation{}, fmt.Errorf("Bazel summarizes %s with no test result of it", summary.Label)
 		}
+		if previous > 0 && summaries[previous-1] != summary {
+			return bazelInvocation{}, fmt.Errorf("target %s has conflicting completed summaries", summary.Label)
+		}
+		recorded[key] = i + 1
 	}
 	invocation.aborted = make([]string, 0, len(aborted))
 	for id := range aborted {
@@ -240,13 +248,13 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 			if problem, bad := caseFailures[record.ID.Label]; bad {
 				record.Cases = []citarget.Case{}
 				if record.Status != "PASSED" {
-					invocation.problems[problem].reportWithoutCases = true
+					invocation.problems[problem].reportDetail = reportWithoutCases
 				}
 			}
 		}
 		for _, summary := range summaries {
 			if problem, bad := caseFailures[summary.Label]; bad && summary.Status != "PASSED" {
-				invocation.problems[problem].reportWithoutCases = true
+				invocation.problems[problem].reportDetail = reportWithoutCases
 			}
 		}
 	}
@@ -258,14 +266,14 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 		if problem, bad := caseFailures[failure.label]; bad {
 			issue := &invocation.problems[problem]
 			issue.err = fmt.Errorf("%v; %w", issue.err, failure.err)
-			issue.reportWithoutCases = false
+			issue.reportDetail = failure.reportDetail
 		} else {
 			invocation.problems = append(invocation.problems, failure)
 		}
 	}
 	withhold := func(label string) bool {
 		problem, bad := caseFailures[label]
-		return bad && !invocation.problems[problem].reportWithoutCases
+		return bad && invocation.problems[problem].reportDetail == ""
 	}
 	// Validate publishable batches before withholding targets with unreadable
 	// cases. They cannot make contradictory Bazel evidence pass validation.
@@ -285,14 +293,93 @@ func readBazelResults(directory, unit, commit string) (bazelInvocation, error) {
 	return invocation, nil
 }
 
-// targetBatches splits only between complete targets. One target's raw attempts
-// and completed summaries are never cut into contradictory partial identities.
-func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, []targetProblem, error) {
-	type targetGroup struct {
-		records   []citarget.Record
-		summaries []citarget.Summary
-		bytes     int
+type targetGroup struct {
+	records      []citarget.Record
+	summaries    []citarget.Summary
+	bytes        int
+	summaryBytes int
+}
+
+func fitsTargetBatch(available, elementBytes, records, summaries int) bool {
+	return records <= citarget.MaxRecords && summaries <= citarget.MaxRecords &&
+		elementBytes+max(records-1, 0)+max(summaries-1, 0) <= available
+}
+
+// A bounded projection must not turn a superseded failed attempt into a failure.
+func (g *targetGroup) reduce(available int) (string, error) {
+	if len(g.records) <= citarget.MaxRecords && len(g.summaries) <= citarget.MaxRecords &&
+		slices.ContainsFunc(g.records, func(record citarget.Record) bool { return len(record.Cases) > 0 }) {
+		g.bytes = g.summaryBytes
+		for i := range g.records {
+			g.records[i].Cases = []citarget.Case{}
+			encoded, err := json.Marshal(g.records[i])
+			if err != nil {
+				return "", err
+			}
+			g.bytes += len(encoded)
+		}
+		if fitsTargetBatch(available, g.bytes, len(g.records), len(g.summaries)) {
+			return reportWithoutCases, nil
+		}
 	}
+	for i, summary := range g.summaries {
+		if !bazelFailed(summary.Status) {
+			continue
+		}
+		encoded, err := json.Marshal(summary)
+		if err != nil {
+			return "", err
+		}
+		if len(encoded) <= available {
+			g.records, g.summaries, g.bytes = nil, g.summaries[i:i+1], len(encoded)
+			return "so only the failing summary is reported; its records and cases were omitted", nil
+		}
+	}
+	if !slices.ContainsFunc(g.records, func(record citarget.Record) bool { return bazelFailed(record.Status) }) {
+		return "", nil
+	}
+	type runShard struct {
+		configuration string
+		run, shard    int
+	}
+	keyOf := func(record citarget.Record) runShard {
+		return runShard{record.ID.Configuration.ID, record.ID.Run, record.ID.Shard}
+	}
+	latest := make(map[runShard]int)
+	for _, record := range g.records {
+		key := keyOf(record)
+		latest[key] = max(latest[key], record.ID.Attempt)
+	}
+	for i, record := range g.records {
+		if !bazelFailed(record.Status) || latest[keyOf(record)] != record.ID.Attempt {
+			continue
+		}
+		record.Cases = []citarget.Case{}
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return "", err
+		}
+		if len(encoded) <= available {
+			g.records[i] = record
+			g.records, g.summaries, g.bytes = g.records[i:i+1], nil, len(encoded)
+			return "so only the final failed record is reported; other records, summaries, and cases were omitted", nil
+		}
+	}
+	return "", nil
+}
+
+// Match the statuses Dispatch treats as failures in citarget's invocationOutcome.
+func bazelFailed(status string) bool {
+	switch status {
+	case "FAILED", "TIMEOUT", "REMOTE_FAILURE", "INCOMPLETE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING":
+		return true
+	default:
+		return false
+	}
+}
+
+// The receiver requires one row per (invocation, target), so do not split a target across batches.
+func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInput, []targetProblem, error) {
 	groups := map[string]*targetGroup{}
 	var labels []string
 	groupOf := func(label string) *targetGroup {
@@ -319,6 +406,7 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 		group := groupOf(summary.Label)
 		group.summaries = append(group.summaries, summary)
 		group.bytes += len(encoded)
+		group.summaryBytes += len(encoded)
 	}
 	slices.Sort(labels)
 	frame := input
@@ -327,20 +415,27 @@ func targetBatches(input citarget.TargetReportInput) ([]citarget.TargetReportInp
 	if err != nil {
 		return nil, nil, err
 	}
-	overBound := func(elementBytes, records, summaries int) bool {
-		size := len(encoded) + elementBytes + max(records-1, 0) + max(summaries-1, 0)
-		return size > contracts.JSONRequestMaxBytes || records > citarget.MaxRecords || summaries > citarget.MaxRecords
-	}
+	available := contracts.JSONRequestMaxBytes - len(encoded)
 	var batches []citarget.TargetReportInput
 	var oversized []targetProblem
 	batch, elementBytes := frame, 0
 	for _, label := range labels {
 		group := groups[label]
-		if overBound(group.bytes, len(group.records), len(group.summaries)) {
-			oversized = append(oversized, targetProblem{label: label, err: fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords)})
-			continue
+		if !fitsTargetBatch(available, group.bytes, len(group.records), len(group.summaries)) {
+			detail, err := group.reduce(available)
+			if err != nil {
+				return nil, nil, err
+			}
+			oversized = append(oversized, targetProblem{
+				label:        label,
+				err:          fmt.Errorf("target %s exceeds the %d-byte or %d-record atomic batch bound", label, contracts.JSONRequestMaxBytes, citarget.MaxRecords),
+				reportDetail: detail,
+			})
+			if detail == "" {
+				continue
+			}
 		}
-		if overBound(elementBytes+group.bytes, len(batch.Records)+len(group.records), len(batch.Summaries)+len(group.summaries)) {
+		if !fitsTargetBatch(available, elementBytes+group.bytes, len(batch.Records)+len(group.records), len(batch.Summaries)+len(group.summaries)) {
 			batches = append(batches, batch)
 			batch, elementBytes = frame, 0
 		}

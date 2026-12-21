@@ -160,7 +160,9 @@
 // directly with DISPATCH_RESULTS_TOKEN, renewed before a request as needed.
 // An invalid invocation capture sends nothing. Unreadable cases give
 // the target an unknown line: the reporter withholds that target if all its outcomes passed, or
-// sends its records and summaries without cases if any did not pass. The reporter retries only
+// sends its records and summaries without cases if any did not pass. A target over the batch
+// bound loses its cases first. If it still does not fit, only a failing summary or final failed
+// record can be sent, if available; an unknown line names the loss. The reporter retries only
 // failed dials and explicit 429 or 503 refusals that prove nothing was stored, at most two times
 // per report and within --deadline, if given. Retrying a request with an unknown outcome could
 // store a duplicate. Each report has an outcome of reported (with its stored ID), not_reported
@@ -230,6 +232,8 @@ An invocation with no build events, no test result, or a partial, malformed or
 self-contradictory capture gives one unknown line and sends nothing for that invocation.
 A target with unreadable cases gives an unknown line without withholding other targets.
 It is withheld if all its outcomes passed, or sent without cases if any did not pass.
+For a target over the batch bound, the reporter prints an unknown line and removes its cases.
+If it still does not fit, it sends only a failing summary or final failed record, if available.
 Retries are limited to two per report, only after a failed dial or an explicit 429 or 503
 refusal that proves nothing was stored.
 Dispatch's own 404 NO_ROUTE "no route for ..." gives not_reported, with a notice: that

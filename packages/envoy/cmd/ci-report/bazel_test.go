@@ -341,6 +341,9 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 		oversized                       bool
 		resultStatuses                  []string
 		summaryStatus                   string
+		extraPassingAttempts            int
+		bounded                         targetEvidence
+		conflictingSummary              bool
 	}{
 		{name: "case-bearing log has no stream", why: "case-bearing runner output has no recognized structured case report",
 			output: output{name: "test.log", body: "=== RUN   TestHidden\n"}},
@@ -363,8 +366,21 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 		{name: "unknown Go action without a case", why: `unknown Go test action "mystery"`,
 			output: output{name: goOutput, body: `{"Package":"example/pkg","Action":"mystery"}`}},
 		{name: "Go test has no association", why: "no case stream for this Go TestResult identity", kind: "go_test rule"},
-		{name: "target exceeds batch bound", why: "atomic batch bound",
-			output: output{name: goOutput}, oversized: true},
+		{name: "passing target still exceeds the record bound", why: "atomic batch bound", extraPassingAttempts: citarget.MaxRecords},
+		{name: "passing target fits after clearing oversized cases", why: "atomic batch bound",
+			output: output{name: goOutput}, oversized: true, resultStatuses: []string{"PASSED"}, summaryStatus: "PASSED"},
+		{name: "failing target fits after clearing oversized cases", why: "atomic batch bound",
+			output: output{name: goOutput}, oversized: true, resultStatuses: []string{"FAILED"}, summaryStatus: "FAILED"},
+		{name: "oversized failure keeps its actual summary", why: "atomic batch bound",
+			extraPassingAttempts: citarget.MaxRecords, resultStatuses: []string{"TIMEOUT"}, summaryStatus: "TIMEOUT",
+			bounded: targetEvidence{summary: "TIMEOUT", total: citarget.MaxRecords + 1, diagnostic: "only the failing summary"}},
+		{name: "oversized failure without a summary keeps its final failed attempt", why: "atomic batch bound",
+			extraPassingAttempts: citarget.MaxRecords, resultStatuses: []string{"FAILED"},
+			bounded: targetEvidence{statuses: []string{"FAILED"}, firstAttempt: citarget.MaxRecords + 1, diagnostic: "only the final failed record"}},
+		{name: "oversized flaky target does not turn an earlier failed attempt into a failure", why: "atomic batch bound",
+			extraPassingAttempts: citarget.MaxRecords, resultStatuses: []string{"FAILED", "PASSED"}, summaryStatus: "FLAKY"},
+		{name: "oversized target has contradictory summaries", why: "conflicting completed summaries",
+			extraPassingAttempts: citarget.MaxRecords, resultStatuses: []string{"TIMEOUT"}, summaryStatus: "TIMEOUT", conflictingSummary: true},
 		{name: "malformed build events", why: "malformed or partial Bazel build events", badBEP: true},
 		{name: "incomplete per-result capture", why: "incomplete capture", missingRecord: true},
 		{name: "malformed shared index", why: "malformed Go result/case association", index: "{", badIndex: true},
@@ -387,6 +403,13 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 					if len(statuses) == 0 {
 						statuses, summaryStatus = []string{"PASSED"}, "PASSED"
 					}
+					if label == bad && row.extraPassingAttempts > 0 {
+						preceding := make([]string, row.extraPassingAttempts, row.extraPassingAttempts+len(statuses))
+						for i := range preceding {
+							preceding[i] = "PASSED"
+						}
+						statuses = append(preceding, statuses...)
+					}
 					if kind == "" {
 						kind = "sh_test rule"
 					}
@@ -394,7 +417,7 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 					for i, status := range statuses {
 						id := fmt.Sprintf(`{"label":%q,"configuration":{"id":"cfg"},"run":1,"shard":1,"attempt":%d}`, label, i+1)
 						attemptOutput := out
-						if i < len(statuses)-1 {
+						if i < len(statuses)-1 && out.name != "" {
 							attemptOutput = output{name: playwrightOutput, body: playwright}
 						}
 						outputs := "[]"
@@ -415,7 +438,12 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 							fmt.Fprintf(&records, `{"id":%s,"status":%q}`+"\n", id, status)
 						}
 					}
-					fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":%q,"totalRunCount":%d}}`+"\n", label, summaryStatus, len(statuses))
+					if summaryStatus != "" {
+						fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":%q,"totalRunCount":%d}}`+"\n", label, summaryStatus, len(statuses))
+					}
+					if label == bad && row.conflictingSummary {
+						fmt.Fprintf(&bep, `{"id":{"testSummary":{"label":%q,"configuration":{"id":"cfg"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":%d}}`+"\n", label, len(statuses))
+					}
 				}
 				out := row.output
 				if row.badBEP || row.missingRecord || row.badIndex {
@@ -423,6 +451,9 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 					out = output{name: playwrightOutput, body: playwright}
 				} else if row.oversized {
 					out.body = `{"Package":"example/pkg","Test":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `","Action":"pass"}`
+				}
+				if row.conflictingSummary {
+					unknownTarget, want = "", nil
 				}
 				addTarget("//example:healthy_a_test", "", output{name: playwrightOutput, body: playwright}, nil, "")
 				addTarget(bad, row.kind, out, row.resultStatuses, row.summaryStatus)
@@ -444,12 +475,23 @@ func TestBazelReporterWithholdsUnreadableTargetWithoutChangingSelection(t *testi
 					writeFile(t, filepath.Join(directory, "cases", "events.jsonl"), " \n")
 				}
 			}
-			assertBazelWithholding(t, directory, unit, commit, unknownTarget, row.why, want, row.resultStatuses, row.summaryStatus)
+			evidence := row.bounded
+			if row.extraPassingAttempts == 0 && len(row.resultStatuses) > 0 {
+				evidence = targetEvidence{statuses: row.resultStatuses, firstAttempt: 1, summary: row.summaryStatus,
+					total: len(row.resultStatuses), diagnostic: "report omits its cases"}
+			}
+			assertBazelWithholding(t, directory, unit, commit, unknownTarget, row.why, want, evidence)
 		})
 	}
 }
 
-func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget, why string, want map[string]string, wantAttempts []string, wantSummary string) {
+type targetEvidence struct {
+	statuses            []string
+	firstAttempt, total int
+	summary, diagnostic string
+}
+
+func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget, why string, want map[string]string, evidence targetEvidence) {
 	t.Helper()
 	stub := newDispatchStub(t, storedAnswer)
 	got := runBazel(t, bazelReport{results: []string{directory}, unit: unit, commit: commit, project: "ACME", getenv: bazelEnv(stub.url)})
@@ -480,6 +522,9 @@ func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget
 	if err := json.Unmarshal(requests[0].body, &report); err != nil {
 		t.Fatal(err)
 	}
+	if len(requests[0].body) > contracts.JSONRequestMaxBytes {
+		t.Fatalf("posted %d bytes, more than the %d-byte request bound", len(requests[0].body), contracts.JSONRequestMaxBytes)
+	}
 	if err := citarget.ValidateReport(report.Records, report.Summaries); err != nil {
 		t.Fatalf("receiver would refuse the target report: %v", err)
 	}
@@ -487,9 +532,9 @@ func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget
 	var summaryCount int
 	records, summaries := make(map[string]string), make(map[string]string)
 	for _, record := range report.Records {
-		if len(wantAttempts) > 0 && record.ID.Label == unknownTarget {
-			if record.ID.Attempt != len(attempts)+1 || record.Cases == nil || len(record.Cases) != 0 {
-				t.Errorf("want attempt %d with an empty cases array; got %+v", len(attempts)+1, record)
+		if len(evidence.statuses) > 0 && record.ID.Label == unknownTarget {
+			if attempt := evidence.firstAttempt + len(attempts); record.ID.Attempt != attempt || record.Cases == nil || len(record.Cases) != 0 {
+				t.Errorf("want attempt %d with an empty cases array; got %+v", attempt, record)
 			}
 			attempts = append(attempts, record.Status)
 			continue
@@ -497,19 +542,21 @@ func assertBazelWithholding(t *testing.T, directory, unit, commit, unknownTarget
 		records[record.ID.Label] = record.Status
 	}
 	for _, summary := range report.Summaries {
-		if len(wantAttempts) > 0 && summary.Label == unknownTarget {
+		if evidence.summary != "" && summary.Label == unknownTarget {
 			summaryCount++
-			if summary.Status != wantSummary || summary.Total != len(wantAttempts) {
-				t.Errorf("want summary status %q and %d attempts, got %+v", wantSummary, len(wantAttempts), summary)
+			if summary.Status != evidence.summary || summary.Total != evidence.total {
+				t.Errorf("want summary status %q and %d attempts, got %+v", evidence.summary, evidence.total, summary)
 			}
 			continue
 		}
 		summaries[summary.Label] = summary.Status
 	}
-	if len(wantAttempts) > 0 && (summaryCount != 1 || !slices.Equal(attempts, wantAttempts) || !strings.Contains(unknown.Why, "report omits its cases")) {
-		t.Errorf("%s: got %v and %d summaries, want %v and one summary alongside the unknown cases; line: %+v", unknownTarget, attempts, summaryCount, wantAttempts, unknown)
+	if !slices.Equal(attempts, evidence.statuses) ||
+		(evidence.summary != "" && summaryCount != 1) || !strings.Contains(unknown.Why, evidence.diagnostic) {
+		t.Errorf("%s: got %v and %d summaries; want attempts %v, summary %q and a line naming %q; got %+v",
+			unknownTarget, attempts, summaryCount, evidence.statuses, evidence.summary, evidence.diagnostic, unknown)
 	}
-	if len(report.Records) != len(want)+len(wantAttempts) || len(report.Summaries) != len(want)+summaryCount ||
+	if len(report.Records) != len(want)+len(evidence.statuses) || len(report.Summaries) != len(want)+summaryCount ||
 		!maps.Equal(records, want) || !maps.Equal(summaries, want) {
 		t.Errorf("posted records %v and summaries %v; want exactly %v in each", records, summaries, want)
 	}
@@ -1387,19 +1434,24 @@ func TestTargetBatchesKeepAtomicTargetsAndBounds(t *testing.T) {
 	for range citarget.MaxRecords + 1 {
 		oversized.Records = append(oversized.Records, record("//example:d", 0))
 	}
-	batches, withheld, err = targetBatches(oversized)
-	if err != nil || len(batches) != 1 || len(withheld) != 2 {
-		t.Fatalf("oversized targets gave %d batches and %v, %v; want one batch and two withheld targets", len(batches), withheld, err)
+	batches, problems, err := targetBatches(oversized)
+	if err != nil || len(batches) != 1 || len(problems) != 2 {
+		t.Fatalf("oversized targets gave %d batches and %v, %v; want one batch and two unknown targets", len(batches), problems, err)
 	}
-	for i, label := range []string{"//example:b", "//example:d"} {
-		failure := withheld[i]
-		if failure.label != label || !strings.Contains(failure.err.Error(), "atomic batch bound") {
-			t.Errorf("want a bound refusal for %s, got %+v", label, failure)
+	for i, want := range []struct{ label, detail string }{{"//example:b", reportWithoutCases}, {"//example:d", ""}} {
+		got := problems[i]
+		if got.label != want.label || got.reportDetail != want.detail || !strings.Contains(got.err.Error(), "atomic batch bound") {
+			t.Errorf("want a bound problem for %s with detail %q, got %+v", want.label, want.detail, got)
 		}
 	}
 	batch := batches[0]
-	if len(batch.Records) != 2 || len(batch.Summaries) != 2 || batch.Records[0].ID.Label != "//example:a" ||
-		batch.Records[1].ID.Label != "//example:c" || batch.Summaries[0].Label != "//example:a" || batch.Summaries[1].Label != "//example:c" {
-		t.Fatalf("oversized labels affected the other targets: %+v", batch)
+	if len(batch.Records) != 3 || len(batch.Summaries) != 3 {
+		t.Fatalf("want a, b without cases, and c in the batch, got %d records and %d summaries", len(batch.Records), len(batch.Summaries))
+	}
+	for i, label := range []string{"//example:a", "//example:b", "//example:c"} {
+		record, summary := batch.Records[i], batch.Summaries[i]
+		if record.ID.Label != label || summary.Label != label || (label == "//example:b" && len(record.Cases) != 0) {
+			t.Fatalf("want result and summary for %s, clearing cases for b only; got %s (%d cases), %s", label, record.ID.Label, len(record.Cases), summary.Label)
+		}
 	}
 }
