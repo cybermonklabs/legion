@@ -33,10 +33,12 @@ import {
   seedLayouts,
 } from "./inbox-layout-widths";
 import {
+  backToList,
   dragDividerTo,
   inboxPane,
   inboxRow,
   readingView,
+  readingViewOf,
   selectedRow,
   selectRow,
 } from "./inbox-pane";
@@ -1814,7 +1816,28 @@ compact(
     for (const id of [scene.done, scene.answered])
       await expect(inboxRow(page, id).locator(PHONE_BLOCK)).toBeVisible();
     await nextFrames(page);
-    await expectDesignAudits(page, PHONE_BLOCK, "compact Done phone rows");
+    let sharedPresses = 0;
+    await expectDesignAudits(page, PHONE_BLOCK, "compact Done phone rows", {
+      verifyPhoneAgePress: async ({ row, x, y }) => {
+        const hit = await page.evaluate(
+          ({ x, y }) =>
+            document.elementFromPoint(x, y)
+              ?.closest("[data-inbox-row-age]")
+              ?.closest("[data-inbox-phone-row]")
+              ?.closest("[data-inbox-row]")
+              ?.getAttribute("data-inbox-row"),
+          { x, y }
+        );
+        expect(hit, "the audit point still hits the expected row's age").toBe(row);
+        await expect(readingView(page)).toHaveCount(0);
+        await page.touchscreen.tap(x, y);
+        await expect(readingViewOf(page, row)).toBeVisible();
+        expect(new URL(page.url()).pathname).toBe("/");
+        await backToList(page);
+        sharedPresses++;
+      },
+    });
+    expect(sharedPresses, "the Done fixture exercises the shared key and age hit area").toBeGreaterThan(0);
     await page.screenshot({ path: info.outputPath("done-rows-390.png") });
   }
 );

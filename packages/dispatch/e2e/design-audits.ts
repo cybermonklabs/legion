@@ -94,16 +94,26 @@ const CONTROLS = [
   '[role="tab"]',
 ].join(", ");
 
+interface PhoneAgePress {
+  readonly row: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+type VerifyPhoneAgePress = (press: PhoneAgePress) => Promise<void>;
+
 /** What `audit` finds off the design language under `roots`: one line for each element, and the
  *  same line found more than once says how many times. */
 export async function designFindings(
   page: Page,
   roots: string,
-  audit: DesignAudit
+  audit: DesignAudit,
+  verifyPhoneAgePress?: VerifyPhoneAgePress
 ): Promise<string[]> {
-  return page.evaluate(
-    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes }) => {
+  const findings = await page.evaluate(
+    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes, testPhoneAge }) => {
       const counts = new Map<string, number>();
+      const presses: PhoneAgePress[] = [];
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);
 
       // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`): it is in
@@ -234,6 +244,18 @@ export async function designFindings(
             const hit = document.elementFromPoint(x, y);
             if (hit === null) return true;
             if (element.contains(hit)) return false;
+            if (testPhoneAge && element.matches("a[data-inbox-key][href]")) {
+              const block = element.closest("[data-inbox-phone-row]");
+              const age = hit.closest("[data-inbox-row-age]");
+              const host = block?.closest("[data-inbox-row]");
+              const other = hit.closest("[data-inbox-row]");
+              if (host && other && host !== other) return true;
+              const row = host?.getAttribute("data-inbox-row");
+              if (row && block === age?.closest("[data-inbox-phone-row]")) {
+                presses.push({ row, x, y });
+                return false;
+              }
+            }
             const target = hit.closest("label")?.control ?? hit;
             return target !== element && target.closest(controls) === null;
           });
@@ -478,7 +500,10 @@ export async function designFindings(
       const found = [...counts].map(([line, count]) =>
         count === 1 ? line : `${line} (${count} times)`
       );
-      return found.length > 40 ? [...found.slice(0, 40), `and ${found.length - 40} more`] : found;
+      return [
+        ...(found.length > 40 ? [...found.slice(0, 40), `and ${found.length - 40} more`] : found),
+        ...presses,
+      ];
     },
     {
       audit,
@@ -490,8 +515,23 @@ export async function designFindings(
       roots,
       scale: [...SPACING_SCALE],
       sizes: [...TYPE_SIZES],
+      testPhoneAge: verifyPhoneAgePress !== undefined,
     }
   );
+  const found: string[] = [];
+  for (const finding of findings) {
+    if (typeof finding === "string") {
+      found.push(finding);
+      continue;
+    }
+    try {
+      if (verifyPhoneAgePress === undefined) throw new Error("no press verifier");
+      await verifyPhoneAgePress(finding);
+    } catch (error) {
+      found.push(`${finding.row}: the phone key's shared age press failed: ${String(error)}`);
+    }
+  }
+  return found;
 }
 
 /** The audits a surface has nothing to read for - a part that draws no icon, say. A row names
@@ -499,6 +539,8 @@ export async function designFindings(
  *  names must answer that it read nothing: the name cannot hide a finding. */
 export interface AuditOptions {
   readonly nothingToRead?: readonly DesignAudit[];
+  /** A phone key's square can reach the same row's age; accept it only after a verified real tap. */
+  readonly verifyPhoneAgePress?: VerifyPhoneAgePress;
 }
 
 /** Every audit of `DESIGN_AUDITS` on `roots`, each a soft expectation named by `surface` and
@@ -518,7 +560,7 @@ export async function expectDesignAudits(
     if (audit === "presses" && !coarse) continue;
     // Each row calls this once its surface has drawn and its own waits have passed, and an audit
     // is a reading of that one drawing, so one read is the answer.
-    const found = await designFindings(page, roots, audit);
+    const found = await designFindings(page, roots, audit, options.verifyPhoneAgePress);
     const named = `${surface} at ${width} px: the ${audit} audit`;
     if (options.nothingToRead?.includes(audit)) {
       expect
