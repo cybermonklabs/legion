@@ -762,9 +762,9 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
 // (`worker-stalled`, the daemon's enqueueStallNotice), a root architect's stall watch that
-// stopped short of the step that would free its stuck call (StallStoppedNotice), and an obligation
-// still open at its alert point (CoreObligationAlertNotice, R7: "No agent carries it, and the
-// controller is not told"), whose message on its issue the same carrier queues beside it.
+// stopped short of the step that would free its stuck call (StallStoppedNotice), an obligation
+// still open at its alert point (CoreObligationAlertNotice), or a pod notice its architect
+// cannot take (UnheardPodAlertNotice). The last two queue an alert beside a message on the issue.
 var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	TriageNotice:                   ClassWake,
 	SlotFreeNotice:                 ClassWake,
@@ -796,6 +796,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
 	CoreObligationAlertNotice:      ClassAlert,
+	UnheardPodAlertNotice:          ClassAlert,
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty

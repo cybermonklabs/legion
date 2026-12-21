@@ -45,6 +45,7 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	// An obligation still open at its alert point goes to the alert route and never to the
 	// controller (R7).
 	CoreObligationAlertNotice: ClassAlert,
+	UnheardPodAlertNotice:     ClassAlert,
 }
 
 // The daemon's table classes each kind as R12 does, and classes no kind it does not name: a kind

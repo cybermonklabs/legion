@@ -71,7 +71,9 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 // alertRouteTo is LEGION's alert route publishing to topic's stand-in, logging to logged.
 func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
-	server := httptest.NewServer(topic)
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/projects/scratch-project/topics/alerts-to-slack:publish", topic)
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	route, err := alertline.NewRoute(context.Background(), slog.New(slog.NewJSONHandler(logged, nil)), "LEGION",
 		"projects/scratch-project/topics/alerts-to-slack", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())

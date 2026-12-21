@@ -71,8 +71,12 @@ func TestAKeptPodsNoticeIsWrittenOnTheIssueWhenNoArchitectWillHearIt(t *testing.
 			if n := count(written); n != tc.written {
 				t.Fatalf("messages on the issue with the notice's words = %d, want %d", n, tc.written)
 			}
-			if n := count(`select count(*) from outbox where kind = 'controller_notice'`); n != 0 {
-				t.Fatalf("controller notices queued = %d, want none: the controller is no relay of a pod's disk", n)
+			if n := count(`select count(*) from outbox where kind = 'controller_notice'`); n != tc.written {
+				t.Fatalf("controller_notice rows queued = %d, want only %d deployment alerts", n, tc.written)
+			}
+			if n := count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'unheard-pod-alert'
+				and payload->>'summary' = 'workspace-kept'`); n != tc.written {
+				t.Fatalf("deployment alerts for workspace-kept queued = %d, want %d", n, tc.written)
 			}
 			toArchitect := 0
 			publisher.mu.Lock()

@@ -419,6 +419,11 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 
+// UnheardPodAlertNotice is the deployment alert for a pod notice its architect cannot take.
+// Its Summary names the original notice kind so the alert subject distinguishes the pod events
+// without changing the class of any legacy controller notice.
+const UnheardPodAlertNotice NoticeKind = "unheard-pod-alert"
+
 // validNoticeKind says whether kind is a notice an architect is told.
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)

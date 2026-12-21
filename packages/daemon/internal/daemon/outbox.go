@@ -4015,8 +4015,12 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
+		var detail string
+		if payload.Kind == record.UnheardPodAlertNotice {
+			detail, payload.Summary = payload.Summary, ""
+		}
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Detail: detail, Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}

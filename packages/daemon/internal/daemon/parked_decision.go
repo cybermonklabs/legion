@@ -145,12 +145,9 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 	return nil
 }
 
-// unheardPodNoticeSource is the processed-event source of the messages the outbox writes on an
-// issue for a pod notice that no architect will hear (writeUnheardPodNotice). Its event id is the
-// dedupe key the undelivered notice went under (record.Notice.Published: a re-held copy's is its
-// original row's), so one notice writes one message however often its row runs and however many
-// copies carry it. The value is the one the processed events of the controller's copies of such a
-// notice carry, so a notice that an earlier release handed to the controller writes no message too.
+// unheardPodNoticeSource guards both effects of writeUnheardPodNotice. Every re-held copy
+// shares the original row's key (record.Notice.Published). The source is also the one earlier
+// releases used for controller copies, so a notice already handled under that key is not sent again.
 const unheardPodNoticeSource = "workspace-kept-controller"
 
 // podNotice is whether kind is a notice of an issue's pod that must not finish with nobody told: a
@@ -162,9 +159,9 @@ const unheardPodNoticeSource = "workspace-kept-controller"
 // again, it stopped with its finished tree, it cannot until what the notice reports lifts
 // (architectCannotTake), its session refuses the notice's delivery mode, the listener's grant
 // denies the forward, or the last copy the re-hold allows was not delivered — the daemon writes its
-// words on the issue (writeUnheardPodNotice). Two endings still tell nobody: a row deleted under its
-// lease before it ran, and a notice of an issue whose tree has no architect it can reach
-// (errNoticeUnroutable), which the daemon logs as an error.
+// words on the issue and queues a deployment alert (writeUnheardPodNotice). Two endings still tell
+// nobody: a row deleted under its lease before it ran, and a notice of an issue whose tree has no
+// architect it can reach (errNoticeUnroutable), which the daemon logs as an error.
 func podNotice(kind record.NoticeKind) bool {
 	switch kind {
 	case record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice,
@@ -174,17 +171,10 @@ func podNotice(kind record.NoticeKind) bool {
 	return false
 }
 
-// writeUnheardPodNotice writes a notice of an issue's pod (podNotice) whose owning architect cannot
-// take it, for why, as a message on the issue's Dispatch issue, the way the update round writes on
-// the issue that its pod went (podWentWithoutItsRound): the outbox's Dispatch message row
-// (record.MessagePost) with the notice's words and a person's steps (unheardPodNoticeWords). The
-// daemon counts a kept pod told when it queues the notice (store's recordDecline), and keeps the
-// pod until a read finds it clean, a workspace-taken notice is the one word of a disk that is gone,
-// and the notices of a held round and of a pod no path can read name what only a person can lift,
-// so none of them must finish with nobody told; the project's controller is no relay of them. The
-// row is queued once under key in a transaction that marks key processed, so a row whose finish did
-// not commit runs again and queues nothing more, and copies of one notice write one message. The
-// undelivered row then finishes.
+// writeUnheardPodNotice queues a message on the issue and an alert for the deployment, not the
+// controller. The message gives the operator the steps the architect could not take.
+// Both rows commit with the original key's processed mark, so a retry or a re-held copy cannot
+// queue either row again, and the original can retry both if either enqueue fails.
 //
 // It does nothing for a kind that is no pod notice, as parkDecision does nothing for a kind that
 // is no spec decision, so every place a notice finishes undelivered because nobody will take it
@@ -200,10 +190,6 @@ func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row in
 	if !podNotice(notice.Kind) {
 		return nil
 	}
-	message, err := record.NewOutboxRow(issue, record.MessagePost{Body: unheardPodNoticeWords(issue, notice, architect, why)}, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("the message of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := r.records.MarkProcessed(ctx, tx, unheardPodNoticeSource, key)
@@ -215,14 +201,28 @@ func (r *outbox) writeUnheardPodNotice(ctx context.Context, issue string, row in
 				r.log.Info("outbox pod notice handled before under this key", args...)
 				return
 			}
-			r.log.Info("outbox pod notice written on its issue: its architect cannot take it", args...)
+			r.log.Info("outbox pod notice queued for the issue and the alert route: its architect cannot take it", args...)
 		})
 		if !fresh {
 			return nil
 		}
-		return r.records.Enqueue(ctx, tx, message)
+		words := unheardPodNoticeWords(issue, notice, architect, why)
+		now := r.now().UTC()
+		for _, payload := range [...]record.OutboxPayload{
+			record.MessagePost{Body: words},
+			record.ControllerNotice{Kind: record.UnheardPodAlertNotice, Role: notice.Role, Summary: string(notice.Kind), Reason: words},
+		} {
+			written, err := record.NewOutboxRow(issue, payload, now)
+			if err != nil {
+				return fmt.Errorf("build the %s row: %w", payload.OutboxKind(), err)
+			}
+			if err := r.records.Enqueue(ctx, tx, written); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		return fmt.Errorf("write the %s notice of %s on the issue: %w", notice.Kind, issue, err)
+		return fmt.Errorf("queue the %s notice of %s on the issue and the alert route: %w", notice.Kind, issue, err)
 	}
 	return nil
 }

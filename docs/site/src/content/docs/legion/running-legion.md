@@ -2538,8 +2538,14 @@ Closing the terminal leaves the project without one, and the daemon logs
 
 The daemon sends alerts to the people who run the deployment, not to the project's controller.
 A failed watched run has the key `run/<owner>/<repo>/<run id>/<attempt>` of the first failed run
-of its workflow within 15 minutes, which may be the run itself. Each `claim-write-refused`,
-`session-store-fault`, `worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+of its workflow within 15 minutes, which may be the run itself. Each alert queued in the outbox
+has the key `outbox/<row id>`.
+
+When the daemon writes a pod notice its architect could not take on the Dispatch issue, it also raises one `unheard-pod-alert`.
+The alert's subject identifies the issue and the original notice: `workspace-kept`, `workspace-taken`,
+`workspace-no-reader`, `update-stalled`, or `pod-wait-held`.
+Open the Dispatch issue's messages for the reason and the steps to take.
+The controller gets no copy, and a retry of the original notice queues neither effect again.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

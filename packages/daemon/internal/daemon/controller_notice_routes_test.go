@@ -130,6 +130,8 @@ var alertKinds = []record.ControllerNotice{
 	{Kind: record.StallStoppedNotice, Role: claim.RoleArchitect, Reason: "the architect of LEGION-208 has a `bash` call that its stall watch cannot recover from on its own"},
 	{Kind: record.CoreObligationAlertNotice, Reason: "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open at its alert point; no agent carries it",
 		Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+	{Kind: record.UnheardPodAlertNotice, Role: claim.RoleArchitect, Summary: "workspace-kept",
+		Reason: "The pod held unpushed work and the architect did not take the notice."},
 }
 
 // An alert goes to its topic, never to a controller topic or the controller's read-back.

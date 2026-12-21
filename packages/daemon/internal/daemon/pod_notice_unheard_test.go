@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -176,6 +179,139 @@ func TestAPodNoticeTheListenerWillNeverForwardIsWrittenOnTheIssue(t *testing.T) 
 			for _, want := range []string{"workspace-no-reader notice", tc.says, rig.notice.Reason} {
 				if !strings.Contains(messages[0], want) {
 					t.Errorf("the message on the issue %q does not say %q", messages[0], want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnheardPodNoticeAlertsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		notice  record.Notice
+		heard   bool
+		noTopic bool
+		written int
+	}{
+		{name: "workspace-kept", written: 1, notice: record.Notice{Kind: record.WorkspaceKeptNotice,
+			Role: claim.RoleArchitect, Reason: "The daemon kept the pod because its disk holds unpushed work."}},
+		{name: "workspace-taken", written: 1, notice: record.Notice{Kind: record.WorkspaceTakenNotice,
+			Role: claim.RoleArchitect, Reason: "The replacement took a disk that may hold unpushed work."}},
+		{name: "workspace-no-reader", written: 1, notice: record.Notice{Kind: record.WorkspaceNoReaderNotice,
+			Role: claim.RoleArchitect, Reason: "No path of the pod can read its workspace."}},
+		{name: "update-stalled", written: 1, notice: record.Notice{Kind: record.UpdateStalledNotice,
+			Reason: "The architect's suspension holds the pod's update round.",
+			Update: &record.UpdateStalled{Round: "round-a", Pod: "pod-a", Reasons: "image changed",
+				Waiting: []record.UpdateWaiting{{Claim: "legion-legion-1-architect", Role: claim.RoleArchitect, State: "suspended"}}}}},
+		{name: "pod-wait-held", written: 1, notice: record.Notice{Kind: record.PodWaitHeldNotice,
+			Role: claim.RoleImplementer, Reason: "The implementer waits on replacement of the issue's pod."}},
+		{name: "no-alert-topic", written: 1, noTopic: true, notice: record.Notice{Kind: record.WorkspaceKeptNotice,
+			Role: claim.RoleArchitect, Reason: "The daemon kept the pod because its disk holds unpushed work."}},
+		{name: "non-pod-notice", notice: record.Notice{Kind: "phase-finished",
+			Role: claim.RoleImplementer, Reason: "The implementer finished its step."}},
+		{name: "architect-delivery", heard: true, notice: record.Notice{Kind: record.WorkspaceKeptNotice,
+			Role: claim.RoleArchitect, Reason: "The daemon kept the pod because its disk holds unpushed work."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const issue = "LEGION-1"
+			ctx := context.Background()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			clock := func() time.Time { return now }
+			var logged bytes.Buffer
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, issue, supervise.StateWorking, "ses_arch")
+			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+			publisher := &outboxPublisher{}
+			publisher.holds(string(mustClaimToken(t, issue, claim.RoleArchitect)), "ses_arch")
+			publisher.holds(legionController, "ses_controller")
+			if !tc.heard {
+				publisher.err = notify.ErrRefusedByHolder{Holder: "ses_arch"}
+			}
+			dispatch := &postingDispatch{}
+			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION",
+				records: records, dispatch: dispatch, notices: publisher, supervisor: sup, project: "legion",
+				now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			topic := &pubsubStandin{}
+			if tc.noTopic {
+				route, err := alertline.NewRoute(ctx, runner.log, "LEGION", "")
+				if err != nil {
+					t.Fatalf("make the alert route without a topic: %v", err)
+				}
+				runner.alerts = route
+			} else {
+				runner.alerts = alertRouteTo(t, &logged, topic)
+			}
+			drain := func() {
+				t.Helper()
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run the outbox: %v", err)
+				}
+			}
+
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, tc.notice, now))
+			original := noticeRowID(t, pool)
+			drain()
+			messages := podNoticeMessages(t, pool, issue)
+			if len(messages) != tc.written || (tc.written == 1 && !strings.Contains(messages[0], tc.notice.Reason)) {
+				t.Fatalf("messages queued on %s = %q, want %d with the notice's reason", issue, messages, tc.written)
+			}
+			architect := architectTopic(t, issue)
+			if topics := publisher.topics(); len(topics) != 1 || topics[0] != architect {
+				t.Fatalf("notice publishes = %v, want one attempt to %s", topics, architect)
+			}
+			drain()
+			if n := dispatch.postsTo(issue); n != tc.written {
+				t.Fatalf("Dispatch posts on %s = %d, want %d before replay", issue, n, tc.written)
+			}
+			_, firstAlerts := topic.state()
+			firstLines := alertLines(t, &logged)
+
+			if tc.written == 1 {
+				// The copy has its own row ID but keeps the original notice's delivery key.
+				copy := tc.notice
+				copy.ResendOf, copy.Resends = original, 1
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, copy, now))
+				drain()
+				drain()
+			}
+			if n := dispatch.postsTo(issue); n != tc.written {
+				t.Fatalf("Dispatch posts on %s = %d, want %d after replay", issue, n, tc.written)
+			}
+			for _, published := range publisher.topics() {
+				if published != architect {
+					t.Fatalf("published to %s, want the architect to be the only role addressed", published)
+				}
+			}
+			if left := outboxRows(t, pool); left != 0 {
+				t.Fatalf("%d outbox rows remain after draining the notice and its effects\n%s", left, logged.String())
+			}
+			attempts, alerts := topic.state()
+			wantTopic := tc.written
+			if tc.noTopic {
+				wantTopic = 0
+			}
+			if len(firstAlerts) != wantTopic || len(alerts) != wantTopic || attempts != wantTopic {
+				t.Errorf("deployment topic took %d alerts before replay and %d in total (%d attempts), want %d", len(firstAlerts), len(alerts), attempts, wantTopic)
+			}
+			if len(alerts) == 1 && wantTopic == 1 &&
+				(!strings.Contains(alerts[0]["summary"], issue) || !strings.Contains(alerts[0]["instructions"], tc.notice.Reason)) {
+				t.Errorf("deployment alert = %v, want the issue and the notice's reason", alerts[0])
+			}
+			if tc.noTopic || tc.written == 0 {
+				lines := alertLines(t, &logged)
+				if len(firstLines) != tc.written || len(lines) != tc.written {
+					t.Fatalf("logged %d alert lines before replay and %d in total, want %d", len(firstLines), len(lines), tc.written)
+				}
+				if tc.noTopic {
+					text, _ := lines[0]["text"].(string)
+					if lines[0]["issue"] != issue || !strings.Contains(text, tc.notice.Reason) {
+						t.Errorf("logged alert = %v, want the issue and the notice's reason", lines[0])
+					}
 				}
 			}
 		})
