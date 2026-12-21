@@ -7,6 +7,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -92,6 +97,9 @@ type r4NativeGitHubStandIn struct {
 	tokenLifetime time.Duration
 	// fixtures is, by name, each time of GitHub's the case gives its side (fixture).
 	fixtures map[string]time.Time
+	// wire is the layout r4NativeGitHubWireRows last gave the stand-in's exchanges as github_wire
+	// rows, which a comparison of those rows reads (r4NativeWireMintRaces).
+	wire r4NativeWireLayout
 	identifierStandInLaunches
 }
 
@@ -320,6 +328,7 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 		t.Error(problem)
 	}
 	ordinals := map[string]int{}
+	keys := make([]string, len(calls))
 	var rows []r4TableRow
 	var passKeys []string
 	selected := false
@@ -361,6 +370,7 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 		if n := ordinals[key]; n > 1 {
 			key += "#" + strconv.Itoa(n)
 		}
+		keys[i] = key
 		rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{
 			"method": call.method, "target": call.target, "headers": headers,
 			"request": string(call.request), "status": float64(call.status),
@@ -373,6 +383,9 @@ func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *ide
 		t.Fatal("no selected native GitHub exchanges were observed")
 	}
 	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
+	gh.mu.Lock()
+	gh.wire = r4NativeWireLayout{calls: calls, segments: segments, keys: keys}
+	gh.mu.Unlock()
 	return rows, passKeys
 }
 
@@ -400,7 +413,7 @@ func r4NativeWireGrantReads(calls []r4NativeGitHubExchange, segments []string, w
 		for i, call := range calls {
 			if segments[i] == name {
 				at = append(at, i)
-				traced = append(traced, r4NativeGrantRuleCall(call))
+				traced = append(traced, r4NativeWireRuleCall(call))
 			}
 		}
 		for _, spec := range window.EffectConfig.ConcurrentCalls {
@@ -422,15 +435,27 @@ func r4NativeWireGrantReads(calls []r4NativeGitHubExchange, segments []string, w
 	return raced, problems
 }
 
-// r4NativeGrantRuleCall is call as a GitHub front logs what identifierJudgeGrantReads reads of it:
-// its method, escaped path, raw query and status, and the installation a grant read's answer
+// r4NativeWireRuleCall is call as a GitHub front logs what the comparison's rules of a window's
+// GitHub calls read of it (identifierJudgeGrantReads, identifierPairMints): its method, escaped
+// path, raw query, status, headers and request body, and the installation a grant read's answer
 // names (answered_grant).
-func r4NativeGrantRuleCall(call r4NativeGitHubExchange) map[string]any {
+func r4NativeWireRuleCall(call r4NativeGitHubExchange) map[string]any {
 	target, _ := url.ParseRequestURI(call.target)
 	if target == nil {
 		target = &url.URL{}
 	}
-	out := map[string]any{"method": call.method, "escaped_path": target.EscapedPath(), "raw_query": []byte(target.RawQuery), "status": call.status}
+	headers := map[string]any{}
+	for name, values := range call.headers {
+		items := make([]any, len(values))
+		for i, value := range values {
+			items[i] = value
+		}
+		headers[name] = items
+	}
+	out := map[string]any{
+		"method": call.method, "escaped_path": target.EscapedPath(), "raw_query": []byte(target.RawQuery), "status": call.status,
+		"headers": headers, "request": string(call.request),
+	}
 	var granted struct {
 		ID int64 `json:"id"`
 	}
@@ -457,6 +482,162 @@ func r4NativeGrantReadPlaces(calls []map[string]any, taken []identifierTakenGran
 	return out
 }
 
+// r4NativeWireLayout is a stand-in's exchanges as r4NativeGitHubWireRows laid them out: in the order
+// of their receipts, each with the window its receipt falls in ("between" for none) and the key of
+// its row, "" for a grant read it left out.
+type r4NativeWireLayout struct {
+	calls    []r4NativeGitHubExchange
+	segments []string
+	keys     []string
+}
+
+// callsOf is the exchanges of window name as a GitHub front logs them (r4NativeWireRuleCall), with
+// each one's index in l.
+func (l r4NativeWireLayout) callsOf(name string) ([]map[string]any, []int) {
+	var calls []map[string]any
+	var at []int
+	for i, call := range l.calls {
+		if l.segments[i] == name {
+			calls = append(calls, r4NativeWireRuleCall(call))
+			at = append(at, i)
+		}
+	}
+	return calls, at
+}
+
+func (gh *r4NativeGitHubStandIn) wireLayout() r4NativeWireLayout {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	return gh.wire
+}
+
+// r4NativeWireMintRaces takes out of two github_wire tables (r4ComparisonConfig.TableRaces) the
+// mints a window's GitHub calls comparison leaves unpaired, for the stand-ins the passes lp and rp
+// read (identifierPassRecord.gh) as r4NativeGitHubWireRows laid them out. For each window both
+// observations hold and each concurrent-calls spec naming a mint that the window's comparison
+// applies to both sides (identifierDeltaEffectConfig; its log captured on each, and a spec of a
+// launched process's calls only where each side's window launched one), identifierPairMints judges
+// the window's exchanges on the wire as that comparison judges its front logs. Where the wire's
+// judgment records no difference and leaves unpaired the same mints, by their order among their
+// side's answered mints, as the front logs' does, those mints' rows leave the tables and res
+// records each; otherwise the window keeps its rows, and one whose wire and front logs leave
+// unpaired other mints is named.
+func r4NativeWireMintRaces(lp, rp *identifierPassRecord) func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation) {
+	return func(left, right r4Observation, res *identifierComparisonResult) (r4Observation, r4Observation) {
+		lStand, lOK := r4NativeRecordStandIn(lp)
+		rStand, rOK := r4NativeRecordStandIn(rp)
+		if !lOK || !rOK {
+			return left, right
+		}
+		layouts := [2]r4NativeWireLayout{lStand.wireLayout(), rStand.wireLayout()}
+		names := map[string]bool{}
+		for _, layout := range layouts {
+			for _, name := range layout.segments {
+				names[name] = name != "between"
+			}
+		}
+		drop := [2]map[string]bool{{}, {}}
+		for _, name := range slices.Sorted(maps.Keys(names)) {
+			lDelta, rDelta := r4NativeWindowOf(left, name), r4NativeWindowOf(right, name)
+			if !names[name] || lDelta == nil || rDelta == nil {
+				continue
+			}
+			effects := identifierDeltaEffectConfig(identifierEffectConfig{}, lDelta, rDelta)
+			for _, spec := range effects.ConcurrentCalls {
+				lFront, lLogged := lDelta.Calls[spec.Log]
+				rFront, rLogged := rDelta.Calls[spec.Log]
+				if spec.Mint.Path == "" || !lLogged || !rLogged || spec.Launched && (lDelta.Launched != 1 || rDelta.Launched != 1) ||
+					spec.SameKinds && !identifierSameCallKinds(spec, lFront, rFront) {
+					continue
+				}
+				lOrdered, _, _ := identifierOrderConcurrent(lFront, spec.at(left.Role), lDelta.Minted)
+				rOrdered, _, _ := identifierOrderConcurrent(rFront, spec.at(right.Role), rDelta.Minted)
+				var own identifierComparisonResult
+				lOwn, rOwn := identifierPairMints(spec, lOrdered, rOrdered, effects.TokenKeys, lDelta.Window, rDelta.Window, &own)
+				lWire, lAt := layouts[0].callsOf(name)
+				rWire, rAt := layouts[1].callsOf(name)
+				onWire := spec
+				onWire.Log = "github_wire[" + name + "]"
+				judged := len(res.Differences)
+				lKept, rKept := identifierPairMints(onWire, lWire, rWire, effects.TokenKeys, lDelta.Window, rDelta.Window, res)
+				wire := [2][]int{r4NativeUnpairedMints(spec, lWire, lKept), r4NativeUnpairedMints(spec, rWire, rKept)}
+				window := [2][]int{r4NativeUnpairedMints(spec, lOrdered, lOwn), r4NativeUnpairedMints(spec, rOrdered, rOwn)}
+				if !slices.Equal(wire[0], window[0]) || !slices.Equal(wire[1], window[1]) {
+					res.differ(fmt.Sprintf("table:github_wire window %q leaves unpaired other mints than its %s calls' comparison does: wire %v, window %v", name, spec.Log, wire, window),
+						identifierDifferenceFact{Kind: "table-row", Location: "table:github_wire", Detail: "unpaired mints other than its window's", Left: identifierFactOf(wire), Right: identifierFactOf(window)})
+					continue
+				}
+				if len(res.Differences) != judged {
+					continue
+				}
+				for side, wireCalls := range [2][]map[string]any{lWire, rWire} {
+					at := [2][]int{lAt, rAt}[side]
+					for _, ordinal := range wire[side] {
+						key := layouts[side].keys[at[r4NativeAnsweredMintAt(spec, wireCalls, ordinal)]]
+						drop[side][key] = true
+						res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "table:github_wire[" + key + "]", Kind: "mint-race-mint",
+							Source: fmt.Sprintf("answered mint %d of window %q, which that window's %s calls leave unpaired too (identifierPairMints)", ordinal, name, spec.Log)})
+					}
+				}
+			}
+		}
+		return r4NativeWithoutWireRows(left, drop[0]), r4NativeWithoutWireRows(right, drop[1])
+	}
+}
+
+// r4NativeRecordStandIn is the native GitHub stand-in record's pass read, false where record is nil
+// or its pass read another stand-in.
+func r4NativeRecordStandIn(record *identifierPassRecord) (*r4NativeGitHubStandIn, bool) {
+	if record == nil {
+		return nil, false
+	}
+	gh, ok := record.gh.(*r4NativeGitHubStandIn)
+	return gh, ok
+}
+
+// r4NativeWindowOf is the window name obs holds (r4ObserveWindow), nil where it holds none.
+func r4NativeWindowOf(obs r4Observation, name string) *identifierRequestEffectDelta {
+	if answer, ok := obs.Answers["window:"+name]; ok {
+		return answer.RequestEffects
+	}
+	return obs.Answers[name].RequestEffects
+}
+
+// r4NativeUnpairedMints is, by its order among the answered mints of calls, each one
+// identifierPairMints left out of kept, which keeps the first of them.
+func r4NativeUnpairedMints(spec identifierConcurrentCalls, calls, kept []map[string]any) []int {
+	answered := func(calls []map[string]any) int {
+		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !spec.Mint.matches(call) || !identifierMintAnswered(call) }))
+	}
+	var out []int
+	for ordinal := answered(kept) + 1; ordinal <= answered(calls); ordinal++ {
+		out = append(out, ordinal)
+	}
+	return out
+}
+
+// r4NativeAnsweredMintAt is the index in calls of its answered mint ordinal, counted from one.
+func r4NativeAnsweredMintAt(spec identifierConcurrentCalls, calls []map[string]any, ordinal int) int {
+	for i, call := range calls {
+		if spec.Mint.matches(call) && identifierMintAnswered(call) {
+			if ordinal--; ordinal == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// r4NativeWithoutWireRows is obs with each github_wire row whose key drop names taken out.
+func r4NativeWithoutWireRows(obs r4Observation, drop map[string]bool) r4Observation {
+	if len(drop) == 0 {
+		return obs
+	}
+	obs.Tables = maps.Clone(obs.Tables)
+	obs.Tables["github_wire"] = slices.DeleteFunc(slices.Clone(obs.Tables["github_wire"]), func(row r4TableRow) bool { return drop[row.Key] })
+	return obs
+}
+
 // r4NativeWireWindowOf is the merged search's merged: window the GraphQL request a github_wire row
 // holds asks for (identifierMergedWindowPattern), false where it asks for none.
 func r4NativeWireWindowOf(columns map[string]any) (identifierPassCallWindow, bool) {
@@ -480,8 +661,10 @@ func r4NativeWireWindowOf(columns map[string]any) (identifierPassCallWindow, boo
 // merged: window each row's request asks for, as a window's GitHub calls bind theirs
 // (identifierEffectContext.bindPassCall): each side's window one a sample of its own pass, lp's or
 // rp's, asks for (identifierPassCallWindow.explained), and the left's request with its window put
-// for the right's exactly the right's request.
+// for the right's exactly the right's request. The rows' comparison leaves out the mints each
+// window's GitHub calls leave unpaired (r4NativeWireMintRaces).
 func r4NativeBindWireWindows(cfg *r4ComparisonConfig, left, right r4Observation, lp, rp *identifierPassRecord) {
+	cfg.TableRaces = r4NativeWireMintRaces(lp, rp)
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	}
@@ -2241,6 +2424,116 @@ func TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsGrantReads(t *testing.T) {
 	raced, problems := r4NativeWireGrantReads(exchanges, segments, pass([]call{lookup, grant, refused, refused}))
 	if len(raced) != 0 || len(problems) != 1 || !strings.Contains(problems[0], `github_wire window "pass" leaves out other grant reads than its github calls' comparison does`) {
 		t.Errorf("a window whose exchanges leave out a grant read its GitHub calls keep must be named and keep the read: raced=%v problems=%v", raced, problems)
+	}
+}
+
+// TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsUnpairedMints holds github_wire
+// (r4NativeWireMintRaces) to the mints a window's GitHub calls leave unpaired: such a mint has no
+// row, a mint identifierPairMints does not take as its side's first mint again, or past the bound
+// its side's goroutines set, keeps its row and fails, and a window whose wire and front logs leave
+// unpaired other mints is named.
+func TestIdentifierR4NativeWireLeavesOutOnlyItsWindowsUnpairedMints(t *testing.T) {
+	t.Parallel()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	win := identifierTimeWindow{Start: start, End: start.Add(time.Minute)}
+	jwt := func(iat time.Time) string {
+		claims, err := json.Marshal(map[string]any{"iss": idRefGitHubAppClientID, "iat": iat.Unix(), "exp": iat.Add(10 * time.Minute).Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		signing := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + base64.RawURLEncoding.EncodeToString(claims)
+		sum := sha256.Sum256([]byte(signing))
+		signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signing + "." + base64.RawURLEncoding.EncodeToString(signature)
+	}
+	type call struct {
+		method, target string
+		status         int
+		auth, body     string
+	}
+	reading := call{http.MethodGet, "/installation/repositories?per_page=1", http.StatusOK, "Bearer ghs_r4_1", ""}
+	pass := call{http.MethodGet, "/repos/acme/r4resp/actions/runs", http.StatusOK, "Bearer ghs_r4_1", ""}
+	mint := func(second int, body string) call {
+		return call{http.MethodPost, "/app/installations/1/access_tokens", http.StatusCreated, "Bearer " + jwt(start.Add(time.Duration(second)*time.Second)), body}
+	}
+	const asked, wider = `{"permissions":{"actions":"read"}}`, `{"permissions":{"actions":"read","contents":"read"}}`
+	observe := func(role string, wire, front []call) (r4Observation, *identifierPassRecord) {
+		var exchanges []r4NativeGitHubExchange
+		for i, c := range wire {
+			exchanges = append(exchanges, r4NativeGitHubExchange{
+				method: c.method, target: c.target, headers: http.Header{"Authorization": {c.auth}}, request: []byte(c.body), status: c.status,
+				receipt: identifierClockReading{Wall: start.Add(time.Duration(i+1) * time.Second), Mono: time.Duration(i+1) * time.Second},
+			})
+		}
+		var logged []map[string]any
+		for _, c := range front {
+			target, err := url.ParseRequestURI(c.target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logged = append(logged, identifierProbeCall(c.method, target.Path, c.status, &identifierCapturedRequest{
+				EscapedPath: target.EscapedPath(), RawQuery: target.RawQuery, RequestURI: c.target, Query: map[string]any{},
+				Header: map[string]any{"Authorization": []any{c.auth}}, Body: []byte(c.body),
+			}))
+		}
+		delta := &identifierRequestEffectDelta{Window: win, Launched: 1, Calls: map[string][]map[string]any{"github": logged},
+			EffectConfig: &identifierEffectConfig{
+				TokenKeys:       map[string]*rsa.PublicKey{identifierTokenKeyName(idRefGitHubAppClientID, ""): &key.PublicKey},
+				ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart},
+			}}
+		gh := &r4NativeGitHubStandIn{trace: exchanges}
+		gh.mints.Store(1)
+		rows, _ := r4NativeGitHubWireRows(t, gh, nil, map[string]*identifierRequestEffectDelta{"pass": delta}, func(exchange r4NativeGitHubExchange) bool { return exchange.target == pass.target })
+		return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"window:pass": {Window: win, RequestEffects: delta}},
+			Tables: map[string][]r4TableRow{"github_wire": rows}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}, &identifierPassRecord{gh: gh}
+	}
+	// compare is the differences of B's wire with H's, each side's window front log beside it, as
+	// the race take-out and then the table comparison find them, and the bindings the take-out made.
+	compare := func(bWire, bFront, hWire, hFront []call) ([]string, []identifierBindingRecord) {
+		b, bp := observe("B", bWire, bFront)
+		h, hp := observe("H", hWire, hFront)
+		var res identifierComparisonResult
+		b, h = r4NativeWireMintRaces(bp, hp)(b, h, &res)
+		tables := compareR4BToH(r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{}, Tables: b.Tables, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}},
+			r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{}, Tables: h.Tables, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}, r4ComparisonConfig{})
+		return slices.Concat(res.Differences, tables.Differences), res.Bindings
+	}
+	one := []call{reading, pass, mint(0, asked)}
+	two := []call{reading, pass, mint(0, asked), mint(1, asked)}
+	const unpaired = "table:github_wire[pass POST /app/installations/1/access_tokens#2]"
+	differences, bindings := compare(two, two, one, one)
+	if len(differences) != 0 || !slices.ContainsFunc(bindings, func(binding identifierBindingRecord) bool {
+		return binding.Path == unpaired && binding.Kind == "mint-race-mint"
+	}) {
+		t.Fatalf("a mint B's window leaves unpaired kept its row, so this test controls nothing: differences=%v bindings=%v", differences, bindings)
+	}
+	holds := func(differences []string, part string) bool {
+		return slices.ContainsFunc(differences, func(difference string) bool { return strings.Contains(difference, part) })
+	}
+	for name, tc := range map[string]struct {
+		bWire, bFront []call
+		named         string
+	}{
+		"an-unpaired-mint-that-differs-from-the-first": {
+			[]call{reading, pass, mint(0, asked), mint(1, wider)}, []call{reading, pass, mint(0, asked), mint(1, wider)}, "differs from its side's first mint",
+		},
+		"more-mints-than-goroutines-carried-tokens": {
+			[]call{reading, pass, mint(0, asked), mint(1, asked), mint(2, asked)}, []call{reading, pass, mint(0, asked), mint(1, asked), mint(2, asked)},
+			"3 mints, want at least one where a goroutine carried an installation token and at most one for each of the 2 that did",
+		},
+		"a-wire-mint-the-window-pairs": {two, one, `table:github_wire window "pass" leaves unpaired other mints than its github calls' comparison does`},
+	} {
+		differences, _ := compare(tc.bWire, tc.bFront, one, one)
+		if !holds(differences, tc.named) || !holds(differences, unpaired+" missing on right") {
+			t.Errorf("%s: the mint must keep its row and fail as %q: %v", name, tc.named, differences)
+		}
 	}
 }
 
