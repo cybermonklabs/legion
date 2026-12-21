@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -402,7 +403,7 @@ type famClientCLIRun struct {
 // bounds it, and the test's end stops it.
 func famClientStartCLI(t *testing.T, within time.Duration, cliPath, serverURL, token string, args ...string) <-chan famClientCLIRun {
 	t.Helper()
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun not found on PATH: %v", err)
 	}
@@ -671,7 +672,7 @@ type famClientSDKRun struct {
 // the exact client modules of the tree whose dispatch command cliPath is, and to bun's version.
 func famClientWriteSDKDriver(t *testing.T, cliPath string) famClientSDK {
 	t.Helper()
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun not found on PATH: %v", err)
 	}
