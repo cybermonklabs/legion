@@ -1,7 +1,7 @@
 # A test database in the pod
 
 A role whose change owes a Postgres test has one in its own pod.
-The image carries the PostgreSQL 18 server with `pgvector` and `pg_textsearch` 1.5.1 beside the `psql` in [Worker image](worker-image.md#worker-image)
+The image carries the PostgreSQL 18 server with `pgvector` 0.8.7 and `pg_textsearch` 1.5.1 beside the `psql` in [Worker image](worker-image.md#worker-image)
 — 18 is CI's version and Cloud SQL's — and `/usr/local/bin/legion-testpg`, whose `ensure` runs `initdb` if the data directory is empty, starts the server on loopback port 5433, and creates the DSN's login role and the database the DSN names, owned by that role.
 
 A deployment turns it on with `runtime.kubernetes.test_postgres: true`, a key of its own beside `pod` rather than inside it.
@@ -110,9 +110,11 @@ Then:
 - The server preloads `pg_textsearch`, and `template1` carries the `vector` and `pg_textsearch` extensions, so every database made from it has both.
   The Dispatch browser suite runs on a database a role makes for it there (`createdb`, then `DATABASE_URL`).
   The server's `postgresql.conf.sample` also preloads `pg_textsearch` for harnesses that run their own `initdb`.
+  The server offers `vector` at 0.8.7 alone, as CI's Postgres does (`testpg.Image`, `packages/envoy/internal/testpg/testpg.go`, and `//bazel/postgres`'s tree), so a migration test that needs that version, such as Dispatch's vector migration tests (`packages/envoy/internal/dispatch/store/vector_update_migration_test.go`), finds it in the pod as in CI; of those, the ones that need a superuser login skip in the pod, whose login is none.
+  apt.postgresql.org's trixie suite installs pgvector's newest release and drops older versions from its index, so the image installs the package file of 0.8.7 from apt-archive.postgresql.org, which keeps every version, checked against the SHA-256 the Dockerfile pins (`ARG PGVECTOR_SHA256`).
 
 - The image's build runs `legion-testpg check`, then starts a fresh cluster as the runtime user.
-  As the DSN's non-superuser, it creates a database, reads both extensions and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
+  As the DSN's non-superuser, it creates a database, reads both extensions, `vector` at 0.8.7, and the preload setting, and runs `CREATE EXTENSION IF NOT EXISTS pg_textsearch` as a migration would.
 
 - **A disk of its own.**
   `runtime.kubernetes.test_postgres_disk` takes a size, a Kubernetes quantity of at least `4Gi` such as `20Gi`, and is off when absent.

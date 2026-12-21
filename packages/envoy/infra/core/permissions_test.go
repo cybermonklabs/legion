@@ -134,14 +134,16 @@ var listenerBasePublish = []string{
 }
 
 // sessionConsumerPublish are the session consumers' calls (create with and without a filter
-// subject, info, delete, pull and acknowledgements on any consumer of the stream, and the stream's
-// consumer list), which ListenerPermissions alone adds to the base grant.
+// subject, info, delete, pull, pause, reset and acknowledgements on any consumer of the stream, and
+// the stream's consumer list), which ListenerPermissions alone adds to the base grant.
 var sessionConsumerPublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
@@ -160,9 +162,19 @@ var selectionBucketPublish = []string{
 // HostPermissions nor DispatchPermissions holds it, though both users write that bucket.
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
+// consumerRepairsPublish are the repair claims' calls on their own bucket (natsgrant.ConsumerRepairs):
+// the bucket's info and create, with no update, the leader read of its keys and the writes to them,
+// which ListenerPermissions adds after the selection bucket's.
+var consumerRepairsPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$KV.envoy_consumer_repairs.>",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the merge-state purge,
-// then the session consumers' calls, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish)
+// then the session consumers' calls, then the selection bucket's, then the repair claims'.
+var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.

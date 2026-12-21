@@ -70,6 +70,12 @@ type AdoptionCopy struct {
 	Issue  string
 	Branch string
 	Claim  claim.Token
+	// Repository is the repository the adopting claim's process works, as its launch recorded it
+	// (Claim.WorkingRepository), "" where it recorded none. A send reads it once, under the
+	// machine's lock, and hands the same value to its take and its release (Deps.TakeAdoption,
+	// Deps.ReleaseAdoption), so a let-go during the adoption, which clears the record, cannot
+	// make the release name another clone than the take did.
+	Repository string
 }
 
 // phaseCopy is the working copy a prompt of d puts the agent to work in, by its branch

@@ -167,7 +167,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 | `deployment` | `LowCardinality(String)` | The deployment's token, the third part of `notifications.legion.<token>.worker`. |
 | `project` | `LowCardinality(String)` | The project key. |
 | `run` | `String` | The id of the daemon run that queued the event. |
-| `outbox_key` | `String` | The key the daemon publishes the outbox row under, `legion-outbox:<row>`, which every publish of the row repeats. |
+| `outbox_key` | `String` | The key the daemon publishes the outbox row under, `legion-outbox:<row>:<created_at in µs>` (`legion-outbox:<row>` from a daemon before INFRA-7852), which every publish of the row repeats. |
 | `event_index` | `UInt32` | The event's place in its message, from 0. |
 | `kind` | `LowCardinality(String)` | `launch`, `prompt`, `prompt_result`, `prompt_confirmed`, `prompt_refused`, `release` or `end`. |
 | `issue_key` | `String` | The issue the worker works. |

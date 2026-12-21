@@ -1,0 +1,45 @@
+/** The package's colour roles, each a swatch drawn with its own class and its name. */
+const ROLES = [
+  ["bg", "bg-bg"],
+  ["surface", "bg-surface"],
+  ["surface-hover", "bg-surface-hover"],
+  ["border", "bg-border"],
+  ["border-strong", "bg-border-strong"],
+  ["text", "bg-text"],
+  ["text-muted", "bg-text-muted"],
+  ["accent", "bg-accent"],
+  ["focus", "bg-focus"],
+  ["primary", "bg-primary"],
+  ["on-primary", "bg-on-primary"],
+  ["attention", "bg-attention"],
+  ["attention-tint", "bg-attention-tint"],
+  ["danger", "bg-danger"],
+  ["success", "bg-success"],
+  ["progress", "bg-progress"],
+  ["merged", "bg-merged"],
+] as const;
+
+export const title = "Colour roles";
+
+export function Page() {
+  return (
+    <section aria-labelledby="theme-heading" className="flex flex-col gap-4">
+      <h1 className="text-xl font-semibold" id="theme-heading">
+        Colour roles
+      </h1>
+      <p className="text-text-muted">Each role in the scheme your browser uses.</p>
+      <ul className="grid grid-cols-4 gap-4">
+        {ROLES.map(([role, swatch]) => (
+          <li className="flex items-center gap-2" key={role}>
+            <span
+              aria-hidden="true"
+              className={`size-6 rounded-md border border-border-strong ${swatch}`}
+              data-role={role}
+            />
+            <span>{role}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

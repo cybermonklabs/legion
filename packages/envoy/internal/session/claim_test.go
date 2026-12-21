@@ -194,7 +194,8 @@ func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	}
 	register := func(sessionID string) func() (int64, error) {
 		return func() (int64, error) {
-			return r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}})
+			_, updatedAt, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil)
+			return updatedAt, err
 		}
 	}
 	refresh := func(sessionID string) func() (int64, error) {

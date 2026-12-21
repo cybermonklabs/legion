@@ -335,17 +335,120 @@ test("a pod's own name is no machine for the sessions its label names", async ()
   }
 });
 
-test("a machine whose sessions are in no pane says so and opens the Agents page for it", async () => {
-  const machine = renderMachine([session(id("a"), undefined), session(id("b"), undefined)]);
+test("a machine whose sessions are in no pane lists each by its title, with its state and its link", async () => {
+  const machine = renderMachine([
+    session(id("b"), undefined, { title: "Review the gateway rate limits" }),
+    session(id("a"), undefined, { title: "Build the Grafana dashboard" }),
+  ]);
   try {
-    expect((await screen.findByTestId("machine-none-in-tmux")).textContent).toBe(
-      "No session on this machine is in tmux, so there is no layout to draw."
-    );
+    const rows = await screen.findAllByTestId("machine-outside-session");
+
+    expect(screen.getByRole("heading", { level: 2, name: "Not in tmux" })).toBeDefined();
+    expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual([id("a"), id("b")]);
+    const link = within(rows[0]).getByRole("link", { name: "Build the Grafana dashboard" });
+    expect(link.getAttribute("href")).toContain(id("a"));
+    expect(
+      within(rows[1]).getByRole("link", { name: "Review the gateway rate limits" })
+    ).toBeDefined();
+    expect(
+      rows.map((row) => within(row).getByTestId("machine-outside-session-state").textContent)
+    ).toEqual(["Idle", "Idle"]);
     expect(screen.getByRole("link", { name: "Agents on this machine" }).getAttribute("href")).toBe(
       "/agents?machine=sand-devbox"
     );
     expect(screen.queryByTestId("machine-server")).toBeNull();
     expect(screen.queryByTestId("machine-drawing-age")).toBeNull();
+  } finally {
+    machine.close();
+  }
+});
+
+test("a machine label's page lists every pod's session that is in no pane, and draws the ones that are", async () => {
+  const machine = renderMachine(
+    [
+      session(id("b"), undefined, { ...inPod("example-pod-b"), title: "Second pod" }),
+      session(id("a"), undefined, { ...inPod("example-pod-a"), title: "First pod" }),
+      session(id("c"), { ...PLACE, layout: "b262,80x24,0,0,0" }, inPod("example-pod-c")),
+      session(id("d"), undefined, { host: "example-pod-d", machine_id: "example-pod-d" }),
+    ],
+    "example-devpods"
+  );
+  try {
+    const rows = await screen.findAllByTestId("machine-outside-session");
+
+    expect(screen.getByText("3 sessions · 1 in a pane")).toBeDefined();
+    expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual([id("a"), id("b")]);
+    expect(
+      screen.getAllByTestId("window-pane").map((pane) => pane.getAttribute("data-agent"))
+    ).toEqual([id("c")]);
+  } finally {
+    machine.close();
+  }
+});
+
+test("a session in no pane that needs the viewer is listed first and reads Needs you", async () => {
+  const machine = renderMachine(
+    [
+      session(id("a"), undefined, { title: "Quiet one" }),
+      session(id("b"), undefined, { title: "Asking one" }),
+    ],
+    HOST,
+    {},
+    [{ issue_keys: ["CORE-1"], session_id: id("b"), waiting_on_agent: 0, waiting_on_you: 1 }]
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("machine-outside-session")
+          .map((row) => row.getAttribute("data-agent"))
+      ).toEqual([id("b"), id("a")])
+    );
+    const [first] = screen.getAllByTestId("machine-outside-session-state");
+    expect(first.getAttribute("data-state")).toBe("needs-you");
+    expect(first.textContent).toBe("Needs you");
+  } finally {
+    machine.close();
+  }
+});
+
+// An unread reply alone puts a session in Needs you, and the list follows the group, as the
+// Agents page does, so the row comes before an idle one whose title sorts first.
+test("a session in no pane with only an unread reply for the viewer is listed first", async () => {
+  const machine = renderMachine(
+    [
+      session(id("a"), undefined, { title: "Alpha idle" }),
+      session(id("b"), undefined, { title: "Beta replied" }),
+    ],
+    HOST,
+    { [id("b")]: { unread_replies: 1 } }
+  );
+  try {
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByTestId("machine-outside-session")
+          .map((row) => row.getAttribute("data-agent"))
+      ).toEqual([id("b"), id("a")])
+    );
+    expect(
+      screen
+        .getAllByTestId("machine-outside-session-state")
+        .map((state) => state.getAttribute("data-state"))
+    ).toEqual(["needs-you", "idle"]);
+  } finally {
+    machine.close();
+  }
+});
+
+test("an unresponsive session in no pane says so in words", async () => {
+  const machine = renderMachine([
+    session(id("a"), undefined, { last_seen: Date.now() - 20 * 60_000, state: "unresponsive" }),
+  ]);
+  try {
+    const row = await screen.findByTestId("machine-outside-session");
+
+    expect(within(row).getByTestId("agent-unresponsive").textContent).toStartWith("Unresponsive");
   } finally {
     machine.close();
   }

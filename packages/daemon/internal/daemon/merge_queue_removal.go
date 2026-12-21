@@ -253,7 +253,10 @@ type heldMessage struct {
 // A failed end leaves the row to retry, including the publish if the row was delivered.
 // A row tells no launch below the one it was sent at. It ends undelivered instead (endUndelivered).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
-	held := r.supervisedClaim(m.token)
+	held, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if supervise.FailedOrRetired(held.State) {
 		if err := r.endUndelivered(ctx, row, m.end); err != nil {
 			return err
@@ -300,7 +303,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if reviewWait != nil {
 		return reviewWait
 	}
-	launch := r.supervisedClaim(m.token)
+	launch, err := r.heldClaim(ctx, nil, m.token)
+	if err != nil {
+		return err
+	}
 	if launch.Generation == 0 {
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
@@ -321,7 +327,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 			return err
 		}
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxKey(row.ID))
+	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt))
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",

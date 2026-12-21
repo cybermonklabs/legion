@@ -571,10 +571,16 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 // ErrUnkeptBlockIDs as each anchor's cause, before any store read. A missing before is answered the
 // same way, as a guard: no batch runs on a tree the reader refuses. Otherwise the stamp mints
 // nothing, and before is the tree each trial ran on. fork is the request's copy of the live
-// document, which a passing trial's write is weighed over for the decode cap
-// (refuseRetryPastDecodeCap). Where previous finds the document outside the schema, a write at any
-// anchor is a repair, so each trial is judged as applyLiveOperation judges one: against no previous
-// text and no prior tree.
+// document, a clone of which the writer writes each passing trial over (refuseUnwritableRetry).
+// Where previous finds the document outside the schema, a write at any anchor is a repair, so each
+// trial is judged as applyLiveOperation judges one: against no previous text and no prior tree.
+//
+// It judges what each trial writes, never the decode cap of the live state that write would leave:
+// a retry past the cap is an edit, which rebuilds the document's history (rebuildUpload). It
+// reserves nothing either: it writes and publishes nothing, locks no room and asks no other
+// process, so a named anchor says the retry is taken as content, not that its rebuild will find no
+// room open. The retry's own write still refuses that rebuild where a room of the document may be
+// open (holdRoomForRebuild).
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
 	var refusal *ErrInsertDoesNotFit
 	if !errors.As(err, &refusal) {
@@ -660,7 +666,7 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
-			return refuseRetryPastDecodeCap(live, retry.valid, retry.batch.beforeTree)
+			return refuseUnwritableRetry(live, retry.valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
 			var invalidAsk *ErrInvalidAskBlock
@@ -676,6 +682,25 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		}
 	}
 	return err
+}
+
+// refuseUnwritableRetry is the writer's refusal of a placement retry, the identical batch at an
+// anchor a refusal names, which writes valid over fork, the request's copy of the live document,
+// from held, the tree the retry's batch starts from (pmdoc.UpdateDocument): the checks before it
+// judge trees, and the live document can hold what the writer refuses to write over, such as an
+// embed the reader takes as text. It writes over a private clone of fork, so fork and any room
+// publishing it never see the trial. A clone decodes nothing, so a fork whose state is past the
+// decode cap is judged as any other. It runs only on the refusal path.
+func refuseUnwritableRetry(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdoc.Node) error {
+	if fork == nil {
+		return errors.New("a placement retry has no live document to write over")
+	}
+	copied := fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	// GetXmlFragment takes the document lock, which the transaction holds.
+	fragment := copied.GetXmlFragment(fragmentName)
+	return copied.TransactE(func(transaction *crdt.Transaction) error {
+		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
+	})
 }
 
 // ErrUnkeptBlockIDs is why a placement refusal names no anchor: the tree the request read holds a

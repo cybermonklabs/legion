@@ -200,8 +200,11 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		return answer
 	}
 
-	own := record.UpdateAskKey(worker.token, 71)
-	for _, key := range []string{own, "envoy.role.forward." + own} {
+	// The key names the claim, the row and the row's created_at, in microseconds since the epoch;
+	// an ask in flight across the upgrade to that form names the claim and the row alone.
+	own := "legion-update-ask:" + string(worker.token) + ":71:1797665400123456"
+	before := "legion-update-ask:" + string(worker.token) + ":71"
+	for _, key := range []string{own, "envoy.role.forward." + own, before, "envoy.role.forward." + before} {
 		if answer := news(key); !answer.UpdateAsk || answer.Ended {
 			t.Fatalf("the claim's own update ask under %q = %+v, want it answered as an update ask with the wait not ended", key, answer)
 		}
@@ -213,7 +216,7 @@ func TestOnlyTheClaimsOwnUpdateAskKeyLeavesItsDeclaredWaitStanding(t *testing.T)
 		}
 	}
 
-	if answer := news("envoy.role.forward." + record.UpdateAskKey(other, 71)); answer.UpdateAsk || !answer.Ended {
+	if answer := news("envoy.role.forward.legion-update-ask:" + string(other) + ":71:1797665400123456"); answer.UpdateAsk || !answer.Ended {
 		t.Fatalf("another claim's update-ask key = %+v, want ordinary news that ends the wait", answer)
 	}
 	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID || run.Wait.EndedAt == nil ||

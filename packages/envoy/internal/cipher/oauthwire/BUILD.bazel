@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/oauthwire",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/internal/contracts",
+    ],
 )
 
 go_test(
@@ -17,6 +20,7 @@ go_test(
     srcs = [
         "oauthwire_test.go",
         "projects_test.go",
+        "sha256_test.go",
         "valid_for_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",

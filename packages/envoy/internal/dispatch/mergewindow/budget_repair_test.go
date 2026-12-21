@@ -29,44 +29,47 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
-	h.Evaluator.Load = groupLoad(501)
+	h.Evaluator.Load = groupLoad(2 * mergewindow.PostsPerHour)
 	start := h.Clock.Now()
 	other := replica(h.Evaluator)
 	other.GitHub = h.GitHubClient()
 	other.Repos = []string{"o/other"}
-	for n := range 7 {
+	// A pass a minute apart, alternating between the replicas, one more than the hour's bound lets
+	// post at the minute's bound.
+	passes := mergewindow.PostsPerHour/mergewindow.PostsPerMinute + 1
+	for n := range passes {
 		e := h.Evaluator
 		if n%2 == 1 {
 			e = other
 		}
 		e.Pass(t.Context())
-		if n < 6 {
+		if n < passes-1 {
 			h.Clock.Advance(time.Minute)
 		}
 	}
-	if n := h.GitHub.Attempts(); n != 400 {
-		t.Fatalf("rolling hour attempted %d, want 400", n)
+	if n := h.GitHub.Attempts(); n != mergewindow.PostsPerHour {
+		t.Fatalf("rolling hour attempted %d, want %d", n, mergewindow.PostsPerHour)
 	}
 	var retryAt time.Time
 	if err := h.Store.Pool.QueryRow(t.Context(), `select retry_at from merge_window_passes where repo='o/r'`).Scan(&retryAt); err != nil {
 		t.Fatal(err)
 	}
 	if want := start.Add(time.Hour); !retryAt.Equal(want) {
-		t.Fatalf("the 400-attempt hour retries at %v, want %v", retryAt, want)
+		t.Fatalf("the hour of %d attempts retries at %v, want %v", mergewindow.PostsPerHour, retryAt, want)
 	}
 	h.Clock.Advance(start.Add(time.Hour - time.Nanosecond).Sub(h.Clock.Now()))
 	if next := other.Pass(t.Context()); !next.Equal(retryAt) {
 		t.Fatalf("before the hour boundary the replica retries at %v, want %v", next, retryAt)
 	}
-	if n := h.GitHub.Attempts(); n != 400 {
-		t.Fatalf("before hour boundary attempted %d, want 400", n)
+	if n := h.GitHub.Attempts(); n != mergewindow.PostsPerHour {
+		t.Fatalf("before hour boundary attempted %d, want %d", n, mergewindow.PostsPerHour)
 	}
 	h.Clock.Advance(time.Nanosecond)
 	if next, want := other.Pass(t.Context()), start.Add(time.Hour+time.Minute); !next.Equal(want) {
 		t.Fatalf("at the hour boundary the next minute retries at %v, want %v", next, want)
 	}
-	if n := h.GitHub.Attempts(); n != 460 {
-		t.Fatalf("at hour boundary attempted %d, want 460", n)
+	if n, want := h.GitHub.Attempts(), mergewindow.PostsPerHour+mergewindow.PostsPerMinute; n != want {
+		t.Fatalf("at hour boundary attempted %d, want %d", n, want)
 	}
 
 	for _, row := range []struct {

@@ -554,10 +554,10 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 }
 
 // listIssueSteps is GET /api/v1/issues/{key}/steps: the tasks of the issue's newest plan
-// (workflowstore.NewestPlan), in the plan's order, each with the needs its node records (null
+// (workflowstore.IssuesPlans), in the plan's order, each with the needs its node records (null
 // where the node recorded none), the steps the plan gives it and every run of them ([] where none
 // ran); then every other task with a run, in the order of each such task's first run. It reads the
-// plan node and the runs alone, and no document. A closed issue's runs read as an open one's, and a
+// plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
 // key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a mistyped key
 // never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
 // write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
@@ -584,23 +584,27 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plan, steps))
+	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
 }
 
 // issueStepTasks is what GET /api/v1/issues/{key}/steps answers of issue: the tasks of its newest
-// plan first, plan as workflowstore.NewestPlan reads it (nil for an issue with no plan), in the
-// plan's order and each with its planned steps and its needs, then each other task a run of steps
-// names, in the order of its first run, each task with its runs in the order they ran. GET
+// plan first, the last of plans as IssuesPlans orders them, in the plan's order and each with its
+// planned steps and needs, then each other task a run names, in the order of its first run, each
+// task with its runs in the order they ran. GET
 // /api/v2/issues/{key}/step-tasks pages its Tasks, and GET /api/v2/issues/{key}/steps lists the
 // runs in that order (readIssueStepTasksV2).
-func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstore.StepRead) model.IssueSteps {
+func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
 	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}
+	var plan *workflowstore.Plan
+	if len(plans) > 0 {
+		plan = &plans[len(plans)-1].Plan
+	}
 	if plan != nil {
 		// A planned step stands where the newest run of it stands among the records of the plan's
 		// own run of the issue (its generation): the runs come in the order they happened. A run is
@@ -623,9 +627,10 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
 			}
 		}
+		document := stepPlanDocument(plan.Document)
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
 			for _, word := range task.Steps {
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1
@@ -651,7 +656,34 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.Record())
+		record := step.Record()
+		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
+}
+
+// planInForce finds the newest version of a run's generation that was made by its start. A run
+// without a start takes the newest version of its generation. A matching plan with no document
+// does not fall back to an older plan.
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+	for index := len(plans) - 1; index >= 0; index-- {
+		plan := &plans[index]
+		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
+			document := plan.Plan.Document
+			// Version 0 is the default plan's version.
+			if document == nil || document.Version == 0 {
+				return nil
+			}
+			return document
+		}
+	}
+	return nil
+}
+
+func stepPlanDocument(document *workflowstore.PlanDocument) *model.StepPlanDocument {
+	if document == nil {
+		return nil
+	}
+	return &model.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}
 }

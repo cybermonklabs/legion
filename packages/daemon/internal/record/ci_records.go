@@ -167,10 +167,6 @@ type ClassifiedPush struct {
 	Sender string `json:"sender,omitempty"`
 }
 
-// NoCommit is the commit GitHub names for a ref that does not exist: a push webhook's `after`
-// when the push deleted the branch, and its `before` when the push created it.
-const NoCommit = "0000000000000000000000000000000000000000"
-
 // HeadRun is a pull request's head run (PullRequest.Run): Anchor, the judgement before the run's
 // first step; Pushes, the anchor's pushes and every push recorded since, in delivery
 // order, less those the record's bound let go; Names, the moves synchronizes that moved no head

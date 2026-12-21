@@ -19,8 +19,6 @@ import (
 // with the row's id, the notice's kind and the issue, to its transaction's pool's log once that
 // transaction commits. A transaction that rolls back writes no such line, and neither does a row of
 // another outbox kind, here the controller's copy of the same notice, whose payload is the notice's.
-// Enqueue's path dates its row, so its insert is the one that passes a created_at, which the row
-// keeps; EnqueueID's path passes none.
 func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	const (

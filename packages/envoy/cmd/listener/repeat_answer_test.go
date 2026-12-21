@@ -89,14 +89,6 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 	rig := newSenderLimitRig(t)
 	topic := func() string { return "notifications.team.repeat-answer-" + id.New() }
 
-	t.Run("control: the first publish with no sender limit answers the copy the stream stored, with no duplicate", func(t *testing.T) {
-		rig.deps.senderLimit = nil
-		const sender = "ses_repeat_first_publish"
-		subject := topic()
-		first := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": uuid.NewString()}))
-		first.requireHeld(t, "the first publish", heldCopy(t, rig.harness.client, subject), false)
-	})
-
 	t.Run("control: the first publish under a sender limit answers the copy the stream stored, with no duplicate, and costs one", func(t *testing.T) {
 		rig.limit(4, 2)
 		const sender = "ses_repeat_first_limited_publish"

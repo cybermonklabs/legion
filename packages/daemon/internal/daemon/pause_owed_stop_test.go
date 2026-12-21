@@ -344,9 +344,16 @@ func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
 					rig.handle(stopped, supervise.RequestSuspend{Claim: rig.tokens[stopped], By: supervise.SuspendedByReleased, Pause: pause})
 				}
 				// The retirement itself can owe its write too; the published state and owed stop,
-				// not whether that decision's write landed, are the facts this case exercises.
-				_ = rig.machineOf(stopped).Handle(rig.ctx, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
-				if c := rig.claimOf(stopped); c.State != supervise.StateRetired {
+				// not whether that decision's write landed, are the facts this case exercises. A
+				// retired machine whose writes landed is evicted once it is quiescent
+				// (supervisor.evictLocked), so the pin keeps it for the reads of its claim and its
+				// owed stops.
+				retired, release, found, err := rig.sup.MachineOf(rig.ctx, rig.tokens[stopped])
+				if err != nil || !found {
+					t.Fatalf("pin the %s's machine: found %v, %v", stopped, found, err)
+				}
+				_ = retired.Handle(rig.ctx, supervise.RequestStop{Claim: rig.tokens[stopped], By: supervise.SuspendedByOperator})
+				if c := retired.Claim(); c.State != supervise.StateRetired {
 					t.Fatalf("the stopped claim is %s, want retired", c.State)
 				}
 				if outcome == "owed" {
@@ -354,9 +361,10 @@ func TestARetiredClaimsOwedPauseStopHoldsAndCoversTheRoundsPod(t *testing.T) {
 					if rows := rig.stopRowPods(); len(rows) != 0 {
 						t.Fatalf("the store holds stop rows %q, want none while the stop is owed", rows)
 					}
-				} else if owed := rig.machineOf(stopped).OwedPauseStops(); len(owed) != 0 {
+				} else if owed := retired.OwedPauseStops(); len(owed) != 0 {
 					t.Fatalf("the retired claim owes %+v, want no stop for %s", owed, outcome)
 				}
+				release()
 				if outcome != "no stop" {
 					rig.wantPodHeld("the retired claim's pause stop still holds the pod while paused")
 					if outcome == "owed" {

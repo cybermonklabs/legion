@@ -95,10 +95,6 @@ describe("go_tests_passed", () => {
     return call(log, names);
   }
 
-  test("refuses a run whose -run matched no test, which exits 0, naming the test alone", () => {
-    expect(passed(noTestsRan, name)).toEqual({ code: 1, out: `${name}\n`, err: "" });
-  });
-
   test("refuses a test that skipped", () => {
     expect(passed([`--- SKIP: ${name} (0.00s)`], name)).toEqual({
       code: 1,

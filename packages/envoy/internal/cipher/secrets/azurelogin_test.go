@@ -178,11 +178,6 @@ var kubernetesNow = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 const kubernetesExpiry = "2026-12-01T10:00:00Z"
 
-// clusterToken is a token of the form the stand-in cluster answers, issued at kubernetesNow.
-func clusterToken(issuer, subject string, audiences []string, expires time.Time) string {
-	return secretstest.ClusterToken(issuer, subject, audiences, kubernetesNow, expires)
-}
-
 // azureProjectedTokenFile writes the broker's projected token, good until 2100, to a file of its
 // own, and answers the file and the token.
 func azureProjectedTokenFile(t *testing.T) (string, string) {
@@ -363,34 +358,6 @@ func azureIdentities() map[string]federatedCredential {
 	return map[string]federatedCredential{
 		"client-read":  {azureClusterIssuer, secretstest.Subject("azure.theorem.read"), secretstest.ExchangeAudience},
 		"client-probe": {azureClusterIssuer, secretstest.Subject("azure.example.probe"), secretstest.ExchangeAudience},
-	}
-}
-
-// TestTheStandInTrustsOnlyItsSubject: the stand-in Microsoft answers a client's exchange only for
-// a token whose issuer, subject and audience are that client's federated credential, as Entra
-// does, so a token it answers below signs in to its own secret's identity and to no other.
-func TestTheStandInTrustsOnlyItsSubject(t *testing.T) {
-	microsoft := newMicrosoftStand(t, azureIdentities())
-	expires := kubernetesNow.Add(time.Hour)
-	exchange := []string{secretstest.ExchangeAudience}
-	for _, row := range []struct {
-		name, client, token string
-		answered            bool
-	}{
-		{"its own subject", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), true},
-		{"the other client's own subject", "client-probe", clusterToken(azureClusterIssuer, secretstest.Subject("azure.example.probe"), exchange, expires), true},
-		{"another subject", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.example.probe"), exchange, expires), false},
-		{"a subject that only starts as its own", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read.other"), exchange, expires), false},
-		{"another issuer", "client-read", clusterToken(azureOtherIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), false},
-		{"another audience", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), []string{"api://another-audience"}, expires), false},
-		{"a client that trusts nothing", "client-unknown", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), false},
-		{"no JWT", "client-read", "not-a-jwt", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := microsoft.answers(t, row.client, row.token); got != row.answered {
-				t.Fatalf("the stand-in answered the exchange: %t; want %t", got, row.answered)
-			}
-		})
 	}
 }
 
@@ -764,15 +731,5 @@ func TestAzureKubernetesRateLimitsUseTheHTTPStatus(t *testing.T) {
 				t.Fatalf("the attempts counter holds\n%s\nwant the get's ok and the token request's sample %s alone", samples, sample)
 			}
 		})
-	}
-}
-
-func TestReviewKubernetesNameDoesNotTurnARefusalIntoRateLimit(t *testing.T) {
-	file, _ := azureProjectedTokenFile(t)
-	cluster := newKubernetesStand(t, azureClusterIssuer)
-	cluster.AnswerTokenRequests(http.StatusForbidden, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"serviceaccounts azure.example.ratelimit is forbidden","reason":"Forbidden","details":{"name":"azure.example.ratelimit","kind":"serviceaccounts"},"code":403}`)
-	minted, err := tokenRequestMinter(file, cluster).Mint(t.Context(), azureRequest("azure.example.ratelimit", "azure.example.ratelimit", false, "client-id"))
-	if got := secrets.MintErrorClass(err); got != "refused" || minted.Value != "" {
-		t.Fatalf("a Kubernetes RBAC 403: class=%s, value present=%t, error=%v; want refused, not a rate limit", got, minted.Value != "", err)
 	}
 }

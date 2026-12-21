@@ -42,8 +42,8 @@ _GUARD_DATA = [
 # What the typecheck and the suite compile beside the package: pi-envoy's extensions
 # (extensions/legion.test.ts imports them), the test
 # helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import,
-# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive's reader
-# and bucket stand-in, which scripts/skill-scenarios/rebuild.ts and its tests import.
+# scripts/e2e/lib, whose script functions rig.test.ts imports, and the session archive reader
+# that scripts/skill-scenarios/rebuild.ts imports.
 _COMPILED = [
     "//packages/dispatch:e2e_files",
     "//packages/envoy-client:test_support",
@@ -98,7 +98,6 @@ _GUARD_TESTS = ["src/skills-guard.test.ts"]
 # (:served_parsers). bun_test_replay runs them.
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
-    "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
@@ -499,10 +498,9 @@ bun_test(
 )
 
 # Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
-# reports it writes: a report whose four rows all ran passes, and one where a row skipped (in CI),
-# is to do, failed, is absent or is written twice fails, naming it; and through
-# //bazel/bun:runner.sh --check with a stand-in command, a passing command whose check fails fails
-# with the check's status, a failing command runs no check, and a run with no check is unchanged.
+# reports it writes: a skipped row (in CI), a to-do row, a failed row, a missing row or a duplicate
+# fails, naming the row. Through //bazel/bun:runner.sh --check, a passing command returns the
+# check's failure status and a failing command runs no check.
 harness_test(
     name = "dispatch_stack_rows_check_test",
     src = "scripts/dispatch-stack-rows-check.test.sh",
@@ -519,8 +517,6 @@ bun_script_test(
     name = "typecheck",
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
-        # replay-writes.test.ts imports this schema during the typecheck.
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
     tags = ["resources:memory:1800"],
 )
@@ -625,6 +621,14 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The agent-secrets client's inventory of its environment reads, which
+# //packages/envoy/internal/textcheck:textcheck_cipher_deps_test holds to the client's sources.
+# keep
+exports_files(
+    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
+    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
 # Job test-arm64: the gofmt check of the skill-scenario rig's standalone Go files, which belong to

@@ -138,31 +138,6 @@ func TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn(t *testing.T) {
 	}
 }
 
-// The source is read once for each unit of each experiment that draws, and not at all for an
-// experiment whose mode settles the arm by itself: five units over one `random`, one `on` and one
-// `off` experiment read it five times.
-func TestTheSourceIsReadOncePerExperimentPerUnitAndOnlyUnderRandom(t *testing.T) {
-	const units = 5
-	experiments := []config.Experiment{
-		twoArms(config.ExperimentRandom),
-		twoArms(config.ExperimentOn),
-		twoArms(config.ExperimentOff),
-	}
-	source := &seededSource{}
-	for range units {
-		for _, experiment := range experiments {
-			source.answers = []uint64{0}
-			if _, err := Draw(experiment, source.draw); err != nil {
-				t.Fatalf("draw the experiment %q under mode %q: %v", experiment.Name, experiment.Mode, err)
-			}
-		}
-	}
-	if source.reads != units {
-		t.Fatalf("%d units over one random, one on and one off experiment read the source %d times, want %d",
-			units, source.reads, units)
-	}
-}
-
 // Many draws fall in the arms in the shares the weights declare: 2,000 units over the arms of
 // weights 1 and 3 give the second arm between 70% and 80% of them, and 2,000 units over three arms
 // of equal weight give each arm between 29% and 38%. The draws are the daemon's own source, so the

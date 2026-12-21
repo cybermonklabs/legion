@@ -1,9 +1,8 @@
 // Package testdb gives a test a Postgres database of its own on the devbox and CI Postgres that
-// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; ways to
-// reach it across a network's delay (Delayed) or through a proxy that holds or cuts a commit's
-// reply (CommitFaults); and a pool whose transactions are cancelled between two statements
-// (CancelAfterScan). Without that Postgres there is nothing to run against: a test is skipped,
-// and on GitHub Actions, whose targets start the server, failed (ServerDSN).
+// LEGION_TEST_PG_DSN names, dropped when the test ends, so no test sees another's rows; a proxy
+// that holds or cuts a commit's reply (CommitFaults); and a pool whose transactions are cancelled
+// between two statements (CancelAfterScan). Without that Postgres there is nothing to run against:
+// a test is skipped, and on GitHub Actions, whose targets start the server, failed (ServerDSN).
 // TableRows and ChangedTables (rows.go) read every table of a database's current schema whole, so
 // a test can say which tables a write changed, a row changed in place among them, or that it
 // changed none.
@@ -18,7 +17,7 @@
 // back would be a cycle. Keeping the schema-free half apart is what lets internal/store's own
 // tests take the same fixture every other package's tests take.
 //
-// DatabaseURL, Delayed, CommitFaults and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
+// DatabaseURL, CommitFaults, Outage and PoolBounded are the rewrites of LEGION_TEST_PG_DSN a test
 // binary of this module makes, each through rewriteDSN; DatabaseURL's comment says which callers
 // make them and what the check refuses.
 package testdb
@@ -294,7 +293,7 @@ func RandomName(prefix string) (string, error) {
 // readers that are no pool, and PoolBounded puts the pool keys back for a pool. Every database a
 // test binary of this module names from LEGION_TEST_PG_DSN is named here — create above and
 // Template — so one place reads each rewrite back, and no caller checks
-// itself. The proxy URLs of Delayed and CommitFaults and PoolBounded's pool URL are the other
+// itself. The proxy URLs of CommitFaults and Outage and PoolBounded's pool URL are the other
 // rewrites of a DSN this package makes, and they take the same check (rewriteDSN below). dsn is
 // what LEGION_TEST_PG_DSN holds, which every caller read from that variable, and a refusal names
 // it.
@@ -393,8 +392,8 @@ func PoolBounded(server, dsn string) (string, error) {
 }
 
 // rewrite is what a caller of rewriteDSN changes about the DSN it was given: the database the
-// rewrite must name (DatabaseURL), the address it must send the connection to (Delayed,
-// CommitFaults, Outage), the pool keys of its query, and whether TLS is off. With pools set, the
+// rewrite must name (DatabaseURL), the address it must send the connection to (CommitFaults,
+// Outage), the pool keys of its query, and whether TLS is off. With pools set, the
 // poolRead: none for DatabaseURL, the server's own or pool_max_conns=testpool.PoolConns for
 // PoolBounded.
 // With plain set, it appends sslmode=disable, which pgx reads over an sslmode the query already
@@ -452,7 +451,7 @@ type reading struct {
 // the connect timeout, the TLS each attempt makes (sslmode and the files and checks it names), the
 // attempts it falls back to, and the authentication and protocol options. The server name a TLS
 // attempt verifies, and the host and port of each fallback, follow the host, which reading compares
-// on its own and Delayed moves.
+// on its own and the proxies move.
 type settings struct {
 	connectTimeout           time.Duration
 	tls                      tlsReading

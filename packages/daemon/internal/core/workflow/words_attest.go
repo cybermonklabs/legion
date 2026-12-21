@@ -63,11 +63,18 @@ func closedPullRequestWords(task string, pr PullRequest) string {
 
 // mergedAtAnotherHeadWords is the words of the refusal of task's completion at commit on a pull
 // request merged at another head, pr the merged pull request as the state holds it: they name the
-// merged head.
+// merged head and the route that works. A merge into another issue's branch is no merge of the task
+// (record's pickOwnRow and followsMerge), so a pull request of the task's branch to its base takes its
+// place; after a merge to main the implementer tells its architect what the merged head lacks, which
+// stops the task with stop_task and gives a plan version with a new task in its place.
 func mergedAtAnotherHeadWords(task, commit string, pr PullRequest) string {
+	next := fmt.Sprintf("otherwise tell your architect what %s lacks: it stops task %s with stop_task, then gives a plan version with a new task in its place for that work.", pr.Head, task)
+	if pr.MergedIntoIssueBase {
+		next = "otherwise open a pull request of the task's branch to its base and complete again."
+	}
 	return fmt.Sprintf("pull request %s of task %s is merged at head %s, not at this completion's commit %s, so this completion cannot move the task; nothing was recorded. "+
-		"If %s holds your work, complete again with a report whose head is %s; otherwise your architect decides this issue's phase.",
-		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head)
+		"If %s holds your work, complete again with a report whose head is %s; %s",
+		prName(pr.Repo, pr.Number), task, pr.Head, commit, pr.Head, pr.Head, next)
 }
 
 // settledPullRequestWords is the words of implementsOnSettledPullRequest's refusal of task's

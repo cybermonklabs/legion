@@ -120,11 +120,12 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 // The read's marks start with every key a write site applied (Put, Apply, Evict) once the read's
 // stream read had begun (Read.StreamRead), at a revision past the last sequence that stream read
 // found (Read.LastSeq): a write-through, read-through or delete whose record the bucket stored
-// after that read of the stream, and which reached the copy before this call. One the watcher's
-// snapshot holds, the scan delivers anyway; one stored after the snapshot, the watcher delivers
-// only after its scan's end. Without its mark, the sweep that completes the read would remove a
-// row the bucket holds, until that update arrived, or until the next read when the connection
-// ended first.
+// after that read of the stream, and which reached the copy before this call. A read completes
+// only once its watcher has delivered every record of its keys up to the newest the bucket held
+// when its scan ended (Watcher.completeRead), so the watcher's delivery marks each such key before
+// the sweep as well. These marks still decide one case: a record that left the stream before the
+// watcher delivered it (a purge, an expiry, kvchunk's marker purge), whose key the copy keeps on
+// the write it took rather than sweep a row a write site put there.
 //
 // The marks go by when the copy applied a key, not by its revision alone, and a take the fence
 // dropped counts for nothing, since the revision the fence holds is not that take's. A key the
@@ -132,11 +133,12 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 // sequence space no longer reaches - a JetStream restore keeps the stream's creation time, so the
 // watch sees no recreated bucket - and the read removes it, and its fence, if it does not find it,
 // as it removes any key it does not find; the restored bucket's own record then reaches the copy
-// when the watcher delivers it. Three gaps are still removed until their record arrives: a
-// recreated bucket's first read, which clears the fence first; a record the replaced watcher
-// delivered in the gap (Delivered takes no stream-read count); and, of two watches that overlap,
-// every take after the earlier watch's stream read that its snapshot lacks, when the earlier one
-// installs last, since the later one's BeginRead has already dropped those takes' counts.
+// when the watcher delivers it. Three gaps are not marked here: a recreated bucket's first read,
+// which clears the fence first; a record the replaced watcher delivered in the gap (Delivered
+// takes no stream-read count); and, of two watches that overlap, every take after the earlier
+// watch's stream read that its snapshot lacks, when the earlier one installs last, since the later
+// one's BeginRead has already dropped those takes' counts. None of them is swept while the bucket
+// holds its record: the read's wait has the watcher deliver that record first.
 func (c *Copy[V]) BeginRead(read Read) {
 	c.marks.begin()
 	c.readEpoch = read.Epoch

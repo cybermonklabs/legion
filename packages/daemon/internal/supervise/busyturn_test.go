@@ -616,8 +616,7 @@ func TestABusyRecordedClaimIsRestoredWorkingAndAskedAgain(t *testing.T) {
 // the turn's one: one start line and one end line bracket the turn, and the start writes a line
 // of its own instead. The record dated the turn from the busy answer,
 // its first word of it (recordBusyTurn), and the start dates it again at its own moment. It
-// answers the record's question, so the sweep stops asking, and the turn's agent_end ends it. A
-// turn of the agent's own confirms nothing.
+// answers the busy-turn question. A turn of the agent's own confirms nothing.
 func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -658,7 +657,7 @@ func TestTheStartOfATurnABusyAnswerRecordedWritesNoSecondStartLine(t *testing.T)
 		t.Fatalf("marks after the start: busy turn %v, want none: the daemon read this start", busy)
 	}
 
-	// The start answered the record's question: the sweep asks nothing of the turn any more.
+	// This non-phase task does not arm another sweep question after the start.
 	h.conn.SetStreaming(false)
 	h.observe(runtime.Alive)
 	h.wantState(StateWorking)
