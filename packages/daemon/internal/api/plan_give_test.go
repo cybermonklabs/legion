@@ -755,6 +755,31 @@ func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
 	}
 }
 
+// countedPlans is the record store with each read of a plan in force (Plan) counted.
+type countedPlans struct {
+	record.Store
+	reads int
+}
+
+func (c *countedPlans) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
+	c.reads++
+	return c.Store.Plan(ctx, tx, issue, generation)
+}
+
+// A refused plan can hold many merging tasks without the acceptance, and the check asks carried of
+// each: the route reads the plan in force once for all of them.
+func TestTheRouteReadsThePlanInForceOnceForEveryMergingTaskItJudges(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.seedMergeWithoutAcceptance(t, record.TaskRunning)
+	counted := &countedPlans{Store: record.NewStore()}
+	s := &server{pool: w.h.store.Pool(), records: counted}
+	carried := s.carriedInForce(t.Context(), "LEGION-209", 1)
+	got := []bool{carried("a"), carried("b"), carried("c"), carried("a")}
+	if want := []bool{true, false, false, true}; !slices.Equal(got, want) || counted.reads != 1 {
+		t.Fatalf("carried = %v after %d reads of the plan in force, want %v after one", got, counted.reads, want)
+	}
+}
+
 // The plan in force of LEGION-209 is version 1 of childDoc. Task a ends in owner acceptance but
 // has no attester: a release before the attestation check took it from the root's architect.
 // The workflow compares later versions with it (compareVersion, plan.UnattestedSince). Version 2

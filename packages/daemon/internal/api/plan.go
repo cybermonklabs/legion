@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -208,10 +209,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	// A plan whose one reason is a missing final acceptance goes to the workflow's locked read of
 	// the plan in force. A plan refused for another reason names that reason only for a task the
 	// plan in force, read here, does not carry; a race with that read changes only the reasons.
-	refusals, finalAcceptance := plan.RegistrationRefusals(given, s.deployment, func(task string) bool {
-		stored, err := s.planInForce(r.Context(), req.Issue, generation)
-		return err == nil && stored.CarriesMergingTask(task)
-	})
+	refusals, finalAcceptance := plan.RegistrationRefusals(given, s.deployment, s.carriedInForce(r.Context(), req.Issue, generation))
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
@@ -275,6 +273,21 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 		return nil, err
 	}
 	return &stored.Version, nil
+}
+
+// carriedInForce is plan.RegistrationRefusals' carried for a give to issue at generation: whether
+// the plan in force carries a task as its merging task (record.StoredPlan.CarriesMergingTask). It
+// reads that plan at most once, at its first call, since the check calls it for each merging task
+// that lacks the acceptance, and a read that fails carries no task, so the reason is listed.
+func (s *server) carriedInForce(ctx context.Context, issue string, generation uint64) func(task string) bool {
+	inForce := sync.OnceValue(func() *record.StoredPlan {
+		stored, err := s.planInForce(ctx, issue, generation)
+		if err != nil {
+			return nil
+		}
+		return stored
+	})
+	return func(task string) bool { return inForce().CarriesMergingTask(task) }
 }
 
 // planInForce is the plan in force of issue at generation (record.Store.Plan), read in one short
