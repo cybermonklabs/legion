@@ -111,6 +111,13 @@
         }
       },
       {
+        "name": "ancestor_in_backlog",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
         "name": "route_status",
         "in": "query",
         "schema": {

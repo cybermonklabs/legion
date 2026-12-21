@@ -24,6 +24,9 @@
         }
       ]
     },
+    "ancestor_in_backlog": {
+      "type": "boolean"
+    },
     "assignee": {
       "type": [
         "null",
