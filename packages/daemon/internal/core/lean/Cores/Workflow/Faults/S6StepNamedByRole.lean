@@ -50,18 +50,22 @@ def guard (s : State) (b : Backward) (ti : Nat) (target : Int64) (two : List Int
   let roles := backwardRoles t stands
   if b.to == "" then .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardNoToWords b.role s.issue }
   else if two.length == 2 && roles.length > 0 then
-    .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardTwoWords t.id s.issue (two.headD 0)
-      (stepAt t (two.headD 0)).1.role (two.getLastD 0) (stepAt t (two.getLastD 0)).1.role stands (theRoles roles) }
+    .refused
+      { status := 409, code := "BACKWARD_REFUSED",
+        words := backwardTwoWords t.id s.issue (two.headD 0) (stepAt t (two.headD 0)).1.role (two.getLastD 0)
+          (stepAt t (two.getLastD 0)).1.role stands (theRoles roles) }
   else backwardGuard s b ti target two
 
 /-- The copy's `backwardJudge` before S6Words: the step `returnTo` names named by its line's role. -/
 def judge (s : State) (b : Backward) : BackwardJudged :=
   if b.role == Architect && b.generation != 0 && b.generation != s.generation then
-    .refused { status := 409, code := "BACKWARD_STALE_GENERATION",
-      words := backwardStaleGenerationWords s.issue b.generation s.generation, unspent := true }
+    .refused
+      { status := 409, code := "BACKWARD_STALE_GENERATION",
+        words := backwardStaleGenerationWords s.issue b.generation s.generation, unspent := true }
   else if b.role == Architect && b.run != s.openStep then
-    .refused { status := 409, code := "BACKWARD_STALE_ENTRY", words := backwardStaleEntryWords s.issue b.run s.openStep,
-      unspent := true }
+    .refused
+      { status := 409, code := "BACKWARD_STALE_ENTRY", words := backwardStaleEntryWords s.issue b.run s.openStep,
+        unspent := true }
   else if (backwardScope s b).2.code != "" then .refused (backwardScope s b).2
   else
     let ti := (backwardScope s b).1
@@ -73,8 +77,10 @@ def judge (s : State) (b : Backward) : BackwardJudged :=
       if !backwardReturnFits t b.returnTo then
         .refused { status := 409, code := "BACKWARD_REFUSED", words := returnRefusal s.issue t stands b.returnTo }
       else if (stepAt t b.returnTo).1.phase != b.to then
-        .refused { status := 409, code := "BACKWARD_REFUSED", words := backwardReturnPhaseWords b.returnTo b.returnTo
-          (stepAt t b.returnTo).1.role t.id (stepAt t b.returnTo).1.phase b.to }
+        .refused
+          { status := 409, code := "BACKWARD_REFUSED",
+            words := backwardReturnPhaseWords b.returnTo b.returnTo (stepAt t b.returnTo).1.role t.id
+              (stepAt t b.returnTo).1.phase b.to }
       else guard s b ti b.returnTo []
     else guard s b ti (backwardPlace t stands b.to).1 (backwardPlace t stands b.to).2
 
