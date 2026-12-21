@@ -182,6 +182,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper puts the tree's `bin/` first on `PATH` and sets `PGBIN` to it, and the tree is in the test's data, so its files are inputs of the test's key.
   It and `postgresql` each set `PGBIN`, so a target names one of them: `tool_attributes` refuses a target that names both.
 
+- `qemu_counter` declares the instruction counter of `bazel/qemu`: Debian bookworm's qemu-user 7.2 for the host's architecture with the libraries it links, locked packages of `bazel/qemu/packages.lock.json` unpacked as `postgresql`'s are, and the insnwin plugin, which `//bazel/qemu:insnwin` builds from `bazel/qemu/insnwin.c` against the header that lock pins and loads into that qemu-user, through `bazel/qemu/build-insnwin.sh`, the script a remote test's pod runs too.
+  The wrapper sets `LEGION_TEST_QEMU` to the qemu-user and `LEGION_TEST_INSNWIN` to the plugin, which `internal/insncounttest` reads and fails without; every target of a counted test names this tool and sets `race = "off"`.
+
 - `source_tree` declares no file: the wrapper copies the target's declared files out of the runfiles' main tree, links dereferenced, into `$TEST_TMPDIR/checkout` and names it `LEGION_TEST_CHECKOUT`, which `testcheckout.Find` and `bazel/sh/checkout.sh` read in place of the live checkout, so a go command builds, lists or vets there what the target declares and nothing else.
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.

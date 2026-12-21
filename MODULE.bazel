@@ -788,3 +788,20 @@ deb_package(
     executables = {"tmux": "usr/bin/tmux"},
     package = "tmux",
 )
+
+# The instruction counter (bazel/qemu, bazel/tools/defs.bzl's qemu_counter tool): Debian bookworm's
+# qemu-user 7.2 and the libraries it links, without a host apt install, and QEMU v7.2.0's plugin
+# header, which //bazel/qemu:insnwin builds the plugin against, each at bazel/qemu's lock.
+deb_package(
+    name = "qemu",
+    executables = {
+        "qemu-aarch64": "usr/bin/qemu-aarch64",
+        "qemu-x86_64": "usr/bin/qemu-x86_64",
+    },
+    lock = "//bazel/qemu:packages.lock.json",
+    package = "qemu",
+)
+
+qemu_plugin_header = use_repo_rule("//bazel/qemu:repositories.bzl", "qemu_plugin_header")
+
+qemu_plugin_header(name = "qemu_plugin_header")
