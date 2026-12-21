@@ -3,6 +3,7 @@ package compact
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -63,38 +64,41 @@ func snapToolCall(name, args string) string {
 	var call strings.Builder
 	call.WriteString(runePrefix(name, toolLineChars))
 	call.WriteByte('(')
-	dec := json.NewDecoder(strings.NewReader(args))
-	if first, err := dec.Token(); err != nil || first != json.Delim('{') {
-		call.WriteString(runePrefix(args, argumentChars))
+	cut := false
+	if !strings.HasPrefix(strings.TrimSpace(args), "{") || !json.Valid([]byte(args)) {
+		call.WriteString(markedPrefix(args, argumentChars))
 	} else {
+		dec := json.NewDecoder(strings.NewReader(args))
+		_, _ = dec.Token() // json.Valid and the opening brace establish the object.
 		call.WriteByte('{')
 		sep := ""
 		for dec.More() && utf8.RuneCountInString(call.String()) < toolLineChars {
-			key, err := dec.Token()
-			if err != nil {
-				break
-			}
+			key, _ := dec.Token()
 			var value json.RawMessage
-			if err := dec.Decode(&value); err != nil {
-				break
-			}
-			quotedKey := snapJSONText(runePrefix(key.(string), toolLineChars))
+			_ = dec.Decode(&value)
+			quotedKey := snapJSONText(markedPrefix(key.(string), toolLineChars))
 			call.WriteString(sep)
 			call.Write(quotedKey)
 			call.WriteByte(':')
 			if value[0] == '"' {
 				var text string
 				_ = json.Unmarshal(value, &text)
-				call.Write(snapJSONText(runePrefix(text, argumentChars)))
+				call.Write(snapJSONText(markedPrefix(text, argumentChars)))
 			} else {
-				call.WriteString(runePrefix(string(value), argumentChars))
+				call.WriteString(markedPrefix(string(value), argumentChars))
 			}
 			sep = ","
 		}
+		cut = dec.More()
 		call.WriteByte('}')
 	}
 	call.WriteByte(')')
-	return runePrefix(call.String(), toolLineChars)
+	text := call.String()
+	prefix := runePrefix(text, toolLineChars)
+	if cut || len(prefix) < len(text) {
+		return prefix + " [...call cut...]"
+	}
+	return text
 }
 
 func snapJSONText(s string) []byte {
@@ -137,7 +141,17 @@ func writeToolOutput(out *strings.Builder, parts event.Parts) {
 		bounded.WriteString(text)
 	}
 	out.WriteString(stripEscapes(bounded.String()[:split]))
+	out.WriteString(cutMark(n - toolLineChars))
 	out.WriteString(stripEscapes(bounded.String()[split:]))
+}
+
+func cutMark(n int) string { return fmt.Sprintf(" [...%d characters cut...] ", n) }
+
+func markedPrefix(text string, maxChars int) string {
+	if prefix := runePrefix(text, maxChars); len(prefix) < len(text) {
+		return prefix + cutMark(utf8.RuneCountInString(text[len(prefix):]))
+	}
+	return text
 }
 
 func runePrefix(text string, n int) string {

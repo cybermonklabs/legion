@@ -20,6 +20,8 @@ const (
 	frameTokenBudget  = 5024
 	retainedUserChars = 4 * 64000
 	snapLead          = "Earlier history of this session, rendered as images. Text at both ends and the user's messages are kept as text."
+	snapTextLead      = "Earlier history of this session, kept as text, with the user's messages."
+	snapKeptPrefix    = "legion-snapcompact-kept:"
 )
 
 type snapcompact struct{}
@@ -59,7 +61,7 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	kept, err := retainedUserParts(w.Events)
+	kept, err := retainedUserParts(w.Events, archive.kept)
 	if err != nil {
 		return Result{}, err
 	}
@@ -73,9 +75,14 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 		parts = append(parts, snapText(strings.ReplaceAll(tail, "\n ", "\n")))
 	}
 	parts = append(parts, kept...)
-	res := Result{WindowItems: []event.Item{{Type: event.ItemMessage, Role: event.RoleUser, Content: parts[1:]}}}
-	lead := snapLead
+	item := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: parts[1:]}
+	if len(kept) > 0 {
+		item.ID = snapKeptID(len(kept))
+	}
+	res := Result{WindowItems: []event.Item{item}}
+	lead := snapTextLead
 	if len(archive.middle) > 0 {
+		lead = snapLead
 		limit := min(maxSnapFrames, in.Model.Entry.ImageLimit/2)
 		if threshold := in.Threshold; threshold > 0 {
 			// Use the next head and the untouched tail, not the covered request.
@@ -120,6 +127,7 @@ func (m snapcompact) Run(ctx context.Context, in Input) (Result, error) {
 
 type snapArchive struct {
 	head, tail string
+	kept       event.Parts
 	middle     []snapChunk
 }
 
@@ -140,11 +148,34 @@ func snapArchiveOf(w reqctx.Window, shape Shape) (snapArchive, error) {
 		return snapArchive{}, err
 	}
 	var refs []snapFrameAt
-	if cp := w.Checkpoint; cp != nil && cp.Frames > 0 {
-		refs = make([]snapFrameAt, 0, cp.Frames)
+	var kept event.Parts
+	var openingItems int
+	if cp := w.Checkpoint; cp != nil {
+		openingItems = len(cp.WindowItems)
+		if cp.Frames > 0 {
+			refs = make([]snapFrameAt, 0, cp.Frames)
+		}
+		for i := range openingItems {
+			item := &items[i]
+			count, err := snapKeptCount(*item)
+			if err != nil {
+				return snapArchive{}, err
+			}
+			if count > 0 {
+				// The archive already holds these inputs in their chronological
+				// places. Keep the extra, newest-first copies out of the images.
+				cut := len(item.Content) - count
+				if len(kept) == 0 {
+					kept = item.Content[cut:]
+				} else {
+					kept = slices.Concat(item.Content[cut:], kept)
+				}
+				item.Content = item.Content[:cut]
+			}
+		}
 	}
 	raw := serializeSnapcompact(items, func(i, offset int, url string) bool {
-		if refs == nil || i >= len(w.Checkpoint.WindowItems) {
+		if refs == nil || i >= openingItems {
 			return false
 		}
 		ref, ok := strings.CutPrefix(url, "legion-frame:")
@@ -177,7 +208,7 @@ func snapArchiveOf(w reqctx.Window, shape Shape) (snapArchive, error) {
 	capacity := shape.capacity()
 	headEnd := len(runePrefix(text, capacity))
 	tailStart := headEnd + len(runePrefix(text[headEnd:], max(0, utf8.RuneCountInString(text)-2*capacity)))
-	a := snapArchive{head: text[:headEnd], tail: text[tailStart:]}
+	a := snapArchive{head: text[:headEnd], tail: text[tailStart:], kept: kept}
 	cursor := headEnd
 	for _, ref := range refs {
 		at := min(tailStart, max(headEnd, ref.offset))
@@ -277,7 +308,23 @@ func renderSnapMiddle(ctx context.Context, w reqctx.Window, chunks []snapChunk, 
 
 func snapText(text string) event.Part { return event.Part{Type: "input_text", Text: text} }
 
-func retainedUserParts(events []event.Event) (event.Parts, error) {
+func snapKeptID(count int) string { return snapKeptPrefix + strconv.Itoa(count) }
+
+// The item ID marks the final parts so the checkpoint still opens with one
+// user message. The request builder does not send the ID to the model.
+func snapKeptCount(item event.Item) (int, error) {
+	suffix, ok := strings.CutPrefix(item.ID, snapKeptPrefix)
+	if !ok {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(suffix)
+	if err != nil || n <= 0 || n >= len(item.Content) || item.Type != event.ItemMessage || item.Role != event.RoleUser {
+		return 0, fmt.Errorf("invalid retained-part count in snapcompact item ID %q", item.ID)
+	}
+	return n, nil
+}
+
+func retainedUserParts(events []event.Event, earlier event.Parts) (event.Parts, error) {
 	var kept event.Parts
 	left := retainedUserChars
 	for i := len(events) - 1; i >= 0 && left > 0; i-- {
@@ -305,6 +352,15 @@ func retainedUserParts(events []event.Event) (event.Parts, error) {
 			if text.Len() != 0 {
 				kept = append(kept, snapText(text.String()))
 			}
+		}
+	}
+	for _, part := range earlier {
+		if left == 0 {
+			break
+		}
+		if text := runePrefix(part.Text, left); text != "" {
+			kept = append(kept, snapText(text))
+			left -= utf8.RuneCountInString(text)
 		}
 	}
 	return kept, nil

@@ -65,6 +65,9 @@ func TestSnapcompactFewPages(t *testing.T) {
 	if len(res.Frames) != 0 || len(res.WindowItems[0].Content) != 4 {
 		t.Fatalf("a two-page transcript returned %d frames and %d parts", len(res.Frames), len(res.WindowItems[0].Content))
 	}
+	if lead := res.WindowItems[0].Content[0].Text; !strings.Contains(lead, "kept as text") || strings.Contains(lead, "images") {
+		t.Errorf("text-only checkpoint announces %q", lead)
+	}
 	for _, p := range res.WindowItems[0].Content {
 		if strings.Contains(p.Text, "uncovered request") {
 			t.Fatal("the checkpoint includes input after CoversTo")
@@ -169,6 +172,51 @@ func TestSnapcompactKeepsEarlierFrames(t *testing.T) {
 	}
 }
 
+func TestSnapcompactKeepsEarlierInputs(t *testing.T) {
+	t.Parallel()
+	oldest := "KEEPME-one " + strings.Repeat("k", 20000)
+	old := snapFixture(t, strings.Repeat("a", 58000), oldest, "KEEPME-two", "KEEPME-three")
+	first := runSnap(t, old)
+	in := snapFixture(t, strings.Repeat("n", 10000), "latest request")
+	in.Source.Checkpoint = &event.Checkpoint{Method: event.MethodSnapcompact, WindowItems: first.WindowItems, Frames: len(first.Frames)}
+	if err := in.Source.SetFrames(first.Frames); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := snapArchiveOf(in.Source, Wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	text.WriteString(archive.head)
+	for _, c := range archive.middle {
+		text.WriteString(c.text)
+	}
+	text.WriteString(archive.tail)
+	for _, want := range []struct {
+		prompt string
+		count  int
+	}{{"KEEPME-one", 0}, {"KEEPME-two", 1}, {"KEEPME-three", 1}} {
+		if got := strings.Count(text.String(), want.prompt); got != want.count {
+			t.Errorf("%s appears %d times in the new archive, want %d", want.prompt, got, want.count)
+		}
+	}
+	res := runSnap(t, in)
+	parts := res.WindowItems[0].Content
+	for i, want := range []string{"latest request", "KEEPME-three", "KEEPME-two", oldest} {
+		if len(parts) < 4 || parts[len(parts)-4+i].Text != want {
+			t.Fatalf("second compaction lost retained input %d or changed its order", i+1)
+		}
+	}
+
+	id := first.WindowItems[0].ID
+	for _, corrupt := range []string{id + "x", strings.TrimRight(id, "0123456789") + "99999"} {
+		in.Source.Checkpoint.WindowItems[0].ID = corrupt
+		if _, err := snapArchiveOf(in.Source, Wide); err == nil {
+			t.Errorf("archived checkpoint with invalid retained-part ID %q", corrupt)
+		}
+	}
+}
+
 func TestSnapcompactNotVision(t *testing.T) {
 	t.Parallel()
 	in := snapFixture(t, "This route cannot read images.")
@@ -187,19 +235,26 @@ func TestSnapcompactSerialization(t *testing.T) {
 		{Type: event.ItemFunctionCallOutput, Output: event.Text(event.RoleUser, strings.Repeat("h", 1200)+"DROP_ME"+strings.Repeat("t", 800)).Content},
 	}
 	lines := strings.Split(strings.TrimSuffix(serializeSnapcompact(items, nil), "\n"), "\n")
-	if len(lines) != 4 || lines[0] != "assistant: work" || lines[1] != `assistant: lookup({"long":"`+strings.Repeat("é", 500)+`","small":[1,true],"shell":"make test && cat <a >b 2>&1"})` {
-		t.Fatalf("unexpected transcript: %q", lines)
+	if len(lines) != 4 || lines[0] != "assistant: work" {
+		t.Fatalf("wrong transcript roles or line count")
 	}
-	if len(lines[2]) != len("assistant: ")+2000 || !strings.HasPrefix(lines[2], "assistant: edit(") {
-		t.Fatalf("tool call length = %d; want 2000 characters after the role", len(lines[2])-len("assistant: "))
+	if lines[1] != `assistant: lookup({"long":"`+strings.Repeat("é", 500)+` [...3 characters cut...] ","small":[1,true],"shell":"make test && cat <a >b 2>&1"})` {
+		t.Error("a truncated argument does not announce its cut")
 	}
-	if lines[3] != "tool: "+strings.Repeat("h", 1200)+strings.Repeat("t", 800) {
-		t.Fatal("tool result did not keep a 1,200-character head and 800-character tail")
+	const marker = " [...call cut...]"
+	if len(lines[2]) != len("assistant: ")+2000+len(marker) || !strings.HasPrefix(lines[2], "assistant: edit(") || !strings.HasSuffix(lines[2], marker) {
+		t.Error("the bounded tool call does not announce its cut")
+	}
+	if lines[3] != "tool: "+strings.Repeat("h", 1200)+" [...7 characters cut...] "+strings.Repeat("t", 800) {
+		t.Error("the result does not mark the gap between the 1,200-character head and 800-character tail")
 	}
 	head := strings.Repeat("h", 1196)
 	clipped := event.Item{Type: event.ItemFunctionCallOutput, Output: event.Parts{{Text: head + "\x1b[12;31m" + strings.Repeat("t", 800)}}}
-	if got := normalizeRenderText(serializeSnapcompact([]event.Item{clipped}, nil)); got != "tool: "+head+"[12"+strings.Repeat("t", 800)+"¶ " {
-		t.Fatalf("a cut terminal escape swallowed the start of the result tail")
+	if got := normalizeRenderText(serializeSnapcompact([]event.Item{clipped}, nil)); got != "tool: "+head+"[12 [...4 characters cut...] "+strings.Repeat("t", 800)+"¶ " {
+		t.Error("clipping a terminal escape did not preserve the two text edges")
+	}
+	if got := snapToolCall("bad", `{"a":"x","b":oops}`); got != `bad({"a":"x","b":oops})` {
+		t.Errorf("malformed arguments disappeared: %q", got)
 	}
 }
 
