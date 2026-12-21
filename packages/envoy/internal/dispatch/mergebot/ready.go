@@ -13,9 +13,6 @@ const CIOKCheck = "ci-ok"
 
 const PrivateNamesCheck = "private-names"
 
-// LegionVerificationCheck is the original name of the Dispatch check that carries the design gate.
-const LegionVerificationCheck = "Legion verification"
-
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
 // Read means the reads succeeded, including a Git-history proof where needed. A check whose
