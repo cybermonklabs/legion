@@ -146,6 +146,40 @@ type costDatabase interface {
 	execIssues(ctx context.Context, statement string) (int64, error)
 	autovacuum(ctx context.Context) (autovacuumReading, error)
 	filterValues(ctx context.Context) (continuationFilterValues, error)
+	issueListTimes(ctx context.Context, at string) (issueListTimesReading, error)
+}
+
+// continuationIssueListTimesStatement reads issue_list_times beside issues: its rows, the count of
+// issues and its size with its index and TOAST.
+const continuationIssueListTimesStatement = `
+	select (select count(*) from issue_list_times), (select count(*) from issues),
+	       pg_total_relation_size('issue_list_times')`
+
+// issueListTimesReading is continuationIssueListTimesStatement's answer at a point of the run (At).
+// Dispatch's rule for a table (dispatch://INFRA-6722/spec#b-r-database) holds it to one row for each
+// issue, and the run records its size and bytes per issue.
+type issueListTimesReading struct {
+	At     string `json:"at"`
+	Rows   int64  `json:"rows"`
+	Issues int64  `json:"issues"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// bytesPerIssue is the table's size over the count of issues, 0 for none.
+func (t issueListTimesReading) bytesPerIssue() float64 {
+	if t.Issues == 0 {
+		return 0
+	}
+	return float64(t.Bytes) / float64(t.Issues)
+}
+
+// issueListTimes reads continuationIssueListTimesStatement.
+func (d continuationDB) issueListTimes(ctx context.Context, at string) (issueListTimesReading, error) {
+	reading := issueListTimesReading{At: at}
+	if err := d.conn.QueryRow(ctx, continuationIssueListTimesStatement).Scan(&reading.Rows, &reading.Issues, &reading.Bytes); err != nil {
+		return reading, fmt.Errorf("read issue_list_times %s: %w", at, err)
+	}
+	return reading, nil
 }
 
 // vacuum runs continuationVacuumStatement outside any transaction block, as the tables' owner, so

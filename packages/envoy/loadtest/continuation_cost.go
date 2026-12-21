@@ -181,7 +181,8 @@ func continuationLastPlace(total int) (place, chunk int) {
 // caller's first page of each of the two lists without continuation, and stops unless the first
 // page's total of each equals its SQL count, and, where expectTotal is set (the seed's corpus), the
 // largest list's equals it. The project's list is project, or the largest project the caller sees.
-// So a list of another size, whose last page lies in another chunk, is never timed.
+// So a list of another size, whose last page lies in another chunk, is never timed. It then reads
+// issue_list_times beside issues (readIssueListTimes).
 func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error {
 	counts, err := r.db.visibleCounts(ctx, r.summary.Caller)
 	if err != nil {
@@ -229,6 +230,18 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 		fmt.Printf("continuation-cost: preflight: %s holds %d issues (SQL %d); its last page starts at place %d, in chunk %d\n",
 			list.Path, list.FirstTotal, list.SQLTotal, list.LastPlace, list.LastChunk)
 	}
+	return r.readIssueListTimes(ctx, "at the preflight")
+}
+
+// readIssueListTimes reads issue_list_times beside issues at the point of the run at, keeps the
+// reading in summary.json and prints it.
+func (r *continuationCost) readIssueListTimes(ctx context.Context, at string) error {
+	t, err := r.db.issueListTimes(ctx, at)
+	if err != nil {
+		return err
+	}
+	r.summary.IssueListTimes = append(r.summary.IssueListTimes, t)
+	fmt.Printf("continuation-cost: issue_list_times %s: %d rows for %d issues, %d bytes, %.1f bytes per issue\n", at, t.Rows, t.Issues, t.Bytes, t.bytesPerIssue())
 	return nil
 }
 
@@ -695,6 +708,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		}
 	}
 	r.client.afterEach = nil
+	if err := r.readIssueListTimes(ctx, "after the measurements"); err != nil {
+		return err
+	}
 	lines, err := readContinuationLog(r.log)
 	if err != nil {
 		return err
@@ -710,6 +726,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	verdict.addGrowth(growth)
 	verdict.requireContinuations(r.summary.GroupWAL)
 	verdict.addFilteredGroups(lines, r.summary.FilteredGroups)
+	verdict.requireIssueListTimes(r.summary.IssueListTimes)
 	if r.pgLogDir != "" {
 		spans, err := readCheckpoints(r.pgLogDir)
 		if err != nil {

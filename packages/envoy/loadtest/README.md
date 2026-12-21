@@ -4975,9 +4975,10 @@ script's header describes in full:
 
 - `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head, the
   image's PostgreSQL 18 and `LOADTEST_PG_LOCALE=en_US.UTF-8` with the libc provider,
-  `start`; the data directory's device, the machine's CPU and `pg_test_fsync` on that device
-  (`disk.txt`, `pg_test_fsync.txt`), a device other than the node's local SSD array ending the
-  run with 4 (`disk_reading`); and `seed --corpus issue-list-scale` at
+  `start`, PostgreSQL's data directory on the data volume `/pgdata` (`pg_disk`); the data
+  directory's device, its storage class, the node's block devices, the machine's CPU and
+  `pg_test_fsync` on that device (`disk.txt`, `pg_test_fsync.txt`), a device other than the data
+  volume's ending the run with 4 (`disk_reading`); and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
   `issues_rank_list_order` built again on the seeded template by its migration's own `create index
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
@@ -4990,8 +4991,10 @@ script's header describes in full:
   10's test runs where the issue pod cannot compile it); then `stack.sh reset` and
   `loadgen continuation-cost`, below; then the run's updates of `issues` and how many of them were
   heap-only (`pg_stat_user_tables`), read until two readings 11 s apart agree, in
-  `issues-updates.tsv`.
-- `negative-control`: the same without the built-server test, after `git apply` of
+  `issues-updates.tsv`; then, where the judge gave a verdict, `loadgen continuation-writes` on the
+  same database, below, into `writes/`, whose figures no term judges; and
+  the stack's PostgreSQL log, whose checkpoints the judge names, in `pg-log.tar.gz`.
+- `negative-control`: the same without the built-server test and the write phases, after `git apply` of
   `job/continuation-negative-control.patch` onto the cloned head before anything is built, so
   `loadgen` and `envoy-dispatch` (built from the patched checkout) both carry it. The patch changes
   `continuation.KeyRowsStatement` alone: a later page reads its key rows from chunk 0 to the chunk
@@ -5039,7 +5042,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    `GET /api/v2/issues?limit=250` and of `GET /api/v2/projects/{key}/issues?limit=250`, the
    project's list being `-project` or the largest project the caller sees. It stops unless each
    first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
-   equals it (the seed's 178,440 with `-project P01`).
+   equals it (the seed's 178,440 with `-project P01`). It then reads `issue_list_times` beside
+   `issues`: its rows, the count of issues and its size with its index and TOAST
+   (`summary.json`'s `issue_list_times`), which the run reads again after the measurements.
 2. The quiet gate, before the first timed request: the run waits until the database Dispatch serves
    is quiet, that is until 30 reads in a row, 1 s apart, see no backend of that database but the
    run's own `active` in `pg_stat_activity`; a read that sees one starts the count again. After the
@@ -5148,6 +5153,10 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    answer within the client's 2 minutes counts against its group, which stops at its second, so a
    form that never answers costs the run 4 minutes. Each group names its caller, the keys its list
    holds (its first pages' `total`), its first pages sent, unanswered and that made a continuation.
+   Right after each group of an `updated_from` or a `closed_from`, alone or with the label, the run
+   sends its request once without `continuation=true` (`total-<form>`) and keeps that `total`
+   (`total_without_continuation`), which the plain list reads from `issues` and the continued one
+   from `issue_list_times` (`readPlainTotal`).
    Then, for each `updated_from` and `closed_from` alone whose `sort=status` group on the largest
    list holds at least half of its issues, one more filtered group of that window,
    `filtered-issues-status-<window>-dirty10`: autovacuum off on `issues`, a tenth of its heap's
@@ -5204,7 +5213,10 @@ made a continuation (answered 200 with a `rel="next"` link; `summary.json`'s
 its second-page group short. It holds each filtered group whose list holds more keys than a page,
 or that left a first page unanswered, to the same p95 and p99, and fails it for each first page that
 did not answer and for each answered one that made no continuation; a filtered group whose list fits
-one page is shown and judged by nothing (`addFilteredGroups`). `continuation-judge` alone reads no
+one page is shown and judged by nothing but its total (`addFilteredGroups`). It fails a group of a
+time window whose request without `continuation=true` answered another `total`, or none, and the
+whole verdict where a reading of `issue_list_times` holds other than one row for each issue
+(`requireIssueListTimes`). `continuation-judge` alone reads no
 `summary.json`. `--by
 continuation` groups production's lines by their `continuation` field, first pages and later
 pages, each held to p95 and p99 and to at most one 5xx in 1,000, as the two together are; a line
@@ -5232,8 +5244,11 @@ INFRA-7548's; `cost`, `negative-control` and `copy` are timed (a CPU request equ
 16 with `theorem.dev/cpu-qos: "guaranteed"`, no `runtimeClassName`, 32 GiB, a 5-hour deadline for
 `cost` and `negative-control` and a 4-hour one for `copy`), and `tests` runs on Spot under gVisor.
 `cost` and `negative-control` run on `build-nosandbox` with their scratch on a 200Gi emptyDir of
-the node's local SSD, a disk no slower than production's SSD persistent disk, since a first page
-extends `issue_continuation_keys` and flushes the WAL inside its key statement; through
+the node's local SSD, and PostgreSQL's data directory and WAL on a 200Gi `build-scratch` claim
+mounted at `/pgdata`: network-attached SSD, Hyperdisk Balanced on the C4D machines whose local-SSD
+shapes the 550Gi request of ephemeral storage asks for, since a first page extends
+`issue_continuation_keys` and flushes the WAL inside its key statement, so the disk's sync time is
+the page's own cost, and the builds namespace admits no claim of `pd-ssd`'s class; through
 `loadgen continuation-cost` they read `pg_stat_io`'s WAL rows every 15 s into `wal-io.tsv`
 (`stack.sh` turns `track_wal_io_timing` on). `copy` runs on the on-demand class. Each number's
 source is in

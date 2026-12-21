@@ -5,14 +5,15 @@
 # which its submitter runs. It is INFRA-7548's issue-list-run.sh made for this run.
 #
 # Modes (the first argument):
-#   cost              c-continuation-cost on the seed, its scratch (the stack's root, its data
-#                     directory and WAL among it) on an emptyDir of the node's local SSD (render).
+#   cost              c-continuation-cost on the seed, its scratch (the stack's root) on an
+#                     emptyDir of the node's local SSD and PostgreSQL's data directory and WAL on
+#                     the network-attached data volume /pgdata (render, pg_disk).
 #                     stack.sh setup with LOADTEST_DISPATCH_COMMIT at the head,
 #                     LOADTEST_PG_BINDIR at the image's PostgreSQL 18, and
 #                     LOADTEST_PG_LOCALE=en_US.UTF-8 (libc), start; the data directory's device,
-#                     the machine's CPU and pg_test_fsync on that device to disk.txt and
-#                     pg_test_fsync.txt, a device other than the local SSD array ending the run
-#                     with 4 (disk_reading); and
+#                     its storage class, the node's block devices, the machine's CPU and
+#                     pg_test_fsync on that device to disk.txt and pg_test_fsync.txt, a device
+#                     other than the data volume's ending the run with 4 (disk_reading); and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
 #                     projects scaled, with no other seed beside it). Then issues_rank_list_order is
@@ -45,20 +46,26 @@
 #                     12% ends the run with 4); after the last group, the wait of at most 10
 #                     minutes for one autovacuum of issues (its start, its wait and the pages after
 #                     it in summary.json; its elapsed time in the PostgreSQL log,
-#                     log_autovacuum_min_duration being 0 on issues meanwhile). Only then its
+#                     log_autovacuum_min_duration being 0 on issues meanwhile); its filtered groups
+#                     and the dirty groups of the time windows that keep at least half of the
+#                     largest list (README.md, "The continuation cost run in a Job"). Only then its
 #                     measurements of the server's own executions, each window of which vacuums the
 #                     two continuation tables first, so no manual VACUUM of any table comes before a
 #                     timed phase or a dirty group; and its judge over Dispatch's access log. All of
 #                     it goes into cost/ (summary.json, report.md, table-counters.tsv,
 #                     pg-stat-wal.tsv, sizes.tsv), which reaches the bucket within a minute of
 #                     each write; pg_stat_io's WAL rows, read every 15 s while continuation-cost
-#                     runs, go to wal-io.tsv (wal_watch_start), and the stack's PostgreSQL log,
-#                     whose checkpoints the judge names on each group they fell in, to
-#                     pg-log.tar.gz. Then the run's updates of issues on dispatch and how many of
-#                     them were heap-only, to issues-updates.tsv (issues_updates). With
-#                     CONTINUATION_SQL_AFTER, its SQL file then runs on dispatch (the SQL hooks,
-#                     below), before the verdict.
-#   negative-control  the same as cost, its SQL hooks among it, without the built-server test, after
+#                     runs, go to wal-io.tsv (wal_watch_start). Then the run's updates of issues on
+#                     dispatch and how many of them were heap-only, to issues-updates.tsv
+#                     (issues_updates). With CONTINUATION_SQL_AFTER, its SQL file then runs on
+#                     dispatch (the SQL hooks, below). Then, where the judge gave a verdict, loadgen
+#                     continuation-writes on dispatch: each kind's 1,000 writes without the triggers
+#                     of issue_list_times, with them and without them again, into writes/
+#                     (measure_writes), whose figures no term judges. The
+#                     stack's PostgreSQL log, whose checkpoints the judge names on each group they
+#                     fell in, then goes to pg-log.tar.gz, before the verdict.
+#   negative-control  the same as cost, its SQL hooks among it, without the built-server test and the
+#                     write phases, after
 #                     `git apply` of job/continuation-negative-control.patch onto the cloned head
 #                     before anything is built: a later page reads its key rows from chunk 0 (a
 #                     prefix read). The patch is checked first (git apply --check), and a patch that
@@ -155,6 +162,9 @@
 #   CONTINUATION_CPU_REQUESTED, CONTINUATION_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   CONTINUATION_WORK        default /scratch: the build scratch claim, or for cost and
 #                            negative-control an emptyDir of the node's local SSD (render)
+#   CONTINUATION_PG_DISK, CONTINUATION_PG_CLASS  cost and negative-control: the data volume's mount
+#                            point and its storage class, where PostgreSQL's data directory goes
+#                            (render, pg_disk)
 #   CONTINUATION_TEST_TIMEOUT  each test run's timeout, default 2h
 #   CONTINUATION_NODE        the node the pod runs on (the downward API's spec.nodeName), which
 #                            run.txt and cost/summary.json name
@@ -223,12 +233,15 @@ render_mode() {
       # class: build-nosandbox, the on-demand class without gVisor whose machines with local SSD
       # come first: the run cannot resume, and one rerun from scratch would cost its whole run
       # (references/sizing.md, "Which class").
-      # disk: local-ssd, a disk no slower than production's SSD persistent disk. A first page
-      # extends issue_continuation_keys and flushes the WAL inside its key statement, so a slow
-      # flush is a slow first page: [measured] on a node's boot disk the slow first pages waited on
-      # IO:DataFileExtend and the WAL flush while a checkpoint wrote, and on a local SSD emptyDir
-      # (pg_test_fsync's one 8 kB fdatasync 25 us) no first page did (runs levers-8/run8f and
-      # levers-9/run9r). disk_reading refuses a data directory on any other device.
+      # disk: network, PostgreSQL's data directory on network-attached SSD, the disk class
+      # production's database writes to. A first page extends issue_continuation_keys and flushes
+      # the WAL inside its key statement, so the disk's sync time is the first page's own cost, and
+      # a node-local SSD (pg_test_fsync's one 8 kB fdatasync 25 us) would hide it. The builds
+      # namespace admits an ephemeral claim of the build-scratch classes alone, so no pd-ssd
+      # claim: build-scratch's disk is Hyperdisk Balanced on a machine that attaches it, which
+      # every C4D machine does. The rest of the scratch stays on the node's local SSD and the
+      # 550Gi request keeps the pod on C4D's local-SSD shapes, the family of the local-SSD runs
+      # (levers-9/run9r). disk_reading refuses a data directory on any other device.
       # deadline: 5 h, under the class's 43,200 s, for the builds (envoy-dispatch, the listener,
       # loadgen, nats-server; [placeholder] about 10 min, estimated from INFRA-7548's load runs);
       # the seed of 178,440 issues by SQL with seed-finish's vacuum analyze, [measured] 4,372 s in run
@@ -240,16 +253,19 @@ render_mode() {
       # writing up to 714 key rows, [measured] at up to about 1.8 s in negative-control-1, 400 later
       # pages and two walks of up to 714 pages per list; the two
       # dirty first-page groups (an update of a tenth of issues' pages, an analyze, a wait and 200
-      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; and
-      # four windows of up to three tries, each up to a minute's wait for a pass and 22 s or more
-      # of settled readings.
+      # first pages each) and the wait of at most 10 minutes for one autovacuum of issues; the
+      # filtered groups and the window dirty groups, about 100 groups of a quiet wait and 50 first
+      # pages each; four windows of up to three tries, each up to a minute's wait for a pass and 22 s
+      # or more of settled readings; and for cost the write phases, five kinds of three phases of
+      # 1,000 writes, each after a checkpoint and a quiet minute, [measured] about 95 minutes on the
+      # local-SSD class (runs levers-9/run9w and run10c, setup and seed taken off).
       # cpu: a timed run, whose CPU request equals its limit (references/timing.md): Postgres,
       # NATS, the listener, Dispatch and loadgen share the pod, and loadgen sends one request at a
       # time.
       # memory: [placeholder] 32 GiB: Postgres's 1 GB of shared buffers, the seed's one
       # transaction of 178,440 issues and their events, the page cache of the corpus and of the
       # continuation tables, and the Go builds.
-      class=build-nosandbox disk=local-ssd deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
+      class=build-nosandbox disk=network deadline=18000 cpu_request=16 cpu_limit=16 memory=32Gi
       ;;
     copy)
       # class, cpu and memory: as cost, a timed run on the same builds; the database is the copy's.
@@ -280,14 +296,16 @@ render_mode() {
 # the same expression gives the pod template the label theorem.dev/cpu-qos "guaranteed", so the
 # manager's CPU-burst policy keeps the request its row sets equal to its limit, and deletes its
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
-# (references/timing.md); tests keeps gVisor. For a mode whose row sets disk=local-ssd (cost and
+# (references/timing.md); tests keeps gVisor. For a mode whose row sets disk=network (cost and
 # negative-control) it puts the volume scratch on a 200Gi disk-backed emptyDir in place of the
 # build-scratch claim and asks 550Gi of ephemeral storage, as INFRA-7548's issue-list-run.sh does
 # for its timed modes: build-nosandbox takes a machine without local SSD when its local-SSD shapes
 # cannot be had, and such a machine's boot disk holds at most 500 GiB, while a 32-vCPU local-SSD
-# shape holds about 737 GB, on which the kubelet keeps emptyDirs (disk_reading checks it). GKE
-# refuses a node selector on the local-SSD label, the machine type or the family beside a
-# ComputeClass, so the request is what picks the machine. For copy it sets the namespace
+# shape holds about 737 GB, on which the kubelet keeps emptyDirs. GKE refuses a node selector on
+# the local-SSD label, the machine type or the family beside a ComputeClass, so the request is what
+# picks the machine. It adds the volume pgdata, a 200Gi build-scratch claim mounted at /pgdata,
+# and the container's CONTINUATION_PG_DISK and CONTINUATION_PG_CLASS naming it, where
+# PostgreSQL's data directory goes (pg_disk). For copy it sets the namespace
 # dispatch-scratch and adds the container's CONTINUATION_DATABASE_URL from the copy's Secret by
 # name and key. The container's own script names its variables without braces, so the render
 # leaves it alone; a ${NAME} left in the printed Job is refused. The SQL hooks
@@ -357,10 +375,15 @@ render() {
         with(select(strenv(CONTINUATION_MODE) != "tests");
           .spec.template.metadata.labels["theorem.dev/cpu-qos"] = "guaranteed" |
           del(.spec.template.spec.runtimeClassName)) |
-        with(select(strenv(CONTINUATION_DISK) == "local-ssd");
+        with(select(strenv(CONTINUATION_DISK) == "network");
           (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
           (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
-           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi") |
+           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi" |
+          .spec.template.spec.volumes += [{"name": "pgdata", "ephemeral": {"volumeClaimTemplate": {"spec": {
+            "accessModes": ["ReadWriteOnce"], "storageClassName": "build-scratch", "resources": {"requests": {"storage": "200Gi"}}}}}}] |
+          .spec.template.spec.containers[0].volumeMounts += [{"name": "pgdata", "mountPath": "/pgdata"}] |
+          .spec.template.spec.containers[0].env += [{"name": "CONTINUATION_PG_DISK", "value": "/pgdata"},
+            {"name": "CONTINUATION_PG_CLASS", "value": "build-scratch"}]) |
         with(select(strenv(CONTINUATION_MODE) == "copy");
           .metadata.namespace = "dispatch-scratch" |
           .spec.template.spec.containers[0].env += [{"name": "CONTINUATION_DATABASE_URL",
@@ -418,20 +441,34 @@ wal_watch_stop() {
   wal_sampler=""
 }
 
+# pg_disk: where CONTINUATION_PG_DISK names a volume (render's disk=network), the stack's Postgres
+# directory, $LOADTEST_ROOT/pg, is a link to pg/ on it, made before stack.sh setup, so initdb puts
+# the data directory and its WAL there and everything else of the stack stays on the scratch.
+pg_disk() {
+  [ -n "${CONTINUATION_PG_DISK:-}" ] || return 0
+  findmnt --mountpoint "$CONTINUATION_PG_DISK" >/dev/null || fail "CONTINUATION_PG_DISK=$CONTINUATION_PG_DISK is no mount point: the Job holds no data volume there"
+  mkdir -p -- "$CONTINUATION_PG_DISK/pg" "$LOADTEST_ROOT"
+  if [ ! -L "$LOADTEST_ROOT/pg" ]; then
+    [ ! -e "$LOADTEST_ROOT/pg" ] || fail "$LOADTEST_ROOT/pg exists and is no link to $CONTINUATION_PG_DISK/pg: use a fresh LOADTEST_ROOT"
+    ln -s -- "$CONTINUATION_PG_DISK/pg" "$LOADTEST_ROOT/pg"
+  fi
+}
+
 # disk_reading: the stack's data directory before the seed, into disk.txt and pg_test_fsync.txt
-# (in the bucket): the directory, the device and filesystem under it, the machine's CPU, and
-# pg_test_fsync there. render puts cost's and negative-control's scratch on an emptyDir of the
-# node's local SSD array (render_mode's disk), and build-nosandbox may place the pod on a machine
-# without local SSD, whose emptyDir is its boot disk, so a data directory on any device but an md
-# array fails here rather than time first pages on a disk slower than production's SSD persistent
-# disk.
+# (in the bucket): the directory, the device and filesystem under it, the data volume's storage
+# class (CONTINUATION_PG_CLASS), the node's block devices, the machine's CPU, and pg_test_fsync
+# there. render puts cost's and negative-control's data directory on the volume pgdata, a
+# build-scratch claim (render_mode's disk), so a data directory on any other device fails here
+# rather than time first pages on another disk than the network-attached SSD the check names.
 disk_reading() {
-  local pgdata=$LOADTEST_ROOT/pg/data dev
+  local pgdata=$LOADTEST_ROOT/pg/data dev want
   dev=$(findmnt -no SOURCE --target "$pgdata" 2>/dev/null || true)
   {
-    printf 'data directory: %s\n' "$pgdata"
+    printf 'data directory: %s\n' "$(readlink -f -- "$pgdata")"
     findmnt -no SOURCE,FSTYPE,OPTIONS --target "$pgdata" || true
     df -h "$pgdata" || true
+    printf 'data volume: %s, storage class %s\n' "${CONTINUATION_PG_DISK:-none}" "${CONTINUATION_PG_CLASS:-none}"
+    lsblk -o NAME,MODEL,SIZE,ROTA,MOUNTPOINTS || true
     printf 'cpu: %s, %s vCPUs on the node\n' "$(awk -F': ' '/^model name/ { print $2; exit }' /proc/cpuinfo)" "$(grep -c '^processor' /proc/cpuinfo)"
   } >"$out/disk.txt" 2>&1
   "$pg_bin/pg_test_fsync" -s 5 -f "$pgdata/../pg_test_fsync.out" >"$out/pg_test_fsync.txt" 2>&1 ||
@@ -439,8 +476,11 @@ disk_reading() {
   rm -f -- "$pgdata/../pg_test_fsync.out"
   upload "$out/disk.txt" "$out/pg_test_fsync.txt"
   note "the data directory's disk: $(sed -n 2p "$out/disk.txt"); pg_test_fsync, one 8 kB write: $(grep -m1 '^ *fdatasync ' "$out/pg_test_fsync.txt" | tr -s ' ')"
-  [[ $dev == /dev/md* ]] ||
-    fail "the stack's data directory is on '$dev', not the node's local SSD array (/dev/md*): the pod ran on a machine without local SSD (disk.txt)"
+  [ -n "${CONTINUATION_PG_DISK:-}" ] || return 0
+  want=$(findmnt -no SOURCE --target "$CONTINUATION_PG_DISK" 2>/dev/null || true)
+  if [ -z "$dev" ] || [ "$dev" != "$want" ]; then
+    fail "the stack's data directory is on '$dev', not the data volume $CONTINUATION_PG_DISK ('$want') (disk.txt)"
+  fi
 }
 
 # stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
@@ -601,6 +641,32 @@ measure_cost() {
   }
 }
 
+# measure_writes URL PGFILE PORT: cost's write phases after its reads, on the database the reads
+# ran on (loadgen continuation-writes): each kind's 1,000 writes without the triggers of
+# issue_list_times, with them and without them again, into writes/, which reaches the bucket within
+# a minute of each write. First it installs pg_walinspect, which gives each write's WAL by relation,
+# and moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints are
+# the CHECKPOINT each phase starts with. Its figures are reports, which no term judges; a run that
+# does not end with its `continuation-writes: done` line ends the mode here with 4.
+measure_writes() {
+  local url=$1 pgfile=$2 port=$3
+  logged writes-setup "$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -d "postgres://postgres@127.0.0.1:$port/dispatch?sslmode=disable" \
+    -c 'create extension if not exists pg_walinspect' -c "alter system set checkpoint_timeout = '30min'" \
+    -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()' ||
+    fail "could not install pg_walinspect or set the write phases' checkpoint settings (writes-setup.log)"
+  mkdir -p -- "$out/writes"
+  sync_outputs "$out/writes" "$bucket/writes" &
+  syncer=$!
+  writes_rc=0
+  logged writes "$lt/stack.sh" loadgen continuation-writes -url "$url" -pg-file "$pgfile" -out "$out/writes" -node "$node" || writes_rc=$?
+  stop_syncer
+  gcloud storage rsync --quiet "$out/writes" "$bucket/writes" >/dev/null || fail "could not copy $out/writes to $bucket/writes"
+  upload "$out/writes.log"
+  if ((writes_rc != 0)) || ! grep -qx 'continuation-writes: done' "$out/writes.log"; then
+    fail "loadgen continuation-writes exited $writes_rc: $(grep -v '^[[:space:]]*$' "$out/writes.log" | tail -n 1) (writes.log)"
+  fi
+}
+
 # cost_verdict [WHY...]: the end of a mode that measured: 3 with the judge's failure, or with each
 # WHY (a failed test) beside a passing judge; 4 where continuation-cost gave no verdict, naming its
 # last words; else a pass. The negative control ends with 3 only where the judge failed the growth
@@ -738,6 +804,7 @@ setup_stack() {
   lt=$src/packages/envoy/loadtest
   stack_json=$LOADTEST_ROOT/stack.json
   [ -x "$lt/stack.sh" ] || fail "the tree at $head_commit holds no loadtest/stack.sh"
+  pg_disk
   logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
   built=$(jq -r '.dispatch_commit // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
   # `// ""` would read false as absent, so the value is read as its JSON text: true, false or null.
@@ -830,11 +897,15 @@ run_cost() {
     -limited-token-file "$limitedfile" -limited-caller person-2 -pg-log-dir "$LOADTEST_ROOT/pg/log"
   wal_watch_stop
   cgroup_reading >"$out/cgroup-end.txt"
-  tar -czf "$out/pg-log.tar.gz" -C "$LOADTEST_ROOT/pg" log
-  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv" "$out/pg-log.tar.gz"
+  upload "$out/cgroup-start.txt" "$out/cgroup-end.txt" "$out/wal-io.tsv"
   issues_updates "$pg_port"
   # dispatch: the database the timed phases ran on, quiet now, holding the run's continuations.
   run_sql_hook after "$pg_port" dispatch
+  if [ "$mode" = cost ] && grep -qE '^continuation-judge: (PASS|FAIL)' "$out/cost.log"; then
+    measure_writes "http://127.0.0.1:$dispatch_port" "$pgfile" "$pg_port"
+  fi
+  tar -czf "$out/pg-log.tar.gz" -C "$LOADTEST_ROOT/pg" log
+  upload "$out/pg-log.tar.gz"
   cost_verdict "${why[@]}"
 }
 
@@ -911,7 +982,7 @@ cpus=${CONTINUATION_CPUS:-}
 node=${CONTINUATION_NODE:-}
 work=${CONTINUATION_WORK:-/scratch}
 test_timeout=${CONTINUATION_TEST_TIMEOUT:-2h}
-syncer="" own_dispatch="" built_verdict="" cost_rc=0 lt="" stack_json=""
+syncer="" own_dispatch="" built_verdict="" cost_rc=0 writes_rc=0 lt="" stack_json=""
 
 # Everything the run writes is on the scratch volume: Go's caches, the stack's root, the trees, the
 # Job's Postgres and gcloud's configuration, so nothing fills the container's own layer.

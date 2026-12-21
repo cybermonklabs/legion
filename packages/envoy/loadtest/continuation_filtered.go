@@ -30,20 +30,25 @@ const (
 )
 
 // continuationFilter is one filter of the filtered groups: its name in each group's form, its
-// query, and the value the run chose from the database, which the report names. window marks a
-// time window alone (updated_from or closed_from with no other filter), whose largest list in
-// sort=status gets a dirty group too (windowDirtyGroups).
+// query, and the value the run chose from the database, which the report names. windowed marks a
+// filter that holds a time window (updated_from or closed_from), whose groups also read their
+// total without continuation=true (plainTotal), and windowAlone one that holds nothing else, whose
+// largest list in sort=status gets a dirty group too (windowDirtyGroups).
 type continuationFilter struct {
-	Name   string `json:"name"`
-	Query  string `json:"query"`
-	Value  string `json:"value,omitempty"`
-	window bool
+	Name        string `json:"name"`
+	Query       string `json:"query"`
+	Value       string `json:"value,omitempty"`
+	windowed    bool
+	windowAlone bool
 }
 
 // continuationFilteredGroup is one filtered group as the run sent it: its form (the User-Agent its
 // requests carry and the judge groups them by), its target, the caller that read it, the pages of
 // issues at its start, the count of keys its list holds (its first pages' total), how many first
-// pages it sent, how many did not answer, and how many made a continuation.
+// pages it sent, how many did not answer, and how many made a continuation. A group of a time
+// window also holds the total of the same request read without continuation=true right after it
+// (PlainTotal), which the plain list reads from issues and the continued one from issue_list_times,
+// or why that read gave none (PlainUnread).
 type continuationFilteredGroup struct {
 	Form          string             `json:"form"`
 	Target        string             `json:"target"`
@@ -53,6 +58,8 @@ type continuationFilteredGroup struct {
 	Sent          int                `json:"sent"`
 	Unanswered    int                `json:"unanswered"`
 	Continuations int                `json:"continuations"`
+	PlainTotal    *int               `json:"total_without_continuation,omitempty"`
+	PlainUnread   string             `json:"total_without_continuation_unread,omitempty"`
 }
 
 // judged reports whether the read limits hold the group: its list holds more keys than a page, or
@@ -127,8 +134,8 @@ func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFil
 			at := w.times[i].UTC().Format(time.RFC3339Nano)
 			query := w.key + "_from=" + url.QueryEscape(at)
 			filters = append(filters,
-				continuationFilter{Name: w.key + suffix, Query: query, Value: at, window: true},
-				continuationFilter{Name: w.key + suffix + "-label", Query: query + "&" + labelQuery, Value: at + ", " + values.Label})
+				continuationFilter{Name: w.key + suffix, Query: query, Value: at, windowed: true, windowAlone: true},
+				continuationFilter{Name: w.key + suffix + "-label", Query: query + "&" + labelQuery, Value: at + ", " + values.Label, windowed: true})
 		}
 	}
 	return append(filters, continuationFilter{Name: "route-no-holder", Query: "route_status=no_holder"}), nil
@@ -140,10 +147,12 @@ func filteredTarget(list continuationList, sort string, filter continuationFilte
 	return list.Path + "?" + strings.Join([]string{"limit=" + strconv.Itoa(continuationLimit), "sort=" + sort, filter.Query, "continuation=true"}, "&")
 }
 
-// filteredPlan is one filtered group to send: its form, its target and the caller who reads it.
+// filteredPlan is one filtered group to send: its form, its target, the caller who reads it, and
+// whether its filter holds a time window (continuationFilter.windowed).
 type filteredPlan struct {
 	form, target, caller string
 	client               *continuationClient
+	windowed             bool
 }
 
 // filteredGroups runs the filtered groups (the comment at the top of this file), each into
@@ -159,7 +168,7 @@ func (r *continuationCost) filteredGroups(ctx context.Context) error {
 	for _, list := range r.summary.Lists {
 		for _, sort := range []string{"status", "rank"} {
 			for _, filter := range filters {
-				plans = append(plans, filteredPlan{continuationFilteredPrefix + list.Name + "-" + sort + "-" + filter.Name, filteredTarget(list.continuationList, sort, filter), r.summary.Caller, r.client})
+				plans = append(plans, filteredPlan{continuationFilteredPrefix + list.Name + "-" + sort + "-" + filter.Name, filteredTarget(list.continuationList, sort, filter), r.summary.Caller, r.client, filter.windowed})
 			}
 		}
 	}
@@ -181,7 +190,7 @@ func (r *continuationCost) filteredGroups(ctx context.Context) error {
 		}
 		for _, filter := range filters {
 			if filter.Name == "priority" || filter.Name == "priority-none" {
-				plans = append(plans, filteredPlan{continuationFilteredPrefix + continuationLimitedList + "-" + filter.Name, filteredTarget(continuationIssues, "status", filter), r.summary.Limited.Caller, r.limited})
+				plans = append(plans, filteredPlan{continuationFilteredPrefix + continuationLimitedList + "-" + filter.Name, filteredTarget(continuationIssues, "status", filter), r.summary.Limited.Caller, r.limited, false})
 			}
 		}
 	}
@@ -227,6 +236,11 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 		}
 	}
 	fmt.Printf("continuation-cost: %s: %d first pages, %d unanswered, %d made a continuation, %d keys\n", g.Form, g.Sent, g.Unanswered, g.Continuations, g.Keys)
+	if p.windowed {
+		if err := r.readPlainTotal(ctx, p, &g); err != nil {
+			return err
+		}
+	}
 	r.summary.FilteredGroups = append(r.summary.FilteredGroups, g)
 	return r.writeSummary("filtered-" + p.form)
 }
@@ -243,13 +257,13 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 	for _, filter := range r.summary.Filters {
 		form := continuationFilteredPrefix + continuationIssues.Name + "-status-" + filter.Name
 		i := slices.IndexFunc(r.summary.FilteredGroups, func(g continuationFilteredGroup) bool { return g.Form == form })
-		if !filter.window || i < 0 || r.summary.FilteredGroups[i].Keys < half {
+		if !filter.windowAlone || i < 0 || r.summary.FilteredGroups[i].Keys < half {
 			continue
 		}
 		phase := form + continuationDirtySuffix
 		err := r.dirtyIssues(ctx, phase, nil)
 		if err == nil {
-			err = r.sendFilteredGroup(ctx, filteredPlan{phase, r.summary.FilteredGroups[i].Target, r.summary.Caller, r.client})
+			err = r.sendFilteredGroup(ctx, filteredPlan{phase, r.summary.FilteredGroups[i].Target, r.summary.Caller, r.client, true})
 		}
 		if _, rerr := r.issuesStatement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
@@ -264,8 +278,10 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 // addFilteredGroups adds to v a group of lines, by its form, for each filtered group of the run,
 // taking its lines from those counted outside the groups. A group whose list holds more keys than
 // a page is held to the read limits and fails for each first page that did not answer and for each
-// that made no continuation; any other is shown and judged by nothing. v then passes only where
-// every group it holds does.
+// that made no continuation; any other is shown and judged by nothing but its total. A group of a
+// time window fails where the same request without continuation=true gave no total or another one
+// than its first pages, whatever its list's size. v then passes only where every group it holds
+// does.
 func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []continuationFilteredGroup) {
 	byForm := map[string][]accessLine{}
 	for _, l := range lines {
@@ -275,6 +291,7 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 	}
 	for _, fg := range groups {
 		delete(v.Outside, fg.Form)
+		delete(v.Outside, continuationPlainTotalPrefix+fg.Form)
 		g := newContinuationGroup(fg.Form, byForm[fg.Form])
 		if fg.judged() {
 			g.judgeLatency()
@@ -285,7 +302,47 @@ func (v *continuationVerdict) addFilteredGroups(lines []accessLine, groups []con
 				g.Failures = append(g.Failures, fmt.Sprintf("%d of its %d answered first pages made a continuation", fg.Continuations, made))
 			}
 		}
+		switch {
+		case fg.PlainUnread != "":
+			g.Failures = append(g.Failures, "its request without continuation=true gave no total: "+fg.PlainUnread)
+		case fg.PlainTotal != nil && *fg.PlainTotal != fg.Keys:
+			g.Failures = append(g.Failures, fmt.Sprintf("its first pages answer a total of %d and the same request without continuation=true %d", fg.Keys, *fg.PlainTotal))
+		}
 		v.Groups = append(v.Groups, g)
 	}
 	v.settle()
+}
+
+// continuationPlainTotalPrefix begins the form of a window group's read of its request without
+// continuation=true (readPlainTotal), so the judge counts that read in no group.
+const continuationPlainTotalPrefix = "total-"
+
+// readPlainTotal reads p's request once without continuation=true, right after its group, and
+// keeps in g the total it answers, or why it answered none: a status other than 200, or no answer
+// within the client's timeout.
+func (r *continuationCost) readPlainTotal(ctx context.Context, p filteredPlan, g *continuationFilteredGroup) error {
+	target, err := url.Parse(p.target)
+	if err != nil {
+		return fmt.Errorf("parse the target of %s: %w", p.form, err)
+	}
+	query := target.Query()
+	query.Del("continuation")
+	target.RawQuery = query.Encode()
+	page, err := p.client.get(ctx, target.String(), continuationPlainTotalPrefix+p.form)
+	var timeout net.Error
+	switch {
+	case errors.As(err, &timeout) && timeout.Timeout():
+		g.PlainUnread = fmt.Sprintf("no answer within %s", continuationClientTimeout)
+	case err != nil:
+		return err
+	case page.Status != http.StatusOK:
+		g.PlainUnread = "it answered " + page.answer()
+	default:
+		total := page.Total
+		g.PlainTotal = &total
+		fmt.Printf("continuation-cost: %s: %d keys without continuation=true\n", g.Form, total)
+		return nil
+	}
+	fmt.Printf("continuation-cost: %s: without continuation=true no total: %s\n", g.Form, g.PlainUnread)
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -11,8 +12,9 @@ import (
 // continuationCostSummary is summary.json: the run's inputs, the node its pod ran on, the
 // preflight's counts, the bound of the waits for a quiet database and each wait, the pages of
 // issues at the start of each first-page phase and dirty group, the autovacuum of issues the run
-// waited for, each list's figures, the sizes, and the judge's verdict once it ran. It is written
-// again as each phase ends, after each wait and after each reading of issues' pages.
+// waited for, each list's figures, the sizes, issue_list_times beside issues, and the judge's
+// verdict once it ran. It is written again as each phase ends, after each wait and after each
+// reading of issues' pages.
 type continuationCostSummary struct {
 	Phase                 string                      `json:"phase"`
 	Started               time.Time                   `json:"started"`
@@ -32,6 +34,7 @@ type continuationCostSummary struct {
 	Limited               *continuationLimitedCaller  `json:"limited_caller,omitempty"`
 	FilteredGroups        []continuationFilteredGroup `json:"filtered_groups,omitempty"`
 	SizePeak              *continuationSizes          `json:"tables_size_at_peak,omitempty"`
+	IssueListTimes        []issueListTimesReading     `json:"issue_list_times,omitempty"`
 	Judge                 *continuationVerdict        `json:"judge,omitempty"`
 }
 
@@ -223,9 +226,13 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 		fmt.Fprintf(&b, "\nThe limited caller %s may read %d issues and may not read %d.\n", s.Limited.Caller, s.Limited.Readable, s.Limited.Unreadable)
 	}
 	if len(s.FilteredGroups) > 0 {
-		b.WriteString("\n| filtered group | caller | keys | first pages | unanswered | made a continuation | relpages | relallvisible |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+		b.WriteString("\n| filtered group | caller | keys | keys without continuation=true | first pages | unanswered | made a continuation | relpages | relallvisible |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 		for _, g := range s.FilteredGroups {
-			fmt.Fprintf(&b, "| `%s` | %s | %d | %d | %d | %d | %d | %d |\n", g.Form, g.Caller, g.Keys, g.Sent, g.Unanswered, g.Continuations, g.Pages.Pages, g.Pages.AllVisible)
+			plain := g.PlainUnread
+			if g.PlainTotal != nil {
+				plain = strconv.Itoa(*g.PlainTotal)
+			}
+			fmt.Fprintf(&b, "| `%s` | %s | %d | %s | %d | %d | %d | %d | %d |\n", g.Form, g.Caller, g.Keys, plain, g.Sent, g.Unanswered, g.Continuations, g.Pages.Pages, g.Pages.AllVisible)
 		}
 	}
 	if s.Largest != nil {
@@ -235,6 +242,12 @@ func (r *continuationCost) writeReport(w io.Writer) error {
 	if s.SizePeak != nil {
 		fmt.Fprintf(&b, "\nThe tables' size at the peak (pg_total_relation_size, read after each %d requests): %d bytes, %d of %s and %d of %s, after %d requests.\n",
 			continuationSizeEvery, s.SizePeak.Total, s.SizePeak.Header, headerTable, s.SizePeak.Keys, keysTable, s.SizePeak.Sent)
+	}
+	if len(s.IssueListTimes) > 0 {
+		b.WriteString("\n`issue_list_times` beside `issues` (its size with its index and TOAST, pg_total_relation_size):\n\n| at | rows | issues | bytes | bytes per issue |\n| --- | ---: | ---: | ---: | ---: |\n")
+		for _, t := range s.IssueListTimes {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %.1f |\n", t.At, t.Rows, t.Issues, t.Bytes, t.bytesPerIssue())
+		}
 	}
 	if s.Judge != nil {
 		b.WriteString("\n## The judge\n\n")

@@ -116,7 +116,8 @@ spec:
       nodeSelector:
         # The mode's (the render's table): build-nosandbox, on demand and without gVisor, whose
         # machines with local SSD come first, for cost and negative-control, whose scratch the
-        # render puts on that SSD; the on-demand class default for copy; each cannot resume and one
+        # render puts on that SSD and whose data directory on a build-scratch claim; the on-demand
+        # class default for copy; each cannot resume and one
         # rerun from scratch would cost the whole run. The Spot class spot for tests
         # (references/sizing.md, "Which class").
         cloud.google.com/compute-class: ${CONTINUATION_CLASS}
@@ -132,10 +133,11 @@ spec:
                     # [placeholder] tests and copy alone use this claim: tests holds two test
                     # binaries and the Job's own Postgres, copy the builds and no corpus. The render
                     # puts the scratch of cost and negative-control on a 200Gi emptyDir of the
-                    # node's local SSD in its place, for the corpus of 178,440 issues held twice
-                    # (the template dispatch_seed and the run's clone, about 5 GB each), the
-                    # continuation tables at their peak and their WAL, Go's build and module caches
-                    # (about 6 GB), the trees and the logs. 60Gi holds tests or copy with a wide
+                    # node's local SSD in its place, for Go's build and module caches (about 6 GB),
+                    # the trees and the logs, and their data directory on a 200Gi build-scratch
+                    # claim of its own, for the corpus of 178,440 issues held twice (the template
+                    # dispatch_seed and the run's clone, about 5 GB each) and the continuation
+                    # tables at their peak and their WAL. 60Gi holds tests or copy with a wide
                     # margin.
                     storage: 60Gi
       containers:

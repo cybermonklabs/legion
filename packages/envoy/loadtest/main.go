@@ -57,6 +57,11 @@ commands:
                    a file of access lines grouped by the cost run's forms or by production's
                    continuation field and held to the read limits, with the cost run's growth
                    verdict; exit 1 on a failed verdict
+  continuation-writes
+                   the write cost of issue_list_times's triggers: 1,000 writes of each of five kinds
+                   against a Dispatch on loopback, without the triggers, with them and without them
+                   again, each kind's latency and WAL by relation reported in summary.json and
+                   report.md, judged by nothing; exit 1 only where the harness could not run it
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -163,6 +168,8 @@ func main() {
 		err = runIssueListTotals(os.Args[2:])
 	case "continuation-cost":
 		err = runContinuationCost(os.Args[2:])
+	case "continuation-writes":
+		err = runContinuationWrites(os.Args[2:])
 	case "continuation-judge":
 		err = runContinuationJudge(os.Args[2:])
 	case "refs-shape":

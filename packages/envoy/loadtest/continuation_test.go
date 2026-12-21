@@ -558,8 +558,10 @@ func TestTheContinuationJudgeNamesEachGroupAndTheGrowth(t *testing.T) {
 // check's rule for the filtered groups: a group whose list holds more keys than a page passes
 // only within the read limits, with every first page answered and each answered one making a
 // continuation; a group that left a first page unanswered fails, however few keys it read; a group
-// whose list fits one page is shown and judged by nothing; and the groups' lines leave the count of
-// lines outside the groups.
+// whose list fits one page is shown and judged by nothing but its total; a group of a time window
+// passes only where the same request without continuation=true answered its total, and fails where
+// that read answered another total or none, also for a list that fits one page; and the groups'
+// lines and their reads without continuation=true leave the count of lines outside the groups.
 func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T) {
 	template := strings.SplitN(string(readContinuationFixture(t, "access-log.txt")), "\n", 2)[0]
 	lines := func(form string, n int, ms func(int) int) string {
@@ -573,13 +575,22 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 	slow := func(i int) int { return map[bool]int{true: 320, false: 60}[i >= 45] }
 	log := lines("filtered-issues-status-open", 50, fast) + lines("filtered-issues-status-label", 50, slow) +
 		lines("filtered-issues-status-advances", 50, fast) + lines("filtered-limited-priority-none", 1, fast) +
-		lines("filtered-project-status-route-no-holder", 50, slow)
+		lines("filtered-project-status-route-no-holder", 50, slow) +
+		lines("filtered-issues-status-updated", 50, fast) + lines("total-filtered-issues-status-updated", 1, slow) +
+		lines("filtered-issues-rank-updated", 50, fast) + lines("total-filtered-issues-rank-updated", 1, fast) +
+		lines("filtered-project-status-closed10-label", 50, fast) + lines("total-filtered-project-status-closed10-label", 1, fast) +
+		lines("filtered-project-rank-closed10-label", 50, fast)
+	total := func(n int) *int { return &n }
 	groups := []continuationFilteredGroup{
 		{Form: "filtered-issues-status-open", Keys: 51_099, Sent: 50, Continuations: 50},
 		{Form: "filtered-issues-status-label", Keys: 7_661, Sent: 50, Continuations: 50},
 		{Form: "filtered-issues-status-advances", Keys: 39_405, Sent: 50, Continuations: 49},
 		{Form: "filtered-limited-priority-none", Sent: 2, Unanswered: 2},
 		{Form: "filtered-project-status-route-no-holder", Keys: 233, Sent: 50},
+		{Form: "filtered-issues-status-updated", Keys: 160_597, Sent: 50, Continuations: 50, PlainTotal: total(160_597)},
+		{Form: "filtered-issues-rank-updated", Keys: 160_597, Sent: 50, Continuations: 50, PlainTotal: total(160_596)},
+		{Form: "filtered-project-status-closed10-label", Keys: 120, Sent: 50, PlainTotal: total(121)},
+		{Form: "filtered-project-rank-closed10-label", Keys: 120, Sent: 50, PlainUnread: "no answer within 2m0s"},
 	}
 	verdict, err := judgeContinuationLines(judgedLines(t, log), continuationByForm)
 	if err != nil {
@@ -590,21 +601,46 @@ func TestTheContinuationJudgeHoldsEachFilteredGroupOfMoreThanAPage(t *testing.T)
 	}
 	verdict.addFilteredGroups(judgedLines(t, log), groups)
 	for form, want := range map[string]string{
-		"filtered-issues-status-label":    "p95 320 ms",
-		"filtered-issues-status-advances": "49 of its 50 answered first pages made a continuation",
-		"filtered-limited-priority-none":  "2 of its first pages did not answer within 2m0s",
+		"filtered-issues-status-label":           "p95 320 ms",
+		"filtered-issues-status-advances":        "49 of its 50 answered first pages made a continuation",
+		"filtered-limited-priority-none":         "2 of its first pages did not answer within 2m0s",
+		"filtered-issues-rank-updated":           "its first pages answer a total of 160597 and the same request without continuation=true 160596",
+		"filtered-project-status-closed10-label": "its first pages answer a total of 120 and the same request without continuation=true 121",
+		"filtered-project-rank-closed10-label":   "its request without continuation=true gave no total: no answer within 2m0s",
 	} {
 		if group := continuationGroupOf(t, verdict, form); !strings.Contains(strings.Join(group.Failures, "; "), want) {
 			t.Errorf("the group %s fails with %v, want a failure naming %q", form, group.Failures, want)
 		}
 	}
-	for _, form := range []string{"filtered-issues-status-open", "filtered-project-status-route-no-holder"} {
+	for _, form := range []string{"filtered-issues-status-open", "filtered-project-status-route-no-holder", "filtered-issues-status-updated"} {
 		if group := continuationGroupOf(t, verdict, form); len(group.Failures) > 0 {
 			t.Errorf("the group %s fails with %v, want a pass", form, group.Failures)
 		}
 	}
 	if len(verdict.Outside) > 0 {
 		t.Errorf("the filtered groups' lines are still counted outside the groups: %v", verdict.Outside)
+	}
+}
+
+// TestTheContinuationJudgeHoldsIssueListTimesToOneRowForEachIssue holds requireIssueListTimes to
+// Dispatch's rule for a table: a verdict passes where each reading of issue_list_times holds one row
+// for each issue, and fails, naming the reading, where one holds a row fewer or more.
+//
+// Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
+// compile.
+func TestTheContinuationJudgeHoldsIssueListTimesToOneRowForEachIssue(t *testing.T) {
+	kept := []issueListTimesReading{{At: "at the preflight", Rows: 178_440, Issues: 178_440}, {At: "after the measurements", Rows: 178_440, Issues: 178_440}}
+	var passing continuationVerdict
+	passing.requireIssueListTimes(kept)
+	if !passing.Passed || len(passing.Failures) > 0 {
+		t.Errorf("a verdict over readings of one row for each issue holds %+v, want a pass", passing)
+	}
+	for _, rows := range []int64{178_439, 178_441} {
+		var v continuationVerdict
+		v.requireIssueListTimes([]issueListTimesReading{kept[0], {At: "after the measurements", Rows: rows, Issues: 178_440}})
+		if want := fmt.Sprintf("issue_list_times held %d rows for 178440 issues after the measurements", rows); v.Passed || !slices.Contains(v.failures(), want) {
+			t.Errorf("a verdict over a reading of %d rows for 178,440 issues holds %+v, want a failure %q", rows, v, want)
+		}
 	}
 }
 
@@ -919,6 +955,16 @@ func (f *fakeWindowDB) autovacuum(context.Context) (autovacuumReading, error) {
 	reading := f.autovacuums[min(f.autovacuumReads, len(f.autovacuums)-1)]
 	f.autovacuumReads++
 	return reading, nil
+}
+
+// issueListTimes answers one row of issue_list_times for each issue the fake's projects hold, 64
+// bytes each.
+func (f *fakeWindowDB) issueListTimes(_ context.Context, at string) (issueListTimesReading, error) {
+	var issues int64
+	for _, c := range f.counts {
+		issues += int64(c.Issues)
+	}
+	return issueListTimesReading{At: at, Rows: issues, Issues: issues, Bytes: 64 * issues}, nil
 }
 
 func (f *fakeWindowDB) filterValues(context.Context) (continuationFilterValues, error) {
@@ -1288,11 +1334,12 @@ func TestTheContinuationDirtyGroupRefusesASharePastItsBounds(t *testing.T) {
 // TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList holds
 // windowDirtyGroups over the fake database and the fake Dispatch of a largest list of 600 issues:
 // the time windows alone whose sort=status group read at least half of the list (540 keys, and 300,
-// exactly half) each get a group -dirty10 of 50 first pages at their own target, between autovacuum
-// off with a tenth of the heap dirtied and autovacuum put back, with the dirtied pages read and kept
-// under its form; a window that read fewer (299), a filter that is no window alone, and a window's
-// sort=rank group get none; and a failed update ends the run as a harness failure with autovacuum
-// put back and no request sent.
+// exactly half) each get a group -dirty10 of 50 first pages at their own target, then one read of
+// that target without continuation=true whose total the group keeps, between autovacuum off with a
+// tenth of the heap dirtied and autovacuum put back, with the dirtied pages read and kept under its
+// form; a window that read fewer (299), a filter that is no window alone, and a window's sort=rank
+// group get none; and a failed update ends the run as a harness failure with autovacuum put back
+// and no request sent.
 //
 // Base verdict: fails at the base commit, which has no continuation cost run, so the test does not
 // compile.
@@ -1300,10 +1347,10 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 	ctx := context.Background()
 	filters := []continuationFilter{
 		{Name: "label", Query: "label=api"},
-		{Name: "updated", Query: "updated_from=2026-06-09T06%3A49%3A58Z", window: true},
-		{Name: "updated-label", Query: "updated_from=2026-06-09T06%3A49%3A58Z&label=api"},
-		{Name: "updated10", Query: "updated_from=2026-06-11T06%3A49%3A58Z", window: true},
-		{Name: "closed", Query: "closed_from=2026-06-01T06%3A49%3A58Z", window: true},
+		{Name: "updated", Query: "updated_from=2026-06-09T06%3A49%3A58Z", windowed: true, windowAlone: true},
+		{Name: "updated-label", Query: "updated_from=2026-06-09T06%3A49%3A58Z&label=api", windowed: true},
+		{Name: "updated10", Query: "updated_from=2026-06-11T06%3A49%3A58Z", windowed: true, windowAlone: true},
+		{Name: "closed", Query: "closed_from=2026-06-01T06%3A49%3A58Z", windowed: true, windowAlone: true},
 	}
 	keys := map[string]int{"status-label": 600, "status-updated": 540, "status-updated-label": 500, "status-updated10": 299, "status-closed": 300, "rank-updated10": 540}
 	scenario := func(db *fakeWindowDB) (*continuationCost, *[]string) {
@@ -1328,7 +1375,7 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 	}
 	var want []string
 	for _, form := range []string{"filtered-issues-status-updated-dirty10", "filtered-issues-status-closed-dirty10"} {
-		want = append(want, callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "issues-pages", "request:"+form+"×50", callAutovacuumReset)
+		want = append(want, callAutovacuumOff, callDirty, callAnalyze, "issues-pages", "quiet-read×5", "issues-pages", "request:"+form+"×50", "request:total-"+form, callAutovacuumReset)
 	}
 	if got := callRuns(*calls); !slices.Equal(got, want) {
 		t.Errorf("the window dirty groups ran %v, want %v", got, want)
@@ -1340,8 +1387,8 @@ func TestTheContinuationWindowDirtyGroupsRunForEachWindowThatKeepsHalfTheList(t 
 	added := summary.FilteredGroups[len(keys):]
 	if len(added) != 2 || added[0].Form != "filtered-issues-status-updated-dirty10" || added[1].Form != "filtered-issues-status-closed-dirty10" ||
 		added[0].Target != filteredTarget(continuationIssues, "status", filters[1]) || added[1].Target != filteredTarget(continuationIssues, "status", filters[4]) ||
-		added[0].Continuations != continuationFilteredRequests || added[1].Keys != 600 {
-		t.Errorf("summary.json adds the filtered groups %+v, want the two window groups -dirty10 at their windows' targets, each 50 first pages that made a continuation", added)
+		added[0].Continuations != continuationFilteredRequests || added[1].Keys != 600 || added[0].PlainTotal == nil || *added[0].PlainTotal != 600 {
+		t.Errorf("summary.json adds the filtered groups %+v, want the two window groups -dirty10 at their windows' targets, each 50 first pages that made a continuation and a total of 600 without continuation=true", added)
 	}
 	if kept := summary.IssuesVisibility; len(kept) != 3 || kept[1].Phase != "filtered-issues-status-updated-dirty10" || kept[2].Phase != "filtered-issues-status-closed-dirty10" || kept[2].RowsDirtied != 1_000 {
 		t.Errorf("summary.json holds issues_visibility %+v, want each window's dirtied pages after the first-issues reading", kept)

@@ -173,10 +173,12 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 
 // continuationVerdict is the judge's verdict over a file of access lines and, for the cost run,
 // its measurements: each group, the two groups together under --by continuation, the lines in no
-// group by their form or reason, each list's growth, and whether all of it passed.
+// group by their form or reason, each list's growth, its own failures outside the groups
+// (requireIssueListTimes), and whether all of it passed.
 type continuationVerdict struct {
 	By       string               `json:"by"`
 	Groups   []continuationGroup  `json:"groups"`
+	Failures []string             `json:"failures,omitempty"`
 	Together *continuationGroup   `json:"together,omitempty"`
 	Outside  map[string]int       `json:"outside_the_groups,omitempty"`
 	Growth   []continuationGrowth `json:"growth,omitempty"`
@@ -265,9 +267,21 @@ func (v *continuationVerdict) requireContinuations(groups []groupWAL) {
 	v.settle()
 }
 
-// settle sets Passed: every group, the two together and every growth verdict passed.
+// requireIssueListTimes fails v for each reading of issue_list_times whose rows are not the count
+// of issues: the triggers and the migration's fill keep one row for each issue.
+func (v *continuationVerdict) requireIssueListTimes(readings []issueListTimesReading) {
+	for _, t := range readings {
+		if t.Rows != t.Issues {
+			v.Failures = append(v.Failures, fmt.Sprintf("issue_list_times held %d rows for %d issues %s", t.Rows, t.Issues, t.At))
+		}
+	}
+	v.settle()
+}
+
+// settle sets Passed: the verdict holds no failure of its own, and every group, the two together
+// and every growth verdict passed.
 func (v *continuationVerdict) settle() {
-	v.Passed = true
+	v.Passed = len(v.Failures) == 0
 	for _, g := range v.Groups {
 		v.Passed = v.Passed && len(g.Failures) == 0
 	}
@@ -281,7 +295,7 @@ func (v *continuationVerdict) settle() {
 
 // failures names what failed, for the verdict's last line.
 func (v continuationVerdict) failures() []string {
-	var failed []string
+	failed := slices.Clone(v.Failures)
 	for _, g := range v.Groups {
 		if len(g.Failures) > 0 {
 			failed = append(failed, g.Name+": "+strings.Join(g.Failures, ", "))
