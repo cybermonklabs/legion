@@ -21,5 +21,14 @@ phases:
     scale: "10"
     ramp: 2m
     duration: 15m
+  - name: full-store
+    scale: "1"
+    ramp: 0s
+    duration: 11m
+    events:
+      - event: fill_mailboxes
+        at: 0s
+        hold: 1m
+        drain_bound: 10m
 settle:
   bound: 2m

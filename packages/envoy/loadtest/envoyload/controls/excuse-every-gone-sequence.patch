@@ -1,0 +1,25 @@
+Control excuse-every-gone-sequence of the full-store guard: the guard excuses every sequence gone
+from either stream during the full-store phase, as if a replica's traced delete had taken it.
+It must fail TestTheFullStoreGuardExcusesOnlyTheSequencesTheTraceDeleted and the guard row of
+TestTheFullStoreEventRefusesThenDrainsWithoutRemovingACopy:
+  go -C packages/envoy test -count=1 -run '^TestTheFullStoreGuardExcusesOnlyTheSequencesTheTraceDeleted$' ./loadtest/envoyload/
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheFullStoreEventRefusesThenDrainsWithoutRemovingACopy$/scan/(event|guard)' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/native_fill.go
++++ b/packages/envoy/loadtest/envoyload/native_fill.go
+@@ -122,13 +122,7 @@
+ 		g.Gone = slices.Compact(g.Gone)
+ 		for _, seq := range g.Gone {
+-			switch {
+-			case a.Stream == native.MailboxStream && traced[seq]:
+-				g.Excused = append(g.Excused, seq)
+-			case a.Stream == native.MailboxStream:
+-				errs = append(errs, fmt.Errorf("%s lost sequence %d during the full-store phase, which no replica's trace deleted", a.Stream, seq))
+-			default:
+-				errs = append(errs, fmt.Errorf("%s lost sequence %d during the full-store phase, and nothing may leave it", a.Stream, seq))
+-			}
++			// Control excuse-every-gone-sequence: every gone sequence is excused, traced or not.
++			g.Excused = append(g.Excused, seq)
+ 		}
+ 		gone = append(gone, g)
+ 	}

@@ -12,7 +12,7 @@ import (
 // The events and planted faults a native run has makers for (README "The native driver"): each
 // acts on fanoutproto's replicas, the cluster or the sessions, never on a listener.
 var (
-	nativeEvents = []string{"kill_delivering_replica", "kill_nats_server", "reconnect_all"}
+	nativeEvents = []string{"kill_delivering_replica", "kill_nats_server", "reconnect_all", fillMailboxes}
 	nativeFaults = []string{"paused_former_holder"}
 )
 

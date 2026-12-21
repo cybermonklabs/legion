@@ -4920,6 +4920,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	// settled is when the deliveries settled after the schedule, zero until they have.
 	var settled time.Time
+	// fill is the step's fill_mailboxes event once its drain ended (takeFill), and fillErr its
+	// drain's and its guard's error, which fail the step.
+	var fill *nativeFill
+	var fillErr error
 	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
 	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
 	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
@@ -5001,6 +5005,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			default:
 			}
 		}
+		if w.native != nil && fill == nil {
+			// A step that failed before its end took its fill_mailboxes event ends the event's drain,
+			// whose raise still goes out, and keeps what the event read.
+			endSchedule()
+			if fill, _ = w.takeFill(context.WithoutCancel(ctx)); fill != nil {
+				fillErr = errors.Join(fillErr, fill.err)
+			}
+		}
 		registrations := sessions.recordRegistrations()
 		// count_at_send reads each listener's /metrics after its window before the transcripts are
 		// cut, so the after count covers every receipt the cut holds.
@@ -5032,6 +5044,10 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		absent := sessions.absentSessions()
 		lost := []LostDelivery{}
 		accounting := DeliveryAccounting{Registrations: registrations, OnLost: func(l LostDelivery) { lost = append(lost, l) }}
+		if fill != nil && fill.store.record.Drain != nil {
+			drain, partitions := *fill.store.record.Drain, w.native.run.Setup.Partitions
+			accounting.Owed = func(l LostDelivery) bool { return drain.owes(l, partitions) }
+		}
 		counts := accounting.CountStorageToReceipt(stored, w.eligibility(), frames, absent)
 		if fault != nil {
 			// The window's boundaries are the schedule's only once its clock started.
@@ -5096,9 +5112,14 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		stepErr = errors.Join(stepErr, answerErr)
 		eventCtx, eventCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		for i := range records {
+			if fill != nil && records[i].Name == fillMailboxes {
+				setFullStoreFields(&records[i], fill.store.record)
+				markFailed(&records[i], fillErr)
+			}
 			completeKillTimings(&records[i], frames, ended)
 			stepErr = errors.Join(stepErr, w.writeEventRecord(eventCtx, &records[i], index))
 		}
+		stepErr = errors.Join(stepErr, fillErr)
 		eventCancel()
 		byKind := RegisteredEventMakers()
 		eventNames := []string{}
@@ -5357,6 +5378,15 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err != nil {
 		return err
 	}
+	settleUntil := time.Now().Add(w.oc.Run.Settle)
+	if w.native != nil {
+		// The full-store phase's drain may outlast its schedule; its settle runs until the later of
+		// the drain's end and the settle bound after the phase's end.
+		fill, fillErr = w.takeFill(ctx)
+		if fill != nil && fill.store.record.Drain != nil {
+			settleUntil = fullStoreSettleUntil(*fill.store.record.Drain, ended, w.oc.Run.Settle)
+		}
+	}
 	info, err := w.legacy.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		return err
@@ -5364,10 +5394,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
+	if err := w.settleDeliveries(ctx, sessions, firstSeq, settleUntil); err != nil {
 		return err
 	}
 	settled = time.Now().UTC()
+	if fill != nil && fillErr == nil {
+		fillErr = w.finishFill(ctx, fill)
+	}
 	// The last step's settle as the run's observers read it (DriverView.Settle).
 	var settle DriverSettle
 	if last && w.driver().observed() {
@@ -5424,12 +5457,12 @@ func (w *loadWorkload) bindRole(ctx context.Context, sessions *workloadSessions,
 	return nil
 }
 
-func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64) error {
-	bound := w.oc.Run.Settle
-	if bound <= 0 {
+// settleDeliveries waits until every delivery of the messages stored after firstSeq has its frame,
+// or until, polling every 100 milliseconds.
+func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadSessions, firstSeq uint64, until time.Time) error {
+	if !time.Now().Before(until) {
 		return nil
 	}
-	until := time.Now().Add(bound)
 	absent := sessions.absentSessions()
 	for {
 		stored := w.tracker.StoredAfter(firstSeq)

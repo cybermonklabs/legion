@@ -1277,6 +1277,9 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		if p.Fault != nil {
 			ep.Fault = c.fault(rf, kinds, p.Name, where+" fault ("+p.Fault.Fault+")", p.Fault)
 		}
+		if slices.ContainsFunc(p.Events, func(e PhaseEvent) bool { return e.Event == fillMailboxes }) && (len(p.Events) > 1 || p.Fault != nil) {
+			c.add("%s: fill_mailboxes is the one event of its phase, with no planted fault beside it: the full-store phase measures no fault", where)
+		}
 		out = append(out, ep)
 	}
 	return out
@@ -1338,6 +1341,18 @@ func (c *runCheck) event(rf *RunFile, idx programIndex, kinds map[string]string,
 		}
 		if share, err := eventNumber(params, "share", 0); err == nil && share <= 0 {
 			c.add("%s: nojs_requests needs a share above 0 of the step's calls", where)
+		}
+	case e.Event == fillMailboxes:
+		if rf.Driver != DriverNative {
+			c.add("%s: fill_mailboxes is a native run's event: it fills fan-out's ENVOY_MAILBOXES", where)
+		}
+		hold, holdErr := fullStoreDuration(params, "hold")
+		bound, boundErr := fullStoreDuration(params, "drain_bound")
+		switch {
+		case holdErr != nil || boundErr != nil:
+			c.join(errors.Join(holdErr, boundErr))
+		case err == nil && at+hold+bound > length:
+			c.add("%s: at %s, hold %s and drain_bound %s pass the phase's end at %s", where, at, hold, bound, length)
 		}
 	}
 	c.counts(where, params, "sessions", "messages_after_move")

@@ -78,7 +78,7 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	}, nil); err == nil {
 		t.Fatal("fan-out created a stream from its JetStream-disabled serving account")
 	}
-	startFanoutProto(t, rig, setup)
+	startFanoutProto(t, rig, setup, rig.URLs())
 
 	ops, err := NewNATSNativeOps(NATSNativeOpsConfig{
 		Live: func(sid, ctx string) (*nats.Conn, error) {
@@ -187,7 +187,8 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	}
 }
 
-func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
+// startFanoutProto starts fanoutproto on rig's cluster at urls, its servers' or proxies of them.
+func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup, urls []string) {
 	t.Helper()
 	cipher := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/project-repositories" {
@@ -210,7 +211,7 @@ func startFanoutProto(t *testing.T, rig *fanouttest.Rig, setup NativeSetup) {
 	unbounded := strconv.FormatUint(1<<50, 10)
 	cmd.Env = []string{
 		"ENVOY_FANOUT_LAYOUT=" + setup.Layout,
-		"ENVOY_FANOUT_NATS_URLS=" + strings.Join(rig.URLs(), ","),
+		"ENVOY_FANOUT_NATS_URLS=" + strings.Join(urls, ","),
 		"ENVOY_FANOUT_CREDENTIALS_FILE=" + seed,
 		"ENVOY_FANOUT_HOLDER=native-driver-test",
 		"ENVOY_FANOUT_PARTITIONS=" + strconv.FormatUint(uint64(setup.Partitions), 10),

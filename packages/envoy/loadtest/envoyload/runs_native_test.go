@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,6 +55,16 @@ func nativeRunPhase(name, scale, extra string) string {
 
 const nativeRunSettle = "settle:\n  bound: 2m\n"
 
+// nativeFullStoreSeed is the seed whose load files hold the full-store phase, the first load-profile
+// run at each partition count (README "The full-store phase").
+const nativeFullStoreSeed = 20903
+
+// nativeFullStorePhase is the full-store phase: one-times load with no ramp for 11 minutes, its
+// fill_mailboxes event at its start holding ENVOY_MAILBOXES full for a minute, with a drain bound of
+// 10, and no fault.
+const nativeFullStorePhase = "  - name: full-store\n    scale: \"1\"\n    ramp: 0s\n    duration: 11m\n" +
+	"    events:\n      - event: fill_mailboxes\n        at: 0s\n        hold: 1m\n        drain_bound: 10m\n"
+
 // nativeRunKind is a stress profile or planted fault of one phase, with the replicas its file stops.
 type nativeRunKind struct {
 	name, phase string
@@ -91,8 +102,11 @@ func nativeRunFiles() map[string]string {
 		}
 		for _, seed := range nativeRunSeeds {
 			for partitions := 1; partitions <= nativeMostPartitions; partitions++ {
-				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed, 1) +
-					nativeRunPhase("one-times", "1", "") + nativeRunPhase("ten-times", "10", "") + nativeRunSettle
+				phases := nativeRunPhase("one-times", "1", "") + nativeRunPhase("ten-times", "10", "")
+				if seed == nativeFullStoreSeed {
+					phases += nativeFullStorePhase
+				}
+				files[fmt.Sprintf("runs/native/%s/load-p%d-s%d.yaml", layout, partitions, seed)] = nativeRunHead(layout, partitions, seed, 1) + phases + nativeRunSettle
 			}
 			for _, partitions := range nativeBracketCounts {
 				for _, kind := range kinds {
@@ -125,9 +139,10 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // run the driver executes: its arm, partition count and seed, its stopped replicas (one, but none
 // in a file that kills or pauses a replica), the benchmark commit's fanoutproto, and the phases,
 // scales, events and fault the file names, the read-once arm's kill of the router's owner among
-// them. Each load file holds, after its ten-times phase, the full-store phase: one-times load with
-// no ramp for 11 minutes, its fill_mailboxes event at its start holding the store full for a minute
-// with a drain bound of 10, and no fault; no other file holds one.
+// them. The first load file of seed 20903 at each count holds, after its ten-times phase, the
+// full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
+// start holding the store full for a minute with a drain bound of 10, and no fault; no other file
+// holds one.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
@@ -141,8 +156,10 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		stopped    int
 		phases     []phase
 	}{
-		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
-		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/scan/load-p3-s20903.yaml", NativeLayoutScan, 3, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}}},
+		{"runs/native/router/load-p32-s20903.yaml", NativeLayoutRouter, 32, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
 		{"runs/native/scan/kill-delivering-replica-p4-s20903.yaml", NativeLayoutScan, 4, 20903, 0, []phase{{scale: "1", event: "kill_delivering_replica"}}},
@@ -202,5 +219,13 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				}
 			}
 		})
+	}
+	for name, content := range nativeRunFiles() {
+		var partitions, seed int
+		_, err := fmt.Sscanf(filepath.Base(name), "load-p%d-s%d.yaml", &partitions, &seed)
+		full := err == nil && seed == nativeFullStoreSeed
+		if holds := strings.Contains(content, "fill_mailboxes"); holds != full {
+			t.Errorf("%s holds the full-store phase %t, want %t: only each load-p<n>-s20903.yaml does", name, holds, full)
+		}
 	}
 }
