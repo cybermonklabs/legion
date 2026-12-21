@@ -1,5 +1,5 @@
 {
- "base_commit": "e510ed744f7863d9071ee15a1a0fb583b58e7cac",
+ "base_commit": "58d974a3ef759d75df928c40f9246ed6df607211",
  "routes": {
   "DELETE /api/v1/artifacts/{id}": [
    {
@@ -454,13 +454,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:664"
+     "internal/dispatch/api/subscribers.go:665"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:573"
+     "internal/dispatch/api/subscribers.go:574"
     ]
    },
    {
@@ -1716,13 +1716,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:664"
+     "internal/dispatch/api/subscribers.go:665"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:573"
+     "internal/dispatch/api/subscribers.go:574"
     ]
    },
    {
@@ -3602,13 +3602,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:664"
+     "internal/dispatch/api/subscribers.go:665"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:573"
+     "internal/dispatch/api/subscribers.go:574"
     ]
    },
    {
@@ -4620,13 +4620,13 @@
    {
     "type": "subscription.remove_requested",
     "at": [
-     "internal/dispatch/api/subscribers.go:664"
+     "internal/dispatch/api/subscribers.go:665"
     ]
    },
    {
     "type": "subscription.removed",
     "at": [
-     "internal/dispatch/api/subscribers.go:573"
+     "internal/dispatch/api/subscribers.go:574"
     ]
    },
    {
@@ -18335,7 +18335,7 @@
     "at": [
      "internal/dispatch/api/inbox_dismiss.go:482",
      "internal/dispatch/api/inbox_read.go:570",
-     "internal/dispatch/api/replies.go:1218",
+     "internal/dispatch/api/replies.go:1216",
      "internal/dispatch/events/broker.go:575"
     ]
    }
@@ -18571,7 +18571,7 @@
     "type": "user_thread_state.updated",
     "at": [
      "internal/dispatch/api/inbox_dismiss.go:482",
-     "internal/dispatch/api/replies.go:1218",
+     "internal/dispatch/api/replies.go:1216",
      "internal/dispatch/events/broker.go:575"
     ]
    }
@@ -45014,7 +45014,7 @@
    {
     "type": "user_thread_state.updated",
     "at": [
-     "internal/dispatch/api/replies.go:1218",
+     "internal/dispatch/api/replies.go:1216",
      "internal/dispatch/events/broker.go:575"
     ]
    }
