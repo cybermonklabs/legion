@@ -3042,18 +3042,20 @@ func identifierRequestHoldsLoneCR(req identifierBuiltRequest) bool {
 }
 
 // identifierLoneCRSend is one request the shared send path sent with a lone CR in an identifier and
-// no side token: the test that sent it, the stack it went to, its method, a digest of its target, and
-// the identifier text on each side of each such lone CR (identifierLoneCRSides).
+// no side token: the test that sent it, the stack it went to, its method, a digest of its target,
+// the request's key (identifierRequestKey), and the identifier text on each side of each such lone
+// CR (identifierLoneCRSides).
 type identifierLoneCRSend struct {
-	Test, Role, Method, TargetSHA256 string
-	Sides                            [][2]string
+	Test, Role, Method, TargetSHA256, Key string
+	Sides                                 [][2]string
 }
 
 // noteLoneCRSend records req, which test sent to role's stack, where it sends a lone CR in an
 // identifier with identifier text beside it (identifierSentLoneCRValues), carries no side token,
 // and gives no reason it carries none (UnprotectedLoneCR). A request with side tokens is protected
-// as it is sent (protectSent); one this records must be held by a protected or scanned token by the
-// run's end (loneCRSendFindings).
+// as it is sent (protectSent); one this records must be held by a protected or scanned token, or
+// its enforcement build's answer scanned by the lone-CR layer, by the run's end
+// (loneCRSendFindings).
 func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBuiltRequest) {
 	if req.UnprotectedLoneCR != "" || slices.ContainsFunc(req.SideTokens, func(tok identifierSideTokenPair) bool { return tok.Left != "" || tok.Right != "" }) {
 		return
@@ -3067,7 +3069,37 @@ func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBu
 	}
 	r.protectedMu.Lock()
 	defer r.protectedMu.Unlock()
-	r.loneCRSends = append(r.loneCRSends, identifierLoneCRSend{Test: test, Role: role, Method: req.Method, TargetSHA256: sha256HexString(req.Path), Sides: sides})
+	r.loneCRSends = append(r.loneCRSends, identifierLoneCRSend{Test: test, Role: role, Method: req.Method, TargetSHA256: sha256HexString(req.Path), Key: identifierRequestKey(req), Sides: sides})
+}
+
+// identifierRequestKey names req by a digest of its method, target and body, which every stack's
+// copy of one request shares.
+func identifierRequestKey(req identifierBuiltRequest) string {
+	return sha256HexString(req.Method + "\x00" + req.Path + "\x00" + req.Body)
+}
+
+// identifierLoneCRLayerScans holds the keys (identifierRequestKey) of the requests whose
+// enforcement build's answer and lines the lone-CR layer scanned (identifierNoteLoneCRLayerScan).
+var identifierLoneCRLayerScans struct {
+	mu   sync.Mutex
+	keys map[string]bool
+}
+
+// identifierNoteLoneCRLayerScan records that the lone-CR layer scanned an enforcement build's
+// answer to req and its lines, which holds req's lone-CR value where no side token can.
+func identifierNoteLoneCRLayerScan(req identifierBuiltRequest) {
+	identifierLoneCRLayerScans.mu.Lock()
+	defer identifierLoneCRLayerScans.mu.Unlock()
+	if identifierLoneCRLayerScans.keys == nil {
+		identifierLoneCRLayerScans.keys = map[string]bool{}
+	}
+	identifierLoneCRLayerScans.keys[identifierRequestKey(req)] = true
+}
+
+func identifierLoneCRLayerScanned(key string) bool {
+	identifierLoneCRLayerScans.mu.Lock()
+	defer identifierLoneCRLayerScans.mu.Unlock()
+	return identifierLoneCRLayerScans.keys[key]
 }
 
 // identifierSentLoneCRValues is each value req sends that holds a lone CR where its route reads an
@@ -3196,27 +3228,44 @@ func identifierLoneCRSidesHeld(sides [][2]string, tokens []identifierSideTokenPa
 	return true
 }
 
-// loneCRSendFindings is how many sends noteLoneCRSend recorded, and one failure for each whose lone
-// CRs neither a protected token (protectTokens) nor a token some layered leak scan looked for
-// (identifierLeakScanned) holds, named by the family that sent it: the first element of its test's
-// name under the top-level test. No failure names a sent value.
-func (r *identifierSharedRig) loneCRSendFindings() (recorded int, findings []string) {
-	held := append(r.protectedTokens(), identifierLeakScanned.all()...)
+// loneCRSendFindings counts the sends noteLoneCRSend recorded by what holds them, and is one failure
+// for each whose lone CRs neither a protected token (protectTokens) nor a token some layered leak
+// scan looked for (identifierLeakScanned) holds, and whose request no enforcement build's answer the
+// lone-CR layer scanned (identifierNoteLoneCRLayerScan) was to, named by the family that sent it:
+// the first element of its test's name under the top-level test. No failure names a sent value.
+func (r *identifierSharedRig) loneCRSendFindings() (counts identifierLoneCRSendCounts, findings []string) {
+	protected, scanned := r.protectedTokens(), identifierLeakScanned.all()
 	r.protectedMu.Lock()
 	sends := slices.Clone(r.loneCRSends)
 	r.protectedMu.Unlock()
+	counts.Recorded = len(sends)
 	for _, send := range sends {
-		if identifierLoneCRSidesHeld(send.Sides, held) {
+		switch {
+		case identifierLoneCRSidesHeld(send.Sides, protected):
+			counts.Protected++
+			continue
+		case identifierLoneCRSidesHeld(send.Sides, scanned):
+			counts.Scanned++
+			continue
+		case identifierLoneCRLayerScanned(send.Key):
+			counts.LoneCRLayer++
 			continue
 		}
 		family := send.Test
 		if parts := strings.Split(send.Test, "/"); len(parts) > 1 {
 			family = parts[1]
 		}
-		findings = append(findings, fmt.Sprintf("family %s sent a lone-CR value in an identifier that is neither a protected side token nor scanned by the layered leak scan: %s (target sha256=%s) to %s, case %s",
+		findings = append(findings, fmt.Sprintf("family %s sent a lone-CR value in an identifier that is neither a protected side token, nor scanned by the layered leak scan, nor in a request whose enforcement build's answer the lone-CR layer scanned: %s (target sha256=%s) to %s, case %s",
 			family, send.Method, send.TargetSHA256, send.Role, send.Test))
 	}
-	return len(sends), findings
+	return counts, findings
+}
+
+// identifierLoneCRSendCounts is how many sends noteLoneCRSend recorded, and how many of them a
+// protected token held, a token a layered leak scan looked for held, and the lone-CR layer's scan
+// of their enforcement build's answer held, each send counted once, in that order.
+type identifierLoneCRSendCounts struct {
+	Recorded, Protected, Scanned, LoneCRLayer int
 }
 
 // identifierReturnedMember is a place where an exact read returns the stored value it looked up, and
@@ -3279,6 +3328,7 @@ func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest
 	var places []string
 	if loneCR {
 		places = identifierLoneCRPlaces(ans.body, header, lines, cfg.StructuredExceptions, identifierSentBackslashRValues(sent))
+		identifierNoteLoneCRLayerScan(sent)
 	}
 	t.Logf("leak-scan %s: body_bytes=%d header_values=%d log_lines=%d protected_token_pairs=%d returned_members=%d findings=%d lone_cr_scan=%t lone_cr_places=%d",
 		caseID, len(ans.body), headerValues, len(lines), len(tokens), len(returned), len(findings), loneCR, len(places))
@@ -3300,9 +3350,11 @@ func identifierSuccessorLink(successor string) string {
 // TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken is the control of the shared send path's
 // check (identifierSharedRig.noteLoneCRSend, loneCRSendFindings): a probe family that sends a lone-CR
 // identifier with no side token and neither protects nor scans it fails by its name, on a route the
-// inventory names and in the body, path or multipart field of routes it names none of; a send with
-// side tokens, one a token protected or scanned after it was sent holds, an "only" form, free text,
-// a lone CR in a file part and a send that gives its reason pass.
+// inventory names and in the body, path or multipart field of routes it names none of, and so does
+// one whose other request's answer the lone-CR layer scanned; a send with side tokens, one a token
+// protected or scanned after it was sent holds, one whose own answer the lone-CR layer scanned, an
+// "only" form, free text, a lone CR in a file part and a send that gives its reason pass, each
+// counted by what holds it.
 func TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken(t *testing.T) {
 	rig := &identifierSharedRig{inventory: map[string]identifierInventoryEntry{
 		"labels": {ID: "labels", Method: http.MethodPost, Pattern: "/api/v1/issues", Field: "labels[]"},
@@ -3340,22 +3392,27 @@ func TestIdentifierLoneCRSendsNeedAProtectedOrScannedToken(t *testing.T) {
 	declared := issue("LCOWNA\rLCOWNB", "Probe")
 	declared.UnprotectedLoneCR = "the probe's own reason"
 	send("declared", declared)
+	layered := issue("LCLAYERA\rLCLAYERB", "Probe")
+	send("layer-scanned", layered)
+	identifierNoteLoneCRLayerScan(layered)
+	send("layer-other-request", issue("LCLAYOA\rLCLAYOB", "Probe"))
+	identifierNoteLoneCRLayerScan(issue("LCLAYOA\rLCLAYOB", "Another"))
 
-	recorded, findings := rig.loneCRSendFindings()
-	if recorded != 6 {
-		t.Errorf("recorded %d sends, want the 6 with an identifier's lone CR and no side token or reason", recorded)
+	counts, findings := rig.loneCRSendFindings()
+	if want := (identifierLoneCRSendCounts{Recorded: 8, Protected: 1, Scanned: 1, LoneCRLayer: 1}); counts != want {
+		t.Errorf("counts %+v, want %+v: 8 sends with an identifier's lone CR and no side token or reason, one held by each of a protected token, a scanned token and the lone-CR layer", counts, want)
 	}
 	var named []string
 	for _, finding := range findings {
 		t.Logf("control finding: %s", finding)
-		for _, value := range []string{"LCPROBE", "LCOUT", "LCPATH", "LCMP"} {
+		for _, value := range []string{"LCPROBE", "LCOUT", "LCPATH", "LCMP", "LCLAYO"} {
 			if strings.Contains(finding, value) {
 				t.Errorf("finding %q names a sent value", finding)
 			}
 		}
 		named = append(named, strings.Fields(finding)[1])
 	}
-	if want := []string{"probe-unprotected", "probe-unrouted-body", "probe-unrouted-path", "probe-unrouted-multipart"}; !slices.Equal(named, want) {
+	if want := []string{"probe-unprotected", "probe-unrouted-body", "probe-unrouted-path", "probe-unrouted-multipart", "layer-other-request"}; !slices.Equal(named, want) {
 		t.Errorf("findings name families %q, want %q", named, want)
 	}
 }
@@ -9252,8 +9309,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	// Registered before every stack's stop, so it runs once every request and scan of the run is
 	// done: a token a family protects or scans after it sent the value still holds that send.
 	t.Cleanup(func() {
-		recorded, findings := rig.loneCRSendFindings()
-		t.Logf("lone-CR sends: %d sent with no side token, %d held by neither a protected nor a scanned token", recorded, len(findings))
+		counts, findings := rig.loneCRSendFindings()
+		t.Logf("lone-CR sends: %d sent with no side token: %d held by a protected token, %d by a token a layered leak scan looked for, %d by the lone-CR layer's scan of the enforcement build's answer, %d held by neither a protected nor a scanned token",
+			counts.Recorded, counts.Protected, counts.Scanned, counts.LoneCRLayer, len(findings))
 		for _, finding := range findings {
 			t.Error(finding)
 		}
