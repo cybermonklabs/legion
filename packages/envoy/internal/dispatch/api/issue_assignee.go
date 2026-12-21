@@ -330,7 +330,7 @@ func whoamiScopes(credential *model.Credential) []string {
 	case credential == nil:
 		return []string{}
 	case credential.ReadOnly:
-		return append(slices.Clip(credential.Scopes), model.ScopeRead)
+		return slices.Clip(credential.Scopes)
 	case len(credential.Scopes) == 0:
 		return []string{}
 	}
