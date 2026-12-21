@@ -18,9 +18,11 @@
 -- its new and lost lexemes fall in.
 --
 -- A reader takes a document from document_search_state while the state's number is at least its
--- document_search row's, else from that row; it takes candidates from the chunks the state names by
--- digest, union the legacy GIN filtered to the documents it reads there, and tests and ranks on the
--- version's own artifact_versions.search, the bytes document_search.search held for that version.
+-- document_search row's, else from that row. Of the documents read from their states it takes those
+-- whose state's chunks hold every word document_search_words gives the query, so a word read once in
+-- the chunk GIN narrows the read to the documents holding them all; it reads document_search's GIN
+-- for the rest. It tests a match on the version's own artifact_versions.search only where the words
+-- alone do not decide it, and ranks on that vector, the bytes document_search.search held for it.
 -- document_search_current is that rule as a view for a reader that reads no GIN. A chunk a pass has
 -- written is read only once a swap names it, so a reader answers a document by its previous complete
 -- version until its build swaps.
@@ -201,6 +203,71 @@ begin
   delete from document_search_builds where artifact_id = p_artifact;
   delete from document_search_owed where artifact_id = p_artifact and number <= b.number and owed_at <= b.owed_at;
   return query select n > 0, 0;
+end;
+$$;
+
+-- The words a reader reads the chunk GIN by for p_query, and whether the chunks alone decide its
+-- match. A query of plain lexemes and one operator, & or |, is exact: a document matches it exactly
+-- when the chunks its state names hold every lexeme, or one of them; its words are its lexemes, or
+-- the query itself. Any other query is tested on each candidate's vector. Its words are each lexeme
+-- every match holds, with its weight dropped, since a chunk is stripped, and its prefix kept: a
+-- lexeme of querytree's query, which reads a negated part as true, with each phrase operator made &,
+-- that the query, its marks dropped, does not match without. Where every match holds none, its one
+-- word is all its lexemes or-ed. words is null where querytree is T, so no word an index answers
+-- narrows the read.
+create function document_search_words(p_query tsquery, out exact boolean, out words tsquery[])
+language plpgsql immutable parallel safe as $$
+declare
+  operand constant text := '''(?:[^'']|'''')*''';
+  query constant text := p_query::text;
+  tree text;
+  formula text := '';
+  atoms text[] := '{}';
+  prefixed text[] := '{}';
+  token text[];
+begin
+  if numnode(p_query) = 0 then
+    exact := true;
+    words := '{}';
+    return;
+  end if;
+  if query ~ ('^' || operand || '( & ' || operand || ')*$') then
+    exact := true;
+    words := array(select distinct m[1]::tsquery from regexp_matches(query, '(' || operand || ')', 'g') m);
+    return;
+  end if;
+  if query ~ ('^' || operand || '( \| ' || operand || ')*$') then
+    exact := true;
+    words := array[p_query];
+    return;
+  end if;
+  exact := false;
+  tree := querytree(p_query);
+  if tree = 'T' then
+    return;
+  end if;
+  for token in select regexp_matches(tree, '(' || operand || ')(:[*A-D]+)?|(<[0-9]*-?>)|([&|()])', 'g') loop
+    if token[1] is not null then
+      formula := formula || ' ' || token[1];
+      if not token[1] = any(atoms) then
+        atoms := atoms || token[1];
+      end if;
+      if token[2] like '%*%' and not token[1] = any(prefixed) then
+        prefixed := prefixed || token[1];
+      end if;
+    elsif token[3] is not null then
+      formula := formula || ' &';
+    else
+      formula := formula || ' ' || token[4];
+    end if;
+  end loop;
+  words := array(
+    select (a || case when a = any(prefixed) then ':*' else '' end)::tsquery
+      from unnest(atoms) a
+     where not (coalesce((select string_agg(o, ' ') from unnest(atoms) o where o <> a), '')::tsvector @@ formula::tsquery));
+  if cardinality(words) = 0 then
+    words := array[(select string_agg(a || case when a = any(prefixed) then ':*' else '' end, ' | ') from unnest(atoms) a)::tsquery];
+  end if;
 end;
 $$;
 

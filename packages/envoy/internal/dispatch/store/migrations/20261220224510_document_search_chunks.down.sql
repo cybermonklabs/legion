@@ -21,6 +21,7 @@ $$;
 drop trigger document_search_state_queue on document_search_state;
 drop function document_search_state_queue();
 drop view document_search_current;
+drop function document_search_words(tsquery);
 drop function document_search_swap(uuid);
 drop function document_search_chunk_pass(uuid, integer);
 drop function document_search_plan(uuid, integer, integer);

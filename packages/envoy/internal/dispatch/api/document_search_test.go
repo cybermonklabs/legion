@@ -324,9 +324,10 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index and the
 // chunk GIN (migration 20261220224510), and a read of artifact_versions in its plan tests a tsquery
-// only over the candidates the chunk GIN gave: the state's version's own vector is the one the
-// match and the rank read, and its candidates are what the chunk GIN exists to give from a table no
-// index can serve. Naming the index is the assertion, not merely the absence of a sequential scan -
+// only on a version a complete state names, over the candidates the chunk GIN gave or, for a query
+// no index can answer, every state: the state's version's own vector is the one the match and the
+// rank read, and its candidates are what the chunk GIN exists to give from a table no index can
+// serve. Naming the index is the assertion, not merely the absence of a sequential scan -
 // a scan can carry an index condition on a column its index does not lead with and still read the
 // whole index - so the scan's condition is held to the index's own first key column too. Sequential
 // scans are off for the plan: a fixture this small is read faster whole than through any index, so
@@ -411,6 +412,8 @@ func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
 		{"version join over chunk candidates", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Outer","Node Type":"Bitmap Index Scan","Index Name":"document_search_chunks_lexemes","Index Cond":"lexemes @@ q"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
+		{"version scan beside a state's", `{"Node Type":"Nested Loop","Plans":[{"Parent Relationship":"Outer","Node Type":"Index Scan","Relation Name":"document_search_state"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 0},
+		{"version scan beside an artifact's", `{"Node Type":"Nested Loop","Plans":[{"Parent Relationship":"Outer","Node Type":"Index Scan","Relation Name":"artifacts"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := artifactVersionsTestingATSQuery(t, json.RawMessage(tc.plan)); len(got) != tc.want {
@@ -452,7 +455,10 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testin
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	t.Run("every document read from document_search", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+	t.Run("every document read from document_search", func(t *testing.T) {
+		requireDocumentArmsAnswerMains(t, fixture)
+		requireMatchingAnswersMains(t, fixture)
+	})
 	for {
 		build, err := fixture.database.BuildOwedDocumentSearch(ctx)
 		if err != nil {
@@ -465,7 +471,10 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testin
 	exec("put half the states behind their document_search rows", `update document_search_state set number = -number
 		where artifact_id in (select artifact_id from document_search_state order by artifact_id
 			limit (select count(*) / 2 from document_search_state))`)
-	t.Run("half the documents read from a state", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+	t.Run("half the documents read from a state", func(t *testing.T) {
+		requireDocumentArmsAnswerMains(t, fixture)
+		requireMatchingAnswersMains(t, fixture)
+	})
 	exec("put every state back at its version", `update document_search_state set number = -number where number < 0`)
 	exec("set the cutover", `update document_search_cutover set cut_at = now()`)
 	var legacy int
@@ -473,7 +482,10 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testin
 		where not exists (select from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)`).Scan(&legacy); err != nil || legacy != 0 {
 		t.Fatalf("%d documents are still read from document_search (%v); want every one from its state", legacy, err)
 	}
-	t.Run("every document read from its state", func(t *testing.T) { requireDocumentArmsAnswerMains(t, fixture) })
+	t.Run("every document read from its state", func(t *testing.T) {
+		requireDocumentArmsAnswerMains(t, fixture)
+		requireMatchingAnswersMains(t, fixture)
+	})
 }
 
 // requireDocumentArmsAnswerMains holds each document arm of fixture to main's statement's answer.
@@ -521,6 +533,50 @@ func requireDocumentArmsAnswerMains(t *testing.T, fixture documentSearchFixture)
 	}
 }
 
+// documentSearchQueries is a query of each shape documentSearchMatching reads differently: one
+// lexeme, a conjunction and a disjunction of plain lexemes, which the chunks alone decide; a phrase,
+// a negation, a weight, a prefix, a disjunction of conjunctions and a conjunction holding a
+// disjunction, whose candidates are tested on their versions; a query with no word an index can
+// answer; a word of an old version alone; and a query of no lexeme.
+var documentSearchQueries = []string{
+	`'zebra'`,
+	`'zebra' & 'plateau'`,
+	`'note' & 'zebra'`,
+	`'herd' | 'quagga' | 'atlas'`,
+	`'zebra' <-> 'sight'`,
+	`'zebra' & !'plateau'`,
+	`'zebra':D & 'sight'`,
+	`'zeb':* & 'sight'`,
+	`( 'zebra' & 'north' ) | 'herd'`,
+	`'plateau' & ( 'zebra' | 'herd' )`,
+	`!'survey'`,
+	`'quagga'`,
+	``,
+}
+
+// requireMatchingAnswersMains holds documentSearchMatching to main's read of document_search for each
+// of documentSearchQueries: the same documents at the same versions, created_at and vectors, and the
+// same count where its reader reads no vector.
+func requireMatchingAnswersMains(t *testing.T, fixture documentSearchFixture) {
+	t.Helper()
+	ctx := context.Background()
+	columns := `artifact_id::text, number, created_at, md5(search::text)`
+	for _, query := range documentSearchQueries {
+		want := documentSearchRows(t, ctx, fixture.database, `select `+columns+` from document_search where search @@ $1::tsquery order by 1`, []any{query}, nil)
+		got := documentSearchRows(t, ctx, fixture.database, `select `+columns+` from `+documentSearchMatching("$1::tsquery")+` m order by 1`, []any{query}, nil)
+		if !slices.Equal(got, want) {
+			t.Errorf("documentSearchMatching(%q) answered\n%v\nwant main's rows\n%v", query, got, want)
+		}
+		var count int
+		if err := fixture.database.Pool.QueryRow(ctx, `select count(*) from `+documentSearchMatching("$1::tsquery")+` m`, query).Scan(&count); err != nil {
+			t.Fatalf("count documentSearchMatching(%q): %v", query, err)
+		}
+		if count != len(want) {
+			t.Errorf("documentSearchMatching(%q) counted %d documents; want main's %d", query, count, len(want))
+		}
+	}
+}
+
 // documentSearchPlanNode is what artifactVersionsTestingATSQuery reads of one plan node: the
 // relation and the index it reads and every condition the plan can write a match operator into.
 // explaintest answers which index each scan reads and under which condition, which is the other
@@ -538,14 +594,16 @@ type documentSearchPlanNode struct {
 }
 
 // artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
-// subtree reading artifact_versions and not the chunk GIN. The test is not always written on the
-// scan: main's document arm reads the latest version through the unique key and tests
-// `v.search @@ q.tsq` as the join filter of the lateral's Nested Loop, which names no relation of
-// its own, so the condition is matched against the relations below it rather than against the
-// node's own. A document read from its complete state is tested the same way on its version's
-// vector, over the candidates the chunk GIN below gave. The page's lateral still reads
-// artifact_versions for the snippet's markdown, and tests no tsquery there, so the assertion is
-// about the match and not about the table. The meaning arms read no artifact_versions at all
+// subtree reading artifact_versions that is not a read of a version a complete state names. The
+// test is not always written on the scan: main's document arm reads the latest version through the
+// unique key and tests `v.search @@ q.tsq` as the join filter of the lateral's Nested Loop, which
+// names no relation of its own, so the condition is matched against the relations below it rather
+// than against the node's own. A document read from its complete state is tested on its version's
+// vector over the candidates the chunk GIN gave, or over every state for a query whose querytree is
+// T, as the legacy GIN reads every row for it: the version is read beside, or below, a read of
+// document_search_state or of the chunk GIN. The page's lateral still reads artifact_versions for
+// the snippet's markdown, and tests no tsquery there, so the assertion is about the match and not
+// about the table. The meaning arms read no artifact_versions at all
 // (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
 func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
@@ -553,19 +611,26 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 	if err := json.Unmarshal(planJSON, &root); err != nil {
 		t.Fatalf("decode the plan tree: %v", err)
 	}
+	stateKeyed := func(node documentSearchPlanNode) bool {
+		return readsIndex(node, documentSearchChunkIndex) || readsRelation(node, "document_search_state")
+	}
 	var matched []string
-	var walk func(node documentSearchPlanNode)
-	walk = func(node documentSearchPlanNode) {
+	var walk func(node documentSearchPlanNode, keyed bool)
+	walk = func(node documentSearchPlanNode, keyed bool) {
 		for _, condition := range []string{node.IndexCond, node.RecheckCond, node.Filter, node.JoinFilter} {
-			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") && !readsIndex(node, documentSearchChunkIndex) {
+			if strings.Contains(condition, "@@") && readsRelation(node, "artifact_versions") && !keyed && !stateKeyed(node) {
 				matched = append(matched, fmt.Sprintf("%s, `%s`", node.NodeType, condition))
 			}
 		}
-		for _, child := range node.Plans {
-			walk(child)
+		for at, child := range node.Plans {
+			besideAState := keyed
+			for other, sibling := range node.Plans {
+				besideAState = besideAState || (other != at && stateKeyed(sibling))
+			}
+			walk(child, besideAState)
 		}
 	}
-	walk(root)
+	walk(root, false)
 	return matched
 }
 
