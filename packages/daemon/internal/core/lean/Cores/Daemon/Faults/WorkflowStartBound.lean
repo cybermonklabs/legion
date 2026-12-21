@@ -27,8 +27,6 @@ def stepStartBound (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : Workfl
       let r := Workflow.step si e.workflow
       let st := r.2.foldl (coreEffectStartBound l e.issue si.owner e.workflow.«at»)
         { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-      let st := if e.workflow.kind = Workflow.EventReport then
-        si.tasks.foldl (answerRound l e.issue e.workflow.«at» r.1) st else st
       (st.s, st.effects)
   else stepWorkflow l s e
 
@@ -45,7 +43,9 @@ theorem start_bound_breaks_workflow_obligation_created : ¬ WorkflowCreated step
     obtain ⟨⟨hkind, hwp⟩, -⟩ := hw
     have hfind : find? x.id (stepStartBound defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨⟨-, -, -, hk, -⟩, -⟩ := hmade inv_empty x.id x hfind (by simp [opening, Table.empty, find?])
+    have hnormal : ¬ WorkOnlyKind x.id.kind := by rw [hkind]; decide
+    obtain ⟨⟨-, -, -, hk, -⟩, -⟩ :=
+      hmade inv_empty x.id x hnormal hfind (by simp [opening, Table.empty, find?])
     rcases hk with ⟨-, hwp'⟩ | ⟨hkind', -⟩ | ⟨hkind', -⟩
     · rw [hwp] at hwp'; exact absurd hwp' (by decide)
     · rw [hkind] at hkind'; exact absurd hkind' (by decide)

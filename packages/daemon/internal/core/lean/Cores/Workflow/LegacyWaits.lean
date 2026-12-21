@@ -528,7 +528,12 @@ theorem migrated_released (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.i
   rw [hpass]
   have hc := startPass_starts_first (reconciled s at') (NewAgentAvailable at' s.generation).agentGeneration rfl j hj
     (fun k hk => hfirst k hk) ⟨hheld.2.2.2.1, hheld.2.2.2.2.1, hheld.2.2.2.2.2, hready⟩
-  exact startPasses_first _ _ rfl hc
+  let e := NewAgentAvailable at' s.generation
+  let before := reconciled s at'
+  let ordinary := startPasses e.agentGeneration none (before.s.agentWaiters.length + 1) before
+  obtain ⟨suffix, heffects⟩ := PullRequestRules.technicalAfter_effects_prefix s e (ordinary.s, ordinary.effects)
+  rw [heffects]
+  exact List.mem_append_left suffix (startPasses_first _ _ rfl hc)
 
 /-- info: 'Workflow.LegacyWaits.migratedWait_hold' depends on axioms: [propext] -/
 #guard_msgs in #print axioms migratedWait_hold

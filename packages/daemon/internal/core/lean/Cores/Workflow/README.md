@@ -4,6 +4,9 @@
 It takes the issue's `State` and one `Event` (a report, the delivery of an owed task, a work point the composed step reached, a pull request event, a settle or an agent's start) and returns the next `State` and the `Effect`s, in the order Go emits them.
 Go runs in production; the test binary of `internal/core/workflow/leancopy`, which imports the core and little else, links the copy and compares the two after each event (`TestStepAgreesWithLean`).
 For merge-state observations, the loader reads `PullRequestBefore` from the locked row before the fact writes it, in the same transaction. The event's head compared with that snapshot determines whether the head changed; the snapshot's state distinguishes an opening from an observation of a pull request already open. `TestPullRequestReadsUseTheBeforeWriteSnapshot` detects a snapshot taken after the write on a changed-head observation and checks that a same-head redelivery asks for no read. `LineStep.together` is the stored join-with-previous flag, so a serial review at the lead of a join does not stand on its own. `TestGitHubMergeStateDoesNotReportAJoinedReviewStep` exercises that route.
+
+A held-start work point or an agent-available fact of the current generation first applies the ordinary held-start rules. It then withdraws technical-read episodes left without a review row. This follow-up keeps the task and agent queue unchanged and appends its effects after the ordinary effects.
+
 Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../../entries/step-workflow.json).
 
 ## Modules

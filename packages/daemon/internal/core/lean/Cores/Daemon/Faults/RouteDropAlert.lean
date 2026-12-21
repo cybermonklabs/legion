@@ -25,7 +25,7 @@ theorem drop_alert_breaks_workflow_alerted : ¬ WorkflowAlerted dropAlert := by
   intro h
   have hx : find? owedID delivering.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  obtain ⟨f, hf, hp, hk, -⟩ := (h defaultLimits delivering alertPointDue).1 x rfl rfl rfl hx
+  obtain ⟨f, hf, hp, hk, -⟩ := (h defaultLimits delivering alertPointDue).1 x rfl rfl rfl hx (by decide)
     (by
       have hm : (find? owedID delivering.table.entries).map (·.alertPoint) = some 2000100 := by decide
       rw [hx] at hm

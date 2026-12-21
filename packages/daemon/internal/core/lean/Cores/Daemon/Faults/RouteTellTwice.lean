@@ -34,8 +34,8 @@ theorem mem_tellTwice {l : Limits} {s : WorkflowState} {e : WorkflowEvent} {f : 
 theorem tell_twice_owner_told : WorkflowOwnerTold tellTwice := by
   intro l s e hinv
   obtain ⟨o1, o2⟩ := workflow_owner_told_at_check l s e hinv
-  refine ⟨fun x hp hk hpw hx hat hdue htold => ?_, fun f hf => o2 f (mem_tellTwice.mp hf)⟩
-  rw [← o1 x hp hk hpw hx hat hdue htold]
+  refine ⟨fun x hp hk hpw hx hn hat hdue htold => ?_, fun f hf => o2 f (mem_tellTwice.mp hf)⟩
+  rw [← o1 x hp hk hpw hx hn hat hdue htold]
   simp only [mem_tellTwice]
 
 /-- Control: at the implementer's obligation's work point the copy answers one owner notice and

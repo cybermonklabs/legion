@@ -12,7 +12,8 @@ It repeats only the definitions its change passes through.
 namespace Daemon.Faults.WorkflowCompare
 
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Core.Time) (ref : ID) : WorkflowRouting :=
-  if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
+  if ref.kind = Workflow.ObligationTechnicalRead then Daemon.workPoint l st at_ ref
+  else if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
     let (issue, cut) := Daemon.cut ref.subject
     if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
   else st

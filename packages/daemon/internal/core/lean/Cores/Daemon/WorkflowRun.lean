@@ -102,6 +102,52 @@ theorem wf_inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
       rw [wfStateAt_succ _ _ _ _ _ e hk]
       exact workflow_keeps_inv l _ e (wf_inv l s0 h0 evs k)
 
+/-- The routed step preserves zero retry points for normal entries, including across a work-only retry. -/
+theorem route_keeps_normal_retry_points (l : Limits) (s : WorkflowState) (e : WorkflowEvent)
+    (h : NormalRetryPoints s.table) : NormalRetryPoints (stepWorkflow l s e).1.table := by
+  obtain ⟨evs, traced, -⟩ := route_follows l s e
+  have ht := traced.1
+  simp only at ht
+  rw [ht]
+  exact normal_retry_points_run l evs s.table h
+
+theorem wf_normal_retry_points (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) : ∀ k, NormalRetryPoints (wfStateAt stepWorkflow l s0 evs k).table
+  | 0 => by
+    show NormalRetryPoints s0.table
+    simp [h0, NormalRetryPoints, Table.empty]
+  | k + 1 => by
+    cases hk : evs[k]? with
+    | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_normal_retry_points l s0 h0 evs k
+    | some e =>
+      rw [wfStateAt_succ _ _ _ _ _ e hk]
+      exact route_keeps_normal_retry_points l _ e (wf_normal_retry_points l s0 h0 evs k)
+
+/-- Over a real routed run, an ordinary entry still uses its original work point for the owner check. -/
+theorem wf_normal_delivery_is_original (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) (k : Nat) (id : ID) (x : Entry)
+    (hx : find? id (wfStateAt stepWorkflow l s0 evs k).table.entries = some x)
+    (normal : ¬ WorkOnlyKind id.kind) : x.deliveryPoint = x.workPoint := by
+  have normal' : id.kind ≠ TechnicalReadBound := normal
+  have zero := wf_normal_retry_points l s0 h0 evs k x (find?_mem hx)
+    (by simpa only [find?_id hx] using normal')
+  simp [Entry.deliveryPoint, zero]
+
+/-- For a reachable normal entry, the original work point still triggers its owner notice exactly
+when the core did not end that obligation first. -/
+theorem wf_normal_owner_told_at_original_point (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
+    (evs : List WorkflowEvent) (k : Nat) (e : WorkflowEvent) (x : Entry)
+    (hp : e.part = partTable) (hk : e.table.kind = "point") (hw : e.table.point = pointWork)
+    (hx : find? e.table.ref (wfStateAt stepWorkflow l s0 evs k).table.entries = some x)
+    (normal : ¬ WorkOnlyKind e.table.ref.kind) (arrived : x.workPoint ≤ e.table.at_)
+    (notDue : x.workDue = false) (notTold : x.ownerTold = false) :
+    let s := wfStateAt stepWorkflow l s0 evs k
+    (∃ f ∈ (stepWorkflow l s e).2, f.part = partTable ∧ f.table.kind = "owner_notice" ∧
+      f.table.ref = e.table.ref ∧ f.table.to = x.owner) ↔ ¬ EndedByCore s e e.table.ref := by
+  have schedule := wf_normal_delivery_is_original l s0 h0 evs k _ x hx normal
+  exact (workflow_owner_told_at_check l _ e (wf_inv l s0 h0 evs k)).1
+    x hp hk hw hx normal (by simpa only [schedule] using arrived) notDue notTold
+
 /-- An entry gone from the table stays gone across a routed step. -/
 theorem route_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     (hg : Gone s.table id) : Gone (stepWorkflow l s e).1.table id := by
@@ -149,13 +195,15 @@ theorem wf_track (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
         · exact Or.inl hg
 
 /-- A request of a routed step for an outage point names an entry the step leaves with that
-outage point, r before its deadline, or one the step left gone. -/
+outage point, r before its deadline, or one the step left gone. An entry left in the table
+cannot be of a work-only kind. -/
 theorem route_ask_outage (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table)
     (a : WorkflowEffect) (ha : a ∈ (stepWorkflow l s e).2) (hp : a.part = partTable)
     (hk : a.table.kind = "ask_point") (hpt : a.table.point = pointOutage) :
     Gone (stepWorkflow l s e).1.table a.table.ref ∨
     ∃ x, find? a.table.ref (stepWorkflow l s e).1.table.entries = some x ∧
-      x.outagePoint = a.table.at_ ∧ x.outagePoint = x.deadline - l.runner := by
+      x.outagePoint = a.table.at_ ∧ x.outagePoint = x.deadline - l.runner ∧
+      ¬ WorkOnlyKind a.table.ref.kind := by
   obtain ⟨pre, post, hT, -, -, -⟩ := route_traced l s e
   rcases hT.2.2.1 a ha with h | h | ⟨-, k, ev, hk', ha'⟩
   · simp at h
@@ -165,23 +213,24 @@ theorem route_ask_outage (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
     rw [ht, runOf_split l s.table _ k ev hk']
     have hinvk : Inv (runOf stepTable l s.table
         ((pre ++ (taken s e).filterMap (c5Event (answerAt e)) ++ post).take k)) := run_inv l _ _ hinv
-    obtain ⟨x0, hx0, hpt0, hdl⟩ := ask_outage l _ ev a.table hinvk ha' hk hpt
+    obtain ⟨x0, hx0, hpt0, hdl, hn⟩ := ask_outage l _ ev a.table hinvk ha' hk hpt
     rcases run_keep l a.table.ref _ _ x0 (inv_step l _ ev hinvk) hx0 with
       ⟨x', hx', hfix, -⟩ | ⟨hg, -⟩
     · have h1 : x'.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
       have h2 : x'.deadline = x0.deadline := congrArg (fun f => f.2.2.2.2.2.2) hfix
-      exact Or.inr ⟨x', hx', by rw [h1, hpt0], by rw [h1, h2, hdl]⟩
+      exact Or.inr ⟨x', hx', by rw [h1, hpt0], by rw [h1, h2, hdl], hn⟩
     · exact Or.inl hg
 
-/-- The runner's outage point event, at or after an entry's outage point, leaves it in an outage
-item with its fixed fields. -/
+/-- The runner's outage point event for an entry that can join an outage item, at or after the
+entry's outage point, puts it in an outage item without changing its fixed fields. -/
 theorem route_outage_lands (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (y : Entry)
     (hp : e.part = partTable) (hk : e.table.kind = "point") (hpo : e.table.point = pointOutage)
-    (hy : find? e.table.ref s.table.entries = some y) (hat : y.outagePoint ≤ e.table.at_) :
+    (hy : find? e.table.ref s.table.entries = some y) (hn : ¬ WorkOnlyKind e.table.ref.kind)
+    (hat : y.outagePoint ≤ e.table.at_) :
     ∃ y', find? e.table.ref (stepWorkflow l s e).1.table.entries = some y' ∧ y'.fixed = y.fixed ∧
       y'.outage ≠ 0 := by
   rw [(plain_route l s e hp hk (Or.inr (by rw [hpo]; decide))).1]
-  exact outage_point_lands l s.table e.table y hk hpo hy hat
+  exact outage_point_lands l s.table e.table y hk hpo hy hn hat
 
 /-- R9's `deadline_met` for `stepWorkflow`, over the table and the effects of its runs. The workflow
 cores' states the runs write are `workflow_state_frame`'s (`WorkflowFrame.lean`). -/
@@ -190,7 +239,8 @@ theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
   unfold wfEffectsAt at ha
   split at ha
   · rename_i ei hei
-    rcases route_ask_outage l _ ei (wf_inv l s0 h0 evs i) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl⟩
+    rcases route_ask_outage l _ ei (wf_inv l s0 h0 evs i) a ha hp hk hpt with
+      hg | ⟨x0, hx0, hpt0, hdl, hn⟩
     · left
       intro k hk'
       rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hg
@@ -215,7 +265,8 @@ theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
               have hop : y.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
               rw [hop, hpt0]; exact hlo
             rw [← hevref] at hy ⊢
-            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l _ ev y hevp hevk hevpt hy hat
+            obtain ⟨y', hy', hfix', hout⟩ :=
+              route_outage_lands l _ ev y hevp hevk hevpt hy (by simpa only [hevref] using hn) hat
             exact Or.inr ⟨y', hy', hfix'.trans hfix, hout⟩
         intro k hk'
         have htok := wf_track l s0 h0 evs a.table.ref x0 (j + 1) (fun y => y.outage ≠ 0)

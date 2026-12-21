@@ -86,7 +86,7 @@ theorem deadline : WorkflowDeadlineMet forgetIssues := by
   unfold wfEffectsAt at ha
   split at ha
   · rename_i ei hei
-    rcases route_ask_outage l _ ei (inv l s0 h0 evs i) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl⟩
+    rcases route_ask_outage l _ ei (inv l s0 h0 evs i) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl, hn⟩
     · left
       intro k hk'
       change Gone (forgetIssues l (wfStateAt forgetIssues l s0 evs i) ei).1.table a.table.ref at hg
@@ -114,7 +114,8 @@ theorem deadline : WorkflowDeadlineMet forgetIssues := by
               have hop : y.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
               rw [hop, hpt0]; exact hlo
             rw [← hevref] at hy ⊢
-            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l _ ev y hevp hevk hevpt hy hat
+            obtain ⟨y', hy', hfix', hout⟩ :=
+              route_outage_lands l _ ev y hevp hevk hevpt hy (by simpa only [hevref] using hn) hat
             exact Or.inr ⟨y', hy', hfix'.trans hfix, hout⟩
         intro k hk'
         have htok := track l s0 h0 evs a.table.ref x0 (j + 1) (fun y => y.outage ≠ 0)

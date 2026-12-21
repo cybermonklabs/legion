@@ -25,7 +25,10 @@ theorem owner_only_breaks_workflow_obligation_created : ¬ WorkflowCreated owner
   | cons x rest =>
     have hfind : find? x.id (ownerOnly defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨f, hf, hp, -⟩ := (hmade inv_empty x.id x hfind
+    have hnormal : ¬ WorkOnlyKind ((ownerOnly defaultLimits opening passed).1.table.entries.headD default).id.kind :=
+      by decide
+    rw [hent] at hnormal
+    obtain ⟨f, hf, hp, -⟩ := (hmade inv_empty x.id x hnormal hfind
       (by simp [opening, Table.empty, find?])).2 _ List.mem_cons_self
     have hnone : (ownerOnly defaultLimits opening passed).2.all (fun f => f.part != partTable) = true := by
       decide

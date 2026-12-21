@@ -765,6 +765,7 @@ MODULES = {
     ],
     "Cores.Workflow.C5Points": [
         "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.TechnicalDispatch",
     ],
     "Cores.Workflow.C5Queue": [
         "Cores.Workflow.Stepping",
@@ -1669,6 +1670,7 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.ProofsAttest": [
@@ -1994,7 +1996,7 @@ MODULES = {
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.TechnicalRead": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
@@ -2294,10 +2296,10 @@ ENTRIES = {
 # Each model entry's lean.modules.
 MODELS = {
     "technical-read-probe": [
-        "Cores.Daemon.TableWire",
-        "Cores.Daemon.TechnicalReadRouteWitness",
-        "Cores.Workflow.Codec",
-        "Cores.Workflow.Witnesses.TechnicalDispatch",
+        "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
+        "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+        "Cores.Workflow.C5Points",
+        "Cores.Workflow.HeldRelease",
     ],
     "tree": [
         "Cores.Tree",

@@ -20,10 +20,7 @@ def coreEffect (l : Limits) (issue owner : String) (at_ : Core.Time) (st : Workf
   if f.kind = Workflow.EffectOpen then
     give l (give l st (openEvent at_ f.open))
       (openEvent at_ { f.open with kind := "notice" })
-  else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
-  else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
-  else if f.kind = Workflow.EffectRound then give l st (openEvent at_ (roundOpen issue owner f))
-  else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
+  else Daemon.coreEffect l issue owner at_ st f
 
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
@@ -31,17 +28,15 @@ def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Even
   else
     let si := st.s.issues.getD i default
     let r := Workflow.step si e
-    let st := r.2.foldl (coreEffect l issue si.owner e.«at»)
+    r.2.foldl (coreEffect l issue si.owner e.«at»)
       { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-    if e.kind = Workflow.EventReport then si.tasks.foldl (answerRound l issue e.«at» r.1) st else st
 
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Core.Time) (ref : ID) : WorkflowRouting :=
   let st :=
-    if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
-      let (issue, cut) := Daemon.cut ref.subject
-      if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
-    else st
-  give l st (ownerCheckEvent at_ ref)
+    match pointIssue ref with
+    | some issue => core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode)
+    | none => st
+  give l st (pointFollowUp at_ ref)
 
 def tableEffect (l : Limits) (at_ : Core.Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=
   if f.kind = "work_point" then workPoint l st at_ f.ref
@@ -81,7 +76,8 @@ theorem open_notice_breaks_workflow_opens_no_notice : ¬ WorkflowNoNotice openNo
 theorem open_notice_breaks_workflow_obligation_created : ¬ WorkflowCreated openNotice := by
   intro h
   obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp pass_notice_made
-  obtain ⟨⟨-, -, -, hw, -⟩, -⟩ := (h defaultLimits opening passed).2.2.1 inv_empty passNotice x hx rfl
+  obtain ⟨⟨-, -, -, hw, -⟩, -⟩ :=
+    (h defaultLimits opening passed).2.2.1 inv_empty passNotice x (by decide) hx rfl
   rcases hw with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> exact absurd hk (by decide)
 
 /-- Control: on the planner's pass the copy makes the implementer's step entry alone, and

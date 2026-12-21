@@ -160,12 +160,13 @@ def eachKindOpens : List TableEvent :=
    openEvent 1000 ⟨"step", "s2", 1, architect, DeliverBound, 0⟩,
    openEvent 1000 ⟨"start", "a1", 1, architect, StartBound, 0⟩,
    openEvent 1000 ⟨"round", "r1", 1, architect, StartBound, 0⟩,
+   openEvent 1000 ⟨"technical_read", "tr1", 1, architect, TechnicalReadBound, 0⟩,
    openEvent 1000 ⟨"notice", "n1", 1, architect, DeliverBound, 0⟩]
 
 /-- A Close by each of R7's work outcomes of each opened kind (`R7Outcome`). -/
 def eachKindCloses : List Core.Close :=
   [⟨"step", "s1", 1, "delivered"⟩, ⟨"step", "s2", 1, "advanced"⟩, ⟨"start", "a1", 1, "started"⟩,
-   ⟨"round", "r1", 1, "answered"⟩]
+   ⟨"round", "r1", 1, "answered"⟩, ⟨"technical_read", "tr1", 1, "answered"⟩]
 
 /-- The opens, each Close at 2000, then a Close of the notice, which has no work outcome, and its
 withdrawal. -/
@@ -175,16 +176,16 @@ def eachKindEnds : List TableEvent :=
 
 theorem eachKind_closed :
     (∀ c ∈ eachKindCloses, OpenedKind c.kind ∧ R7Outcome c.kind c.outcome) ∧
-    (stateAt stepTable defaultLimits eachKindEnds 5).entries.length = 5 ∧
+    (stateAt stepTable defaultLimits eachKindEnds eachKindOpens.length).entries.length = 6 ∧
     (List.range eachKindCloses.length).all (fun i =>
       (find? (closeID (eachKindCloses.getD i default))
-          (stateAt stepTable defaultLimits eachKindEnds (5 + i)).entries).isSome &&
+          (stateAt stepTable defaultLimits eachKindEnds (eachKindOpens.length + i)).entries).isSome &&
         (find? (closeID (eachKindCloses.getD i default))
-          (stateAt stepTable defaultLimits eachKindEnds (6 + i)).entries).isNone &&
-        effectsAt stepTable defaultLimits eachKindEnds (5 + i) == []) = true ∧
-    (effectsAt stepTable defaultLimits eachKindEnds 9).map (·.kind) = ["refuse_close"] ∧
-    (stateAt stepTable defaultLimits eachKindEnds 10).entries.map (·.id) = [⟨"notice", "n1", 1⟩] ∧
-    (stateAt stepTable defaultLimits eachKindEnds 11).entries = [] := by
+          (stateAt stepTable defaultLimits eachKindEnds (eachKindOpens.length + i + 1)).entries).isNone &&
+        effectsAt stepTable defaultLimits eachKindEnds (eachKindOpens.length + i) == []) = true ∧
+    (effectsAt stepTable defaultLimits eachKindEnds 11).map (·.kind) = ["refuse_close"] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 12).entries.map (·.id) = [⟨"notice", "n1", 1⟩] ∧
+    (stateAt stepTable defaultLimits eachKindEnds 13).entries = [] := by
   decide
 
 /-- A deliver obligation whose worker-named `until` puts its points within r of the largest

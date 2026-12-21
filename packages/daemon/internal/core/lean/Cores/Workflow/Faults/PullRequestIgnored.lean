@@ -9,6 +9,12 @@ copy at every other event, so it differs from the copy only where it means to, w
 `broken_other`: at any other event it is the copy. `control`: at task `a`'s own pull
 request event at the held pass's head, the copy moves task `a` on to testing and `broken` changes nothing.
 `refutes`: `broken` does not meet `PullRequestEventRule`.
+
+`unreconciled` is `Workflow.step` without S3b's technical suffix (the copy's `stepEvent`: no `reconcileTechnicalReads`
+after a fact). `control_unreconciled`: at `PullRequestRules.plainFact`, the implementing gate's own event (no cause) in a
+state whose table holds a `technical_read` episode no row holds, the copy moots that episode and `unreconciled` emits
+nothing. `refutes_unreconciled`: `unreconciled` does not meet `PullRequestEventRule`, whose technical suffix the copy
+meets.
 -/
 
 namespace Workflow.Faults.PullRequestIgnored
@@ -38,6 +44,22 @@ theorem control :
 `synced`. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h =>
   control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl rfl)
+
+/-- `Workflow.step` without S3b's technical suffix: each fact's own step, with no reconciliation of the technical
+reads. -/
+def unreconciled (s : State) (e : Event) : State × List Effect := stepEvent s e
+
+/-- At `plainFact` the copy moots the episode no row holds; `unreconciled` emits nothing. -/
+theorem control_unreconciled :
+    (unreconciled orphaned plainFact).2 = [] ∧
+    (step orphaned plainFact).2.map (fun f => (f.kind, f.moot.episode)) = [(EffectMoot, 7)] ∧
+    step orphaned plainFact ≠ unreconciled orphaned plainFact := by
+  decide +kernel
+
+/-- `unreconciled` does not meet doc.go:667-674 with S3b's technical suffix: the copy meets it, the rule fixes the whole
+output of a pull request event with no cause, and the two differ at `plainFact`. -/
+theorem refutes_unreconciled : ¬ PullRequestEventRule unreconciled := fun h =>
+  control_unreconciled.2.2 (rule_determines pull_request_event_rule h orphaned plainFact rfl rfl)
 
 /-- info: 'Workflow.Faults.PullRequestIgnored.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms broken_other

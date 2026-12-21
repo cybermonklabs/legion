@@ -1,6 +1,6 @@
 {
   "id": "technical-read-probe",
   "lean": {
-    "modules": ["Cores.Workflow.Witnesses.TechnicalDispatch", "Cores.Daemon.TechnicalReadRouteWitness", "Cores.Daemon.TableWire", "Cores.Workflow.Codec"]
+    "modules": ["Cores.Workflow.C5Points", "Cores.Workflow.HeldRelease", "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed", "Cores.Acceptance.Workflow.AwaitBusyStartClosed"]
   }
 }
