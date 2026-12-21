@@ -21,17 +21,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// writing_settings.go reads the settings of a person's Rewrite and Define: the
-// rule sets they apply, the model group they call, the deployments' quotas, and a test process's
-// stand-in model and test models. It reads them into writingSettings, and a model group into the
-// model it calls and its share of the pacer (modelGroup.agentloopModel, modelGroup.pace); it calls
-// nothing and reads no file, so a model service that is down, or a key file not written yet, never
-// refuses boot.
+// writing_settings.go reads the settings of a person's Rewrite and Define and of the command bar's
+// card: the rule sets Rewrite and Define apply, the model groups they and the card call, the
+// deployments' quotas, and a test process's stand-in model and test models. It reads them into
+// writingSettings, and a model group into the model it calls and its share of the pacer
+// (modelGroup.agentloopModel, modelGroup.pace); it calls nothing and reads no file, so a model
+// service that is down, or a key file not written yet, never refuses boot.
 
 // The kinds of a model group.
 const (
 	// modelKindAzure is a chat deployment of an Azure AI Foundry resource, signed in to with the
-	// shared Azure sign-in, as the answerer's DISPATCH_ANSWERER=azure is.
+	// shared Azure sign-in.
 	modelKindAzure = "azure"
 	// modelKindAnthropic is an Anthropic Messages service, such as the operator's model gateway,
 	// which takes the key a file holds.
@@ -54,6 +54,12 @@ type modelGroupSpec struct {
 // definitions.
 var rewriteDefineModelSpec = modelGroupSpec{"DISPATCH_REWRITE_DEFINE_MODEL_", "Rewrite and Define's", "rewrites and definitions", reviewer.DefaultOutputTokens,
 	reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine)}
+
+// commandBarModelSpec is the command bar's model group, which the card's short answers call. Its
+// calls have no reply bound: each reserves what every call of a card's run sends, the rules and
+// the seed's frame (going.LeastCallChars), and settles to its reported usage after the call.
+var commandBarModelSpec = modelGroupSpec{"DISPATCH_COMMAND_BAR_MODEL_", "the command bar's", "short answers", 0,
+	func([]reviewer.RuleSet) (int, error) { return going.LeastCallChars(), nil }}
 
 // reviewerPrompts is the shortest system prompt of the reviewer package's calls of purposes under
 // rules (reviewer.LeastSystemPromptRunes).
@@ -106,23 +112,15 @@ func (s modelGroupSpec) leastChargeUnderAnyRules() (int, error) {
 	return least, nil
 }
 
-// The reply bound of Rewrite and Define's calls, and the least the calls of their group and of
-// the test models are charged under the default rule sets, as the settings table's descriptions
-// state them.
+// The reply bound of Rewrite and Define's calls, and the least the calls of their group, of the
+// test models and of the command bar's group are charged under the default rule sets, as the
+// settings table's descriptions state them.
 var (
 	rewriteDefineReplyBound  = strconv.Itoa(rewriteDefineModelSpec.replyBound)
 	rewriteDefineLeastCharge = leastChargeText(rewriteDefineModelSpec)
 	testModelsLeastCharge    = leastChargeText(testModelSpec(modelKindAzure))
+	commandBarLeastCharge    = leastChargeText(commandBarModelSpec)
 )
-
-// answererLeastCharge is the least the answerer's calls are charged: the estimated tokens of what
-// every call sends (going.LeastCallChars). It reserves the prompt alone before each attempt and
-// settles the reservation to the call's reported usage after the model call
-// (modelpace.Reservation.Settle). No reviewer rule set changes it.
-var answererLeastCharge = modelpace.Charge(going.LeastCallChars(), 0)
-
-// answererCharged is answererLeastCharge as a refusal of a quota no larger names it.
-var answererCharged = fmt.Sprintf("%d, the least the answerer's calls are charged (its system prompt and its search tool, and no reply bound)", answererLeastCharge)
 
 // quotaServesNoCall is why a minute's quota no larger than the least a call is charged is refused.
 const quotaServesNoCall = "each call is charged its prompt's estimated tokens and its whole reply bound before it is sent, so a minute's quota no larger could serve no call"
@@ -159,6 +157,10 @@ type writingSettings struct {
 	// RewriteDefineModel is Rewrite and Define's model group (DISPATCH_REWRITE_DEFINE_MODEL_*),
 	// the zero modelGroup where it is unset: no model.
 	RewriteDefineModel modelGroup
+	// CommandBarModel is the model group the command bar's card answers with
+	// (DISPATCH_COMMAND_BAR_MODEL_*), anthropic alone. Its Kind is "" where it is unset: no model,
+	// and the card says so.
+	CommandBarModel modelGroup
 	// DeploymentQuotas is each deployment's tokens-per-minute quota by its name
 	// (DISPATCH_MODEL_DEPLOYMENT_QUOTAS), which the process's pacer (modelpace) takes.
 	DeploymentQuotas map[string]int
@@ -299,17 +301,16 @@ type standInModel struct {
 	Unknown bool
 }
 
-// resolveWritingSettings reads the settings of Rewrite and Define and refuses, naming the setting,
-// every value they could not run on: a rule set they do not apply, a malformed quota, a model
-// group set in part (resolveModelGroup), a minute's quota no call of the calls it paces fits in
+// resolveWritingSettings reads the settings of Rewrite and Define and of the command bar's model
+// group, and refuses, naming the setting, every value they could not run on: a rule set they do
+// not apply, a malformed quota, a model group set in part (resolveModelGroup), a command bar group
+// of any kind but anthropic, a minute's quota no call of the calls it paces fits in
 // (refuseQuotaNoCallFits), and DISPATCH_TEST_MODEL_URL and DISPATCH_TEST_MODELS without the test
 // hooks. DISPATCH_REVIEWER_RULES left unset is the default the reviewer package exports, the one
-// place that default is written. answerer is the answerer the boot resolved (resolveAnswerer),
-// whose quota paces a group on its deployment; beside a DISPATCH_ANSWERER config check and migrate
-// refuse, the azure answerer its settings make paces it in its place (azureAnswererOfRefusedPlace).
-// Beside a DISPATCH_TEST_MODEL_URL refused under the hooks, which only config check and migrate
-// read on beside, each group reads the stand-in as unknown (standInModel).
-func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer answererConfig, problems *settingProblems) writingSettings {
+// place that default is written. Beside a DISPATCH_TEST_MODEL_URL refused under the hooks, which
+// only config check and migrate read on beside, each group reads the stand-in as unknown
+// (standInModel).
+func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *settingProblems) writingSettings {
 	var cfg writingSettings
 	refused := testHookURL(env, "DISPATCH_TEST_MODEL_URL", testHooksEnabled, &cfg.TestModelURL)
 	problems.invalid("DISPATCH_TEST_MODEL_URL", refused)
@@ -326,6 +327,36 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	if problems.stop() {
 		return cfg
 	}
+	// The card's calls carry cache marks only on the Anthropic protocol (agentloop/doc.go), so the
+	// command bar's group is anthropic alone, and it has no row for the fields only an azure group
+	// reads (its api-version and scope), so each reads as unset, as a test model kind's does
+	// (resolveTestModelKind).
+	spec = commandBarModelSpec
+	asGroup := maps.Clone(env)
+	for _, field := range []string{"API_VERSION", "SCOPE"} {
+		asGroup[spec.prefix+field] = settingValue{}
+	}
+	kindRefused := false
+	if kind := strings.TrimSpace(env.get(spec.prefix + "KIND")); kind != "" && kind != modelKindAnthropic {
+		problems.invalid(spec.prefix+"KIND", fmt.Errorf("%sKIND=%q (expected anthropic)", spec.prefix, kind))
+		if problems.stop() {
+			return cfg
+		}
+		// Every fix of the kind is anthropic, so config check and migrate read the group as
+		// anthropic, to name what that fix refuses.
+		kindRefused = true
+		asGroup[spec.prefix+"KIND"] = settingValue{value: modelKindAnthropic, set: true}
+	}
+	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, standIn, problems)
+	if kindRefused {
+		// A group whose kind is refused keeps what resolveModelGroup's refusedGroup keeps: its
+		// ceiling, its endpoint and its deployment, and no kind and no credential.
+		read := cfg.CommandBarModel
+		cfg.CommandBarModel = modelGroup{Endpoint: read.Endpoint, StandIn: read.StandIn, Deployment: read.Deployment, TokensPerMinute: read.TokensPerMinute}
+	}
+	if problems.stop() {
+		return cfg
+	}
 	var err error
 	cfg.ReviewerRules, err = listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules)
 	problems.invalid("DISPATCH_REVIEWER_RULES", err)
@@ -335,43 +366,30 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	cfg.DeploymentQuotas, err = deploymentQuotas(env)
 	problems.invalid(deploymentQuotasSetting, err)
 	if !problems.stop() {
-		paces := answerer
-		if answerer.Place == "" && problems.has("DISPATCH_ANSWERER") {
-			paces = azureAnswererOfRefusedPlace(env)
-		}
-		refuseQuotaNoCallFits(cfg, answerer, paces, problems)
+		refuseQuotaNoCallFits(cfg, problems)
 	}
 	return cfg
 }
 
-// refuseQuotaNoCallFits refuses a minute's quota that could serve no call of Rewrite and Define's
-// model group, of a test model or of the answerer: one at or under the least any of the calls the
-// caller sends is charged. A group's least is its reply bound and the estimated tokens of the
-// shortest system prompt of its calls under DISPATCH_REVIEWER_RULES (modelGroupSpec.leastCharge,
-// modelpace.Charge, the charge the pacer takes): Rewrite and Define's rewrites and definitions.
-// The answerer's is the estimated tokens of what every call of its run sends, the rules' system
-// message and mandatory search tool, schema included (going.LeastCallChars); each call's
-// reservation is settled to its reported usage later. The pacer charges a call its prompt, the
-// system prompt and the user message together, and its whole reply bound before the call is sent,
-// and refuses for good a call that costs more than a minute's whole quota; every call's user
-// message holds some of the text. Under such a quota every call would fail with nothing at boot
-// saying why: each Rewrite and each Define would fail, and each question would end unanswered.
-// Three settings can be a group's quota, and each is weighed as the pacer reads it, from the
-// shares main joins the pacer with (modelGroup.share, answererConfig.share):
+// refuseQuotaNoCallFits refuses a minute's quota that could serve no call of a model group or of a
+// test model: one at or under the least any of the calls the group sends is charged. A group's
+// least is its reply bound and the estimated tokens of the shortest system prompt of its calls
+// (modelGroupSpec.leastCharge, modelpace.Charge, the charge the pacer takes): Rewrite and Define's
+// rewrites and definitions under DISPATCH_REVIEWER_RULES, and the command bar's short answers,
+// whose least is what every call of a card's run sends, the rules and the seed's frame
+// (going.LeastCallChars), each call's reservation settled to its reported usage later. The pacer
+// charges a call its prompt and its whole reply bound before the call is sent, and refuses for
+// good a call that costs more than a minute's whole quota; every call's user message holds some
+// of the text. Under such a quota every call would fail with nothing at boot saying why. Two
+// settings can be a group's quota, and each is weighed as the pacer reads it, from the shares main
+// joins the pacer with (modelGroup.share):
 //
 //   - the group's own _TOKENS_PER_MINUTE ceiling;
 //   - the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment, which is then
-//     the deployment's rate;
-//   - where it names none, the quota paces states, if the group's deployment is paces' as the
-//     pacer keys it (pacedDeployment): the answerer's, or beside a refused DISPATCH_ANSWERER the
-//     one a fix to azure would state. An answerer of another kind, on another endpoint host or of
-//     another deployment is another limiter, and is not weighed.
+//     the deployment's rate.
 //
-// The answerer's quota is weighed as a ceiling is: DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE, the
-// ceiling on its share; and so is the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for its
-// deployment. A test model serves Rewrite and Define's rewrites and definitions, so it is held to
-// the shortest of them. A quota for a deployment that no group, no test model and not the
-// answerer names is not weighed.
+// A test model serves Rewrite and Define's rewrites and definitions, so it is held to the shortest
+// of them. A quota for a deployment that no group and no test model names is not weighed.
 //
 // The boot stops at its first refusal, so it weighs no quota beside any refusal. Config check and
 // migrate collect every refusal, and beside each they weigh what holds whatever the refused
@@ -382,56 +400,21 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 // against the least its calls are charged under any rule sets
 // (modelGroupSpec.leastChargeUnderAnyRules): a fix may name any of them, so only a quota no larger
 // than that is refused whatever the rules are fixed to. While the quotas are refused, a group's
-// own ceiling is still weighed, but not the answerer's quota in their place: the list could not
-// be read, so whether it names the group's deployment is unknown. So it is where the list's own
-// weighing refuses the quota it names for a caller's deployment, since a fix may then name the
-// answerer's deployment too: config check and migrate weigh the answerer's quota in a caller's
-// place only once every ceiling and every quota of the list is weighed, and only where the list
-// holds no refusal by then. The boot weighs it in its caller's turn, after that caller's ceiling
-// and quota, since it stops at its first refusal. The answerer's own quota is weighed beside
-// refused rules or a refused list, since no rule set changes the least its calls are charged, and
-// a refused list holds no quota to weigh beside it (deploymentQuotas).
+// own ceiling is still weighed, and the refused list holds no quota to weigh beside it
+// (deploymentQuotas).
 //
-// Beside a refused setting of a group or of the answerer, a caller's own ceiling is weighed
-// wherever it parsed, and the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for its deployment
-// wherever the deployment's name was read, since the pacer looks a quota up by that name alone.
-// The answerer's quota stands in for the list only where both deployments were read whole:
-// a part left unread could, once its setting is fixed, make the two one limiter or two. Beside a
-// DISPATCH_TEST_MODEL_URL refused under the test hooks no group's endpoint is read (standInModel),
-// so no group's deployment is read whole; refused for want of the hooks, its one fix is unset,
-// and each group reads its own endpoint.
-func refuseQuotaNoCallFits(cfg writingSettings, answerer, paces answererConfig, problems *settingProblems) {
-	// Read before anything is weighed: a refusal of either list below comes from a list that was
+// Beside a refused setting of a group, a caller's own ceiling is weighed wherever it parsed, and
+// the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for its deployment wherever the deployment's
+// name was read, since the pacer looks a quota up by that name alone.
+func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
+	// Read before anything is weighed: a refusal of the rules below comes from a list that was
 	// read, and leaves the next group weighed against it.
-	rulesRefused, quotasRefused := problems.has("DISPATCH_REVIEWER_RULES"), problems.has(deploymentQuotasSetting)
-	answererRead := !problems.has(paces.endpointSetting(), paces.deploymentSetting())
-	stated, err := paces.share()
-	if err != nil {
-		return // Its endpoint parser already reported the malformed URL.
-	}
-	// weigh refuses asked, a share whose calls are charged least at the fewest (charged says so),
-	// where its ceiling, the setting ceiling, or the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names
-	// for its deployment, the one the setting deployment names, is not more than least. A share of
-	// no tokens sets no ceiling, as the pacer reads it. named says the quotas name its deployment.
-	// A deployment whose name was not read is "", for which the list names no quota
+	rulesRefused := problems.has("DISPATCH_REVIEWER_RULES")
+	// refuse weighs a group's ceiling, then the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for
+	// its deployment, against the least its calls are charged. ceiling and deployment are the
+	// settings that name the group's two. A share of no tokens sets no ceiling, as the pacer reads
+	// it, and a deployment whose name was not read is "", for which the list names no quota
 	// (deploymentQuotas).
-	weigh := func(asked modelpace.Share, least int, charged, ceiling, deployment string) (named bool) {
-		if 0 < asked.TokensPerMinute && asked.TokensPerMinute <= least {
-			problems.invalid(ceiling, ceilingServesNoCall(ceiling, asked.TokensPerMinute, charged))
-		}
-		quota, named := cfg.DeploymentQuotas[asked.Deployment.Name]
-		if named && quota <= least {
-			problems.invalid(deploymentQuotasSetting, fmt.Errorf("%s names %s=%d, not more than %s, which go to that deployment (%s): %s",
-				deploymentQuotasSetting, asked.Deployment.Name, quota, charged, deployment, quotaServesNoCall))
-		}
-		return named
-	}
-	// inPlace is config check's and migrate's weighing of the answerer's quota in each caller's
-	// place, held until every caller's ceiling and quota is weighed.
-	var inPlace []func()
-	// refuse weighs a group's ceiling, then the quota that paces its deployment, against the least
-	// its calls are charged, and then the answerer's quota where it paces that deployment. ceiling
-	// and deployment are the settings that name the group's two.
 	refuse := func(spec modelGroupSpec, group modelGroup, ceiling, deployment string) {
 		if group == (modelGroup{}) || problems.stop() {
 			return
@@ -453,28 +436,25 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer, paces answererConfig, 
 			problems.invalid("DISPATCH_REVIEWER_RULES", err)
 			return
 		}
-		charged := fmt.Sprintf("%d, the least %s %s are charged%s (a reply bound of %d tokens and the shortest system prompt of those calls)", least, spec.whose, spec.calls, under, spec.replyBound)
-		if named := weigh(asked, least, charged, ceiling, deployment); named || quotasRefused || problems.stop() {
-			return
+		bound := fmt.Sprintf("a reply bound of %d tokens and the shortest system prompt of those calls", spec.replyBound)
+		if spec.replyBound == 0 {
+			bound = "what every one of those calls sends, and no reply bound"
 		}
-		groupRead := group.Kind != "" && group.Endpoint != "" && group.Deployment != ""
-		if !groupRead || !answererRead || !stated.StatesQuota || stated.Deployment != asked.Deployment {
-			return
+		charged := fmt.Sprintf("%d, the least %s %s are charged%s (%s)", least, spec.whose, spec.calls, under, bound)
+		if 0 < asked.TokensPerMinute && asked.TokensPerMinute <= least {
+			problems.invalid(ceiling, ceilingServesNoCall(ceiling, asked.TokensPerMinute, charged))
 		}
-		weighInPlace := func() {
-			if 0 < stated.TokensPerMinute && stated.TokensPerMinute <= least {
-				problems.invalid(answererQuotaSetting, fmt.Errorf("%s=%d is not more than %s, which go to the answerer's deployment (%s) and are paced at its quota, since %s names none for it: %s",
-					answererQuotaSetting, stated.TokensPerMinute, charged, deployment, deploymentQuotasSetting, quotaServesNoCall))
-			}
+		if quota, named := cfg.DeploymentQuotas[asked.Deployment.Name]; named && quota <= least {
+			problems.invalid(deploymentQuotasSetting, fmt.Errorf("%s names %s=%d, not more than %s, which go to that deployment (%s): %s",
+				deploymentQuotasSetting, asked.Deployment.Name, quota, charged, deployment, quotaServesNoCall))
 		}
-		if problems.firstOnly {
-			weighInPlace()
-			return
-		}
-		inPlace = append(inPlace, weighInPlace)
 	}
-	spec := rewriteDefineModelSpec
-	refuse(spec, cfg.RewriteDefineModel, spec.prefix+"TOKENS_PER_MINUTE", spec.prefix+"DEPLOYMENT")
+	for _, set := range []struct {
+		spec  modelGroupSpec
+		group modelGroup
+	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}} {
+		refuse(set.spec, set.group, set.spec.prefix+"TOKENS_PER_MINUTE", set.spec.prefix+"DEPLOYMENT")
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.TestModels)) {
 		group := cfg.TestModels[name]
 		// A test model's kind is never withheld: resolveTestModelKind sets it, and beside a
@@ -482,31 +462,57 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer, paces answererConfig, 
 		spec := testModelSpec(group.Kind)
 		refuse(spec, group, spec.prefix+"TOKENS_PER_MINUTE", testModelsSetting)
 	}
-	if answerer.Place != "" && !problems.stop() {
-		// The answerer's own calls, on its share, whose ceiling its form states, and on its
-		// deployment's limiter, paced at the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for it.
-		weigh(stated, answererLeastCharge, answererCharged, answererQuotaSetting, answerer.deploymentSetting())
+}
+
+// pacedDeployment is a caller's deployment as the pacer keys it: the caller's kind, the host of
+// its endpoint and the deployment's name or the model's id. Every model group builds its key here
+// (modelGroup.share), so two callers share one limiter exactly where their keys are equal.
+func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return modelpace.Deployment{}, err
 	}
-	if !problems.has(deploymentQuotasSetting) {
-		for _, weighInPlace := range inPlace {
-			weighInPlace()
+	return modelpace.Deployment{Kind: kind, Host: parsed.Host, Name: name}, nil
+}
+
+// signInHasNoReader refuses the shared Azure sign-in set where nothing reads it: neither the
+// embedder (embedderPlace) nor any model group is azure (modelGroupsReadSignIn, which reads the
+// test models of DISPATCH_TEST_MODELS as the boot reads them or, in config check and migrate, as
+// whatever the list is fixed to would read them, with or without the test hooks,
+// testHooksEnabled). It is checked once the embedder is resolved, since either reads it. Where a
+// refused embedder setting leaves open whether a fix makes the embedder azure, embedderPlace "",
+// a set row of the sign-in is refused where every fix leaves an Azure embedding key
+// (azureEmbedKey) and no model group reads the sign-in, since every fix refuses it then: the
+// azure place takes one credential, and every other place reads no sign-in. It reads a file only
+// there, the key file.
+func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) {
+	var unread string
+	switch {
+	case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
+		unread = "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"
+	case embedderPlace == "":
+		if _, keySet := azureEmbedKey(env); keySet {
+			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
 		}
+	}
+	if unread == "" || modelGroupsReadSignIn(env, testHooksEnabled, problems.firstOnly) {
+		return
+	}
+	if set := readAzureSignIn(env).set; len(set) > 0 {
+		problems.group("conflict", fmt.Errorf("%s set, but %s", strings.Join(set, ", "), unread), set...)
 	}
 }
 
-// answererQuotaSetting states the quota of the answerer's deployment under DISPATCH_ANSWERER=azure.
-const answererQuotaSetting = azureChatSettingPrefix + "TOKENS_PER_MINUTE"
-
 // modelGroupsReadSignIn reports whether a model group reads the shared Azure sign-in beside an
-// azure embedder and an azure answerer: Rewrite and Define's group set with a kind that is not
-// anthropic, or a test model of DISPATCH_TEST_MODELS whose kind is not. An azure group reads it,
-// and a group whose kind is missing or unknown is counted too, so resolveModelGroup's refusal of
-// that kind is the one an operator reads, not a refusal of the sign-in beside it. The boot
-// (firstOnly) counts each entry of the list as given, whose own refusal it reads after. Config
-// check and migrate count what holds whatever the list is fixed to: without the test hooks
-// (testHooksEnabled) its one fix is unset, so no entry reads the sign-in; under them a list
-// parseTestModelEntry refuses may be fixed to list an azure model, so it reads the sign-in, and a
-// list it takes reads it where it lists an azure model.
+// azure embedder: Rewrite and Define's group set with a kind that is not anthropic, or a test
+// model of DISPATCH_TEST_MODELS whose kind is not. An azure group reads it, and a group whose kind
+// is missing or unknown is counted too, so resolveModelGroup's refusal of that kind is the one an
+// operator reads, not a refusal of the sign-in beside it. The command bar's group is anthropic
+// alone and never reads it. The boot (firstOnly) counts each entry of the list as given, whose own
+// refusal it reads after. Config check and migrate count what holds whatever the list is fixed to:
+// without the test hooks (testHooksEnabled) its one fix is unset, so no entry reads the sign-in;
+// under them a list parseTestModelEntry refuses may be fixed to list an azure model, so it reads
+// the sign-in, and a list it takes reads it where it lists an azure model.
 func modelGroupsReadSignIn(env settingValues, testHooksEnabled, firstOnly bool) bool {
 	prefix := rewriteDefineModelSpec.prefix
 	if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {

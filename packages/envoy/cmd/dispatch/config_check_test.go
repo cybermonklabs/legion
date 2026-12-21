@@ -194,15 +194,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_AZURE_TENANT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_CLIENT_ID":                   {"invalid-secret", nil},
 	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":        {"unread-on-purpose", nil},
-	"DISPATCH_ANSWERER":                          {"invalid-secret", nil},
-	"DISPATCH_AZURE_CHAT_ENDPOINT":               {"invalid-secret", map[string]string{"DISPATCH_ANSWERER": "azure"}},
-	"DISPATCH_AZURE_CHAT_DEPLOYMENT":             {"invalid-secret", nil},
-	"DISPATCH_AZURE_CHAT_API_VERSION":            {"invalid-secret", nil},
-	"DISPATCH_AZURE_CHAT_SCOPE":                  {"invalid-secret", nil},
-	"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE":      {"invalid-secret", nil},
-	"DISPATCH_CHAT_ENDPOINT":                     {"invalid-secret", map[string]string{"DISPATCH_ANSWERER": "endpoint"}},
-	"DISPATCH_CHAT_TOKEN_FILE":                   {"unread-on-purpose", nil},
-	"DISPATCH_CHAT_MODEL":                        {"invalid-secret", nil},
 	"DISPATCH_API_V1_END":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
@@ -255,8 +246,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":            {"http://invalid-secret.example", nil},
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 
-	// The rows of settings_writing.go and the test pool budget. Each case sets the group its row
-	// belongs to whole, except for the row it refuses.
+	// The rows of settings_writing.go and settings_command_bar.go and the test pool budget. Each
+	// case sets the group its row belongs to whole, except for the row it refuses.
 	"DISPATCH_TEST_POOL_BUDGET":                        {"invalid-secret", nil},
 	"DISPATCH_REVIEWER_RULES":                          {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":               {"invalid-secret", nil},
@@ -266,6 +257,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":              {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":           {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE":  {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_COMMAND_BAR_MODEL_KIND":                  {"invalid-secret", nil},
+	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":              {"http://outside.example", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"ENDPOINT")},
+	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":            {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"DEPLOYMENT")},
+	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":              {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"KEY_FILE")},
+	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE":     {"invalid-secret", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"TOKENS_PER_MINUTE")},
 	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_MODEL_URL":                          {"invalid-secret", nil},
 	"DISPATCH_TEST_MODELS":                             {"invalid-secret", nil},
@@ -355,22 +351,12 @@ type configCheckException struct {
 var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT": {[]string{"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER"}, map[string]string{"DISPATCH_DEV_EMBEDDER": "", "DISPATCH_EMBEDDER": "azure"},
 		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
-	"DISPATCH_AZURE_CHAT_DEPLOYMENT": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
-	"DISPATCH_AZURE_CHAT_API_VERSION": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"read under the azure place alone, which takes any api-version, and refused as set under the others"},
-	"DISPATCH_AZURE_CHAT_SCOPE": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"read under the azure place alone, which takes any scope, and refused as set under the others"},
-	"DISPATCH_CHAT_TOKEN_FILE": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "endpoint"},
-		"read under the endpoint place alone, which reads the file at each call only, and refused as set under the others"},
-	"DISPATCH_CHAT_MODEL": {[]string{"DISPATCH_ANSWERER"}, map[string]string{"DISPATCH_ANSWERER": "endpoint"},
-		"read under the endpoint place alone, which takes any model name, and refused as set under the others"},
-	"DISPATCH_AZURE_TENANT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"taken as any value by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
-	"DISPATCH_AZURE_CLIENT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"taken as any value by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
-	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": {configCheckSignInGoverning, map[string]string{"DISPATCH_ANSWERER": "azure"},
-		"read at each sign-in only by the answerer, Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_AZURE_TENANT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure"},
+		"taken as any value by Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_AZURE_CLIENT_ID": {configCheckSignInGoverning, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure"},
+		"taken as any value by Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": {configCheckSignInGoverning, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure"},
+		"read at each sign-in only by Rewrite and Define's group and the test models where one of them reads the shared Azure sign-in, and by the azure embedder beside no Azure embedding key, and refused as set where none of them reads it"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure"},
 		"read by an azure group, which takes any api-version, and refused as set by an anthropic one"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "azure", "DISPATCH_TEST_MODEL_URL": ""},
@@ -403,11 +389,11 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 }
 
 // configCheckSignInGoverning are the settings that decide whether the rows of the shared Azure
-// sign-in are taken: the embedder's place, the answerer's, Rewrite and Define's kind and the test
-// models' list choose whether anything reads them, and the Azure embedding key, in either form,
-// is the azure embedder's other credential, beside which it refuses them.
+// sign-in are taken: the embedder's place, Rewrite and Define's kind and the test models' list
+// choose whether anything reads them, and the Azure embedding key, in either form, is the azure
+// embedder's other credential, beside which it refuses them.
 var configCheckSignInGoverning = []string{
-	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_ANSWERER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
+	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
 	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 }
 
@@ -419,6 +405,8 @@ var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
 		"read by a listed azure kind, which takes any api-version, and refused as set by a list that leaves the kind out"},
 	"DISPATCH_TEST_MODELS_AZURE_SCOPE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure", "DISPATCH_TEST_MODEL_URL": ""},
 		"read by a listed azure kind beside no stand-in model, which takes any scope, and refused as set by a list that leaves the kind out or beside a stand-in"},
+	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": {[]string{"DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"},
+		"unset, it is needed only beside no stand-in model, which a fix of a stand-in URL refused under the test hooks may set"},
 }
 
 // configCheckNames are the settings config check names in env, by their names alone. Every env
@@ -583,39 +571,6 @@ func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	}
 }
 
-func TestConfigCheckNamesTheAnswerersQuotaBesideRefusedQuotasOrRules(t *testing.T) {
-	t.Parallel()
-	var calls atomic.Int64
-	peer := releaseNetworkRecorder(t, &calls, true)
-	host := strings.TrimPrefix(peer.URL, "https://")
-	for _, row := range []struct {
-		name, value string
-		want        []string // the names config check prints, in its order
-	}{
-		{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS", "not-a-quota", []string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"}},
-		{"DISPATCH_REVIEWER_RULES", "not-a-rule", []string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", "DISPATCH_REVIEWER_RULES"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			env := withOverrides(azureFederated, map[string]string{
-				"DATABASE_URL":                          "postgres://" + host + "/dispatch",
-				"DISPATCH_ANSWERER":                     "azure",
-				"DISPATCH_AZURE_CHAT_ENDPOINT":          peer.URL,
-				"DISPATCH_AZURE_CHAT_DEPLOYMENT":        "chat",
-				"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "100",
-				row.name:                                row.value,
-			})
-			want := ""
-			for _, name := range row.want {
-				want += name + ": invalid\n"
-			}
-			requireReleaseCommandRefusal(t, env, want)
-		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands with a refused list and an answerer's quota no call fits in made %d connections, want none", n)
-	}
-}
-
 func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want string) {
 	t.Helper()
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
@@ -657,61 +612,34 @@ func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T)
 	}
 }
 
-// A refused setting withholds only the checks its fix could change. The answerer's quota stands
-// in for a group only on a deployment read whole, its endpoint's host included, so it is never
-// weighed beside a refused endpoint, not even where both refused endpoints leave the two
-// deployments reading alike, nor beside a stand-in URL refused under the test hooks, which once
-// fixed may take the place of the group's endpoint. Refused for want of the hooks, the URL's one
-// fix is unset, so the group on the answerer's deployment is held to the answerer's quota. A
-// setting outside the table withholds nothing of a group, and beside a kind refused or missing, an
-// endpoint every kind refuses is named.
+// A refused setting withholds only the checks its fix could change: beside a group's refused
+// endpoint its ceiling and its deployment's quota are still weighed. A setting outside the table
+// withholds nothing of a group, and beside a kind refused or missing, an endpoint every kind
+// refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
-	// A quota of 100 is not more than the least a call of the answerer or of the group is charged,
-	// so each ceiling and quota of 100 below is refused. On the answerer's deployment the
-	// answerer's quota is least, the least a call of the group is charged: more than the least the
-	// answerer's own calls are charged, so it is refused only where the group is held to it.
-	least, _ := leastCharged(t)
-	if least <= answererLeastCharge {
-		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: no row below tells the two apart", least, answererLeastCharge)
-	}
+	// A quota of 100 is not more than the least a call of the group is charged, so each ceiling and
+	// quota of 100 below is refused.
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
 	host := strings.TrimPrefix(peer.URL, "https://")
 	database := "postgres://" + host + "/dispatch"
-	// refused is the peer over plain HTTP, which an azure answerer and an azure group each refuse.
+	// refused is the peer over plain HTTP, which an azure group refuses.
 	refused := "http://" + host
 	// outside is plain HTTP to a host outside the cluster, which a group of either kind refuses.
 	const outside = "http://outside.example"
 	const azureTestModels = "DISPATCH_TEST_MODELS_AZURE_"
-	answerer := func(overrides map[string]string) map[string]string {
-		return withOverrides(withOverrides(azureFederated, map[string]string{
-			"DATABASE_URL":                          database,
-			"DISPATCH_ANSWERER":                     "azure",
-			"DISPATCH_AZURE_CHAT_ENDPOINT":          peer.URL,
-			"DISPATCH_AZURE_CHAT_DEPLOYMENT":        "chat",
-			"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "100",
-		}), overrides)
-	}
 	group := func(overrides map[string]string) map[string]string {
 		return azureGroup(rewriteDefineModel, withOverrides(map[string]string{
 			"DATABASE_URL":                  database,
 			rewriteDefineModel + "ENDPOINT": refused,
 		}, overrides))
 	}
-	onAnswerer := func(endpoint string) map[string]string {
-		return withOverrides(answerer(map[string]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(least)}),
-			group(map[string]string{rewriteDefineModel + "ENDPOINT": endpoint, rewriteDefineModel + "DEPLOYMENT": "chat"}))
-	}
 	for _, row := range []struct {
 		name string
 		env  map[string]string
 		want []string // the lines config check prints, in its order
 	}{
-		{"the answerer's refused endpoint", answerer(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": refused}),
-			[]string{"DISPATCH_AZURE_CHAT_ENDPOINT: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
-		{"an endpoint setting the azure answerer does not read", answerer(map[string]string{"DISPATCH_CHAT_ENDPOINT": peer.URL}),
-			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_CHAT_ENDPOINT: conflict"}},
 		{"the group's refused endpoint beside its ceiling", group(map[string]string{rewriteDefineModel + "TOKENS_PER_MINUTE": "100"}),
 			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
 		{"the group's refused endpoint beside its deployment's quota", group(map[string]string{"DISPATCH_MODEL_DEPLOYMENT_QUOTAS": "grok-4.7=100"}),
@@ -733,19 +661,6 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 			azureTestModels + "KIND":              "azure",
 			azureTestModels + "TOKENS_PER_MINUTE": "100",
 		}), []string{azureTestModels + "ENDPOINT: invalid", azureTestModels + "KIND: unknown", azureTestModels + "TOKENS_PER_MINUTE: invalid"}},
-		{"a group on the answerer's deployment", onAnswerer(peer.URL + "/openai/v1"),
-			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
-		{"a group whose refused endpoint is at the answerer's host", onAnswerer(refused + "/openai/v1"),
-			[]string{rewriteDefineModel + "ENDPOINT: invalid"}},
-		{"a group whose refused endpoint is beside the answerer's refused endpoint",
-			withOverrides(onAnswerer(refused+"/openai/v1"), map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": refused}),
-			[]string{"DISPATCH_AZURE_CHAT_ENDPOINT: invalid", rewriteDefineModel + "ENDPOINT: invalid"}},
-		{"a group on the answerer's deployment beside a refused stand-in URL",
-			withOverrides(onAnswerer(peer.URL+"/openai/v1"), map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "ftp://" + host}),
-			[]string{"DISPATCH_TEST_MODEL_URL: invalid"}},
-		{"a group on the answerer's deployment beside a stand-in URL refused for want of the hooks",
-			withOverrides(onAnswerer(peer.URL+"/openai/v1"), map[string]string{"DISPATCH_TEST_MODEL_URL": "http://" + host}),
-			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_TEST_MODEL_URL: invalid"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			requireReleaseCommandRefusal(t, row.env, strings.Join(row.want, "\n")+"\n")
@@ -775,12 +690,8 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 			"DISPATCH_TEST_MODELS": "planted-model=azure",
 			"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
 		}, []string{"DISPATCH_TEST_MODELS: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: conflict"}},
-		{"beside a sign-in neither the answerer, the embedder nor a group reads", anthropicGroup(rewriteDefineModel, map[string]string{
+		{"beside a sign-in neither the embedder nor a group reads", anthropicGroup(rewriteDefineModel, map[string]string{
 			"DATABASE_URL":                  database,
-			"DISPATCH_ANSWERER":             "endpoint",
-			"DISPATCH_CHAT_ENDPOINT":        peer.URL,
-			"DISPATCH_CHAT_TOKEN_FILE":      "read-on-use",
-			"DISPATCH_CHAT_MODEL":           "chat",
 			rewriteDefineModel + "ENDPOINT": peer.URL,
 			"DISPATCH_AZURE_TENANT_ID":      "tenant-id",
 			"DISPATCH_TEST_MODELS":          "planted-model=azure",
@@ -941,39 +852,6 @@ func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSet
 	}
 }
 
-// The answerer's quota paces a caller's deployment only where DISPATCH_MODEL_DEPLOYMENT_QUOTAS
-// names none for it. A list that its weighing of one caller refuses may be fixed to name the
-// answerer's deployment too, so beside it config check and migrate hold no caller to the
-// answerer's quota, not even one weighed before that refusal: here Rewrite and Define's group on
-// the answerer's deployment, beside a list whose quota for a test model is too small.
-func TestConfigCheckHoldsNoCallerToTheAnswerersQuotaBesideAQuotaListItsWeighingRefuses(t *testing.T) {
-	t.Parallel()
-	least, _ := leastCharged(t)
-	if least <= answererLeastCharge {
-		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: the answerer's quota at it would be refused for its own calls", least, answererLeastCharge)
-	}
-	var calls atomic.Int64
-	peer := releaseNetworkRecorder(t, &calls, true)
-	env := azureGroup(rewriteDefineModel, map[string]string{
-		"DATABASE_URL":                                 "postgres://" + strings.TrimPrefix(peer.URL, "https://") + "/dispatch",
-		"DISPATCH_ANSWERER":                            "azure",
-		"DISPATCH_AZURE_CHAT_ENDPOINT":                 peer.URL,
-		"DISPATCH_AZURE_CHAT_DEPLOYMENT":               "chat",
-		"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE":        strconv.Itoa(least),
-		rewriteDefineModel + "ENDPOINT":                peer.URL + "/openai/v1",
-		rewriteDefineModel + "DEPLOYMENT":              "chat",
-		"DISPATCH_TEST_HOOKS":                          "1",
-		"DISPATCH_TEST_MODELS":                         "grok-4.7=azure",
-		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          peer.URL + "/models",
-		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "60000",
-		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "grok-4.7=100",
-	})
-	requireReleaseCommandRefusal(t, env, "DISPATCH_MODEL_DEPLOYMENT_QUOTAS: invalid\n")
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands with a refused quota list made %d connections, want none", n)
-	}
-}
-
 // A partial set of the broker settings names each unset one and, in the same run, each set one
 // that is wrong, and a refused DISPATCH_TEST_BROKER_IAM_URL beside them, so one run of config check
 // finds every setting to fix; the commands refuse it before they connect to anything.
@@ -1017,15 +895,14 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 }
 
 // A refused setting that says which other settings are read leaves open, until it is fixed,
-// whether each of them is read or needed: the embedder's dev flag and place, the answerer's place,
-// the inherited socket, the identity, dev sign-in and the search fill's lock timeout. Beside it
-// config check and migrate name none of them as missing or as set where it is not read unless
-// every fix makes it so, and still name each one that every fix refuses: a set one whose own value
-// is wrong, an Azure embedding key beside a row of the keyless sign-in, and that row where nothing
-// else reads the sign-in; beside a dev flag under bedrock, whose two fixes, the dev embedder and
-// bedrock, read neither, each Azure embedding setting and each row of the sign-in nothing else
-// reads; an Azure chat quota no answer fits in or no call of a model group on its deployment fits
-// in; a read timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
+// whether each of them is read or needed: the embedder's dev flag and place, the inherited socket,
+// the identity, dev sign-in and the search fill's lock timeout. Beside it config check and migrate
+// name none of them as missing or as set where it is not read unless every fix makes it so, and
+// still name each one that every fix refuses: a set one whose own value is wrong, an Azure
+// embedding key beside a row of the keyless sign-in, and that row where nothing else reads the
+// sign-in; beside a dev flag under bedrock, whose two fixes, the dev embedder and bedrock, read
+// neither, each Azure embedding setting and each row of the sign-in nothing else reads; a read
+// timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
 // domain or under Google's issuer, which every identity refuses; and a RUM intake origin that no
 // local fixture takes, and any origin where no fix makes the fixture local: beside a refused
 // identity or port on a listener of every interface. Beside an Azure embedding key file that
@@ -1042,20 +919,9 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 // those settings alone and connects to nothing.
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	t.Parallel()
-	least, _ := leastCharged(t)
-	if least <= answererLeastCharge {
-		t.Fatalf("the least a group's call is charged, %d, is not more than the least an answerer's call is, %d: the rows of a quota no group call fits in would show the answerer's own refusal", least, answererLeastCharge)
-	}
 	keyFile := filepath.Join(t.TempDir(), "embed-key")
 	if err := os.WriteFile(keyFile, []byte("embed-key\n"), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	onChat := func(groupEndpoint, quota string) map[string]string {
-		return azureGroup(rewriteDefineModel, map[string]string{
-			rewriteDefineModel + "ENDPOINT": groupEndpoint, rewriteDefineModel + "DEPLOYMENT": "chat",
-			"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_ENDPOINT": "https://chat.example/models",
-			"DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": quota,
-		})
 	}
 	// rum is the browser RUM settings set whole beside overrides, so an intake origin taken as a
 	// local fixture's turns RUM on, rather than leaving it off with a warning on stderr.
@@ -1122,22 +988,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a place of no form beside an Azure key alone",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"},
 			[]string{"DISPATCH_EMBEDDER: invalid"}},
-		{"an answerer of no form beside the settings of both its places", map[string]string{
-			"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_ENDPOINT": "http://chat.example/models", "DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat",
-			"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "-1", "DISPATCH_CHAT_ENDPOINT": "https://chat.example/v1?model=chat", "DISPATCH_CHAT_MODEL": "chat",
-		}, []string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_ENDPOINT: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid", "DISPATCH_CHAT_ENDPOINT: invalid"}},
-		{"an answerer of no form beside an Azure chat quota no answer fits in",
-			map[string]string{"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(answererLeastCharge)},
-			[]string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
-		{"an answerer of no form beside an Azure chat quota an answer fits in",
-			map[string]string{"DISPATCH_ANSWERER": "openai", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": strconv.Itoa(answererLeastCharge + 1)},
-			[]string{"DISPATCH_ANSWERER: invalid"}},
-		{"an answerer of no form beside an Azure chat quota no call of a group on its deployment fits in",
-			onChat("https://chat.example/openai/v1", strconv.Itoa(least)),
-			[]string{"DISPATCH_ANSWERER: invalid", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE: invalid"}},
-		{"an answerer of no form beside an Azure chat quota a group on another deployment is not paced at",
-			onChat("https://models.example/openai/v1", strconv.Itoa(least)),
-			[]string{"DISPATCH_ANSWERER: invalid"}},
 		{"a lock timeout below the floor beside a read timeout no lock timeout's statement timeout is under",
 			map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "123us", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": "321ms"},
 			[]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT: invalid", "DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT: invalid"}},
@@ -1402,21 +1252,15 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 		"DISPATCH_EMBEDDER":             "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": peer.URL,
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_TENANT_ID": "tenant",
 		"DISPATCH_AZURE_CLIENT_ID": "client", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "read-on-use",
-		"DISPATCH_ANSWERER": "azure", "DISPATCH_AZURE_CHAT_ENDPOINT": peer.URL,
-		"DISPATCH_AZURE_CHAT_DEPLOYMENT": "chat", "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": "1000000",
 		"HTTP_PROXY": proxy.URL, "HTTPS_PROXY": proxy.URL,
 		"GCE_METADATA_HOST": proxy.Listener.Addr().String(),
 	}
 	_, cancelPEM := githubtest.Key(t)
 	maps.Copy(env, cancelEnvironment(cancelPEM, map[string]string{"DISPATCH_MERGE_GROUP_CANCELS": "acme/widgets/ci.yaml"}))
+	maps.Copy(env, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": peer.URL}))
 	requireConfigCheck(t, env, 0, "OK")
-	env["DISPATCH_ANSWERER"] = "endpoint"
-	delete(env, "DISPATCH_AZURE_CHAT_ENDPOINT")
-	delete(env, "DISPATCH_AZURE_CHAT_DEPLOYMENT")
-	delete(env, "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE")
 	delete(env, "DISPATCH_SERVED_ORIGINS")
 	env["DISPATCH_FORMER_ORIGINS"] = alias
-	env["DISPATCH_CHAT_ENDPOINT"], env["DISPATCH_CHAT_MODEL"], env["DISPATCH_CHAT_TOKEN_FILE"] = peer.URL, "chat", "read-on-use"
 	requireConfigCheck(t, env, 0, "OK")
 	if n := calls.Load(); n != 0 {
 		t.Errorf("network peers accepted %d connections, want none", n)
