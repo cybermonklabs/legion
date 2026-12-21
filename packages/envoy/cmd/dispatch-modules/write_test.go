@@ -15,7 +15,8 @@ import (
 
 // realEnvoy is packages/envoy of this checkout, the checkout's own directory (testcheckout): under
 // Bazel the runfiles tree holds only the files the target declares, each a link, and the notes'
-// reader refuses a link.
+// reader refuses a link. Of this package's targets only dispatch-modules_real_test holds the
+// module's files, so a test that reads it is named in BUILD.bazel's REAL.
 func realEnvoy(t testing.TB) string {
 	t.Helper()
 	return testcheckout.In(t, "../..")
@@ -406,110 +407,125 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			t.Errorf("write over the module github.com/jackc/pgx/zzfixture exits %d: %s; want 1, naming %s, github.com/jackc/pgx/ and %slib", status, stderr, entry, orderPrefix)
 		}
 	})
-
-	t.Run("the real notes", func(t *testing.T) {
-		t.Parallel()
-		repo, err := findRepository(realEnvoy(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := buildModel(repo)
-		if err != nil {
-			t.Fatal(err)
-		}
-		own := repo.modulePath + "/"
-		fixed := []string{"github.com/jackc/pgx/", "net/http$", "net/http/"}
-		for _, r := range m.Rules {
-			if !strings.HasPrefix(r.Name, orderPrefix) && r.Name != libEnvoyRule {
-				continue
-			}
-			if strings.HasPrefix(r.Name, orderPrefix) && len(r.Allow) > 0 {
-				t.Errorf("%s has an allow list: %v", r.Name, r.Allow)
-			}
-			entries := r.Deny
-			if r.Name == libEnvoyRule {
-				entries = r.Allow
-			}
-			var others []string
-			for _, entry := range entries {
-				rel, ok := strings.CutPrefix(entry, own)
-				if !ok {
-					others = append(others, entry)
-					continue
-				}
-				dir, exact := strings.CutSuffix(rel, "$")
-				if !exact || !importable(filepath.Join(repo.envoy, filepath.FromSlash(dir))) {
-					t.Errorf("%s holds %s, which is not one exact entry for an importable package", r.Name, entry)
-				}
-			}
-			var want []string
-			if r.Name == orderPrefix+"lib" {
-				want = fixed
-			}
-			if !slices.Equal(others, want) {
-				t.Errorf("%s holds the entries %v outside %s, want %v", r.Name, others, own, want)
-			}
-		}
-		// The wire rule allows the root kit by a fixed entry, dispatchwire$; every other rule names a
-		// package of this Go module only where it is importable.
-		for _, absent := range []string{"dispatchwire$", "dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
-			for _, r := range m.Rules {
-				if r.Name != wireRule && (slices.Contains(r.Deny, own+absent) || slices.Contains(r.Allow, own+absent)) {
-					t.Errorf("%s names %s%s, which holds no importable package", r.Name, own, absent)
-				}
-			}
-		}
-	})
 }
 
-func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
+// TestNoRuleOfTheRealNotesIsWrittenWithoutAFile reads the checkout's module (realEnvoy), so
+// dispatch-modules_real_test runs it, the one target that holds the module's files;
+// TestNoRuleIsWrittenWithoutAFile holds the same rules over fixture trees.
+func TestNoRuleOfTheRealNotesIsWrittenWithoutAFile(t *testing.T) {
+	t.Parallel()
+	repo, err := findRepository(realEnvoy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := buildModel(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := repo.modulePath + "/"
+	fixed := []string{"github.com/jackc/pgx/", "net/http$", "net/http/"}
+	for _, r := range m.Rules {
+		if !strings.HasPrefix(r.Name, orderPrefix) && r.Name != libEnvoyRule {
+			continue
+		}
+		if strings.HasPrefix(r.Name, orderPrefix) && len(r.Allow) > 0 {
+			t.Errorf("%s has an allow list: %v", r.Name, r.Allow)
+		}
+		entries := r.Deny
+		if r.Name == libEnvoyRule {
+			entries = r.Allow
+		}
+		var others []string
+		for _, entry := range entries {
+			rel, ok := strings.CutPrefix(entry, own)
+			if !ok {
+				others = append(others, entry)
+				continue
+			}
+			dir, exact := strings.CutSuffix(rel, "$")
+			if !exact || !importable(filepath.Join(repo.envoy, filepath.FromSlash(dir))) {
+				t.Errorf("%s holds %s, which is not one exact entry for an importable package", r.Name, entry)
+			}
+		}
+		var want []string
+		if r.Name == orderPrefix+"lib" {
+			want = fixed
+		}
+		if !slices.Equal(others, want) {
+			t.Errorf("%s holds the entries %v outside %s, want %v", r.Name, others, own, want)
+		}
+	}
+	// The wire rule allows the root kit by a fixed entry, dispatchwire$; every other rule names a
+	// package of this Go module only where it is importable.
+	for _, absent := range []string{"dispatchwire$", "dispatchwire/blocks$", "dispatchwire/doctree$", "internal/dispatch/cmd/seed-issue-shape$"} {
+		for _, r := range m.Rules {
+			if r.Name != wireRule && (slices.Contains(r.Deny, own+absent) || slices.Contains(r.Allow, own+absent)) {
+				t.Errorf("%s names %s%s, which holds no importable package", r.Name, own, absent)
+			}
+		}
+	}
+}
+
+// writeKeepsEveryLineOutsideItsMarkers holds that write, over a fixture tree whose lint file is
+// lint, changes no line of it outside the markers, fills both sections between them, and that a
+// second write changes nothing.
+func writeKeepsEveryLineOutsideItsMarkers(t *testing.T, lint string) {
+	t.Helper()
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib":  {nil, []string{dispatchDir + "/text"}},
+		"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
+	}, map[string]string{
+		fixtureLint:                   lint,
+		fixtureBase:                   "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
+		dispatchDir + "/asks/asks.go": "package asks\n",
+		dispatchDir + "/text/text.go": "package text\n",
+	}))
+	rules := mustWrite(t, root)
+	written := outputs(t, root)[fixtureLint]
+	if got, want := outsideMarkers(written), outsideMarkers(lint); got != want {
+		t.Errorf("write changed the lint file outside its markers:\n%s\nwant:\n%s", got, want)
+	}
+	sections, err := readSections(lintFile, []byte(written))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sections.rules) == 0 || len(sections.exclusions) == 0 || written == lint {
+		t.Errorf("write printed %d rules and %d exclusions between the markers, want both sections filled", len(sections.rules), len(sections.exclusions))
+	}
+	if _, ok := rules["hand-written-before"]; lint == handLintFile && !ok {
+		t.Errorf("the rule written by hand is gone")
+	}
+	if _, ok := rules["stale-rule-that-write-replaces"]; ok {
+		t.Errorf("write kept a rule between its markers")
+	}
+
+	before := outputs(t, root)
+	if status, stdout, stderr := runCommandOutput(t, root, "write"); status != 0 || stdout != "" {
+		t.Errorf("a second write exits %d and says %q, %q; want 0 and nothing written", status, stdout, stderr)
+	}
+	if after := outputs(t, root); !maps.Equal(before, after) {
+		t.Errorf("a second write changed its outputs")
+	}
+}
+
+// TestWriteKeepsEveryLineOutsideTheMarkersOfTheRealLintFile reads the checkout's lint file
+// (realEnvoy), so dispatch-modules_real_test runs it, the one target that holds the module's files;
+// TestWriteKeepsEveryLineOutsideItsMarkers holds the same rules over a file written by hand.
+func TestWriteKeepsEveryLineOutsideTheMarkersOfTheRealLintFile(t *testing.T) {
 	t.Parallel()
 	real, err := os.ReadFile(filepath.Join(realEnvoy(t), lintFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, lint string
-	}{{"a file written by hand", handLintFile}, {tables.EnvoyTree + "/" + lintFile, string(real)}} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
-				"lib":  {nil, []string{dispatchDir + "/text"}},
-				"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
-			}, map[string]string{
-				fixtureLint:                   tc.lint,
-				fixtureBase:                   "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
-				dispatchDir + "/asks/asks.go": "package asks\n",
-				dispatchDir + "/text/text.go": "package text\n",
-			}))
-			rules := mustWrite(t, root)
-			written := outputs(t, root)[fixtureLint]
-			if got, want := outsideMarkers(written), outsideMarkers(tc.lint); got != want {
-				t.Errorf("write changed the lint file outside its markers:\n%s\nwant:\n%s", got, want)
-			}
-			sections, err := readSections(lintFile, []byte(written))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(sections.rules) == 0 || len(sections.exclusions) == 0 || written == tc.lint {
-				t.Errorf("write printed %d rules and %d exclusions between the markers, want both sections filled", len(sections.rules), len(sections.exclusions))
-			}
-			if _, ok := rules["hand-written-before"]; tc.lint == handLintFile && !ok {
-				t.Errorf("the rule written by hand is gone")
-			}
-			if _, ok := rules["stale-rule-that-write-replaces"]; ok {
-				t.Errorf("write kept a rule between its markers")
-			}
+	writeKeepsEveryLineOutsideItsMarkers(t, string(real))
+}
 
-			before := outputs(t, root)
-			if status, stdout, stderr := runCommandOutput(t, root, "write"); status != 0 || stdout != "" {
-				t.Errorf("a second write exits %d and says %q, %q; want 0 and nothing written", status, stdout, stderr)
-			}
-			if after := outputs(t, root); !maps.Equal(before, after) {
-				t.Errorf("a second write changed its outputs")
-			}
-		})
-	}
+func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
+	t.Parallel()
+	t.Run("a file written by hand", func(t *testing.T) {
+		t.Parallel()
+		writeKeepsEveryLineOutsideItsMarkers(t, handLintFile)
+	})
 
 	for _, marker := range []string{rulesSection.begin, rulesSection.end, exclusionsSection.begin, exclusionsSection.end} {
 		t.Run("without "+marker, func(t *testing.T) {
