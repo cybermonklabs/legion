@@ -313,10 +313,11 @@ func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
 // The pull request's times are the case's own, so B and H store the same ones. The issue's create,
 // which no window holds, goes on obs as answer "delivery-issue" whole with the request sent for it,
 // and the issue's row as table "delivery-issue|issues" with every column. It answers the events
-// the create appended, which the create's answer names as its write's recipients, apart from what
-// the pull request's seeding writes after it.
+// the create appended, which the create's answer names as its write's recipients, apart from the
+// project's creation before it and what the pull request's seeding writes after it.
 func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) []int64 {
 	t.Helper()
+	s.ensureSeedProject(t, idRefProjectKey)
 	before := r4PreparedLastEventID(t, s)
 	key, ans, req, win := r4PreparedCreateIssueAnswered(t, s, "R4 delivery issue")
 	created := r4PreparedEventIDsBetween(t, s, before, r4PreparedLastEventID(t, s))
