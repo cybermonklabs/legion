@@ -212,6 +212,40 @@ test("a project with a source opens on its Architecture: bars, drill-down, detai
   }
 });
 
+test("Project fetches the table only after opening Issues List @pr", async ({ browser }) => {
+  const { login } = await seedArchitecture();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  const tableChunk = /\/assets\/DataTable-[\w-]+\.js$/;
+  const tableRequests: string[] = [];
+  page.on("request", (request) => {
+    if (tableChunk.test(new URL(request.url()).pathname)) tableRequests.push(request.url());
+  });
+  try {
+    await page.goto("/projects/CORE");
+    await expect(page.getByTestId("architecture-source")).toBeVisible();
+    expect(tableRequests, "Architecture requests for the table chunk").toEqual([]);
+
+    await page.getByRole("tab", { name: "Documents" }).click();
+    await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
+    expect(tableRequests, "Documents requests for the table chunk").toEqual([]);
+
+    await page.getByRole("tab", { name: "Issues" }).click();
+    await expect(page.getByTestId("board-column-header").first()).toBeVisible();
+    expect(tableRequests, "Issues Board requests for the table chunk").toEqual([]);
+
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    const table = page.getByRole("table", { name: "Project issues table" });
+    await expect(table.getByRole("link", { name: login.title, exact: true })).toBeVisible();
+    expect(tableRequests, "Issues List requests for the same table chunk").toHaveLength(1);
+  } finally {
+    await context.close();
+  }
+});
+
 // The reason box is a multi-line input, so Enter writes a line in it and Ctrl/Cmd+Enter saves -
 // the rule every Dispatch-owned multi-line input keeps. This one sits in a form, so the key
 // submits that form, which is the same save its button makes.
