@@ -1,9 +1,10 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "natsversion",
     srcs = [
         "hubbuild.go",
+        "hubrule_testbuild.go",
         "natsversion.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsversion",
@@ -15,6 +16,8 @@ go_test(
     name = "natsversion_test",
     srcs = [
         "hubbuild_test.go",
+        "hubrule_testbuild_test.go",
+        "hubrule_untagged_test.go",
         "natsversion_connected_test.go",
         "natsversion_test.go",
         "parallel_rule_test.go",
@@ -26,4 +29,13 @@ go_test(
         "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# The tests of natsversion_test's //go:build hubruletest files, in its build with that tag: a
+# binary of that build takes its hub rule from ENVOY_TEST_HUB_RULE.
+# keep
+go_tagged_test(
+    name = "natsversion_hubruletest_test",
+    of = "natsversion_test",
+    tag = "hubruletest",
 )

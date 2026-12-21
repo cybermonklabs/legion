@@ -24,18 +24,41 @@ type HubRule struct {
 	// version or a later one by semver passes, a prerelease counting as before its release.
 	Minimum string
 	// Patched are the builds patched for the hub, each as its INFO names it, version and commit
-	// both; a patched build marks its own version (2.15.4-envoy.1).
+	// both; a patched build marks its own version (2.15.4-envoy.1). A listed build passes every
+	// service the rule checks, and the list alone has the rule check no service: General or Hold
+	// says which it checks before Minimum is set.
 	Patched []HubBuild
 	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
-	// Minimum says. They set no rule of their own: an empty Minimum and Patched pass every build.
+	// Minimum says. They set no rule of their own.
 	Refused []string
-	// Hold sets the rule with nothing yet that passes: every hub is refused until a Minimum or a
-	// patched build is named, which lifts it, since then the rule passes what they pass.
-	Hold bool
+	// General has Patched check every service, ahead of Minimum: each then passes only a listed
+	// patched build until Minimum is set. It rests on a patched build (Invalid).
+	General bool
+	// Hold has Patched check the services it names, ahead of Minimum: until Minimum is set each
+	// passes only a listed patched build, and a service neither Hold nor General names is not
+	// checked. Once Minimum is set every service is checked and passes a release from Minimum too.
+	// A hold rests on a patched build, and names catch-up and fan-out together (Invalid).
+	Hold []Service
 }
 
-// hubRule is the hub's rule, set from the release hold or the first fixed build on. While it is
-// unset HubRefusal passes every hub and reads nothing.
+// A Service is one of the services that serve on the hub only behind its check.
+type Service string
+
+// The services on the hub, as a rule's Hold and the gate of each name them.
+const (
+	ServiceCatchUp     Service = "catch-up"
+	ServiceFanOut      Service = "fan-out"
+	ServiceRoleService Service = "role-service"
+)
+
+// Known is whether s is one of the services on the hub.
+func (s Service) Known() bool {
+	return s == ServiceCatchUp || s == ServiceFanOut || s == ServiceRoleService
+}
+
+// hubRule is the hub's rule, set from the first patched build or Minimum on. While it does not
+// check a service (SetFor), HubRefusal passes every hub of that service and reads nothing. A test
+// of this package holds it to Invalid.
 var hubRule = HubRule{}
 
 // ErrHubNotFixed is what HubRefusal answers, wrapped, for a build the rule does not pass, and
@@ -46,27 +69,28 @@ var (
 	ErrHubUnread   = errors.New("the hub's nats-server build cannot be read, so it cannot be checked for the fix of nats-server's LoadLastSeq fault (nats-io/nats-server#9072)")
 )
 
-// HubRefusal is the hub's rule's Refusal. A service on the hub asks it at start and after each
-// reconnect, through internal/bus HubGate, which reads the build from the INFO the bus kept when
-// it dialled the server.
-func HubRefusal(ctx context.Context, read func(context.Context) (HubBuild, error)) error {
-	return hubRule.Refusal(ctx, read)
+// HubRefusal is the hub's rule's Refusal for service. A service on the hub asks it at start and
+// after each reconnect, through internal/bus HubGate, which reads the build from the INFO the bus
+// kept when it dialled the server.
+func HubRefusal(ctx context.Context, service Service, read func(context.Context) (HubBuild, error)) error {
+	return hubRule.Refusal(ctx, service, read)
 }
 
 // CurrentHubRule is the hub's rule this build carries, for a reader that judges or logs by it, such
-// as the fault cases' judge (internal/lastseqfault), which fails a harm declared against a patch
-// while it is unset, and one against a minimum record unless its Minimum passes that release.
+// as the fault cases' judge (internal/lastseqfault), which fails a harm declared against a patch in
+// a row a service writes unless the rule holds that service on a listed patched build, and one
+// against a minimum record unless its Minimum passes that release.
 func CurrentHubRule() HubRule {
-	return HubRule{Minimum: hubRule.Minimum, Patched: slices.Clone(hubRule.Patched), Refused: slices.Clone(hubRule.Refused), Hold: hubRule.Hold}
+	return HubRule{Minimum: hubRule.Minimum, Patched: slices.Clone(hubRule.Patched), Refused: slices.Clone(hubRule.Refused), General: hubRule.General, Hold: slices.Clone(hubRule.Hold)}
 }
 
-// Refusal answers nil while r is unset, without calling read, and otherwise reads the build of the
-// server the caller is connected to with read and answers nil only for a build r passes. It
-// answers ErrHubNotFixed, wrapped, for any other build, every build under the hold among them, and
-// ErrHubUnread, wrapped with read's error, for a build read cannot give: a caller turns either into
-// not serving.
-func (r HubRule) Refusal(ctx context.Context, read func(context.Context) (HubBuild, error)) error {
-	if !r.Set() {
+// Refusal answers nil while r does not check service (SetFor), without calling read, and
+// otherwise reads the build of the server the caller is connected to with read and answers nil
+// only for a build r passes (Passes). It answers ErrHubNotFixed, wrapped, for any other build,
+// and ErrHubUnread, wrapped with read's error, for a build read cannot give: a caller turns either
+// into not serving.
+func (r HubRule) Refusal(ctx context.Context, service Service, read func(context.Context) (HubBuild, error)) error {
+	if !r.SetFor(service) {
 		return nil
 	}
 	build, err := read(ctx)
@@ -76,7 +100,7 @@ func (r HubRule) Refusal(ctx context.Context, read func(context.Context) (HubBui
 	if r.Passes(build) {
 		return nil
 	}
-	return fmt.Errorf("%w: the hub runs nats-server %q at commit %q, which is neither a release from %q on outside the refused %v nor a listed patched build %v (hold %t)", ErrHubNotFixed, build.Version, build.GitCommit, r.Minimum, r.Refused, r.Patched, r.Hold)
+	return fmt.Errorf("%w: the hub runs nats-server %q at commit %q, which is neither a release from %q on outside the refused %v nor a listed patched build %v (held: %v)", ErrHubNotFixed, build.Version, build.GitCommit, r.Minimum, r.Refused, r.Patched, r.Hold)
 }
 
 // Passes is whether build's version is at or after r.Minimum by semver, a prerelease counting as
@@ -109,8 +133,32 @@ func (r HubRule) Passes(build HubBuild) bool {
 	return !prerelease
 }
 
-// Set is whether r checks a hub at all: once it holds the release, names a Minimum or lists a
-// patched build. Refused alone sets nothing.
-func (r HubRule) Set() bool {
-	return r.Hold || r.Minimum != "" || len(r.Patched) > 0
+// SetFor is whether r checks the hub of service: once it names a Minimum, or lists a patched build
+// that General or Hold applies to service. Refused or Patched alone sets nothing, and neither does
+// a hold of other services.
+func (r HubRule) SetFor(service Service) bool {
+	return r.Minimum != "" || len(r.Patched) > 0 && (r.General || slices.Contains(r.Hold, service))
+}
+
+// Invalid is why no release may carry r, or nil: a general value or a hold that rests on no
+// patched build, which would refuse every hub to the services it applies to; a hold of a service
+// that is none of the hub's; or a hold that names one of catch-up and fan-out without the other,
+// since the two release together.
+func (r HubRule) Invalid() error {
+	if r.General && len(r.Patched) == 0 {
+		return errors.New("the general value rests on no patched build")
+	}
+	if len(r.Hold) == 0 {
+		return nil
+	}
+	if len(r.Patched) == 0 {
+		return fmt.Errorf("the hold %v rests on no patched build", r.Hold)
+	}
+	if i := slices.IndexFunc(r.Hold, func(s Service) bool { return !s.Known() }); i >= 0 {
+		return fmt.Errorf("the hold names %q, which is none of the hub's services", r.Hold[i])
+	}
+	if slices.Contains(r.Hold, ServiceCatchUp) != slices.Contains(r.Hold, ServiceFanOut) {
+		return fmt.Errorf("the hold %v names one of %s and %s without the other, which release together", r.Hold, ServiceCatchUp, ServiceFanOut)
+	}
+	return nil
 }

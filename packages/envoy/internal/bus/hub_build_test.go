@@ -109,9 +109,10 @@ func servingAcrossAReconnect(t *testing.T, serving func(*nats.Conn) func(context
 // which the bus kept when it dialled it. The control is a gate that checks only at start, which
 // keeps serving after that reconnect, so the test's assertion fails it.
 func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
+	t.Parallel()
 	gate := func(conn *nats.Conn) func(context.Context) error {
 		rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
-		return NewHubGateForTest(t, func() *nats.Conn { return conn }, rule).Serving
+		return NewHubGateForTest(t, natsversion.ServiceFanOut, rule, func() *nats.Conn { return conn }).Serving
 	}
 	atStart, afterReconnect := servingAcrossAReconnect(t, gate)
 	require.NoError(t, atStart, "the service on the listed server")
@@ -143,18 +144,48 @@ func TestAServiceStopsServingAfterAReconnectToAnUnlistedBuild(t *testing.T) {
 	})
 }
 
-// passesOnly is a refusal that serves the builds passes passes, as a rule's Refusal does with its
-// own Passes: it reads nothing for an unset rule, and refuses with natsversion.ErrHubNotFixed.
-func passesOnly(rule natsversion.HubRule, passes func(natsversion.HubRule, natsversion.HubBuild) bool) func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error {
+// A gate of a service with two connections to the hub refuses while the server either one is on
+// does not pass, though the first is on a listed build. The control is a gate that reads only the
+// first connection, which serves, so the assertion fails it. A gate with no connection refuses.
+func TestAGateRefusesWhereAnyOfItsConnectionsIsOnAServerThatDoesNotPass(t *testing.T) {
+	t.Parallel()
+	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{listed}}
+	dial := func(build natsversion.HubBuild) func() *nats.Conn {
+		address, _, _ := fakeHub(t, build)
+		conn, err := Dial(t.Name(), []string{"nats://" + address}, lookupOf(nil))
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		return func() *nats.Conn { return conn }
+	}
+	first, second := dial(listed), dial(natsversion.HubBuild{Version: "2.15.4", GitCommit: "def5678"})
+
+	err := NewHubGateForTest(t, natsversion.ServiceFanOut, rule, first, second).Serving(testwait.Context(t))
+	require.ErrorIs(t, err, natsversion.ErrHubNotFixed, "the gate of both connections")
+	require.ErrorContains(t, err, "def5678")
+
+	require.NoError(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule, first).Serving(testwait.Context(t)),
+		"control: a gate that reads only the first connection serves, which the gate of both refuses")
+
+	require.ErrorIs(t, NewHubGateForTest(t, natsversion.ServiceFanOut, rule).Serving(testwait.Context(t)), natsversion.ErrHubUnread,
+		"a gate with no connection")
+}
+
+// passesOnly is a refusal of service that serves the builds passes passes, as a rule's Refusal does
+// with its own Passes: it reads nothing while the rule does not check service, by setFor or, where
+// setFor is nil, the rule's own SetFor, and refuses with natsversion.ErrHubNotFixed.
+func passesOnly(rule natsversion.HubRule, service natsversion.Service, passes func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool, setFor func(natsversion.HubRule, natsversion.Service) bool) func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error {
+	if setFor == nil {
+		setFor = natsversion.HubRule.SetFor
+	}
 	return func(ctx context.Context, read func(context.Context) (natsversion.HubBuild, error)) error {
-		if !rule.Set() {
+		if !setFor(rule, service) {
 			return nil
 		}
 		build, err := read(ctx)
 		if err != nil {
 			return err
 		}
-		if !passes(rule, build) {
+		if !passes(rule, service, build) {
 			return natsversion.ErrHubNotFixed
 		}
 		return nil
@@ -163,51 +194,87 @@ func passesOnly(rule natsversion.HubRule, passes func(natsversion.HubRule, natsv
 
 // A gate serves on a fixture server whose INFO names a build the rule passes, and refuses the rest
 // with natsversion.ErrHubNotFixed: a release at or above the minimum by semver that the rule does
-// not refuse, or a patched build listed by version and commit both; the release hold alone refuses
-// every build, and a minimum lifts it. Five planted checks a looser reading would write each take
-// the row named beside it the wrong way, so the rows fail each one.
+// not refuse, or a patched build listed by version and commit both. A listed patched build checks
+// no service by itself: its general value has it check every service, and a hold the services it
+// names, ahead of the minimum, so a gate of a service neither names is not checked until a minimum
+// is set. Nine planted checks a looser reading would write each take the row named beside it the
+// wrong way, so the rows fail each one.
 func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
+	t.Parallel()
 	const commitA, commitB = "abc1234", "def5678"
-	patched := natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitA}
+	fanOut, catchUp, roleService := natsversion.ServiceFanOut, natsversion.ServiceCatchUp, natsversion.ServiceRoleService
+	patched, stock := natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitA}, natsversion.HubBuild{Version: "2.15.4", GitCommit: commitB}
 	rule := natsversion.HubRule{Minimum: "2.15.5", Patched: []natsversion.HubBuild{patched}, Refused: []string{"2.15.7"}}
+	held := natsversion.HubRule{Hold: []natsversion.Service{catchUp, fanOut}, Patched: rule.Patched}
+	heldWithMinimum := natsversion.HubRule{Hold: held.Hold, Patched: rule.Patched, Minimum: "2.15.5"}
 	rows := []struct {
-		name   string
-		rule   natsversion.HubRule
-		build  natsversion.HubBuild
-		serves bool
+		name    string
+		rule    natsversion.HubRule
+		service natsversion.Service
+		build   natsversion.HubBuild
+		serves  bool
 	}{
-		{"no minimum and no list: every hub", natsversion.HubRule{}, natsversion.HubBuild{Version: "2.15.4", GitCommit: commitB}, true},
-		{"no minimum and a listed build: a build not listed", natsversion.HubRule{Patched: rule.Patched}, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, false},
-		{"2.15.4, below the minimum", rule, natsversion.HubBuild{Version: "2.15.4", GitCommit: commitB}, false},
-		{"2.15.5, the minimum", rule, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
-		{"2.15.10, with no list change", rule, natsversion.HubBuild{Version: "2.15.10", GitCommit: commitB}, true},
-		{"2.15.7, on the refused list", rule, natsversion.HubBuild{Version: "2.15.7", GitCommit: commitB}, false},
-		{"2.15.4-envoy.1 at commit A, listed", rule, patched, true},
-		{"2.15.4-envoy.1 at commit B", rule, natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitB}, false},
-		{"2.15.4-envoy.10 at commit A, not listed", rule, natsversion.HubBuild{Version: "2.15.4-envoy.10", GitCommit: commitA}, false},
-		{"the hold alone: a release past any minimum", natsversion.HubRule{Hold: true}, natsversion.HubBuild{Version: "2.16.0", GitCommit: commitB}, false},
-		{"the hold with a minimum: the minimum", natsversion.HubRule{Hold: true, Minimum: "2.15.5"}, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
+		{"no minimum and no list: every hub", natsversion.HubRule{}, fanOut, stock, true},
+		{"a refused list alone: every hub", natsversion.HubRule{Refused: []string{"2.15.4"}}, fanOut, stock, true},
+		{"a listed build alone, with no general value and no hold: every hub", natsversion.HubRule{Patched: rule.Patched}, roleService, stock, true},
+		{"the general list: a build not listed, for the role service", natsversion.HubRule{General: true, Patched: rule.Patched}, roleService, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, false},
+		{"the general list: the listed build, for the role service", natsversion.HubRule{General: true, Patched: rule.Patched}, roleService, patched, true},
+		{"2.15.4, below the minimum", rule, fanOut, stock, false},
+		{"2.15.5, the minimum", rule, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
+		{"2.15.10, with no list change", rule, fanOut, natsversion.HubBuild{Version: "2.15.10", GitCommit: commitB}, true},
+		{"2.15.7, on the refused list", rule, fanOut, natsversion.HubBuild{Version: "2.15.7", GitCommit: commitB}, false},
+		{"2.15.4-envoy.1 at commit A, listed", rule, fanOut, patched, true},
+		{"2.15.4-envoy.1 at commit B", rule, fanOut, natsversion.HubBuild{Version: "2.15.4-envoy.1", GitCommit: commitB}, false},
+		{"2.15.4-envoy.10 at commit A, not listed", rule, fanOut, natsversion.HubBuild{Version: "2.15.4-envoy.10", GitCommit: commitA}, false},
+		{"the hold of catch-up and fan-out: fan-out, on the listed patched build", held, fanOut, patched, true},
+		{"the hold of catch-up and fan-out: fan-out, on stock 2.15.4", held, fanOut, stock, false},
+		{"the hold of catch-up and fan-out: the role service, which it does not name, on stock 2.15.4", held, roleService, stock, true},
+		{"the hold with a minimum: fan-out, on the minimum", heldWithMinimum, fanOut, natsversion.HubBuild{Version: "2.15.5", GitCommit: commitB}, true},
+		{"the hold with a minimum: fan-out, on stock 2.15.4", heldWithMinimum, fanOut, stock, false},
+		{"catch-up's hold alone: fan-out, which it does not name, on stock 2.15.4", natsversion.HubRule{Hold: []natsversion.Service{catchUp}, Patched: rule.Patched}, fanOut, stock, true},
 	}
+	// Each planted check is a passes function and, where the check reads the hold its own way,
+	// which services it checks (nil for the rule's own SetFor).
 	planted := []struct {
 		name, wrongOn string
-		passes        func(natsversion.HubRule, natsversion.HubBuild) bool
+		passes        func(natsversion.HubRule, natsversion.Service, natsversion.HubBuild) bool
+		setFor        func(natsversion.HubRule, natsversion.Service) bool
 	}{
-		{"an allowlist", "2.15.10, with no list change", func(r natsversion.HubRule, b natsversion.HubBuild) bool {
+		{"an allowlist", "2.15.10, with no list change", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return slices.Contains(r.Patched, b)
-		}},
-		{"a string compare of versions", "2.15.10, with no list change", func(r natsversion.HubRule, b natsversion.HubBuild) bool {
+		}, nil},
+		{"a string compare of versions", "2.15.10, with no list change", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return slices.Contains(r.Patched, b) || r.Minimum != "" && b.Version >= r.Minimum && !slices.Contains(r.Refused, b.Version)
-		}},
-		{"a check that ignores git_commit", "2.15.4-envoy.1 at commit B", func(r natsversion.HubRule, b natsversion.HubBuild) bool {
+		}, nil},
+		{"a check that ignores git_commit", "2.15.4-envoy.1 at commit B", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool { return p.Version == b.Version })
-		}},
-		{"a check that matches a version prefix", "2.15.4-envoy.10 at commit A, not listed", func(r natsversion.HubRule, b natsversion.HubBuild) bool {
+		}, nil},
+		{"a check that matches a version prefix", "2.15.4-envoy.10 at commit A, not listed", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return r.Passes(b) || slices.ContainsFunc(r.Patched, func(p natsversion.HubBuild) bool {
 				return p.GitCommit == b.GitCommit && strings.HasPrefix(b.Version, p.Version)
 			})
-		}},
-		{"a check that ignores the refused list", "2.15.7, on the refused list", func(r natsversion.HubRule, b natsversion.HubBuild) bool {
+		}, nil},
+		{"a check that ignores the refused list", "2.15.7, on the refused list", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
 			return natsversion.HubRule{Minimum: r.Minimum, Patched: r.Patched}.Passes(b)
+		}, nil},
+		{"a hold that refuses every hub", "the hold of catch-up and fan-out: fan-out, on the listed patched build", func(r natsversion.HubRule, s natsversion.Service, b natsversion.HubBuild) bool {
+			return !slices.Contains(r.Hold, s) && r.Passes(b)
+		}, nil},
+		{"a hold that ignores the minimum", "the hold with a minimum: fan-out, on the minimum", func(r natsversion.HubRule, s natsversion.Service, b natsversion.HubBuild) bool {
+			if slices.Contains(r.Hold, s) {
+				return slices.Contains(r.Patched, b)
+			}
+			return r.Passes(b)
+		}, nil},
+		{"a list alone read as general", "a listed build alone, with no general value and no hold: every hub", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+			return r.Passes(b)
+		}, func(r natsversion.HubRule, _ natsversion.Service) bool {
+			return r.Minimum != "" || len(r.Patched) > 0
+		}},
+		{"a check that ignores the general value", "the general list: a build not listed, for the role service", func(r natsversion.HubRule, _ natsversion.Service, b natsversion.HubBuild) bool {
+			return r.Passes(b)
+		}, func(r natsversion.HubRule, s natsversion.Service) bool {
+			return natsversion.HubRule{Minimum: r.Minimum, Patched: r.Patched, Hold: r.Hold}.SetFor(s)
 		}},
 	}
 	wrong := map[string][]string{}
@@ -218,18 +285,18 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(conn.Close)
 			servingUnder := func(refusal func(context.Context, func(context.Context) (natsversion.HubBuild, error)) error) error {
-				g := NewHubGate(func() *nats.Conn { return conn })
+				g := NewHubGate(row.service, func() *nats.Conn { return conn })
 				g.refusal = refusal
 				return g.Serving(testwait.Context(t))
 			}
-			err = NewHubGateForTest(t, func() *nats.Conn { return conn }, row.rule).Serving(testwait.Context(t))
+			err = NewHubGateForTest(t, row.service, row.rule, func() *nats.Conn { return conn }).Serving(testwait.Context(t))
 			if row.serves {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, natsversion.ErrHubNotFixed)
 			}
 			for _, check := range planted {
-				if (servingUnder(passesOnly(row.rule, check.passes)) == nil) != row.serves {
+				if (servingUnder(passesOnly(row.rule, row.service, check.passes, check.setFor)) == nil) != row.serves {
 					wrong[check.name] = append(wrong[check.name], row.name)
 				}
 			}
@@ -243,6 +310,7 @@ func TestAGateServesOnlyTheBuildsTheRulePasses(t *testing.T) {
 // The first line of a socket is kept as its INFO however the reads split it, and nothing is kept
 // of a first line that is not an INFO, such as a TLS record, or that passes infoLineMax.
 func TestTheFirstINFOOfASocketIsReadAcrossReads(t *testing.T) {
+	t.Parallel()
 	const line = `INFO {"server_id":"hub-1","version":"2.15.4-envoy.1","git_commit":"abc1234","proto":1}` + "\r\nPONG\r\n"
 	for split := 1; split < len(line); split++ {
 		var first firstLine

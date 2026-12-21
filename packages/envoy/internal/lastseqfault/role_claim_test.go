@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
+	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,14 +53,14 @@ func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
 func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var registries map[string]*store.Registry
 	return lastseqfault.Case{
-		Row:        "A4",
-		Record:     fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
-		Owner:      "INFRA-7052",
-		Account:    "$G",
-		Stream:     "KV_" + bus.RoleClaimBucket,
-		Subject:    "$KV." + bus.RoleClaimBucket + "." + faultRole,
-		Shape:      shape,
-		ReadsFirst: true,
+		Row:     "A4",
+		Writer:  asks.WriterListener,
+		Record:  fmt.Sprintf("a role's claim (store.Registry.SetRoleWithPrevious, internal/store/role_claim.go), %s", shape),
+		Owner:   "INFRA-7052",
+		Account: "$G",
+		Stream:  "KV_" + bus.RoleClaimBucket,
+		Subject: "$KV." + bus.RoleClaimBucket + "." + faultRole,
+		Shape:   shape,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
 			defer conn.Close()

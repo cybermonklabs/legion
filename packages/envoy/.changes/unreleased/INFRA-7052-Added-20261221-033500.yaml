@@ -3,12 +3,14 @@ body: |-
   A service on the hub can now stop serving on a nats-server build that does not carry the fix of
   the `LoadLastSeq` fault (nats-io/nats-server#9072). `natsversion.HubRule` names the builds that
   carry the fix: a minimum release by semver, the builds patched for the hub by their server INFO's
-  `version` and `git_commit`, and releases refused whatever the minimum. It also has a release hold,
-  which refuses every hub until a minimum or a patched build lifts it. `bus.HubGate` checks the
-  server a connection is on, at start and after each reconnect to another server. Its refusals wrap
-  `natsversion.ErrHubNotFixed` or `natsversion.ErrHubUnread`. The bus keeps the INFO each socket it
-  dials receives first, since nats.go keeps no `git_commit`. The hub's rule is unset, so every hub
-  passes until the hold or its first fixed build.
+  `version` and `git_commit`, and releases refused whatever the minimum. A listed patched build
+  checks no service by itself: a general value has it check every service, and a hold the services
+  it names, ahead of the minimum; each rests on a patched build, and a hold names catch-up and fan-
+  out together. `bus.HubGate` is made for one service and every connection it holds, and checks the
+  server each connection is on, at start and after each reconnect to another server. Its refusals
+  wrap `natsversion.ErrHubNotFixed` or `natsversion.ErrHubUnread`. The bus keeps the INFO each
+  socket it dials receives first, since nats.go keeps no `git_commit`. The hub's rule is unset, so
+  every hub passes until a hold, a general value or a minimum is set.
 time: 2026-12-21T03:35:00Z
 custom:
     Issue: INFRA-7052

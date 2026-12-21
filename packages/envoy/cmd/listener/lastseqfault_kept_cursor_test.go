@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
+	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 )
 
 // The role whose default kept lane row A3's walks drain, and the session that holds it, which each
@@ -113,15 +114,15 @@ func TestLastSeqFaultTheKeptRoleCursorBeforeLanding(t *testing.T) {
 func keptCursorCase(shape lastseqfault.Shape) lastseqfault.Case {
 	var race *cursorRace
 	return lastseqfault.Case{
-		Row:        "A3",
-		Record:     fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
-		Owner:      "INFRA-7052",
-		Account:    "$G",
-		Stream:     bus.Stream,
-		Subject:    bus.KeptRoleCursorSubject(lsfKeptRole),
-		Shape:      shape,
-		ReadsFirst: true,
-		Provision:  provisionLastSeqStream,
+		Row:       "A3",
+		Writer:    asks.WriterListener,
+		Record:    fmt.Sprintf("a kept role lane's drain cursor (bus.Client.PublishCursorAt, internal/bus/nats.go), %s", shape),
+		Owner:     "INFRA-7052",
+		Account:   "$G",
+		Stream:    bus.Stream,
+		Subject:   bus.KeptRoleCursorSubject(lsfKeptRole),
+		Shape:     shape,
+		Provision: provisionLastSeqStream,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			race = newCursorRace(t, rig)
 			race.planted = lastSeqPlanted(trial)

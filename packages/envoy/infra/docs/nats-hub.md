@@ -1080,24 +1080,43 @@ empty subject can be stored over a live one
 ([nats-io/nats-server#9072](https://github.com/nats-io/nats-server/issues/9072)). Each service on
 the hub serves only while `bus.HubGate` passes the hub's build against `natsversion`'s hub rule
 (`packages/envoy/README.md`, "The hub's nats-server build"), so the pull request that moves a hub's
-`natsImage` to another nats-server carries three things:
+`natsImage` to another nats-server carries or follows these:
 
 - The order: each service's release whose rule passes the new image is deployed first, and the
   hub moves after, so no service is refused by its hub mid-move.
-- The regression run, for a move at or above a minimum the rule sets. Envoy's tests run the
-  nats-server release that production runs, so `packages/envoy/go.mod`'s nats-server and
-  `testnats.HubImage` move to the new release first, in a cybermonklabs/legion pull request that
-  also ports the hooks to it (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and
-  updates the fault cases' expected outcomes. Its merge-group run of `lastseqfault_test` and
-  `lastseqfault_listener_test` is the regression run, and it merges before the pin moves. Where
-  that run shows harm, the pin does not move: the release goes on the rule's refused list instead,
-  and that refused version reaches each service's release from `main` before any later pin move.
+- The regression run, for every pin move to another release, a rollback included: the module
+  moves with the pin, back as well as forward. Envoy's tests run the nats-server release that
+  production runs, so a cybermonklabs/legion pull request moves that release first. It edits
+  `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s nats-server and the `go.mod` and
+  `go.sum` files that `go work sync` changes; `testnats.HubImage` and its row in
+  `.github/ci-images.yaml`, which `server_version_test.go` finds by the constant's digest; the
+  scratch image's row there, which `testnats.Image` and the `services:` NATS of `ci.yaml`'s test
+  legs pin, and whose version the same test holds to the module's; and the release
+  `lastseqfault.Run` requires of the server it links. It also ports the hooks to the release
+  (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
+  expected outcomes. Its merge-group run of `lastseqfault_test` and `lastseqfault_listener_test`
+  is the regression run, and the pin pull request is approved only once that pull request merged
+  with a clean run. Where that run shows harm, the pin does not move: the release goes on the
+  rule's refused list instead, and that refused version reaches each service's release from
+  `main` before any later pin move.
+- A move to a patched build of the release the module already links moves no module. The pin
+  waits for that build to be confirmed: its production diff reviewed; the fix shown on a build
+  with no test hooks, under real file-system and compressed-store failures, on a lone server and a
+  replicated stream; the guarded writers themselves run against the stock and the patched server;
+  and the original record kept, not only an error or a timeout given to the second writer. It
+  then waits for the build to be listed in the rule and for each service to release with that
+  list.
 - Any edit to the rule: its minimum, its patched builds or its refused list. A patched build leaves
   the list only by a reviewed pull request, and the list keeps it until then, so a rollback to that
   build is not refused.
 
-The minimum is set in the pull request that moves every stack's hub to the NATS release that
-carries the fix, once every stack's hub runs it. Below the minimum, a pin move passes where the
+A cybermonklabs/legion pull request sets the minimum, since the pin and the rule live in different
+repositories. Where the rule has no minimum yet, it follows the pull request that moves every
+stack's hub to the NATS release that carries the fix, once every stack's hub runs it. Where the
+rule has a minimum, the new one comes before the pin moves, by the order above. Where NATS ships
+the fix before the pull request that adds the hub check merges, the pin's review reads that pull
+request's recorded fault run at its pushed head, with the module moved and the hooks ported, and
+that pull request adds the minimum in a later push. Below the minimum, a pin move passes where the
 person declined a patch, and where the person chose a patch it passes only to a listed patched
 build.
 

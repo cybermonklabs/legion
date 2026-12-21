@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
+	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -106,6 +107,7 @@ func TestLastSeqFaultTheTakeoverRecord(t *testing.T) {
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:       "A1",
+		Writer:    asks.WriterListener,
 		Record:    "a role's takeover record (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
 		Owner:     "INFRA-7052",
 		Account:   "$G",
@@ -180,6 +182,7 @@ func TestLastSeqFaultTheHandoverRecord(t *testing.T) {
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:       "A2",
+		Writer:    asks.WriterListener,
 		Record:    "a claim's handover record (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
 		Owner:     "INFRA-7052",
 		Account:   "$G",
@@ -252,6 +255,7 @@ func TestLastSeqFaultTheTakeoverRecordInFlight(t *testing.T) {
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:       "A1",
+		Writer:    asks.WriterListener,
 		Record:    "a role's takeover record, the in-flight shape: a resend sent while the first send is unanswered (bus.Client.WriteTakeoverRecord, internal/bus/takeover.go)",
 		Owner:     "INFRA-7052",
 		Account:   "$G",
@@ -316,6 +320,7 @@ func TestLastSeqFaultTheHandoverRecordInFlight(t *testing.T) {
 	var race *takeoverRace
 	lastseqfault.Run(t, lastseqfault.Case{
 		Row:       "A2",
+		Writer:    asks.WriterListener,
 		Record:    "a claim's handover record, the in-flight shape: two claims' writes at once from two listeners (bus.Client.WriteHandoverRecord, internal/bus/takeover.go)",
 		Owner:     "INFRA-7052",
 		Account:   "$G",
