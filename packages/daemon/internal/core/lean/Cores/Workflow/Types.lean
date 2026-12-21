@@ -62,7 +62,10 @@ structure MergerReceipt where
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Attestation` (`attest.go`). -/
+/-- `workflow.Attestation` (`attest.go`). `returnedFor` is Go's `ReturnedFor` with its `ReturnedKnown`: the receipt of
+the return this fail made (INFRA-6532 t-g1-wom). `none` is no record of it, which only a release before the receipt's
+migration wrote (`ReturnedKnown` false); `some ""` is this release's record that the fail returned nothing; and
+`some (returnKey entry attempt)` is the receipt of a return made for this fail, of its run's entry and join attempt. -/
 structure Attestation where
   task : String
   attester : String
@@ -73,6 +76,7 @@ structure Attestation where
   readHead : String
   verdict : String
   report : String
+  returnedFor : Option String := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Told` (`attest.go`). -/

@@ -98,7 +98,8 @@ func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
 
 func (g *codecGen) attestation() workflow.Attestation {
 	return workflow.Attestation{Task: g.text(), Attester: g.text(), Position: g.num(), Entry: g.num(),
-		Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text()}
+		Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text(),
+		ReturnedFor: g.text(), ReturnedKnown: g.flag()}
 }
 
 func (g *codecGen) told() workflow.Told {

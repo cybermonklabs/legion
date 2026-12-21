@@ -1549,10 +1549,11 @@ Go's `work_on_main_report_decides_test.go` (`workflow/`, infra-6532/t-g1-wom-p2-
 the round of a reviewer that completed, where GitHub does not decide the step, by the report alone, whatever GitHub's
 round came to (`settleByReport`). -/
 
-/-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. -/
+/-- `a` passed at `a1`; `m`'s read of it at `m1`, of its review's run at entry 1 and its join attempt 1. The core wrote
+it, so it carries this release's record that no return was made for it (`returnedFor = some ""`). -/
 def readOfA : Attestation :=
   { task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1", readHead := "m1",
-    verdict := VerdictRead, report := "rec-rev" }
+    verdict := VerdictRead, report := "rec-rev", returnedFor := some "" }
 
 /-- `a`, the one input `m` attests, on main, `m`'s reviewer completed with verdict pass, its read of `a` kept. -/
 def readReported : State :=
@@ -1787,23 +1788,25 @@ theorem handler_history_off_main :
 /-! ## A request rejoins only where its failed input went back; a report-decided return sends back what it named
 
 Go's core `TestARequestJoinsTheAttesterAgainOnlyWhereItsFailedInputWentBack` (`core/workflow/request_returned_test.go`,
-infra-6532/t-g1-wom-p2-mig 78aa5bad) on the copy's core settle reading (`rowRejects`), and Go's
-`work_on_main_implicit_return_test.go` (d1541f1a) on the copy's engine. -/
+infra-6532/t-g1-wom-p2-mig 78aa5bad, its receipt at a4c2beb5) on the copy's core settle reading (`rowRejects`), and
+Go's `work_on_main_implicit_return_test.go` (d1541f1a) on the copy's engine. -/
 
 /-- `m`'s reviewer's explicit pass at `m1`, a person's request for changes of `m1` beside it, in `failBesideRequest`,
 where `a`'s work is on main, `m`'s is not, and `m`'s fail evidence of `a` of this entry and join attempt stands. -/
 def passBesideRequest : Row := { failBesideRequest.rows.getD 0 default with verdict := VerdictPass }
 
-/-- `failBesideRequest` after `a` went back for its failure and passed again: its `pass` counts the one return. -/
+/-- `failBesideRequest` after `a` went back for its failure: its fail keeps the receipt of that return
+(`returnedFor`, the key of the fail's own entry and join attempt). -/
 def returnedBesideRequest : State :=
-  { failBesideRequest with tasks := [{ inputAOnBase with pass := 1 }, failBesideRequest.tasks.getD 1 default] }
+  { failBesideRequest with
+    evidence := failBesideRequest.evidence.map fun a => { a with returnedFor := some (returnKey a.entry a.attempt) } }
 
-/-- **The case of a request beside a round that returned nothing** (78aa5bad; LEGION 2026-12-21): `a` never went back
-for the failure its evidence holds (passed, never returned, at the head the read named), so the evidence is GitHub's
-own and nothing is to be read again: the core's settle reads no rejection from the request, and the explicit pass
-stands. The control: `a` went back for that failure and passed again (its `pass` counts the return), and the request
-rejects as before, joining `m` again for a fresh read of `a`'s head. Before 78aa5bad fail evidence alone made the
-request a rejection. -/
+/-- **The case of a request beside a round that returned nothing** (78aa5bad, its receipt at a4c2beb5; LEGION
+2026-12-21): `a` never went back for the failure its evidence holds, and that fail keeps this release's record of it
+(`returnedFor = some ""`), so the evidence is GitHub's own and nothing is to be read again: the core's settle reads no
+rejection from the request, and the explicit pass stands. The control: `a` went back for that failure, which its fail
+keeps the receipt of, and the request rejects as before, joining `m` again for a fresh read of `a`'s head. Before
+78aa5bad fail evidence alone made the request a rejection. -/
 theorem settle_request_returned :
     rowRejects failBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = false ∧
     rowRejects returnedBesideRequest (failBesideRequest.tasks.getD 1 default) passBesideRequest = true := by

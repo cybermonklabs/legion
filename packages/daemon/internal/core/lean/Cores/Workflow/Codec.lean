@@ -24,10 +24,12 @@ instance : Wire MergerReceipt where
     pure (⟨claim, commit, generation, entry⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- `returnedFor` crosses as Go's two fields: the string `ReturnedFor` (`""` where there is no receipt) and the bool
+`ReturnedKnown` (false only for a row a release before the receipt's migration wrote). -/
 instance : Wire Attestation where
   put x rest := Wire.put x.task <| Wire.put x.attester <| Wire.put x.position <| Wire.put x.entry <|
     Wire.put x.attempt <| Wire.put x.sourceHead <| Wire.put x.readHead <| Wire.put x.verdict <|
-    Wire.put x.report rest
+    Wire.put x.report <| Wire.put (x.returnedFor.getD "") <| Wire.put x.returnedFor.isSome rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (attester, bs) ← Wire.get (α := String) bs
@@ -38,8 +40,11 @@ instance : Wire Attestation where
     let (readHead, bs) ← Wire.get (α := String) bs
     let (verdict, bs) ← Wire.get (α := String) bs
     let (report, bs) ← Wire.get (α := String) bs
-    pure (⟨task, attester, position, entry, attempt, sourceHead, readHead, verdict, report⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
+    let (returnedFor, bs) ← Wire.get (α := String) bs
+    let (returnedKnown, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, attester, position, entry, attempt, sourceHead, readHead, verdict, report,
+      if returnedKnown then some returnedFor else none⟩, bs)
+  get_put x rest := by cases h : x.returnedFor <;> simp [bind, Option.bind, h]
 
 instance : Wire Told where
   put x rest := Wire.put x.kind <| Wire.put x.key rest
@@ -881,7 +886,8 @@ instance : Mark MergerReceipt where
 instance : Mark Attestation where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attester, Mark.mark (p + 3) x.position,
     Mark.mark (p + 4) x.entry, Mark.mark (p + 5) x.attempt, Mark.mark (p + 6) x.sourceHead,
-    Mark.mark (p + 7) x.readHead, Mark.mark (p + 8) x.verdict, Mark.mark (p + 9) x.report⟩
+    Mark.mark (p + 7) x.readHead, Mark.mark (p + 8) x.verdict, Mark.mark (p + 9) x.report,
+    if Mark.mark (p + 11) x.returnedFor.isSome then some (Mark.mark (p + 10) (x.returnedFor.getD "")) else none⟩
 
 instance : Mark Told where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.key⟩

@@ -181,13 +181,34 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
       failed := failed ++ [id]
   return failed
 
-/-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig 78aa5bad): whether an input the
-step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure: it no longer
-stands passed at the head its read named. Each reading is written by a return alone: the input is at work rather than
-passed (`stepsPassed`), its `pass` counts a time it went back, or its passed head is another than the read's source
-head, which only a later pass after it went back writes. A request for changes on GitHub beside fail evidence of a
-round that returned nothing joins no attester again: the evidence is GitHub's own, and the report that decided the step
-stands (LEGION 2026-12-21). -/
+/-- Go's `returnKey`: the key a receipt of a return names, the run's entry and the join attempt the fail was read on. -/
+def returnKey (entry attempt : Int64) : String := s!"{entry}:{attempt}"
+
+/-- What a fail's `returnedFor` says of the return made for it, read against the entry and join attempt the row stands
+at: `returned` where its receipt names that fail, `noReturn` where the record says the fail returned nothing, and
+`unknown` where there is no record of it (a row a release before the receipt's migration wrote, whose real returns
+left no receipt) or the value names another fail (a daemon of that release wrote its own report over the row and kept
+the receipt, which belongs to the fail it was of). Every reading of the receipt goes through here. -/
+inductive ReturnRecord where
+  | returned
+  | noReturn
+  | unknown
+  deriving DecidableEq, Repr, Inhabited
+
+def returnRecordOf (v : Option String) (entry attempt : Int64) : ReturnRecord :=
+  match v with
+  | none => .unknown
+  | some s => if s == returnKey entry attempt then .returned else if s == "" then .noReturn else .unknown
+
+/-- Go's `returnedFailure` (`core/workflow/attest.go` at infra-6532/t-g1-wom-p2-mig a4c2beb5): whether an input the
+step at `place` of `t` failed on this attempt (`failedInputs` of `entry`) went back for that failure, which its fail
+keeps the receipt of (`returnedFor`, written with the return by `returnAttested` here and by the engine's). The
+receipt alone ties the return to this failure: an input that went back for an earlier review of the same task stands
+passed again by the time this one reads it, at the head this one read, and carries no other mark of it. A request for
+changes on GitHub beside fail evidence of a round that returned nothing therefore joins no attester again: the
+evidence is GitHub's own, and the report that decided the step stands (LEGION 2026-12-21). A fail of no record
+(`unknown`) reads by the rule before the receipt, where the fail evidence of this attempt alone joins the task
+again. -/
 def returnedFailure (s : State) (t : Task) (place entry : Int64) : Bool :=
   (failedInputs s t place entry).any fun id =>
     (taskOf s.tasks id).2 && (!stepsPassed (taskOf s.tasks id).1 || (taskOf s.tasks id).1.pass > 0 ||
@@ -198,6 +219,18 @@ def putAttestation (evidence : List Attestation) (a : Attestation) : List Attest
   if ok && (compare a.attempt old.attempt).then (compare a.entry old.entry) == .lt then evidence
   else put evidence a fun x y =>
     (compare x.task y.task).then <| (compare x.attester y.attester).then (compare x.position y.position)
+
+/-- Go's `markReturned`: the evidence of `input` by `attester` at `place` keeps the receipt of the return it made
+(`returnedFor`, the key of its own entry and join attempt), leaving every other field of it as it stands. -/
+def markReturned (evidence : List Attestation) (input attester : String) (place : Int64) : List Attestation :=
+  let (a, ok) := evidenceOf evidence input attester place
+  if ok then putAttestation evidence { a with returnedFor := some (returnKey a.entry a.attempt) } else evidence
+
+/-- `markReturned` of each input a return sent back. -/
+def markReturnedAll (evidence : List Attestation) (attester : String) (place : Int64) :
+    List String → List Attestation
+  | [] => evidence
+  | id :: rest => markReturnedAll (markReturned evidence id attester place) attester place rest
 
 def putTold (told : List Told) (m : Told) : List Told :=
   put told m fun x y => (compare x.kind y.kind).then (compare x.key y.key)
@@ -522,7 +555,9 @@ def rowRejects (s : State) (t : Task) (row : Row) : Bool :=
 
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
 `t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval
-where GitHub decides the step (`githubDecides`; its round's approval passes it), else `pass`. -/
+where GitHub decides the step (`githubDecides`; its round's approval passes it), else `pass`. Each is written with no
+record of a return, as Go writes it (`ReturnedFor` and `ReturnedKnown` left zero, which the store's column fills for
+the row it keeps); a return of the fail writes its receipt (`markReturned`). -/
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
   let inputs := attestedInputs s t t.«at»
   let fails := reportFails s t inputs r.role r.verdict r.failedTasks row.decision

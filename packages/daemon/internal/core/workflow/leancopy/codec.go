@@ -236,11 +236,14 @@ func PutAttestation(w *leancodec.Writer, a workflow.Attestation) {
 	w.String(a.ReadHead)
 	w.String(a.Verdict)
 	w.String(a.Report)
+	w.String(a.ReturnedFor)
+	w.Bool(a.ReturnedKnown)
 }
 
 func GetAttestation(r *leancodec.Reader) workflow.Attestation {
 	return workflow.Attestation{Task: r.String(), Attester: r.String(), Position: r.Int64(), Entry: r.Int64(),
-		Attempt: r.Int64(), SourceHead: r.String(), ReadHead: r.String(), Verdict: r.String(), Report: r.String()}
+		Attempt: r.Int64(), SourceHead: r.String(), ReadHead: r.String(), Verdict: r.String(), Report: r.String(),
+		ReturnedFor: r.String(), ReturnedKnown: r.Bool()}
 }
 
 func MarkAttestation(at int64, a workflow.Attestation) workflow.Attestation {
@@ -248,7 +251,8 @@ func MarkAttestation(at int64, a workflow.Attestation) workflow.Attestation {
 		Position: leancodec.MarkInt64(at+3, a.Position), Entry: leancodec.MarkInt64(at+4, a.Entry),
 		Attempt: leancodec.MarkInt64(at+5, a.Attempt), SourceHead: leancodec.MarkString(at+6, a.SourceHead),
 		ReadHead: leancodec.MarkString(at+7, a.ReadHead), Verdict: leancodec.MarkString(at+8, a.Verdict),
-		Report: leancodec.MarkString(at+9, a.Report)}
+		Report: leancodec.MarkString(at+9, a.Report), ReturnedFor: leancodec.MarkString(at+10, a.ReturnedFor),
+		ReturnedKnown: leancodec.MarkBool(at+11, a.ReturnedKnown)}
 }
 
 func PutTold(w *leancodec.Writer, t workflow.Told) {
