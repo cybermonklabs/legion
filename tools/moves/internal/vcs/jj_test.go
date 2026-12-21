@@ -130,8 +130,8 @@ func TestJJAdapter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if co.Root() != h.dir || co.DefaultTarget() != "main@origin" {
-					t.Fatalf("Root %s, DefaultTarget %s; want %s and main@origin", co.Root(), co.DefaultTarget(), h.dir)
+				if co.Root() != h.dir || co.DefaultTarget() != `remote_bookmarks(exact:"main", exact:"origin")` {
+					t.Fatalf("Root %s, DefaultTarget %s; want %s and origin's main branch", co.Root(), co.DefaultTarget(), h.dir)
 				}
 				if err := co.Refuse(ctx); err != nil {
 					t.Fatalf("Refuse on an empty working copy: %v", err)

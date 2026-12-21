@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -284,7 +285,7 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			for _, want := range []string{
 				"at head " + pushedSHA + ", not at this completion's commit " + headSHA,
-				"stand on it (`jj -R " + tc.working + " git fetch`, then `jj -R " + tc.working + " new " + tc.branch + "@origin`)",
+				"stand on it (`jj -R " + tc.working + " git fetch`, then `jj -R " + tc.working + " new 'remote_bookmarks(exact:\"" + tc.branch + "\", exact:\"origin\")'`)",
 				"(`jj -R " + tc.working + " new --no-edit --insert-after @- -m '" + tc.key + ": carry the pull request to the pushed commit'`)",
 			} {
 				if !strings.Contains(message, want) {
@@ -296,6 +297,64 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+		})
+	}
+}
+
+func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		withTag bool
+	}{
+		{"without-tag", false},
+		{"with-tag", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-218"
+			const branch = "legion/" + key + ".c"
+			run, clone, heads, tag := fixturegit.RemoteBranchFixture(t, tc.withTag, branch)
+			want := heads[branch]
+
+			github, served := newBaseGitHub(t)
+			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+				WorkspaceDir: func(name string, _ ghrepo.Repository) string {
+					if name == key+".c" {
+						return clone
+					}
+					return ""
+				}},
+				slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
+			seedTasksOfBases(t, h, key, "c")
+			seedIssueAt(t, h, key, phase.Implementing)
+			github.opens(branch, openPull{number: 13, base: "legion/" + key + ".b", head: want})
+
+			message := refused(t, completeImplementing(t, h, key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
+			}
+			var fetch, stand string
+			for i, command := range strings.Split(message, "`") {
+				if i%2 == 0 || !strings.HasPrefix(command, "jj ") {
+					continue
+				}
+				switch {
+				case strings.HasSuffix(command, " git fetch"):
+					fetch = command
+				case strings.Contains(command, " new ") && !strings.Contains(command, " --no-edit "):
+					stand = command
+				}
+			}
+			if fetch == "" || stand == "" {
+				t.Fatalf("the wrong-head refusal lacks its fetch or checkout command: %q", message)
+			}
+			recovery := fetch + " && " + stand
+			run.Run(clone, "sh", "-uc", recovery)
+			if got := strings.TrimSpace(run.Out(clone, "jj", "log", "-r", "@-", "--no-graph", "-T", `commit_id ++ "\n"`)); got != want {
+				t.Fatalf("recovery %q left @- at %q, want origin branch %s at %s (tag target %s)", recovery, got, branch, want, tag)
 			}
 		})
 	}

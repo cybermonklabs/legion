@@ -464,7 +464,7 @@ newest_published_main() {
       printf '%s\n' "$sha"
       return 0
     fi
-  done < <(jj -R "$REPO" log -r 'ancestors(main@origin, 30)' --no-graph -T 'commit_id ++ "\n"')
+  done < <(jj -R "$REPO" log -r 'ancestors(remote_bookmarks(exact:"main", exact:"origin"), 30)' --no-graph -T 'commit_id ++ "\n"')
   return 1
 }
 

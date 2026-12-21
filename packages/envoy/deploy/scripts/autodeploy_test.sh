@@ -129,7 +129,7 @@ cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   *" git fetch"*) ;;
-  *"ancestors(main@origin, 30)"*) printf 'new-image\n' ;;
+  *'ancestors(remote_bookmarks(exact:"main", exact:"origin"), 30)'*) printf 'new-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF

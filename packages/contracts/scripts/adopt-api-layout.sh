@@ -6,7 +6,7 @@
 #   packages/contracts/scripts/adopt-api-layout.sh
 #
 # with git, after `git merge origin/main` (or a rebase step) stops; with jj, with the merge as the
-# working copy, after `jj new <branch> main@origin` (for a rebased stack, with the conflicted
+# working copy, after `jj new <branch> 'remote_bookmarks(exact:"main", exact:"origin")'` (for a rebased stack, with the conflicted
 # commit as @). A checkout `jj root` answers for is resolved with jj, since jj tracks files itself
 # and reads no git index; every other checkout with git.
 #

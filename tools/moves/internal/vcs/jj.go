@@ -27,7 +27,7 @@ type jjCheckout struct {
 
 func (j *jjCheckout) Root() string          { return j.root }
 func (j *jjCheckout) Repo() *gitx.Repo      { return j.repo }
-func (j *jjCheckout) DefaultTarget() string { return "main@origin" }
+func (j *jjCheckout) DefaultTarget() string { return `remote_bookmarks(exact:"main", exact:"origin")` }
 
 func (j *jjCheckout) jj(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, j.root, "jj", append([]string{"-R", j.root, "--color=never", "--no-pager"}, args...)...)

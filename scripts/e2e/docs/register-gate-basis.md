@@ -91,7 +91,7 @@ It runs as the same script, with `REGISTER_GATE_BASIS_TOOL_ROOT` at a copy of th
 
 ```sh
 base=$(mktemp -d "$TMPDIR/k8-base.XXXXXX")
-git archive "$(jj log --no-graph -r 'fork_point(@ | main@origin)' -T commit_id)" | tar -x -C "$base"
+git archive "$(jj log --no-graph -r 'fork_point(@ | remote_bookmarks(exact:"main", exact:"origin"))' -T commit_id)" | tar -x -C "$base"
 cp packages/pi-legion/test/register-gate-basis-driver.ts "$base/packages/pi-legion/test/"
 (cd "$base" && bun install)
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

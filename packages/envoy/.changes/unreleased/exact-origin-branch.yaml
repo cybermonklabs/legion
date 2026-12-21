@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    The deployment's image lookup and the route adoption command read origin's main branch even
+    when a tag named main points to a different commit.
+time: 2026-12-21T10:04:40Z
+custom:
+    Issue: INFRA-3570
