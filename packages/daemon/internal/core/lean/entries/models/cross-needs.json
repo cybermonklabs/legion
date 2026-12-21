@@ -1,0 +1,4 @@
+{
+  "id": "cross-needs",
+  "lean": { "modules": ["Cores.Workflow.CrossNeedsCases"] }
+}

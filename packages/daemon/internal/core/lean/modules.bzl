@@ -714,6 +714,15 @@ MODULES = {
         "Cores.Codec",
         "Cores.Workflow.Types",
     ],
+    "Cores.Workflow.CrossNeeds": [
+        "Cores.Workflow.CrossNeeds.Readiness",
+        "Cores.Workflow.CrossNeeds.WaitGraph",
+    ],
+    "Cores.Workflow.CrossNeeds.Readiness": [],
+    "Cores.Workflow.CrossNeeds.WaitGraph": [],
+    "Cores.Workflow.CrossNeedsCases": [
+        "Cores.Workflow.CrossNeeds",
+    ],
     "Cores.Workflow.DoneKept": [
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.Step",
@@ -1904,6 +1913,9 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "cross-needs": [
+        "Cores.Workflow.CrossNeedsCases",
+    ],
     "tree": [
         "Cores.Tree",
     ],
