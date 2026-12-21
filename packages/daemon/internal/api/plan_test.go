@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -29,6 +31,92 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// A re-add can have no recorded work and still leave an independent commit on GitHub.
+// The same ref at the default head is taken; a failed head read is not absence.
+func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209.a"
+	base, extra := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, tc := range []struct {
+		name   string
+		tip    string
+		status int
+		reason string
+	}{
+		{name: "already kept", tip: base},
+		{name: "no earlier ref", status: http.StatusNotFound},
+		{name: "out of band commit", tip: extra, reason: extra},
+		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable, reason: "retry register_plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPlanWorld(t, true)
+			h := w.h
+			w.givesWithSlug()
+			h.handoffs.givePlan(childDoc, 2, taskBlock("b", "implementer reviewer"))
+			var headReads atomic.Int32
+			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/git/ref/heads/"+branch):
+					headReads.Add(1)
+					if tc.status != 0 {
+						http.Error(w, http.StatusText(tc.status), tc.status)
+					} else {
+						_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":%q}}`, branch, tc.tip)
+					}
+				case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
+					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, base)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+base+"..."+extra):
+					_, _ = fmt.Fprintf(w, `{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":%q,"parents":[{"sha":%q}]}]}`, extra, base)
+				case strings.HasSuffix(r.URL.Path, "/pulls"):
+					_, _ = fmt.Fprint(w, `[]`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+				Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+				Handlers: []intake.Handler{w.engine}, Dispatch: h.handoffs, Tokens: handoffTokens{}, GitHubAPI: github,
+			}).Handler
+			for _, version := range []int{1, 2} {
+				w.registeredAdded(t, w.root, version)
+			}
+			answer := registerPlan(h, w.root.grant(t), "LEGION-209", childDoc, 3)
+			if reads := headReads.Load(); reads != 1 {
+				t.Errorf("GitHub reads of %s = %d, want exactly one", branch, reads)
+			}
+			if tc.reason == "" {
+				if answer.Code != http.StatusOK {
+					t.Fatalf("register without unkept work = %d %s, want 200", answer.Code, answer.Body)
+				}
+				var checked string
+				err := h.store.Pool().QueryRow(t.Context(), `select readded_refs->($1::text)->>'head' from plan_tasks
+					where issue = 'LEGION-209' and generation = 1 and task = 'a'`, branch).Scan(&checked)
+				if err != nil || checked != tc.tip {
+					t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, tc.tip)
+				}
+				return
+			}
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("register = %d %s, want 409 PLAN_REFUSED", answer.Code, answer.Body)
+			}
+			var refusal PlanRefusal
+			decodeInto(t, answer, &refusal)
+			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" ||
+				!strings.Contains(refusal.Reasons[0].Reason, branch) || !strings.Contains(refusal.Reasons[0].Reason, tc.reason) {
+				t.Fatalf("refusal = %+v, want a reason naming %s and %s", refusal, branch, tc.reason)
+			}
+			if tc.tip != "" && (!strings.Contains(refusal.Error, "refs/tags/legion-cancelled/<work-id>/<head>") || !strings.Contains(refusal.Error, "transfer")) {
+				t.Errorf("refusal does not give both remedies: %s", refusal.Error)
+			}
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"b"}) {
+				t.Errorf("the refused registration changed the plan's tasks to %v", got)
+			}
+		})
+	}
+}
 
 // planDoc is the plan document of the tree root LEGION-208 these tests give Legion, and childDoc
 // the plan document of LEGION-209, a child of that tree.

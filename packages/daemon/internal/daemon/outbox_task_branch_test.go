@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -359,9 +360,59 @@ func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
 	reuseTaskRef(t, true, false)
 }
 
-func TestAReaddedTaskWithUnmergedWorkKeepsTheOldHeadAndTellsTheArchitect(t *testing.T) {
+// A stale conditional update must not erase a push after registration. A ref with a
+// kept tip still moves (the new-base test); repeating the start must not tell the architect twice.
+func TestAReaddedTaskStartsOnCommitsPushedAfterRegistration(t *testing.T) {
 	t.Parallel()
-	reuseTaskRef(t, true, true)
+	rig, _, _ := joinedTaskForReuse(t)
+	handler := &outboxFactHandler{}
+	rig.runner.handlers = []intake.Handler{
+		workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core),
+		handler,
+	}
+	branch := rig.branch(t, "d")
+	old := rig.github.Head(t, branch)
+	base := rig.github.Head(t, "main")
+	readdJoinedTask(t, rig, branch, nil)
+	task := rig.task(t, "d")
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.KeepReaddedRefs(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, task.Task,
+			map[string]record.ReaddedRef{branch: {Head: old, Start: base}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pushed := rig.github.Commit(t, branch, map[string]string{"new.txt": "belongs to the new task\n"}, "pushed after registration")
+	var updates atomic.Int32
+	serveTaskRefReuse(t, rig, false, func(before, after string) {
+		updates.Add(1)
+		if before != old || after != base {
+			t.Errorf("conditional update from %s to %s, want registration's %s to %s", before, after, old, base)
+		}
+	})
+	var logged bytes.Buffer
+	rig.runner.log = slog.New(slog.NewTextHandler(&logged, nil))
+
+	rig.run(t, "d")
+	if got := updates.Load(); got != 1 {
+		t.Fatalf("conditional writes on first start = %d, want one from the checked head", got)
+	}
+	if facts := handler.facts(); !slices.ContainsFunc(facts, func(fact intake.Fact) bool {
+		joined, ok := fact.(intake.TaskJoined)
+		return ok && joined.Task == "d" && joined.Branch == branch
+	}) {
+		t.Fatalf("the task's start did not finish the join: %v", facts)
+	}
+	if task := rig.task(t, "d"); task.State != record.TaskRunning || task.StepWait == record.StepWaitJoin {
+		t.Fatalf("task d did not start after keeping the ref: %+v", task)
+	}
+	rig.run(t, "d")
+	if got := rig.github.Head(t, branch); got != pushed {
+		t.Fatalf("started task on %s, want the push %s", got, pushed)
+	}
+	rig.requireRefKeptNotice(t, branch, pushed)
+	if !strings.Contains(logged.String(), "level=WARN") || !strings.Contains(logged.String(), branch) || !strings.Contains(logged.String(), pushed) {
+		t.Fatalf("log = %q, want a warning naming %s and %s", logged.String(), branch, pushed)
+	}
 }
 
 func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
@@ -412,6 +463,8 @@ func TestReaddedTaskWithTwoNeedsKeepsItsJoin(t *testing.T) {
 	}
 }
 
+// Squash records and need provenance allow only moves over kept commits. A pull
+// request that appears during a successful legacy move is retired even after a retry.
 func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -427,11 +480,12 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 		{name: "squash records the exact old head", mergedPull: true, exactHead: true, wantMove: true},
 		{name: "squash records a different head", mergedPull: true},
 		{name: "squash records the exact head on another base", mergedPull: true, exactHead: true, otherBase: true},
-		{name: "a join ref with independent work holds", join: true},
+		{name: "a join ref keeps independent work", join: true},
 		{name: "an open races the conditional move", raceOpen: true, wantMove: true},
 		{name: "a failed post-move list resumes closing the interposed pull request", raceOpen: true, retryList: true, wantMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newTaskBranchRig(t, plannedTask{id: "b"})
 			branch := rig.branch(t, "b")
 			if tc.join {
@@ -519,8 +573,8 @@ func TestReusedRefMovesOnlyWithProofOfItsOwnHead(t *testing.T) {
 				}
 				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, taskRefSource{branch: source})
 			}
-			if (err == nil) != tc.wantMove {
-				t.Errorf("start of %s answered %v; want success=%v", branch, err, tc.wantMove)
+			if err != nil {
+				t.Errorf("start of %s answered %v; want no hold", branch, err)
 			}
 			want := old
 			if tc.wantMove {
@@ -694,20 +748,8 @@ func reuseTaskRef(t *testing.T, removed, displaced bool) {
 		t.Errorf("the earlier work's row moved %s to %s, want it left at %s", branch, got, old)
 	}
 	err = rig.execute(id)
-	if displaced {
-		if err == nil {
-			t.Error("the new start did not hold when the reused ref had unmerged work")
-		}
-		if err := rig.execute(id); err == nil {
-			t.Error("retry proceeded despite the ref still holding unmerged work")
-		}
-		notices := rig.joinFailedNotices(t)
-		if len(notices) != 1 || !strings.HasPrefix(notices[0], "architect: ") ||
-			!strings.Contains(notices[0], branch) || !strings.Contains(notices[0], old) || !strings.Contains(notices[0], "stop_task") {
-			t.Errorf("notices on two attempts = %v, want one to the architect naming ref %s, unmerged head %s and a remedy", notices, branch, old)
-		}
-	} else if err != nil {
-		t.Errorf("execute the branch row of task b of the next change: %v", err)
+	if err != nil {
+		t.Errorf("execute the branch row of task b: %v", err)
 	}
 	if got := rig.taskAt(t, next.Generation, "b").Branch; got != branch {
 		t.Errorf("the next change assigned %q, want %q", got, branch)

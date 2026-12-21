@@ -86,7 +86,8 @@ func (state TaskState) StepsPassed() bool { return state == TaskPassed || state 
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
-// has started.
+// has started. A passed task waits for nothing but the verifying of another task
+// (StepWaitVerifying), and a running task waits for that verifying in place of its attestation.
 type StepWait string
 
 const (
@@ -101,6 +102,11 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitVerifying is a passed task, or a running task that waited for its attestation, whose
+	// rejoin or return the verifying of another task of its plan holds: nothing re-attests until
+	// that verifying ends. The core's releaseVerifying clears the wait of a passed task and
+	// restores the attestation wait of a running task so the attestation pass can rejoin it.
+	StepWaitVerifying StepWait = "verifying"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
@@ -271,7 +277,9 @@ type ReturnCounts struct {
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
-// StepWait and StepWaitSince describe a start waiting for its join or its agent.
+// StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task,
+// or a running one that waited for its attestation, waiting for the verifying of another
+// (StepWaitVerifying).
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
@@ -1600,8 +1608,9 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, readded_refs)
+		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting',
+			case when $2 = 0 then readded_refs end
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
@@ -1611,14 +1620,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, readded_refs)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, readded_refs
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch)
 			select issue, $3, branch from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

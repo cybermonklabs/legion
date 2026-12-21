@@ -685,6 +685,13 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
 // deletes its unsent rows.
 //
+// `task-ref-kept` (TaskRefKeptNotice) tells the architect that a re-added task started without
+// resetting its branch (daemon's tellTaskRefKept). A push after plan registration may leave
+// commits that registration did not check. The notice names the branch and tip and lists the
+// kept commits if GitHub could enumerate them. A retry for the same allocation and branch
+// sends no second notice. The way back of migration 20261221082259_fixed_task_branches deletes
+// the notice and its receipt.
+//
 // `verification-branch-entry` (VerificationBranchEntryNotice) is a check of a version of the
 // issue's Verification document that a person approved and that names the branch of a task of the
 // plan in force that does not merge by itself, told to the issue's own architect (workflow's
@@ -732,7 +739,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, VerificationBranchEntryNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, TaskRefKeptNotice, VerificationBranchEntryNotice,
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the

@@ -2041,7 +2041,8 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
+	// fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).
@@ -2437,10 +2438,20 @@ type PlanGiven struct {
 	GivenBy    claim.Token
 	Held       HeldPlan
 	Adopting   string
+	Readded    map[string]PlanRefRead
 	// VerificationBranches is the branches attribute of each check of the issue's newest
 	// person-approved Verification version, or of its current version where none is approved
 	// (api's registerPlan), which the workflow judges against the version given.
 	VerificationBranches []plan.CheckBranches
+}
+
+type PlanRefRead struct {
+	record.ReaddedRef
+	Unread       bool
+	Unkept       []string
+	OpenPulls    []int
+	RetiredPulls []int
+	Repository   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }

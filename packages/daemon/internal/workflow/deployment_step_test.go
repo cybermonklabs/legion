@@ -1027,7 +1027,7 @@ func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) 
 
 // A move back out of merging onto a step whose role the deployment no longer defines stops the
 // task where it stands, naming that step, and ends the open retro beside the merge of its run as
-// any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
+// any move back out of merging ends it (endRetroBesideMerge): stopped, with the cause return.
 // LEGION-208 walks `implementer checker reviewer` under a deployment that defines the checker, on
 // the line of the retro beside the merge (its run starts in this release), into merging, which
 // starts the merger and opens the retro beside it. Under a deployment that no longer defines the
@@ -1037,7 +1037,7 @@ func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) 
 //
 // The fault it catches is a lost-role stop on that move that leaves the retro beside the merge
 // open, though the merger sent the work back (its control: transition's lost-role stop without
-// endRetroAtReturn, under which the run's retro is still open after the stop).
+// endRetroBesideMerge, under which the run's retro is still open after the stop).
 func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -30,12 +30,9 @@ type ComparedCommit struct {
 	Parents []struct {
 		SHA string `json:"sha"`
 	} `json:"parents"`
-	Commit struct {
-		Message string `json:"message"`
-	} `json:"commit"`
 }
 
-// CompareCommits reports whether the commit list is complete. GitHub caps an unpaginated comparison at 250 commits.
+// CompareCommits keeps GitHub's oldest-first order and reports whether the list is complete; an unpaginated comparison is capped at 250 commits.
 func (c Client) CompareCommits(ctx context.Context, base, head string) ([]ComparedCommit, bool, error) {
 	var compared struct {
 		Comparison

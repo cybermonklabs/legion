@@ -128,7 +128,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		}
 	}
 	if tip != head {
-		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
+		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head, false)
 		if err != nil {
 			return Result{}, err
 		}
@@ -162,63 +162,73 @@ type RefStart struct {
 	MergedHeads []string
 	// CanDiscard is an optional proof for the exact tip when neither the start nor a merged head holds it.
 	CanDiscard func(ctx context.Context, tip string) (bool, error)
+	Before     string
+	BeforeKept bool
 }
 
 // StartAt advances a retired ref only if the new start or a recorded merged head holds the tip,
 // or CanDiscard proves that the extra commits can be replaced.
-// A concurrent update is left in place unless it already set the exact proposed head.
+// A conditional move rejected for a changed tip can move only after checking that tip.
 func StartAt(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch string, start RefStart, rules *leakguard.RuleSet) (_ Result, err error) {
 	defer func() { err = withRefusal(err) }()
 	if _, err := refOf(ctx, repo, branch, rules); err != nil {
 		return Result{}, err
 	}
-	head := start.Head
-	tip, created, err := startRef(ctx, github, repo, branch, head)
-	if err != nil {
-		return Result{}, err
+	head, tip := start.Head, start.Before
+	if !start.BeforeKept {
+		tip = ""
 	}
-	result := Result{Tip: tip, Head: head, Outcome: Left}
-	switch {
-	case created:
-		result.Outcome = Made
-		return result, nil
-	case tip == head:
-		result.Outcome = Stands
-		return result, nil
-	}
-	if !slices.Contains(start.MergedHeads, tip) {
-		kept, err := Holds(ctx, github, repo, head, tip)
-		if err != nil {
-			return result, err
-		}
-		for _, mergedHead := range start.MergedHeads {
-			if kept {
-				break
-			}
-			kept, err = Holds(ctx, github, repo, mergedHead, tip)
+	for {
+		if tip == "" || tip == start.Before && tip == head {
+			var created bool
+			tip, created, err = startRef(ctx, github, repo, branch, head)
 			if err != nil {
+				return Result{}, err
+			}
+			if created {
+				return Result{Head: head, Outcome: Made}, nil
+			}
+		}
+		result := Result{Tip: tip, Head: head, Outcome: Left}
+		if tip == head {
+			result.Outcome = Stands
+			return result, nil
+		}
+		if !(start.BeforeKept && tip == start.Before) && !slices.Contains(start.MergedHeads, tip) {
+			kept, err := Holds(ctx, github, repo, head, tip)
+			if err != nil && start.CanDiscard == nil {
+				return result, err
+			}
+			for _, mergedHead := range start.MergedHeads {
+				if kept {
+					break
+				}
+				kept, err = Holds(ctx, github, repo, mergedHead, tip)
+				if err != nil && start.CanDiscard == nil {
+					return result, err
+				}
+			}
+			if !kept && start.CanDiscard != nil {
+				kept, err = start.CanDiscard(ctx, tip)
+			}
+			if err != nil || !kept {
 				return result, err
 			}
 		}
-		if !kept && start.CanDiscard != nil {
-			kept, err = start.CanDiscard(ctx, tip)
-		}
-		if err != nil || !kept {
-			return result, err
+		moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head, true)
+		switch {
+		case err != nil:
+			return Result{}, err
+		case moved:
+			result.Outcome = Moved
+			return result, nil
+		case now == head:
+			result.Outcome = Stands
+			return result, nil
+		default:
+			tip = now
 		}
 	}
-	moved, now, err := moveFrom(ctx, github, graphql, repo, branch, tip, head)
-	switch {
-	case err != nil:
-		return Result{}, err
-	case moved:
-		result.Outcome = Moved
-	case now == head:
-		result.Outcome = Stands
-	default:
-		result.Tip = now
-	}
-	return result, nil
 }
 
 func startRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string) (tip string, created bool, err error) {
@@ -261,7 +271,7 @@ const updateRefsMutation = `mutation($repositoryId: ID!, $name: GitRefname!, $be
 // nothing GitHub says it moved, so it is judged by the branch the same way, and a branch that
 // points at to is the move: no answer that updated nothing is reported as a move. A rate limit or
 // any other failure is an error.
-func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, from, to string) (bool, string, error) {
+func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.Repository, branch, from, to string, allowMissing bool) (bool, string, error) {
 	ref := "refs/heads/" + branch
 	var repository struct {
 		NodeID string `json:"node_id"`
@@ -291,6 +301,9 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 	now, found, readErr := refCommit(ctx, github, repo, branch)
 	if readErr != nil {
 		return false, "", readErr
+	}
+	if !found && allowMissing {
+		return false, "", nil
 	}
 	if !wasRefused {
 		switch {

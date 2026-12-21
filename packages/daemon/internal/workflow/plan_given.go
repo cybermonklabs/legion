@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -271,6 +272,11 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	}
 	if violations := plan.NonMergingCheckBranches(fact.Issue, issueRepository(issue), fact.Plan.Tasks, assignedBranches(fact.Issue, given.stored), fact.VerificationBranches); len(violations) != 0 {
 		return givenVersion{}, intake.PlanRefused(verificationBranchRefusals(violations)), nil
+	}
+	if refused, err := e.readdedTaskRefusals(ctx, tx, fact, given); err != nil {
+		return givenVersion{}, nil, err
+	} else if len(refused) != 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
@@ -570,7 +576,13 @@ type writtenVersion struct {
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
 // keeps its steps and standing. Each other changed task takes its new steps. Removed tasks lose
-// their rows and working copies, and their open pull requests close.
+// their rows and working copies, and their open pull requests close. A version that moves the
+// merge away from the task that merges, by removing it or by making another task need it, takes
+// that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
+// the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
+// no retro stays open under a task that no longer merges. Where that issue is out of the workflow,
+// the version takes it back into its work in the same fact (afterVersion's startReady), so that end
+// stops nothing of the issue (finishRetroAfterClose).
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -597,9 +609,25 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			}
 		}
 	}
+	// Before DeleteTasks and PutPlan: a retro with no open run names its end on the walk of the
+	// task that merges in the plan in force (nameRetroEnd).
+	if given.recorded && given.stored != nil {
+		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
+			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
+				return writtenVersion{}, err
+			}
+		}
+	}
 	if len(removed) > 0 {
+		prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
+		if err != nil {
+			return writtenVersion{}, err
+		}
+		if err := rememberRemovedTasks(ctx, tx, fact, given.stored, removed, prs); err != nil {
+			return writtenVersion{}, err
+		}
 		if given.recorded {
-			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed); err != nil {
+			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed, prs); err != nil {
 				return writtenVersion{}, err
 			}
 			if err := e.queueTaskCopyRemovals(ctx, tx, fact, given.stored, removed); err != nil {
@@ -612,6 +640,35 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
+	}
+	if given.stored != nil && len(fact.Readded) != 0 {
+		for _, task := range tasks {
+			if !slices.Contains(version.Added, task.Task) {
+				continue
+			}
+			branches, err := record.ReaddTaskRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, task.Needs)
+			if err != nil {
+				return writtenVersion{}, err
+			}
+			refs := make(map[string]record.ReaddedRef, len(branches))
+			for _, branch := range branches {
+				read, ok := fact.Readded[branch]
+				if !ok {
+					continue
+				}
+				refs[branch] = read.ReaddedRef
+				if len(read.RetiredPulls) != 0 {
+					if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
+						return writtenVersion{}, err
+					}
+				}
+			}
+			if len(refs) != 0 {
+				if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+					return writtenVersion{}, err
+				}
+			}
+		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
@@ -672,11 +729,107 @@ func heldTaskBranch(task, branch, holder string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s needs branch %s, which task %s holds", task, branch, holder)}
 }
 
-func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, removed []string) error {
+const earlierTaskRemedy = "Record the earlier work's disposition first: have the worker push the archival tag refs/tags/legion-cancelled/<work-id>/<head> for a cancellation, or record a transfer to another task."
+
+func (e *Engine) readdedTaskRefusals(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) ([]plan.Refusal, error) {
+	if given.issue == nil || given.stored == nil {
+		return nil, nil
+	}
+	removed, err := record.RemovedPlanTasks(ctx, tx, fact.Issue, fact.Generation, given.version.Added)
+	if err != nil || len(removed) == 0 {
+		return nil, err
+	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var refusals []plan.Refusal
+	for _, task := range given.tasks {
+		earlier, ok := removed[task.Task]
+		if !ok {
+			continue
+		}
+		branches, err := record.ReaddTaskRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, task.Needs)
+		if err != nil {
+			return nil, err
+		}
+		if earlier.Branch == "" {
+			earlier.Branch = branches[0]
+		}
+		var work []string
+		for _, step := range earlier.RunSteps {
+			work = append(work, "a run of step "+strconv.Itoa(step))
+		}
+		if earlier.Started {
+			work = append(work, "a started place")
+		}
+		pulls := earlier.PullRequests
+		for _, pr := range prs {
+			if pr.Task == task.Task || pr.Task == "" && (pr.Branch == earlier.Branch || pr.Branch == branches[0]) {
+				pulls = append(pulls, pr.Number)
+			}
+		}
+		for _, branch := range branches {
+			pulls = append(pulls, fact.Readded[branch].OpenPulls...)
+		}
+		slices.Sort(pulls)
+		for _, number := range slices.Compact(pulls) {
+			work = append(work, "pull request #"+strconv.Itoa(number))
+		}
+		if len(work) != 0 {
+			refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+				"Cannot re-add task %s: its earlier work on %s includes %s. %s", task.Task, earlier.Branch, strings.Join(work, ", "), earlierTaskRemedy)})
+			continue
+		}
+		for _, branch := range branches {
+			read, ok := fact.Readded[branch]
+			if !ok || read.Unread {
+				refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+					"Cannot re-add task %s: Legion could not verify the earlier work on %s in GitHub; retry register_plan.", task.Task, branch)})
+			} else if len(read.Unkept) != 0 {
+				refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+					"Cannot re-add task %s: %s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s. %s",
+					task.Task, branch, read.Head, strings.Join(read.Unkept, ", "), earlierTaskRemedy)})
+			}
+		}
+	}
+	return refusals, nil
+}
+
+func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string, prs []record.PullRequest) error {
+	for _, id := range removed {
+		task, _ := stored.TaskOf(id)
+		branch, head := task.Branch, task.JoinedHead
+		if head == "" {
+			head = task.PassedHead
+		}
+		prBranch := branch
+		if prBranch == "" {
+			prBranch = plan.TaskBranch(fact.Issue, id)
+		}
+		var pulls []int
+		for _, pr := range prs {
+			if pr.Task == id || pr.Task == "" && pr.Branch == prBranch {
+				pulls = append(pulls, pr.Number)
+				if len(pulls) == 1 && pr.HeadSHA != "" {
+					head = pr.HeadSHA
+				}
+				if branch == "" {
+					branch = pr.Branch
+				}
+			}
+		}
+		if branch == "" {
+			branch = prBranch
+		}
+		if err := record.KeepTaskRemoval(ctx, tx, task, fact.Plan.Version, branch, head, pulls); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, removed []string, prs []record.PullRequest) error {
 	for _, pr := range prs {
 		if !slices.Contains(removed, pr.Task) {
 			continue
