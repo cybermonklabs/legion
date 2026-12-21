@@ -38,9 +38,10 @@ func Open(head event.WindowHead, coreState []byte) (event.Event, error) {
 // covered is the part of w the compaction at coversTo replaces.
 func covered(w Window, coversTo int64) Window {
 	out := Window{Checkpoint: w.Checkpoint}
-	for _, ev := range w.Events {
+	for i, ev := range w.Events {
 		if ev.Seq <= coversTo {
 			out.Events = append(out.Events, ev)
+			out.bodies = append(out.bodies, w.body(i))
 		}
 	}
 	return out

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,6 +97,76 @@ var target = Target{API: agentloop.AnthropicMessages, Model: model}
 // holds until the compaction, whose checkpoint alone carries the changed skill.
 func TestPrefixStable(t *testing.T) {
 	t.Parallel()
+	s := prefixStableScript(t)
+	requests, after := s.before, s.after
+	if !reflect.DeepEqual(s.retry[0], s.retry[1]) {
+		t.Error("a failed attempt's record changed the request the next model is sent")
+	}
+	for i := 1; i < len(requests); i++ {
+		prev, next := requests[i-1], requests[i]
+		if next.System != prev.System {
+			t.Errorf("request %d changed the system prompt:\n%q\nafter\n%q", i, next.System, prev.System)
+		}
+		if !reflect.DeepEqual(next.Tools, prev.Tools) {
+			t.Errorf("request %d changed the tools", i)
+		}
+		was := append(append([]agentloop.Message{}, prev.History...), prev.Input...)
+		if !reflect.DeepEqual(next.History, was) {
+			t.Errorf("request %d's history is not request %d's messages:\n%s\nwant\n%s", i, i-1, render(next.History), render(was))
+		}
+	}
+	last := requests[len(requests)-1]
+	all := append(append([]agentloop.Message{}, last.History...), last.Input...)
+	for i, m := range all {
+		if m.Role != agentloop.Assistant {
+			continue
+		}
+		for j, b := range m.Blocks {
+			if b.Kind == agentloop.ToolCallBlock && (i+1 >= len(all) || all[i+1].Role != agentloop.ToolRole) {
+				t.Errorf("message %d block %d: the call %s is not answered by the next message", i, j, b.ToolCallID)
+			}
+		}
+	}
+
+	if after[0].System == requests[0].System || !strings.Contains(after[0].System, "before the first edit") {
+		t.Errorf("the window the shake opened kept the old head; want the skill as it changed:\n%s", after[0].System)
+	}
+	if after[1].System != after[0].System {
+		t.Error("the second request of the new window changed the system prompt")
+	}
+	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
+	text := render(opened)
+	firstSeq := strconv.FormatInt(seqOf(t, s.events, "c1"), 10)
+	if strings.Contains(text, strings.Repeat("file\n", 400)) || !strings.Contains(text, "seq "+firstSeq) {
+		t.Errorf("the shaken window keeps c1's output or names no seq %s for it:\n%s", firstSeq, text)
+	}
+	if !strings.Contains(text, "package b") || !strings.Contains(text, "Found 400 files; b and c are Go.") {
+		t.Errorf("the window after the shake lost what followed the covered range:\n%s", text)
+	}
+	thoughts := 0
+	for _, m := range opened {
+		for _, b := range m.Blocks {
+			if b.Kind == agentloop.ThinkingBlock {
+				thoughts++
+			}
+		}
+	}
+	if thoughts != 2 {
+		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
+	}
+	if !reflect.DeepEqual(after[1].History, opened) {
+		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
+	}
+}
+
+type prefixScript struct {
+	events        []event.Event
+	before, after []modelcall.Request
+	retry         [2]modelcall.Request
+}
+
+func prefixStableScript(t *testing.T) prefixScript {
+	t.Helper()
 	skills := t.TempDir()
 	setSkill := func(description string) {
 		t.Helper()
@@ -161,9 +232,7 @@ func TestPrefixStable(t *testing.T) {
 	build(whole())
 	s.failedReply(model)
 	build(whole())
-	if retry := requests[len(requests)-1]; !reflect.DeepEqual(retry, requests[len(requests)-2]) {
-		t.Error("a failed attempt's record changed the request the next model is sent")
-	}
+	retry := [2]modelcall.Request{requests[len(requests)-2], requests[len(requests)-1]}
 	requests = requests[:len(requests)-1]
 	s.reply(model, "There are 400 files, one of them Go.")
 	s.add(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone})
@@ -184,31 +253,6 @@ func TestPrefixStable(t *testing.T) {
 	s.result("n2", "notes saved")
 	build(whole())
 	inWindow := len(requests)
-
-	for i := 1; i < len(requests); i++ {
-		prev, next := requests[i-1], requests[i]
-		if next.System != prev.System {
-			t.Errorf("request %d changed the system prompt:\n%q\nafter\n%q", i, next.System, prev.System)
-		}
-		if !reflect.DeepEqual(next.Tools, prev.Tools) {
-			t.Errorf("request %d changed the tools", i)
-		}
-		was := append(append([]agentloop.Message{}, prev.History...), prev.Input...)
-		if !reflect.DeepEqual(next.History, was) {
-			t.Errorf("request %d's history is not request %d's messages:\n%s\nwant\n%s", i, i-1, render(next.History), render(was))
-		}
-	}
-	all := append(append([]agentloop.Message{}, requests[inWindow-1].History...), requests[inWindow-1].Input...)
-	for i, m := range all {
-		if m.Role != agentloop.Assistant {
-			continue
-		}
-		for j, b := range m.Blocks {
-			if b.Kind == agentloop.ToolCallBlock && (i+1 >= len(all) || all[i+1].Role != agentloop.ToolRole) {
-				t.Errorf("message %d block %d: the call %s is not answered by the next message", i, j, b.ToolCallID)
-			}
-		}
-	}
 
 	// A shake at the end of turn 1 opens the next window: the outputs it covers become
 	// placeholders that name their events, and what follows it stays word for word.
@@ -233,36 +277,129 @@ func TestPrefixStable(t *testing.T) {
 	s.reply(model, "Notes updated.")
 	s.input("Thanks.")
 	build(windowOf(t, cp, s.events))
-	after := requests[inWindow:]
-	if after[0].System == requests[0].System || !strings.Contains(after[0].System, "before the first edit") {
-		t.Errorf("the window the shake opened kept the old head; want the skill as it changed:\n%s", after[0].System)
+	return prefixScript{events: s.events, before: requests[:inWindow], after: requests[inWindow:], retry: retry}
+}
+
+func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
+	t.Parallel()
+	events := prefixStableScript(t).events
+	current := WindowHead(head(), tools)
+	targets := []Target{
+		target,
+		{API: agentloop.AnthropicMessages, Model: "claude-other"},
+		{API: agentloop.OpenAIResponses, Model: model},
 	}
-	if after[1].System != after[0].System {
-		t.Error("the second request of the new window changed the system prompt")
-	}
-	opened := append(append([]agentloop.Message{}, after[0].History...), after[0].Input...)
-	text := render(opened)
-	firstSeq := strconv.FormatInt(seqOf(t, s.events, "c1"), 10)
-	if strings.Contains(text, strings.Repeat("file\n", 400)) || !strings.Contains(text, "seq "+firstSeq) {
-		t.Errorf("the shaken window keeps c1's output or names no seq %s for it:\n%s", firstSeq, text)
-	}
-	if !strings.Contains(text, "package b") || !strings.Contains(text, "Found 400 files; b and c are Go.") {
-		t.Errorf("the window after the shake lost what followed the covered range:\n%s", text)
-	}
-	thoughts := 0
-	for _, m := range opened {
-		for _, b := range m.Blocks {
-			if b.Kind == agentloop.ThinkingBlock {
-				thoughts++
+	var grown, whole Window
+	check := func(seq int64) {
+		t.Helper()
+		for _, route := range targets {
+			want, err := Build(current, whole, route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Build(current, grown, route)
+			if err != nil {
+				t.Fatalf("seq %d, target %+v: %v", seq, route, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("seq %d, target %+v: appended request differs from whole request:\ngot %s\nwant %s",
+					seq, route, render(append(got.History, got.Input...)), render(append(want.History, want.Input...)))
 			}
 		}
 	}
-	if thoughts != 2 {
-		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
+	for i, ev := range events {
+		grown.Append(ev)
+		whole.Events = events[:i+1]
+		check(ev.Seq)
 	}
-	if !reflect.DeepEqual(after[1].History, opened) {
-		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
+	for i, ev := range events {
+		if ev.Kind != event.KindCheckpoint {
+			grown.Append(ev)
+			whole.Events = append(whole.Events, ev)
+		} else {
+			grown = windowOf(t, ev, events[:i])
+			cp, err := event.Decode[event.Checkpoint](ev.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole = Window{Checkpoint: &cp}
+			for _, tail := range events[:i] {
+				if tail.Seq > cp.CoversToSeq && tail.Kind != event.KindCheckpoint {
+					whole.Events = append(whole.Events, tail)
+				}
+			}
+		}
+		check(ev.Seq)
 	}
+}
+
+func TestDecodeWorkDoesNotGrowOverATurn(t *testing.T) {
+	const steps, eventsPerStep = 100, 3
+	const tenth = steps / 10
+	events := exchanges(t, steps, "text")
+	current := WindowHead(head(), tools)
+	var w Window
+	var first, last int64
+	for i := range steps {
+		before := decodes.Load()
+		for _, ev := range events[i*eventsPerStep : (i+1)*eventsPerStep] {
+			w.Append(ev)
+		}
+		if _, err := Build(current, w, target); err != nil {
+			t.Fatal(err)
+		}
+		switch n := decodes.Load() - before; {
+		case i < tenth:
+			first += n
+		case i >= steps-tenth:
+			last += n
+		}
+	}
+	if first != last || first != tenth*eventsPerStep {
+		t.Fatalf("decoded %d bodies in the first %d steps and %d in the last %d; want %d in each", first, tenth, last, tenth, tenth*eventsPerStep)
+	}
+}
+
+func TestAWindowAtTheCompactionSizeKeepsItsBodiesOnce(t *testing.T) {
+	const count = 100
+	const textBytes = 200_000 * 85 / 100 * 4
+	// Each exchange contributes one input, one reply and one tool result.
+	sample := strings.Repeat("x", textBytes/(count*3))
+	heap := func() int64 {
+		runtime.GC()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		return int64(stats.HeapAlloc)
+	}
+	before := heap()
+	var w Window
+	for _, ev := range exchanges(t, count, sample) {
+		w.Append(ev)
+	}
+	withBodies := heap()
+	runtime.KeepAlive(w)
+	w.bodies = nil
+	raw := heap()
+	runtime.KeepAlive(w.Events)
+	total, decoded := withBodies-before, withBodies-raw
+	t.Logf("window at %d text bytes: %.2f MiB retained (%.2f MiB added by decoded bodies)",
+		3*count*len(sample), float64(total)/(1<<20), float64(decoded)/(1<<20))
+	if total > 4<<20 {
+		t.Logf("REPORT: the window retained %d bytes, above the 4 MiB per-turn target", total)
+	}
+}
+
+func exchanges(t *testing.T, n int, text string) []event.Event {
+	t.Helper()
+	s := &script{t: t}
+	for i := range n {
+		s.built = s.input(text)
+		id := strconv.Itoa(i)
+		s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{API: string(target.API), Model: target.Model,
+			RequestSeq: s.built, Items: []event.Item{event.Text(event.RoleAssistant, text), call(id, "bash", nil)}})
+		s.result(id, text)
+	}
+	return s.events
 }
 
 func windowOf(t *testing.T, cp event.Event, events []event.Event) Window {

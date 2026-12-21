@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -79,6 +80,42 @@ func TestATurnRunsAToolAndTheDriverLetsTheSessionGo(t *testing.T) {
 	testwait.Eventually(t, "the driver to release the session and forget it", func() bool {
 		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
 	})
+}
+
+func TestADriverDecodesOnlyNewEventsBetweenModelCalls(t *testing.T) {
+	// The counter includes every window in the process.
+	const toolSteps = 10
+	counts := make(chan int64, toolSteps+1)
+	r := newRig(t, rigOptions{lease: 10 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		select {
+		case counts <- reqctx.DecodeCount():
+		default:
+			return agentloop.CallResult{}, errors.New("too many model calls")
+		}
+		n := len(req.results())
+		if n >= toolSteps {
+			return say("done"), nil
+		}
+		return calls(toolCall{fmt.Sprintf("note_%d", n), "notes", `{"text":"continue"}`}), nil
+	}
+	_, stop := r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	r.send(sid, "decode-turn", "make ten notes")
+	end := decode[event.TurnEnded](t, r.await(sid, "the turn to end", turnEnded(1)))
+	stop()
+	if end.Code != event.CodeDone || len(counts) != toolSteps+1 {
+		t.Fatalf("turn ended %s after %d model calls; want %s after %d", end.Code, len(counts), event.CodeDone, toolSteps+1)
+	}
+	last := <-counts
+	for step := 1; step <= toolSteps; step++ {
+		next := <-counts
+		if got := next - last; got != 2 {
+			t.Errorf("step %d decoded %d bodies between model calls; want one reply and one result", step, got)
+		}
+		last = next
+	}
 }
 
 // A driver paused past its lease while its tool runs writes nothing once it wakes, and the driver

@@ -108,9 +108,8 @@ func TestDriverMemory(t *testing.T) {
 // It reports the harness's time between the end of one model answer and the next model request,
 // each stage at p50 and p99, and the bytes the driver reads from Postgres per step.
 //
-// It fails when a step on the long history reads more than one on a new session, or when the
-// driver's own part of a step costs more there (control: a driver that reads the whole log at
-// each step).
+// It reports fresh-turn timing growth separately from the checks on bytes read and driver time
+// for a long history (control: a driver that reads the whole log at each step).
 func TestStepOverhead(t *testing.T) {
 	reportedDurability := false
 	for _, m := range modes {
@@ -125,6 +124,9 @@ func TestStepOverhead(t *testing.T) {
 			pairBarrier(t, "fresh")
 			fresh := r.steps(c, r.session(c), "e2e-steps", "steps", 1000)
 			t.Logf("%s: 1,000 steps on a new session: %s", m, fresh)
+			if limit := 3*fresh.driverFirst + 10*time.Millisecond; fresh.driverLast > limit {
+				t.Logf("REPORT: the driver's median grew from %s in the first tenth to %s in the last; limit %s", fresh.driverFirst, fresh.driverLast, limit)
+			}
 			r.file("work/e2e-file-steps.txt", "a line\n")
 			pairBarrier(t, "read")
 			reads := r.steps(c, r.session(c), "e2e-file-steps", "file-steps", 100)
