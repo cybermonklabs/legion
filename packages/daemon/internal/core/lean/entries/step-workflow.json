@@ -11217,7 +11217,8 @@
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.github_review_inert",
-      "witness": "Workflow.Witnesses.Round.github_approval_refuted"
+      "witness": "Workflow.Witnesses.Round.github_approval_refuted",
+      "valid_test": "TestReviewCompletionAgreesWithLean"
     },
     {
       "id": "github-dismissal-resets",
@@ -11238,21 +11239,24 @@
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.recovery_requires_completion",
-      "witness": "Workflow.Witnesses.Round.recovery_without_completion_refuted"
+      "witness": "Workflow.Witnesses.Round.recovery_without_completion_refuted",
+      "valid_test": "TestLegacyMergeApprovalRecoveryAgreesWithLean"
     },
     {
       "id": "review-recover-final-place",
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.forward_skips_final_reviewer",
-      "witness": "Workflow.Witnesses.Round.final_recovery_plant_refuted"
+      "witness": "Workflow.Witnesses.Round.final_recovery_plant_refuted",
+      "valid_test": "TestForwardMergeWithoutReviewNeverRerunsAFinalPlaceAgreesWithLean"
     },
     {
       "id": "review-bind-legacy-vote",
       "kind": "lean",
       "module": "Cores.Workflow.Witnesses.Round",
       "refutes": "Workflow.Witnesses.Round.settled_binding_requires_completion",
-      "witness": "Workflow.Witnesses.Round.stored_vote_binding_plant_refuted"
+      "witness": "Workflow.Witnesses.Round.stored_vote_binding_plant_refuted",
+      "valid_test": "TestOnMainReviewSettlementBindingAgreesWithLean"
     },
     {
       "id": "go-started-waiter-kept",
