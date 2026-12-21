@@ -3,14 +3,17 @@
 -- The first-step decision writes the row even when the worker has not started. A later generation
 -- can take the default steps or remove earlier plan rows without erasing the observation.
 --
--- For earlier releases, seed only generations whose earliest recorded run of step 1 names a
--- recorded owner version of that same generation and document. A pending owner plan, a run whose
--- version no longer stands, and an owner edit after the default steps started prove no selection.
--- The daemon does not reconstruct history at runtime.
+-- Legacy rows can come from rolling back past the default-plan experiment: the old daemon runs
+-- an owner plan without reading the default draw that the database still holds. Seed only
+-- generations whose earliest recorded first-step run names an owner plan that was the highest
+-- version given by that start. Older migrations stamped run versions later and may leave only
+-- a restart. An untimed first counted run, a missing predecessor, or a later version proves
+-- no selection. The daemon does not reconstruct history at runtime.
 --
 -- Way back: with the daemons that share this database stopped, remove this migration's version.
 -- The earlier release never reads or writes this table. Keep it and its observations so a later
--- upgrade preserves recorded choices it cannot reconstruct, and seeds any newly provable runs.
+-- upgrade preserves recorded choices it cannot reconstruct, and seeds any newly provable runs
+-- under the same timing and complete first-step sequence checks.
 --
 -- delete from schema_version where version = 20261221115720;
 
@@ -19,19 +22,38 @@ create table if not exists experiment_owner_plan_selections (
     generation bigint not null check (generation > 0)
 );
 
-insert into experiment_owner_plan_selections (issue_key, generation)
-select first_step.issue, min(first_step.generation)
-from (
-    select distinct on (run.issue, run.generation)
-        run.issue, run.generation, run.plan_version, run.plan_artifact
+with first_counted_per_task as (
+    select distinct on (run.issue, run.generation, run.task)
+        run.issue, run.generation, run.task, run.starts, run.started_at, run.entry,
+        run.plan_version, run.plan_artifact
     from experiment_assignments draw
     join step_starts run on run.issue = draw.issue_key
     where draw.plan = 'default' and run.kind = 'step' and run.place = 1
-        and run.generation > 0 and run.starts > 0 and run.started_at is not null
-    order by run.issue, run.generation, run.started_at, run.entry, run.task, run.starts
-) first_step
+        and run.generation > 0 and run.starts > 0
+    order by run.issue, run.generation, run.task, run.starts
+), first_step as (
+    select distinct on (candidate.issue, candidate.generation) candidate.*,
+        bool_and(candidate.started_at is not null and candidate.starts = 1 + coalesce((
+            -- A task's count continues across generations. A gap before any task's first
+            -- recorded run makes the generation ambiguous, even if that run has a timestamp.
+            select max(earlier.starts) from step_starts earlier
+            where earlier.issue = candidate.issue and earlier.task = candidate.task
+                and earlier.kind = 'step' and earlier.place = 1
+                and earlier.generation < candidate.generation
+        ), 0)) over (partition by candidate.issue, candidate.generation) as complete
+    from first_counted_per_task candidate
+    order by candidate.issue, candidate.generation, candidate.started_at nulls first, candidate.entry, candidate.task
+)
+insert into experiment_owner_plan_selections (issue_key, generation)
+select first_step.issue, min(first_step.generation)
+from first_step
 join issue_plans plan on plan.issue = first_step.issue and plan.generation = first_step.generation
     and plan.version = first_step.plan_version and plan.artifact_id = first_step.plan_artifact
-where plan.source = 'owner'
+where first_step.complete and plan.source = 'owner' and plan.given_at <= first_step.started_at
+    and not exists (
+        select 1 from issue_plans newer
+        where newer.issue = plan.issue and newer.generation = plan.generation
+            and newer.version > plan.version and newer.given_at <= first_step.started_at
+    )
 group by first_step.issue
 on conflict (issue_key) do nothing;

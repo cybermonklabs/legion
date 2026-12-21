@@ -15,6 +15,11 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	s.issue("LEGION-1", "LEGION-1", "admitted", "", 2)
 	s.issue("LEGION-2", "LEGION-2", "admitted", "", 1)
 	s.issue("LEGION-3", "LEGION-3", "admitted", "", 1)
+	s.issue("LEGION-4", "LEGION-4", "admitted", "", 1)
+	s.issue("LEGION-5", "LEGION-5", "admitted", "", 1)
+	s.issue("LEGION-6", "LEGION-6", "admitted", "", 1)
+	s.issue("LEGION-7", "LEGION-7", "admitted", "", 2)
+	s.issue("LEGION-8", "LEGION-8", "admitted", "", 1)
 	execAll(t, st, `insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, plan)
 		select key, 'planning', 'issue', 'baseline', 'random', '2026-12-21T00:00:00Z', 'default' from issues`,
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
@@ -22,17 +27,34 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 			('LEGION-1', 2, 0, 'default', '', '', '2026-12-21T02:00:00Z'),
 			('LEGION-2', 1, 1, 'owner', 'pending-owner', 'owner', '2026-12-21T01:00:00Z'),
 			('LEGION-3', 1, 0, 'default', '', '', '2026-12-21T01:00:00Z'),
-			('LEGION-3', 1, 1, 'owner', 'later-edit', 'owner', '2026-12-21T02:00:00Z')`)
+			('LEGION-3', 1, 1, 'owner', 'later-edit', 'owner', '2026-12-21T02:00:00Z'),
+			('LEGION-4', 1, 0, 'default', '', '', '2026-12-21T01:00:00Z'),
+			('LEGION-4', 1, 1, 'owner', 'later-stamp', 'owner', '2026-12-21T02:00:00Z'),
+			('LEGION-5', 1, 0, 'default', '', '', '2026-12-21T01:00:00Z'),
+			('LEGION-5', 1, 1, 'owner', 'after-untimed', 'owner', '2026-12-21T02:00:00Z'),
+			('LEGION-6', 1, 1, 'owner', 'restart', 'owner', '2026-12-21T01:00:00Z'),
+			('LEGION-7', 1, 0, 'default', '', '', '2026-12-21T01:00:00Z'),
+			('LEGION-7', 2, 1, 'owner', 'next-generation', 'owner', '2026-12-21T02:00:00Z'),
+			('LEGION-8', 1, 1, 'owner', 'overridden-version', 'owner', '2026-12-21T01:00:00Z'),
+			('LEGION-8', 1, 2, 'default', '', '', '2026-12-21T02:00:00Z')`)
 	s.row("LEGION-1", "step", 1, "ended")
 	s.row("LEGION-3", "step", 1, "ended")
-	execAll(t, st, `update step_starts set started_at = '2026-12-21T01:02:00Z' where issue in ('LEGION-1', 'LEGION-3')`,
+	execAll(t, st, `update step_starts set started_at = '2026-12-21T01:02:00Z', starts = 1 where issue in ('LEGION-1', 'LEGION-3')`,
 		`update step_starts set plan_version = 1, plan_artifact = 'selected-owner' where issue = 'LEGION-1'`,
-		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, plan_version, plan_artifact, branch, role)
-			values ('LEGION-3', 1, 'default', 'step', 1, 3, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'later-edit', 'legion/LEGION-3', 'implementer')`)
+		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, entry, plan_version, plan_artifact, branch, role) values
+			('LEGION-3', 1, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'later-edit', 'legion/LEGION-3', 'implementer'),
+			('LEGION-4', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T01:02:00Z', 'ended', 1, 1, 'later-stamp', 'legion/LEGION-4', 'implementer'),
+			('LEGION-5', 1, 'default', 'step', 1, 1, 'first-claim', null, 'ended', 1, 0, '', 'legion/LEGION-5', 'implementer'),
+			('LEGION-5', 1, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:01:00Z', 'open', 2, 1, 'after-untimed', 'legion/LEGION-5', 'implementer'),
+			('LEGION-6', 1, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:00:00Z', 'open', 2, 1, 'restart', 'legion/LEGION-6', 'implementer'),
+			('LEGION-7', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T01:02:00Z', 'ended', 1, 0, '', 'legion/LEGION-7', 'implementer'),
+			('LEGION-7', 2, 'default', 'step', 1, 2, 'later-claim', '2026-12-21T02:01:00Z', 'open', 2, 1, 'next-generation', 'legion/LEGION-7', 'implementer'),
+			('LEGION-8', 1, 'default', 'step', 1, 1, 'first-claim', '2026-12-21T02:01:00Z', 'open', 1, 1, 'overridden-version', 'legion/LEGION-8', 'implementer')`)
 
 	const draws = `select issue_key || ' ' || plan from experiment_assignments order by issue_key`
 	drawsBefore := rowsAsText(t, st, draws)
-	if !slices.Equal(drawsBefore, []string{"LEGION-1 default", "LEGION-2 default", "LEGION-3 default"}) {
+	if !slices.Equal(drawsBefore, []string{"LEGION-1 default", "LEGION-2 default", "LEGION-3 default", "LEGION-4 default",
+		"LEGION-5 default", "LEGION-6 default", "LEGION-7 default", "LEGION-8 default"}) {
 		t.Fatalf("seeded draws = %q", drawsBefore)
 	}
 	migrate := func() {
@@ -43,8 +65,8 @@ func TestOwnerPlanSelectionMigrationBackfillsOnlyProvenSelections(t *testing.T) 
 	}
 	assertRows := func() {
 		t.Helper()
-		if got := rowsAsText(t, st, `select issue_key || ' ' || generation from experiment_owner_plan_selections order by issue_key`); !slices.Equal(got, []string{"LEGION-1 1"}) {
-			t.Fatalf("recorded selections = %q; want only the earliest proved owner plan, not the pending offer or a later edit", got)
+		if got := rowsAsText(t, st, `select issue_key || ' ' || generation from experiment_owner_plan_selections order by issue_key`); !slices.Equal(got, []string{"LEGION-1 1", "LEGION-7 2"}) {
+			t.Fatalf("recorded selections = %q; want only the two runs that prove first selection", got)
 		}
 		if got := rowsAsText(t, st, draws); !slices.Equal(got, drawsBefore) {
 			t.Fatalf("draws changed: %q, want %q", got, drawsBefore)
