@@ -80,6 +80,19 @@ var technicalReads = leanlink.NewTheorems("../../lean", "Cores.Daemon.TableTechn
 	"Daemon.TechnicalReadWitness.clean_expiry_notice_plant",
 	"Daemon.TechnicalReadWitness.retry_request_dropped_plant")
 
+var technicalReadRoute = leanlink.NewTheorems("../../lean", "Cores.Daemon.TechnicalReadRouteWitness",
+	"Daemon.TechnicalReadRouteWitness.route_omission_plant",
+	"Daemon.TechnicalReadRouteWitness.owner_check_instead_of_retry_plant",
+	"Daemon.TechnicalReadRouteWitness.foreign_pull_loader_plant",
+	"Daemon.TechnicalReadRouteWitness.reversed_migration_site_plant",
+	"Daemon.TechnicalReadRouteWitness.generic_reviewer_topic_plant")
+
+func TestLean_TechnicalReadRoute(t *testing.T) {
+	for _, name := range technicalReadRoute.Names {
+		t.Run(name, func(t *testing.T) { technicalReadRoute.Check(t, name) })
+	}
+}
+
 func TestLean_TechnicalReadTable(t *testing.T) {
 	for _, name := range technicalReads.Names {
 		t.Run(name, func(t *testing.T) { technicalReads.Check(t, name) })
