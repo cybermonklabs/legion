@@ -48,7 +48,7 @@ export const exchangeClientID = "dispatch-token-exchange";
  *  LegionDaemonSessionPrefix), and the scope the broker grants that session's token alone
  *  (ScopeLegionStatus). */
 export const legionDaemonSessionPrefix = "legion-daemon:";
-export const legionStatusScope = "legion-status";
+export const daemonTokenScope = "legion-status";
 
 /** How long a registration is honoured after its last write (oauthstore.PodSessionRetention). */
 const podSessionRetentionMs = 24 * 60 * 60 * 1000;
@@ -578,7 +578,7 @@ export async function podTrade(
       project_scope: "named",
       projects: [account.project],
       session,
-      ...(daemon ? { scope: legionStatusScope } : {}),
+      ...(daemon ? { scope: daemonTokenScope } : {}),
     }),
     token_type: "DPoP",
     expires_in: tokenSeconds,
