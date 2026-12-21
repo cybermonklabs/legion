@@ -2,7 +2,7 @@ import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, Suggestion } from "../../api/types";
-import { focusOwnStop } from "../../components/focus-place";
+import { ownStopOf } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -510,8 +510,7 @@ export function ThreadCard({
       `[data-comment-edit="${left.dataset.commentEditor}"]`
     );
     if (edit !== null) return edit;
-    focusOwnStop(card);
-    return undefined;
+    return ownStopOf(card);
   }, editorClosed);
   const renderEditor = (comment: ThreadComment) => (
     <div className="contents" data-comment-editor={comment.id} ref={editorLeft}>

@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { focusOwnStop } from "../../../components/focus-place";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useFocusHandOff } from "../../../hooks/useFocusHandOff";
 import { useSending } from "../../../hooks/useSending";
@@ -188,19 +187,17 @@ export function OpenedRecord({
     leave();
   };
   // The edit box's own close - Escape, Discard - draws the entry again with its Edit, which takes
-  // the focus. A closed issue draws no Edit, and the entry's Reply takes the focus then, else the
-  // record itself, at its own stop. A save that lands hands the focus on itself, and the post
-  // deleted in another session takes the box away too, which no press of the reader's did, so
-  // only the reader's own close is noted.
+  // the focus. A closed issue draws no Edit, and the entry's Reply takes the focus then: an entry
+  // draws it whenever it is neither deleted nor edited. A save that lands hands the focus on
+  // itself, and the post deleted in another session takes the box away too, which no press of the
+  // reader's did, so only the reader's own close is noted.
   const editClosed = useRef(false);
   const editBoxLeft = useFocusHandOff((left) => {
     const id = left.dataset.threadEdit;
-    const control =
+    return (
       entryControl(article.current, "data-entry-edit", id) ??
-      entryControl(article.current, "data-entry-reply", id);
-    if (control !== null) return control;
-    if (article.current !== null) focusOwnStop(article.current);
-    return undefined;
+      entryControl(article.current, "data-entry-reply", id)
+    );
   }, editClosed);
   const leaveEdit = (byReader: boolean) => {
     editClosed.current = byReader;

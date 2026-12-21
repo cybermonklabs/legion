@@ -2376,13 +2376,19 @@ export function focusNoScroll(target: HTMLElement): boolean {
   return document.activeElement === target;
 }
 
-/** Focuses `region` at its own stop without a scroll. A region with no Tab stop of its own is
- *  given `tabindex="-1"` for it. A component's hand-off ends there where no control in sight
- *  takes the focus (`useFocusPlace`, `walkBackInRegion`), and so does the selection bar's
- *  hand-off in a list (`focusListStop`). */
-export function focusOwnStop(region: HTMLElement): void {
+/** `region`, made a stop of its own: given `tabindex="-1"` where it carries no `tabindex`, so a
+ *  script can focus it while the keyboard's Tab passes it by. A hand-off that ends on a region
+ *  rather than a control returns it so, for `useFocusHandOff` to focus (`ThreadCard`'s card). */
+export function ownStopOf(region: HTMLElement): HTMLElement {
   if (!region.hasAttribute("tabindex")) region.tabIndex = -1;
-  focusNoScroll(region);
+  return region;
+}
+
+/** Focuses `region` at its own stop (`ownStopOf`) without a scroll. A component's hand-off ends
+ *  there where no control in sight takes the focus (`useFocusPlace`, `walkBackInRegion`), and so
+ *  does the selection bar's hand-off in a list (`focusListStop`). */
+export function focusOwnStop(region: HTMLElement): void {
+  focusNoScroll(ownStopOf(region));
 }
 
 /** The controls a loss the reader caused walks back to, nearest first: the control now at `index`

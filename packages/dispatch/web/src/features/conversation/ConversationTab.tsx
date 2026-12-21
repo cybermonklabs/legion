@@ -366,11 +366,11 @@ export const ConversationTab = memo(function ConversationTab({
   const threadComposerLeft = useFocusHandOff(() => {
     const view = phoneThreadDialog.containerRef.current;
     if (view === null) return undefined;
-    return (
-      firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply")) ??
-      firstFocusableIn(view, (control) => control === phoneThreadBack.current) ??
-      phoneThreadList.current
-    );
+    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (reply !== undefined) return reply;
+    const back = phoneThreadBack.current;
+    if (back !== null && !back.disabled) return back;
+    return phoneThreadList.current;
   }, threadComposerClosed);
   const commentActions = useCommentActionQueue({
     issue: issueKey,

@@ -43,7 +43,7 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
-import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
+import { heldDraftWords, sentRequest, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -82,6 +82,7 @@ import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
 import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import { heldSends } from "./held-sends";
 import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
@@ -2413,6 +2414,104 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
     }
   }
 );
+
+// A send of the tab's holds every Reply while it is out, the thread view's too, and leaves Back
+// alone. The thread composer the reader left with Back before the docked composer's Send shows
+// again with its comment's thread, and its own close, Escape in its field, hands the focus to Back,
+// rather than to the page's body.
+test("on a phone, the thread composer's Escape pressed from the keyboard while a send of the tab's holds the thread view's Reply hands the focus to Back", async () => {
+  const user = userEvent.setup();
+  const docked = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockImplementation(() => docked.promise);
+  const phone = phoneOverCommentA(createComment);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Reply" }));
+    let dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await user.click(within(dialog).getByRole("button", { name: "Back" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument()
+    );
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    await user.click(within(composer).getByRole("textbox", { name: "Comment" }));
+    await user.paste("A message of the tab's");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    dialog = await screen.findByRole("dialog", { name: "Thread" });
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const back = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" });
+    expect({
+      back: back.disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: false, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBack: document.activeElement === back,
+      onBody: document.activeElement === document.body,
+    }).toEqual({ onBack: true, onBody: false });
+  } finally {
+    await act(async () => {
+      docked.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await docked.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
+
+// The thread card's own reply holds Back while it is out, and every Reply with it. The thread
+// composer's stopped reply, drawn again as the tab mounts, shows with its comment's thread, and its
+// own close, Escape in its field, hands the focus to the thread's list, rather than to the page's
+// body.
+test("on a phone, the thread composer's Escape pressed from the keyboard while the thread card's own reply holds Reply and Back hands the focus to the thread's list", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment");
+  const queryClient = newQueryClient();
+  await stopReplySend(
+    queryClient,
+    createComment,
+    threadComposerKey,
+    "A reply the reader closes",
+    commentAReply
+  );
+  const cardReply = Promise.withResolvers<Comment>();
+  createComment.mockImplementation(() => cardReply.promise);
+  act(() => {
+    heldSends(queryClient).send(cardReplyKey, sentRequest("The card's own reply", commentAReply));
+  });
+  const phone = phoneOverCommentA(createComment, queryClient);
+  try {
+    await screen.findByText("Comment A");
+    await user.click(within(phone.turn()).getByRole("button", { name: "Expand thread" }));
+    const dialog = await screen.findByRole("dialog", { name: "Thread" });
+    await within(dialog).findByText(stoppedText);
+    const field = within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect({
+      back: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Back" }).disabled,
+      reply: within(dialog).getByRole<HTMLButtonElement>("button", { name: "Reply" }).disabled,
+    }).toEqual({ back: true, reply: true });
+    act(() => field.focus());
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    await afterFrameAndTasks();
+    expect({
+      onBody: document.activeElement === document.body,
+      onList: document.activeElement === dialog.querySelector(":scope > ol"),
+    }).toEqual({ onBody: false, onList: true });
+  } finally {
+    await act(async () => {
+      cardReply.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
+      await cardReply.promise.catch(() => {});
+    });
+    phone.restore();
+  }
+});
 
 // The thread card's own reply lives in the thread view, which Back takes off the page: Back is the
 // host's move all the same, so the card's draft is held for its thread, and opening the thread
