@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // repositoryRolePath is where a repository keeps its role file for role, `.legion/roles/<role>.md`:
@@ -119,7 +119,8 @@ const roleFileRecheckWait = 3 * time.Second
 // roleBranchHead is what the daemon holds of the commit a branch a launch read stands at, from the
 // branch's first read on: commit is the commit the branch stands at as a read of its head or a push
 // that followed one last named it, "" for none, and at is when that was; newest is the commit the
-// newest push applied to the branch left it at, "" before any (record.NoCommit for a deletion), and
+// newest push applied to the branch left it at, "" before any (GitHub's zero commit, commitid.Zero,
+// for a deletion), and
 // heard when it came; past holds the commits the roleBranchPushMemory latest pushes heard moved the
 // branch from, oldest first, so a push redelivered after later ones, which moved the branch to one
 // of them, is never taken as the newest. Since a read of the head is learned only where it names
@@ -205,7 +206,7 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	if !held {
 		return
 	}
-	follows := head.commit != "" && before == head.commit && after != record.NoCommit
+	follows := head.commit != "" && before == head.commit && !commitid.Zero(after)
 	switch {
 	case head.commit != "" && after == head.commit:
 	case follows:
@@ -213,12 +214,12 @@ func (r *repositoryRoles) pushed(repo, branch, before, after string) {
 	default:
 		head.commit = ""
 	}
-	newer := follows || after == record.NoCommit || (head.newest != "" && before == head.newest) ||
+	newer := follows || commitid.Zero(after) || (head.newest != "" && before == head.newest) ||
 		(after != head.newest && !slices.Contains(head.past, after))
 	if newer {
 		head.newest, head.heard = after, r.now()
 	}
-	if before != record.NoCommit && !slices.Contains(head.past, before) {
+	if !commitid.Zero(before) && !slices.Contains(head.past, before) {
 		head.past = append(head.past, before)
 		if len(head.past) > roleBranchPushMemory {
 			head.past = head.past[1:]
@@ -400,7 +401,7 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch, commit string, role claim.Role) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
-	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner(), []string{served.Name()})
+	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 	if err != nil {
 		return roleFile{}, fmt.Errorf("mint the implement App's read token for %s: %w", served.Owner(), err)
 	}

@@ -213,6 +213,10 @@ export interface PhaseHookDeps {
    * `LEGION_WORKSPACE_RECREATED`. */
   readonly env: Readonly<Record<string, string | undefined>>
   readonly log: PhaseReminderLog
+  /** Handed what each fired timer set going, which settles once that run has ended: its owed check
+   *  answered and its reminder written or its wake cleared. Undefined in production, where nothing
+   *  waits for a timer's run; a test passes it to wait for the run before asserting what it did. */
+  readonly timerRan?: (run: Promise<void>) => void
 }
 
 /** `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<session id>.json`, the path the Go bridge built while
@@ -420,7 +424,8 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     dropTimer()
     timer = setTimeout(() => {
       timer = undefined
-      void callback()
+      const run = callback()
+      deps.timerRan?.(Promise.resolve(run))
     }, delayMs)
   }
 
@@ -538,14 +543,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     bounded: typeof reportActivityWithin,
   ): Promise<void> => {
     const request = sessionActivityRequest({
-      project: configuredValue(deps.env["LEGION_PROJECT"]),
       claim,
       report: sessionActivity(
         backgroundWork ? [CLAUDE_BACKGROUND_TASK_KIND] : [],
         reminder.phaseWake(),
       ),
     })
-    if (request === undefined) return
     try {
       await bounded(deps.reportActivity, request)
     } catch (error) {

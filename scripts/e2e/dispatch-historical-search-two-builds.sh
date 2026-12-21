@@ -25,9 +25,9 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
-base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-19101}
-head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-19102}
-envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-19103}
+base_port=${HISTORICAL_TWO_BUILDS_BASE_PORT:-}
+head_port=${HISTORICAL_TWO_BUILDS_HEAD_PORT:-}
+envoy_port=${HISTORICAL_TWO_BUILDS_ENVOY_PORT:-}
 control=${HISTORICAL_TWO_BUILDS_CONTROL:-}
 call_seconds=30
 two_builds_setup 'dispatch historical search two builds e2e' "$@"
@@ -65,6 +65,14 @@ historical_prerequisites() {
   head_source=$head_sha
   [ "$control" != head-without-reader-change ] || head_source=$base_sha
   [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
+  # A head that lists embeddings_cosine among its retired indexes drops that graph once it serves
+  # (packages/envoy/internal/dispatch/store/retired_indexes.go), so this proof's graph checks could
+  # never pass there: it proves a pair of builds from before the retirement.
+  local retired
+  retired=$(git -C "$root" show "$head_source:packages/envoy/internal/dispatch/store/retired_indexes.go" 2>/dev/null) || retired=''
+  if grep -q 'name: *"embeddings_cosine"' <<<"$retired"; then
+    fail "the head $head_source retires embeddings_cosine (packages/envoy/internal/dispatch/store/retired_indexes.go) and drops the graph this proof checks once it serves; run the proof in a checkout of a commit before the retirement, such as the reader release's merge 91611d77"
+  fi
 }
 
 # Keeping each response separates a bad HTTP answer from a bad persisted search record.
@@ -332,7 +340,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_DEV_EMBEDDER=1

@@ -84,13 +84,13 @@ export interface TaskFormPasteDifference {
 
 export interface TaskFormLiveFixture {
   readonly name: string;
-  readonly live_pm_json?: DocumentJSON;
-  readonly live_err?: string;
+  readonly live_pm_json: DocumentJSON;
 }
 
-export type TaskFormPasteFixture =
-  | { readonly name: string; readonly differences: readonly TaskFormPasteDifference[] }
-  | { readonly name: string; readonly refused: string; readonly unchanged: boolean };
+export interface TaskFormPasteFixture {
+  readonly name: string;
+  readonly differences: readonly TaskFormPasteDifference[];
+}
 
 /** The committed live-policy parse and the recorded changes that produce its placed paste. */
 export function taskFormPasteOracles(): {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -138,9 +139,9 @@ func jobPods(t *testing.T, m *Machine, lists ...string) []jobPod {
 }
 
 // newProjectFixture is newPlaceholderFixture on a broker that checks projects: its loader serves
-// projectSecrets (Loader.ProjectChecks), each name rules binds is behind its kind as a profile of
-// its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a session of the
-// fixture's operator naming no project.
+// projectSecrets (policy.Configuration.ProjectChecks), each name rules binds is behind its kind as
+// a profile of its own name (rulesProfiles), and Dispatch answers rows. The enrollment is a
+// session of the fixture's operator naming no project.
 func newProjectFixture(t *testing.T, rules proxyrules.Rules, team projectaccesstest.Row) (m *Machine, enrollmentID string, key *ecdsa.PrivateKey, dispatch *projectaccesstest.Server) {
 	t.Helper()
 	return newProfiledProjectFixture(t, rulesProfiles(t, rules), team)
@@ -154,14 +155,16 @@ func newProfiledProjectFixture(t *testing.T, file string, team projectaccesstest
 	local := memory.New(append(fixtureSecrets(), projectSecrets()...)...)
 	enrollmentID, key = newEnrollment(t, st, "session", "box-p-"+t.Name(), new(fixtureOperator), nil)
 	loader := policytest.Loader(local, fixtureService)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
 	}
 	m = &Machine{
 		Store:             st,
+		Persons:           &enroll.Service{},
 		Policy:            current,
 		Secrets:           local,
 		PendingTTL:        12 * time.Hour,
