@@ -207,7 +207,7 @@ if [[ -n "$holds_case" ]]; then
     v87-lost-review-claim) assertion='v87 lost or changed the earlier claim' ;;
     v87-missing-review-entry) assertion="v87 missing review entry refused the earlier session's actual report" ;;
     v87-repeat-launch) assertion='v87 repeated launch of the same entered claim' ;;
-    v87-omit-default-migration) assertion='v87 default-plan migration did not give legacy-implementing its one default task' ;;
+    v87-omit-default-migration) assertion='v87 default-plan migration did not give legacy-' ;;
     v87-reject-stored-plan) assertion='v87 grandfathered plan stopped before continuing its stored entry' ;;
     v87-accept-later-plan) assertion='v87 took the invalid text-only later plan version' ;;
     v87-drop-owner-hint) assertion='obsolete-holds architect launch lacked the planner-block parent instruction' ;;

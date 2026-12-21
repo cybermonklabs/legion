@@ -55,7 +55,7 @@ func proveV87EarlyCohort(t *testing.T) {
 	if control == "v87-lost-review-claim" {
 		plantV87LostReviewClaim(t, db)
 	}
-	forward, pg := migrateV87Early(t, db.daemon, db.project, before)
+	forward, pg := migrateV87Early(t, db, db.daemon, before)
 	if control == "v87-omit-default-migration" {
 		r, board, _ := bootV87Candidate(t, db, db.daemon, db.dispatch, false)
 		defer board.stop()
@@ -79,7 +79,7 @@ func proveV87EarlyCohort(t *testing.T) {
 		}
 		t.Fatal("v87 omission probe has no earlier implementing issue")
 	}
-	paused, pausedPG := migrateV87Early(t, db.pausedDaemon, db.project, pausedBefore)
+	paused, pausedPG := migrateV87Early(t, db, db.pausedDaemon, pausedBefore)
 	composedCapture(t, "v87-post-migrate.json", pg)
 	composedCapture(t, "v87-paused-post-migrate.json", pausedPG)
 
@@ -178,7 +178,7 @@ func assertV87ClaimContinuity(t *testing.T, earlier, current []v87Claim, boundar
 	}
 }
 
-func migrateV87Early(t *testing.T, dsn, project string, before v87Snapshot) (*store.Store, v87Snapshot) {
+func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87Snapshot) (*store.Store, v87Snapshot) {
 	t.Helper()
 	st, err := store.Open(t.Context(), dsn)
 	if err != nil {
@@ -195,11 +195,19 @@ func migrateV87Early(t *testing.T, dsn, project string, before v87Snapshot) (*st
 				"omitted_version": 20261207052831, "first_failure": message, "applied": n,
 				"reached_boot": false, "loaded_revision": obsoleteHoldsLoadedRevision,
 			})
+			// A later migration that needs the default task refuses an issue in implementing that
+			// has none: the reason the control removes the default plan, observed at the chain.
+			for _, old := range db.issues {
+				if old.Phase == "implementing" && strings.Contains(message, "issue "+old.Issue+" at generation") &&
+					strings.Contains(message, "holds 0 tasks") {
+					t.Fatalf("v87 default-plan migration did not give %s its one default task at its step: the migration chain refused it: %s", old.Form, message)
+				}
+			}
 			t.Fatalf("v87 whole-file omission stopped before boot after %d applied migrations: %s", n, message)
 		}
 		t.Fatalf("v87 candidate migration ran %d migrations: %v", n, err)
 	}
-	out := snapshotV87(t, dsn, project)
+	out := snapshotV87(t, dsn, db.project)
 	if !slices.Equal(before.Claims, out.Claims) {
 		for _, claim := range before.Claims {
 			if !slices.Contains(out.Claims, claim) {
