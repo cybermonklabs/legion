@@ -1854,6 +1854,10 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		st.LastEventAt = s.clock.Now().UnixMilli()
 		if st.SettledEmitted {
 			rearm(st)
+		} else if held && next.CheckRunID == current.CheckRunID {
+			// A reader can already have the unfinished run at this generation.
+			// Either App setting must give that reader a newer settlement identity.
+			bumpGeneration(st)
 		}
 		return true
 	}

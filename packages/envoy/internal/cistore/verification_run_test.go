@@ -149,6 +149,71 @@ func TestAnUnfinishedMarkedRunHoldsNoSettlementOnceTheAppIsUnset(t *testing.T) {
 	}
 }
 
+func TestAnUnsettledMarkedRunEndsAtANewerGenerationAfterTheAppIsUnset(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		reconcile     bool
+		writerAppList []string
+	}{
+		{name: "listener_unset_first"},
+		{name: "dispatch_unset_first", writerAppList: []string{windowApp}},
+		{name: "unset_dispatch_recovers", reconcile: true},
+		{name: "configured_dispatch_recovers", reconcile: true, writerAppList: []string{windowApp}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			first := openStore(t, conn, WithVerificationApps([]string{windowApp}))
+			ci := recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")
+			running := verificationObservation(2, "in_progress", "", "2026-11-22T00:06:00Z", windowApp)
+			for _, run := range []contracts.CIObservation{ci, running} {
+				if err := first.Record(t.Context(), run); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first.StopWatch()
+			store := openStore(t, conn, WithVerificationApps(row.writerAppList))
+			writer := dispatchWriter(t, conn, WithWriterVerificationApps(row.writerAppList))
+			read := func() State {
+				st, _ := recordRunsStored(t, store)
+				return st
+			}
+			before := read()
+			if before.SettledEmitted || !before.Checks[verificationName].Verification {
+				t.Fatalf("baseline must be unsettled and marked: %+v", before)
+			}
+			write := func(run contracts.CIObservation) {
+				t.Helper()
+				var err error
+				if !row.reconcile {
+					err = store.Record(t.Context(), run)
+				} else {
+					_, err = writer.RecordRuns(t.Context(), []contracts.CIObservation{run})
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			failure := verificationObservation(2, "completed", "failure", "2026-11-22T00:07:00Z", windowApp)
+			write(failure)
+			after := read()
+			if after.Generation <= before.Generation || after.Hash() != before.Hash() ||
+				!slices.Equal(SummaryOf(after, false).Failed.Checks, []string{verificationName}) {
+				t.Fatalf("completed marked run: generation %d → %d, want a newer generation with the same hash and an ordinary CI failure", before.Generation, after.Generation)
+			}
+			if got := SummaryOf(after, true).Failed.Count; got != 0 {
+				t.Fatalf("configured reader counted the marked failure: %d failures", got)
+			}
+			write(failure)
+			write(running)
+			write(verificationObservation(2, "completed", "success", "2026-11-22T00:06:00Z", windowApp))
+			if replay := read(); replay.Generation != after.Generation || replay.Checks[verificationName] != after.Checks[verificationName] {
+				t.Fatalf("a stale or duplicate observation changed the newer conclusion: %+v", replay.Checks[verificationName])
+			}
+		})
+	}
+}
+
 func TestTheSettlementLineNamesItsRunsInNoGroup(t *testing.T) {
 	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp}))
 	run := verificationObservation(3, "completed", "failure", "2026-11-22T00:08:00Z", windowApp)

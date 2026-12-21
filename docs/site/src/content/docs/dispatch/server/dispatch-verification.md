@@ -29,6 +29,8 @@ At startup, the listener republishes a settled head with a stored mark when its 
 On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
 The setting does not change the CI snapshot or invalidate its verification.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
+When a stored marked run receives a new terminal conclusion, the record advances its generation without changing the snapshot.
+This lets the window pick up the conclusion even if it already read the unfinished run and the listener has not settled the head yet.
 
 With the list set, a marked run stays in `check_runs` with its conclusion but does not appear in any CI group.
 It cannot hold or fail CI settlement.
