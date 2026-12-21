@@ -162,7 +162,7 @@ Run that pair again after any change to either step.
 ## Where each check runs
 
 At the `ci` depth: `typecheck`; `test`, the 17 scripted runs, and the two scripted-run faults, each applying its patch and failing its run; `inductive`, which decides the 9 holds; and `simulate` in `agentsessionSim`: one run with the 8 witnesses and the 9 holds as invariants, and a search for each of the 10 search faults.
-At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and each search fault on a hold.
+At the `deep` depth: the same, with an inductive check of each fault on one of the 9 holds, `Agrees` and the search for `summary-drifts` in `agentsession`, and TLC in `agentsessionTlc` with `VIEW ViewSym` searching each witness and any of the ten protocol search faults that sampling misses.
 
 Random runs stay because the inductive check cannot show that a state is reachable.
 They show that the properties are not vacuous (the witnesses), that a planted fault breaks its property and not only the invariant, that the summary agrees with the log (`Agrees`), and they check the holds on a second engine.
@@ -237,7 +237,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 Install the pinned tools as [Tools](../README.md#tools) says (`tools --java` for Apalache), then, from the repository root:
 
 ```sh
-go -C tools run ./models/cmd/models run agentsession --depth ci
+MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth ci --enforce-limit
 quint typecheck tests/models/agentsession/agentsession.qnt
 quint test tests/models/agentsession/agentsession.qnt --main agentsession
 bash tests/models/agentsession/steps-agree.sh tests/models/agentsession/protocol.qnt
