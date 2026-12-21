@@ -165,7 +165,7 @@ func TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair(t *testing.T) {
 
 func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	// The exact same binary, including its migrations and commit, stands on both sides.
-	const commit = "a777777777777777777777777777777777777777"
+	_, commit := twoBuildCurrentSource(t)
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
 	standIn := twoBuildExecutable{path: binary}
 	boot, step := laneStep{standIn, "boot"}, laneStep{standIn, "migrate"}
@@ -190,20 +190,45 @@ func TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep(t *testing.T) {
 	}
 }
 
-// candidateWithLaneMigration adds one embedded migration without editing the checkout, a control
-// built from it whose migrate runs are recorded under that name. Both controls use a version after
-// the release under test so the earlier build cannot have run it.
+// plantedMigrationBuildsVariable names the directory of this tree's builds with a planted
+// migration that a Bazel target holds (dispatch_planted_migration_builds,
+// planted_migration_builds.bzl): for each migration a row plants, a directory named by its file
+// name, which holds that file and envoy-dispatch built from this tree with it added to the store's
+// migrations. The target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names
+// it by its absolute path.
+const plantedMigrationBuildsVariable = "DISPATCH_PLANTED_MIGRATION_BUILDS"
+
+// candidateWithLaneMigration is this tree with one embedded migration added, a control whose
+// migrate runs are recorded under that file's name. Both controls use a version after the release
+// under test so the earlier build cannot have run it. The binary is the one the target declares
+// (plantedMigrationBuildsVariable), whose planted file must be sql; with none declared, it is
+// built here with go build -overlay, so the checkout is not changed.
 func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutable {
 	t.Helper()
 	file := "20991231235959_twobuild_" + name + ".up.sql"
+	dir, commit := twoBuildCurrentSource(t)
+	candidate := twoBuildExecutable{input: twoBuildInput{Directory: dir, CheckoutCommit: commit,
+		Control: "migration-overlay " + file}}
+	if builds, declared := os.LookupEnv(plantedMigrationBuildsVariable); declared {
+		variant := filepath.Join(builds, file)
+		got, err := os.ReadFile(filepath.Join(variant, file))
+		if err != nil {
+			t.Fatalf("%s holds no build planting %s: %v", plantedMigrationBuildsVariable, file, err)
+		}
+		if string(got) != sql+"\n" {
+			t.Fatalf("the declared build's %s is not the migration this row plants:\n%s\nwant:\n%s", file, got, sql)
+		}
+		candidate.path = filepath.Join(variant, "envoy-dispatch")
+		return candidate
+	}
 	// The overlay key must name the checkout path that cmdtest's go build reads, not Bazel's runfiles cwd.
 	checkout, err := testcheckout.Find()
 	if err != nil {
 		t.Fatal(err)
 	}
 	source := filepath.Join(checkout, "..", "..", "internal", "dispatch", "store", "migrations", file)
-	dir := t.TempDir()
-	migration, overlay := filepath.Join(dir, file), filepath.Join(dir, "overlay.json")
+	tmp := t.TempDir()
+	migration, overlay := filepath.Join(tmp, file), filepath.Join(tmp, "overlay.json")
 	if err := os.WriteFile(migration, []byte(sql+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -214,9 +239,6 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	if err := os.WriteFile(overlay, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return twoBuildExecutable{
-		path: cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}}),
-		input: twoBuildInput{Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t),
-			Control: "migration-overlay " + file},
-	}
+	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-overlay", overlay}})
+	return candidate
 }

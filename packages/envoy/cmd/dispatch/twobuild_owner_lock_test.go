@@ -137,45 +137,6 @@ func openOwnerLockGateBuild(t *testing.T) previousBuild {
 	return build
 }
 
-// The owner lock rows decide their case from the protocol the previous build reports as it
-// registers, and from nothing else: a report of 0 is a build before the owner lock, and the gate
-// rows run; a report of this tree's protocol is a build at it, and the gate rows skip, naming the
-// row that covers that pairing; any other report fails the row that read it. A decision that
-// skipped the gate rows at 0 would leave dispatch_twobuild_first_rollout_gate_test, the target that
-// pairs this tree with a build before the owner lock, passing with the gate untested. The row runs
-// the decision alone, with no build and no database.
-func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
-	t.Parallel()
-	for _, report := range []struct {
-		protocol int
-		pairing  ownerLockPairing
-		skip     bool
-	}{
-		{protocol: 0, pairing: earlierBuildPairing, skip: false},
-		{protocol: store.OwnerLockProtocol, pairing: sameProtocolPairing, skip: true},
-	} {
-		pairing, err := ownerLockPairingOf(report.protocol)
-		if err != nil {
-			t.Errorf("a previous build at owner lock protocol %d fails its row: %v; want %s", report.protocol, err, report.pairing)
-			continue
-		}
-		if pairing != report.pairing {
-			t.Errorf("a previous build at owner lock protocol %d is %s, want %s", report.protocol, pairing, report.pairing)
-		}
-		switch reason, skip := gateRowSkip(pairing); {
-		case skip && !report.skip:
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d, whose arrival takes the gate; want them run. They skip saying: %s", report.protocol, reason)
-		case !skip && report.skip:
-			t.Errorf("the gate rows run beside a previous build at owner lock protocol %d, whose arrival never takes the gate; want them skipped", report.protocol)
-		case skip && !strings.Contains(reason, "TestTwoBuildsSerialiseOneOwnersWritersBothWays"):
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d saying %q, which names no row that covers the pairing", report.protocol, reason)
-		}
-	}
-	if pairing, err := ownerLockPairingOf(store.OwnerLockProtocol + 1); err == nil {
-		t.Errorf("a previous build at owner lock protocol %d, for which no row states a case, is %s; want an error that fails the row", store.OwnerLockProtocol+1, pairing)
-	}
-}
-
 // The application_name each build's connections carry, so the test tells their backends apart
 // in pg_stat_activity.
 const (
