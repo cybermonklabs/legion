@@ -4377,14 +4377,21 @@ host.describe("the controlled tmux broker fixture", () => {
     const log = join(dir, "broker-ready.log");
     const broker = shq(join(lib, "answer-loop-broker.sh"));
     const exchange = { message: "token exchange", state: "on", kubernetes: true };
-    const registrars = { message: "pod-session registrars", entries: 3, registration_audience: true };
+    const registrars = {
+      message: "pod-session registrars",
+      entries: 3,
+      registration_audience: true,
+    };
     const rows = [
       { entries: [], want: 1 },
       { entries: [exchange], want: 1 },
       { entries: [exchange, { ...registrars, entries: 2 }], want: 1 },
       { entries: [{ ...exchange, kubernetes: false }, registrars], want: 1 },
       { entries: [exchange, { ...registrars, registration_audience: false }], want: 1 },
-      { entries: [exchange, registrars, { message: "pod-session registrar cannot log in" }], want: 1 },
+      {
+        entries: [exchange, registrars, { message: "pod-session registrar cannot log in" }],
+        want: 1,
+      },
       { entries: [exchange, registrars], want: 0 },
     ];
     for (const { entries, want } of rows) {
