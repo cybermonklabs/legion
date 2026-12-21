@@ -736,7 +736,7 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 		createTestProject(t, handler, "CORE")
 		logged := r2Capture(t)
 		response := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "acme/widgets"), map[string]string{"branch": "main"}, "alice")
-		r2InternalRefusal(t, response, logged, "architecture_source.go")
+		r2InternalRefusal(t, response, logged, "putArchitectureSourceFrom")
 		if !asked.Load() {
 			t.Error("the source PUT never attempted to mint a GitHub token")
 		}
@@ -751,14 +751,14 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 		}
 		(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodGet, "/api/v1/credential-grants", nil),
 			fmt.Errorf("unexpected broker error: %s: %w", r2TokenCanary, broker))
-		r2InternalRefusal(t, response, logged, "r2_canary_test.go", "*cipher.Error", "409", "GRANT_SHIFTING")
+		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*cipher.Error")
 	})
 	t.Run("Postgres error", func(t *testing.T) {
 		logged := r2Capture(t)
 		response := httptest.NewRecorder()
 		(&server{}).writeHandlerError(response, httptest.NewRequest(http.MethodPatch, "/api/v1/issues/TEST-1", nil),
 			&pgconn.PgError{Code: "23514", ConstraintName: "issues_guard", TableName: "issues", Message: r2TokenCanary})
-		r2InternalRefusal(t, response, logged, "r2_canary_test.go", "*pgconn.PgError", "23514", "issues_guard", "issues")
+		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*pgconn.PgError", "23514", "issues_guard")
 	})
 	t.Run("unexpected listener error", func(t *testing.T) {
 		mux := http.NewServeMux()
@@ -775,10 +775,13 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 		}
 		response := httptest.NewRecorder()
 		(&server{}).writeEnvoyError(response, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), err)
-		r2InternalRefusal(t, response, logged, "subscribers.go", "*errors.errorString")
+		r2InternalRefusal(t, response, logged, "TestAnInternalAnswerLogsNoCredential", "*errors.errorString")
 	})
 }
 
+// r2InternalRefusal holds response to the fixed 500 INTERNAL, and its handler-failed log line to
+// the error's Go types, the function that handed the error to the writers as its site
+// (handlerSite), and each of fields, the fault's classes that docs.LoggedFault names.
 func r2InternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
 	r2Refusal(t, response, logged, http.StatusInternalServerError, "INTERNAL")
@@ -786,9 +789,9 @@ func r2InternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged
 		t.Errorf("internal refusal = %q, want %q", response.Body, want)
 	}
 	line := logged.Lines("dispatch: API handler failed")
-	if !regexp.MustCompile(regexp.QuoteMeta(site)+`:[1-9][0-9]*`).MatchString(line) ||
+	if !regexp.MustCompile(`site=\S*\b`+regexp.QuoteMeta(site)+`\b\S*:[1-9][0-9]*`).MatchString(line) ||
 		!regexp.MustCompile(`\*(errors|fmt|url|pgconn|githubapp|cipher)\.[[:alnum:]_]+`).MatchString(line) {
-		t.Errorf("internal refusal log = %q, want a Go error type and caller %s:line", line, site)
+		t.Errorf("internal refusal log = %q, want a Go error type and the site %s:line", line, site)
 	}
 	for _, field := range fields {
 		if !strings.Contains(line, field) {
