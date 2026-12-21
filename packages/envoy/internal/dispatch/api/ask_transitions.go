@@ -465,6 +465,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
 	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
+	credentialActor, _ := s.brokerCredentialActor(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -480,13 +481,19 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			// but is an agent acting for the person, so it may close only an approval request its
 			// own session asked for, and closing another session's is the person's decision,
 			// refused as recordAnswer refuses the pod an approval.
-			if ask.Kind == "approval" && pod && !ask.Author.SameAs(actor) {
-				return model.Ask{}, errorf(apicode.PersonPodToken,
-					"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
-			}
-			if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
-				return model.Ask{}, errorf(apicode.NotAuthor,
-					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			if ask.Kind == "approval" && (pod || (actor.Kind == "session" && !person)) {
+				owns, err := askOwnedBy(ctx, tx, ask, actor, credentialActor)
+				if err != nil {
+					return model.Ask{}, err
+				}
+				if !owns {
+					if pod {
+						return model.Ask{}, errorf(apicode.PersonPodToken,
+							"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+					}
+					return model.Ask{}, errorf(apicode.NotAuthor,
+						"only the session that asked for an approval request, its verified continuation, or a credential holding the person scope, may resolve or retract it")
+				}
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err

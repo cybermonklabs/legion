@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -87,10 +88,20 @@ type Review struct {
 	Username, PodName, PodUID string
 }
 
-// Pod is what the broker reads of a pod: its UID and its labels.
+// Pod is what the broker reads from the Kubernetes API for the reviewed token.
 type Pod struct {
-	UID    string
-	Labels map[string]string
+	UID               string
+	Labels            map[string]string
+	CreationTimestamp string
+	OwnerReferences   []podOwner
+}
+
+type podOwner struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Controller bool   `json:"controller"`
 }
 
 // Cluster is the person pods' cluster's API server, as the broker reads it (APIServer).
@@ -118,6 +129,9 @@ type Persons struct {
 	Cluster   Cluster
 	Groups    record.Groups
 	Named     map[string]string
+	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
+	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
+	SandboxAttestedAfter map[string]time.Time
 }
 
 // Namespace is the namespace of the ServiceAccount subject,
@@ -240,17 +254,24 @@ func SessionName(podUID string) string {
 // The token login, each enrollment and each renewal of a person's pod ask it, so every path that
 // lets such a pod in by its token keys on one decision.
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil)
+	return p.personOfPod(ctx, token, pod, nil, nil)
+}
+
+// PersonOfPodForExchange returns the same person decision, with a Sandbox UID only where
+// the configured namespace cutover makes the reviewed Pod's controller reference authoritative.
+func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (person, sandboxUID string, err error) {
+	person, err = p.personOfPod(ctx, token, pod, nil, &sandboxUID)
+	return person, sandboxUID, err
 }
 
 // PersonOfPodWithSnapshot verifies the pod against a roster snapshot already taken for this
 // decision. It refuses a snapshot for another issuer, account or owner and never rereads the
 // roster. The caller cannot use another person's membership to authorize the pod.
 func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
-	return p.personOfPod(ctx, token, pod, &snapshot)
+	return p.personOfPod(ctx, token, pod, &snapshot, nil)
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot) (string, error) {
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandboxUID *string) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -296,7 +317,35 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	if err := snapshot.Err(); err != nil {
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
+	if sandboxUID != nil {
+		*sandboxUID = held.sandboxUIDAfter(p.SandboxAttestedAfter[namespace])
+	}
 	return person, nil
+}
+
+func (p Pod) sandboxUIDAfter(cutoff time.Time) string {
+	if cutoff.IsZero() {
+		return ""
+	}
+	created, err := time.Parse(time.RFC3339, p.CreationTimestamp)
+	if err != nil || !created.After(cutoff) {
+		return ""
+	}
+	var owner *podOwner
+	for i := range p.OwnerReferences {
+		ref := &p.OwnerReferences[i]
+		if !ref.Controller {
+			continue
+		}
+		if owner != nil {
+			return ""
+		}
+		owner = ref
+	}
+	if owner == nil || owner.APIVersion != "agents.x-k8s.io/v1beta1" || owner.Kind != "Sandbox" || owner.Name == "" {
+		return ""
+	}
+	return owner.UID
 }
 
 // owner is the person the owner label of the pod namespace/name names: the label's value as the

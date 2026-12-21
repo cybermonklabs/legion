@@ -250,6 +250,9 @@ type Claims struct {
 	// refuses a restricted member's (internal/cipher/oauth). Like Instance it is no claim of the
 	// minted token.
 	PersonPod bool
+	// SandboxUID is the controller-owned Sandbox of a reviewed person's pod, or empty without
+	// attestation. It is not the pod UID or a value supplied by the trade.
+	SandboxUID string
 	// Fleet is the service a machine's Google account is listed for (GoogleEntry.Service),
 	// whether or not the token names it, and is empty for every other decision. Like Principal
 	// and Instance it is no claim of the minted token: it is what the launcher credential the

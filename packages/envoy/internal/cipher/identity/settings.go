@@ -36,11 +36,11 @@ type Shared struct {
 
 // PersonPods is the broker's decision of whom a person's pod acts for (podperson.Persons):
 // Rostered reports whether subject, the account of a token of the issuer named issuer, is a
-// person's pod's, which no setting names, and PersonOfPod answers the person the pod's own token
-// proves, asking the pod's cluster about token (the raw token) and pod (its verified claims).
+// person's pod's, which no setting names, and PersonOfPodForExchange answers the person and
+// optional Sandbox UID the pod's own token proves, asking the cluster about the actual token.
 type PersonPods interface {
 	Rostered(issuer, subject string) bool
-	PersonOfPod(ctx context.Context, token string, pod PodClaims) (string, error)
+	PersonOfPodForExchange(ctx context.Context, token string, pod PodClaims) (person, sandboxUID string, err error)
 }
 
 // NATSService is one listed service of the NATS auth service: the kind of account its token

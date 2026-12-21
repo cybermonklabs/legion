@@ -232,13 +232,14 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	person, sandboxUID, err := p.config.PersonPods.PersonOfPodForExchange(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
 	if err != nil {
 		return exchange.Claims{}, err
 	}
 	return exchange.Claims{
 		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(person), PersonPod: true,
+		SandboxUID: sandboxUID,
 	}, nil
 }
 

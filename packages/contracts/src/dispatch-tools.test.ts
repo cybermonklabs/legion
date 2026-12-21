@@ -1019,6 +1019,26 @@ describe("dispatchToolSpecs", () => {
     expect(specFor("dispatch_inbox").description).toContain("envoy_inbox");
   });
 
+  test("dispatch_api allows only exact POST endpoints for ask handovers under /api/v2", () => {
+    const schema = schemaFor("dispatch_api");
+    for (const path of ["/api/v2/ask-handovers", "/api/v2/ask-handovers/redeem"]) {
+      expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);
+      for (const method of [undefined, "PATCH", "PUT", "DELETE"]) {
+        expect(schema.safeParse({ path, method }).success).toBe(false);
+      }
+      for (const suffix of ["/", "?actor=other"]) {
+        expect(schema.safeParse({ path: path + suffix, method: "POST" }).success).toBe(false);
+      }
+    }
+    for (const path of [
+      "/api/v2/asks",
+      "/api/v2/%61sk-handovers",
+      "/api/v2/other/../ask-handovers",
+    ]) {
+      expect(schema.safeParse({ path, method: "POST" }).success).toBe(false);
+    }
+  });
+
   test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {
     const schema = schemaFor("dispatch_api");
     const refusals = (args: Record<string, unknown>) =>

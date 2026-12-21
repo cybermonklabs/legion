@@ -5,12 +5,16 @@
 package oauth_test
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -101,6 +105,130 @@ func TestAPersonsPodTradesForItsPersonsToken(t *testing.T) {
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("Introspect = %+v, want %+v", answer, want)
 	}
+}
+
+// The positive rows model Pods managed by the Sandbox controller. Their owner references are
+// useful only after independent evidence shows an untrusted writer cannot set them.
+func TestPersonPodExchangeAttestsOnlyTheReviewedSandbox(t *testing.T) {
+	t.Parallel()
+	f := newPersonPodFixture(t, func(*oauth.Config) {})
+	const podUID = "uid-reviewed-pod"
+	const sandboxUID = "uid-controller-sandbox"
+	const replacementUID = "uid-replacement-sandbox"
+	const suppliedUID = "uid-caller-supplied"
+	const bearer = "reader-test-token"
+	cutoff := time.Unix(1_800_000_000, 0).UTC()
+	created := cutoff.Add(time.Second).Format(time.RFC3339)
+	owner := func(version, kind, uid string, controller bool) string {
+		body, err := json.Marshal(map[string]any{
+			"apiVersion": version, "kind": kind, "name": "sandbox", "uid": uid, "controller": controller,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	const version = "agents.x-k8s.io/v1beta1"
+	controller := owner(version, "Sandbox", sandboxUID, true)
+	claims := f.central.Claims(engineeringPods, podAudience)
+	claims["kubernetes.io"] = map[string]any{
+		"pod": map[string]any{"name": "reviewed-pod", "uid": podUID},
+	}
+	claims["sandbox_uid"] = suppliedUID
+	raw := f.central.Mint(t, f.centralKey, claims)
+	key := newKey(t)
+	form := exchangeForm(raw, oauthwire.SubjectTokenTypeKubernetes, agentSession)
+	form.Set("sandbox_uid", suppliedUID)
+
+	assertUID := func(t *testing.T, token, want string) {
+		t.Helper()
+		answer := f.introspected(t, token)
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire map[string]json.RawMessage
+		if err := json.Unmarshal(body, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if got, present := wire["sandbox_uid"]; want == "" && present || want != "" && string(got) != `"`+want+`"` {
+			t.Errorf("introspection sandbox_uid = %s, want %q (absent when empty)", got, want)
+		}
+		caller, err := ciphertoken.SessionCaller(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caller.SandboxUID != want {
+			t.Errorf("caller SandboxUID = %q, want %q", caller.SandboxUID, want)
+		}
+	}
+
+	for _, row := range []struct {
+		name, heldUID, created, ownerRefs, want string
+		attested                              bool
+	}{
+		{"controller owner", podUID, created, controller, sandboxUID, true},
+		{"replacement Sandbox", podUID, created, owner(version, "Sandbox", replacementUID, true), replacementUID, true},
+		{"non-controller reference", podUID, created, owner(version, "Sandbox", suppliedUID, false), "", true},
+		{"wrong owner kind", podUID, created, owner(version, "Job", suppliedUID, true), "", true},
+		{"wrong owner group", podUID, created, owner("other.example.com/v1beta1", "Sandbox", suppliedUID, true), "", true},
+		{"missing owner UID", podUID, created, owner(version, "Sandbox", "", true), "", true},
+		{"multiple controller references", podUID, created, controller + "," + owner("batch/v1", "Job", suppliedUID, true), "", true},
+		{"pre-fence Pod", podUID, cutoff.Add(-time.Second).Format(time.RFC3339), controller, "", true},
+		{"Pod created at cutoff", podUID, cutoff.Format(time.RFC3339), controller, "", true},
+		{"undated Pod", podUID, "", controller, "", true},
+		{"namespace without attestation", podUID, created, controller, "", false},
+		{"substituted Pod", "uid-substituted-pod", created, controller, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /apis/authentication.k8s.io/v1/tokenreviews", func(w http.ResponseWriter, r *http.Request) {
+				var review struct {
+					Spec struct{ Token string }
+				}
+				if r.Header.Get("Authorization") != "Bearer "+bearer || json.NewDecoder(r.Body).Decode(&review) != nil || review.Spec.Token != raw {
+					http.Error(w, "unexpected review", http.StatusBadRequest)
+					return
+				}
+				_, _ = w.Write([]byte(`{"kind":"TokenReview","status":{"authenticated":true,"audiences":["` + podAudience + `"],"user":{"username":"` +
+					engineeringPods + `","extra":{"authentication.kubernetes.io/pod-name":["reviewed-pod"],"authentication.kubernetes.io/pod-uid":["` + podUID + `"]}}}}`))
+			})
+			mux.HandleFunc("GET /api/v1/namespaces/engineering/pods/reviewed-pod", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+bearer {
+					http.Error(w, "unexpected reader", http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`{"kind":"Pod","metadata":{"uid":"` + row.heldUID + `","creationTimestamp":"` + row.created +
+					`","labels":{"agent-session/owner":"ada"},"ownerReferences":[` + row.ownerRefs + `]}}`))
+			})
+			server := httptest.NewServer(mux)
+			t.Cleanup(server.Close)
+			f.persons.Cluster = &podperson.APIServer{
+				URL: server.URL, HTTP: server.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: bearer}),
+			}
+			f.persons.SandboxAttestedAfter = nil
+			if row.attested {
+				f.persons.SandboxAttestedAfter = map[string]time.Time{"engineering": cutoff}
+			}
+			if row.heldUID != podUID {
+				status, body := f.exchange(t, form, key)
+				refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "is now another pod")
+				return
+			}
+			assertUID(t, f.exchanged(t, form, key), row.want)
+		})
+	}
+
+	t.Run("unrelated token", func(t *testing.T) {
+		form := exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, agentSession)
+		form.Set("sandbox_uid", sandboxUID)
+		assertUID(t, f.exchanged(t, form, key), "")
+	})
+	t.Run("token bound to no Pod", func(t *testing.T) {
+		raw := f.central.Mint(t, f.centralKey, f.central.Claims(engineeringPods, podAudience))
+		status, body := f.exchange(t, exchangeForm(raw, oauthwire.SubjectTokenTypeKubernetes, agentSession), key)
+		refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", "bound to no pod")
+	})
 }
 
 // TestAPersonsPodIsItsPersonOnEnvoyAsItsBoxIs: Envoy reads a person's pod's token as the person's

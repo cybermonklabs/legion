@@ -89,14 +89,15 @@ func (a *APIServer) ReviewToken(ctx context.Context, token string, audiences []s
 	}, nil
 }
 
-// Pod reads the pod namespace/name: its UID and its labels, ErrPodNotFound where the API server
-// holds none.
+// Pod reads the named Pod's metadata. ErrPodNotFound means the API server holds no such Pod.
 func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error) {
 	var answer struct {
 		Kind     string `json:"kind"`
 		Metadata struct {
-			UID    string            `json:"uid"`
-			Labels map[string]string `json:"labels"`
+			UID               string            `json:"uid"`
+			Labels            map[string]string `json:"labels"`
+			CreationTimestamp string            `json:"creationTimestamp"`
+			OwnerReferences   []podOwner        `json:"ownerReferences"`
 		} `json:"metadata"`
 	}
 	who := "the read of the pod " + namespace + "/" + name
@@ -106,7 +107,10 @@ func (a *APIServer) Pod(ctx context.Context, namespace, name string) (Pod, error
 	if answer.Kind != "Pod" {
 		return Pod{}, fmt.Errorf("%w: %s answered no Pod", ErrClusterUnavailable, who)
 	}
-	return Pod{UID: answer.Metadata.UID, Labels: answer.Metadata.Labels}, nil
+	return Pod{
+		UID: answer.Metadata.UID, Labels: answer.Metadata.Labels,
+		CreationTimestamp: answer.Metadata.CreationTimestamp, OwnerReferences: answer.Metadata.OwnerReferences,
+	}, nil
 }
 
 // call sends a request of the broker's account and reads a 2xx answer into out. A 404 is

@@ -63,6 +63,8 @@ const (
 	// (exchange.Claims.PersonPod). It is carried on that token alone, and a reader that takes an
 	// act as the person's own decision refuses a token that carries it.
 	ClaimPersonPod = "person_pod"
+	// claimSandboxUID is set by a reviewed person's pod exchange, never by the token request.
+	claimSandboxUID = "sandbox_uid"
 	// ClaimService is the service a token that names no person is, a machine's fleet, the service
 	// a read entry names, the account of an account entry naming no person, or a job entry's
 	// listed identity (exchange.Claims.Service), and is empty for every token that names one. It
@@ -1244,6 +1246,11 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		session.Extra[ClaimPersonPod] = true
 	} else {
 		delete(session.Extra, ClaimPersonPod)
+	}
+	if claims.PersonPod && claims.SandboxUID != "" {
+		session.Extra[claimSandboxUID] = claims.SandboxUID
+	} else {
+		delete(session.Extra, claimSandboxUID)
 	}
 	// A token records the accounts its own entry is bound to, or none: no binding carries over
 	// from a session read back out of a subject token's row.

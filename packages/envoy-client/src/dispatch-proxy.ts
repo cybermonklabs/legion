@@ -8,7 +8,11 @@ import {
 } from "node:http";
 import { constants } from "node:os";
 import type { Duplex } from "node:stream";
-import { API_ROUTE_PATTERN, DISPATCH_API_METHODS } from "@legion/contracts/dispatch-tools";
+import {
+  API_ROUTE_PATTERN,
+  DISPATCH_API_METHODS,
+  isAskHandoverAPIPath,
+} from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
 import { writeRoute } from "./dispatch-commands/api";
@@ -424,6 +428,9 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     const row = writeRoute(method, path);
     if (row !== undefined) {
       return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+    }
+    if (method === "POST" && isAskHandoverAPIPath(path)) {
+      return `${SENDS} Send this ask handover directly with dispatch api --method POST --path ${path} --body-file -.`;
     }
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
