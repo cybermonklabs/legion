@@ -346,7 +346,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		// No context to stop at: the list is read to its end, or to backfillStatusPages.
 		want = nil
 	}
-	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
+	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages+1, func() { _ = ready() })
 	// The list is newest first: the first status of a context is its newest, the one status of it
 	// the run publishes.
 	seen := map[string]bool{}
