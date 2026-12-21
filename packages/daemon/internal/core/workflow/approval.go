@@ -338,8 +338,12 @@ func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool
 }
 
 // rerunDelivered says whether the start of t's step at place was delivered: the run of that step's
-// role there of the highest entry stands, s no longer owes it, and no start of t waits for its agent
-// at that place (a held start raises no entry, so the highest run is an earlier one).
+// role there of the highest entry stands, s owes no start of that step at that entry or a later one,
+// and no start of t waits for its agent at that place (a held start raises no entry, so the highest
+// run is an earlier one). An owe of a later entry is a start owed after that run (a new commit's),
+// which no run has taken yet: the run before it is not the place's start (CHECK's S3OnMain finding C
+// of 2026-12-20 23:4xZ: read by equality, run 5 under an owe of entry 6 looked delivered, the owe
+// was mooted, and nothing ran at the place again).
 func rerunDelivered(s State, t Task, place int64) bool {
 	step, ok := stepAt(t, place)
 	if !ok || slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == place }) {
@@ -347,7 +351,7 @@ func rerunDelivered(s State, t Task, place int64) bool {
 	}
 	run, ok := entryRun(s.Runs, t.ID, place, step.Role)
 	return ok && run.Given && !slices.ContainsFunc(s.Owed, func(o Owed) bool {
-		return o.Task == t.ID && o.Place == place && o.Role == step.Role && o.Entry == run.Entry
+		return o.Task == t.ID && o.Place == place && o.Role == step.Role && o.Entry >= run.Entry
 	})
 }
 
