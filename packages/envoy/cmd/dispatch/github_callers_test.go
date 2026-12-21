@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -299,10 +298,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	// c2's branch, so c1, a check of the whole issue, is not yet due there, and that read lists no
 	// check run. c2's pass at botResultCommit, a commit no stored head names, has that read ask
 	// GitHub for the commit's pull requests in acme/results, the issue's own repository
-	// (serverRateGitHub.serve answers none). This build reads a check's branches but creates them
-	// only from the next version of its manifest (pmdoc's creatable_since), so the document is
-	// written while the package creates that version's elements, as DISPATCH_TEST_CREATE_STAGED
-	// makes a process create them.
+	// (serverRateGitHub.serve answers none). This build, at block schema 19, creates a check's
+	// branches, so the document is written as any other.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -314,9 +311,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restoreCreate := pmdoc.CreateStagedForTest()
 	created := call(t, http.MethodPost, "/api/v1/issues/"+botIssue.Key+"/artifacts", string(botVerification), http.StatusCreated)
-	restoreCreate()
 	var botDocument struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -452,7 +447,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead, Proof: mergewindow.Readiness{Ready: true}}},
+			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
 			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
 			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
 		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40),

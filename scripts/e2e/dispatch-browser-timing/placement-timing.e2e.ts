@@ -102,13 +102,23 @@ function charWork(placement: Work[], card: Work[]): PerChar {
   return { total, kinds, nestedCard };
 }
 
+/** Lets the page go quiet before a row times it: its fonts load, then thirty frames pass, each
+ *  with the task after it, so the first character's work is its own. The task is a message posted
+ *  on a MessageChannel from the frame's callback, which the page runs after the frame, as it would
+ *  a timer's, with no timer and no duration. */
 async function settleFrames(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready;
-    for (let frame = 0; frame < 30; frame += 1) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      requestAnimationFrame(() => setTimeout(resolve, 0));
-      await promise;
+    const channel = new MessageChannel();
+    try {
+      for (let frame = 0; frame < 30; frame += 1) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        channel.port1.onmessage = () => resolve();
+        requestAnimationFrame(() => channel.port2.postMessage(undefined));
+        await promise;
+      }
+    } finally {
+      channel.port1.close();
     }
   });
 }

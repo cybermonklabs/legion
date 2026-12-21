@@ -168,7 +168,10 @@ func (r *reconnectingStreamReads) StreamInfo(stream string, _ ...nats.JSOpt) (*n
 
 // A reconnect wait's RequestTimeout cap ends that wait, not the start. Each row keeps a real
 // connection down past the first cap on the client's fake clock, observes a second read and a
-// second reconnect wait, then restores it before the caller's context or hang guard ends.
+// second reconnect wait, then restores it before the caller's context or hang guard ends. A read
+// whose watch answers the connection's loss before the read itself runs is abandoned and runs on
+// (boundedBeside), so it can reach reads only after the wait has armed its next cap: each count is
+// read once the read it counts has landed (landedReads), not at that arm.
 func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 	t.Parallel()
 	for _, loss := range []bool{false, true} {
@@ -208,13 +211,13 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 
 			firstCap := start.Add(RequestTimeout)
 			fake.AwaitArmedAt(t, "the first reconnect wait's cap on the wait's clock", firstCap)
-			if got := reads.reads.Load(); got != 1 {
+			if got := landedReads(t, reads, "the wait's first read", 1); got != 1 {
 				t.Fatalf("the wait made %d reads before its first reconnect cap, want 1", got)
 			}
 			fake.Set(firstCap)
 			secondCap := firstCap.Add(RequestTimeout)
 			fake.AwaitArmedAt(t, "a second reconnect wait after the first cap ended", secondCap)
-			if got := reads.reads.Load(); got != 2 {
+			if got := landedReads(t, reads, "the wait's second read", 2); got != 2 {
 				t.Fatalf("the wait made %d reads once its first reconnect cap ended, want 2", got)
 			}
 			fake.Set(secondCap.Add(-time.Nanosecond))
@@ -235,4 +238,13 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// landedReads waits until reads holds the wait's want-th read, and returns the count then.
+func landedReads(t *testing.T, reads *reconnectingStreamReads, what string, want int32) int32 {
+	t.Helper()
+	return testwait.Until(t, what, func() (int32, bool) {
+		got := reads.reads.Load()
+		return got, got >= want
+	})
 }

@@ -36,6 +36,10 @@ const messages = Array.from({length: 101}, (_, i) => "Commit " + i + "\\n\\nDisp
 const seed = {"acme/widgets": {
   installation_id: 1, contents: "read", actions: "read", pull_requests: "read",
   commit_pulls: {[sha]: [7]},
+  check_runs: {[sha]: [
+    {app_id: null, check_suite_id: 1, conclusion: null, id: 1, name: "no-app", status: "queued"},
+    {check_suite_id: 2, conclusion: null, id: 2, name: "actions", status: "queued"}
+  ]},
   pulls: {
     7: {head_sha: sha, head_repo: "acme/widgets", head_ref: "work/neutral", base_ref: "main",
       state: "closed", merged: true, title: "A change", body: "Dispatch: PROOF-1",
@@ -110,7 +114,11 @@ assert.equal(after.paths["/healthz"], 1);
 assert.ok(Object.keys(after.paths).every((path) => !path.startsWith("/__fixture/")));
 await putFixture("/__fixture/requests", {});
 assert.deepEqual((await get("/__fixture/requests")).paths, {});
-console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
+// The badge's browser rows take what they cover from these two answers.
+const checkRuns = (await get("/repos/acme/widgets/commits/" + sha + "/check-runs")).check_runs;
+assert.deepEqual(checkRuns.map((run) => [run.name, run.app]),
+  [["no-app", null], ["actions", {id: 15368, slug: "github-actions"}]]);
+console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters, check-run Apps");
 process.exit(0);`),
       ],
       bound: "short",
