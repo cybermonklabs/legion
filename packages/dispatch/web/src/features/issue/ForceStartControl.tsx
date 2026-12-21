@@ -12,6 +12,11 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { badgeReachHandlers } from "./badge-select";
 
+/** Marks the Force start trigger, so a view that restores focus to it finds it by this mark and
+ *  not by its accessible name, which is copy. */
+const FORCE_START_TRIGGER_ATTRIBUTE = "data-force-start-trigger";
+export const FORCE_START_TRIGGER_SELECTOR = `[${FORCE_START_TRIGGER_ATTRIBUTE}]`;
+
 /** Observe AuthGate's cookie-authority answer without starting another read.
  *  A failed refresh can retain cached authority, so only a successful answer grants visibility. */
 export function ForceStartControl({ issueKey }: { issueKey: string }): ReactNode {
@@ -98,6 +103,7 @@ function ForceStartAction({ issueKey, login }: { issueKey: string; login: string
     <div className="flex min-w-0 flex-wrap items-center gap-2" {...badgeReachHandlers()}>
       <button
         aria-label={`Force start ${issueKey}`}
+        {...{ [FORCE_START_TRIGGER_ATTRIBUTE]: "" }}
         className={pageHeaderControl}
         {...heldPress(busy || outcome?.state === "started" || outcome?.state === "pending", start)}
         type="button"

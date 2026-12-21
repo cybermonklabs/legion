@@ -572,9 +572,7 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if !r.runsLane(record.LaneOf(row.Kind)) ||
-			(row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil) ||
-			(row.Kind == record.OutboxKindForceStartPublish && r.putForceStartState == nil) {
+		if !r.runsLane(record.LaneOf(row.Kind)) || r.missingPublisher(row.Kind) {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -582,6 +580,19 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		_ = r.runRow(ctx, row)
 	}
 	return nil
+}
+
+// missingPublisher says whether kind publishes only through a broker publisher this runner was not
+// given: such a row stays queued for a broker-enabled boot, and neither the drain nor the board
+// lane claims it. It is the one rule both read, so a later broker-only kind is named here alone.
+func (r *outbox) missingPublisher(kind record.OutboxKind) bool {
+	switch kind {
+	case record.OutboxKindProjectControllerPublish:
+		return r.putProjectController == nil
+	case record.OutboxKindForceStartPublish:
+		return r.putForceStartState == nil
+	}
+	return false
 }
 
 // outboxErrorInFull is the message of the lines that carry a failed run's whole error, in parts

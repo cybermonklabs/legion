@@ -193,6 +193,17 @@ To run one API test, use `go test -run '^TestName$' ./internal/dispatch/api` wit
 `TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
 `TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
+The `/auth/whoami` cookie-grant regressions run by name against an isolated test database:
+
+```sh
+DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
+go test -count=1 -run '^(TestWhoamiReportsTheCookiesCurrentForceStartGrant|TestWhoamiRefusesBearerWithoutACookie|TestWhoamiRefusesWhenItCannotReadTheForceStartGrant|TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead)$' ./internal/dispatch/routes
+```
+
+The first test checks the same cookie without a grant, with a stored grant, and after revocation.
+The bearer test keeps `/auth/whoami` closed to a credential that `/api/v1/whoami` accepts.
+The database-failure test makes only the grant table unavailable in its own database.
+
 The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
 Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
 Outside CI, the creation proof skips for a non-superuser because pg_textsearch is untrusted.

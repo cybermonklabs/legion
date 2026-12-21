@@ -22,7 +22,7 @@
 -- docs/rollbacks/20261208121431_force_start_decisions.md says. Then run it with the project's
 -- daemon stopped and before the earlier image is pinned, with <PROJECT> the project's key, through
 -- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the ways
--- back of the rollback ("The ways back a rollback runs" in docs/kubernetes.md). It deletes only
+-- back of the rollback (docs/kubernetes/the-ways-back-a-rollback-runs.md). It deletes only
 -- that project's publication rows still queued, which abandons those publications. It keeps the
 -- table, its decisions and this migration's schema_version row: other projects may still use them,
 -- a committed decision is never deleted to let an earlier daemon read it, and a roll forward, which

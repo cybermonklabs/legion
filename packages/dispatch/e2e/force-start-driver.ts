@@ -1,8 +1,9 @@
 /** `bun packages/dispatch/e2e/force-start-driver.ts <config.json>`: the browser and command driver
  *  of TestForceStartRunningStack (packages/daemon/internal/daemon/force_start_stack_live_test.go).
- *  It reads one JSON order a line on stdin and answers each with one JSON line on stdout. It lives
- *  in @legion/dispatch-e2e, so @playwright/test, the broker client and the page helpers resolve
- *  from its own directory. It uses no Playwright reset fixture.
+ *  It reads one JSON order a line on stdin and answers each with one JSON line on stdout; its
+ *  browser proof is force-start-browser.ts. It lives in @legion/dispatch-e2e, so @playwright/test,
+ *  the broker client and the page helpers resolve from its own directory. It uses no Playwright
+ *  reset fixture.
  *
  *  The configuration and every credential file are private. Only allowlisted, non-secret evidence
  *  reaches `out`. Each error the driver reports is its real one, with each credential it holds,
@@ -19,11 +20,15 @@ import { setTimeout as later } from "node:timers";
 import { promisify } from "node:util";
 import { finishDeviceLogin, startDeviceLogin } from "@legion/cipher-client/device-login";
 import { dpopKeyOf, importDpopKey } from "@legion/cipher-client/dpop";
-import { type Browser, chromium, expect, type Response } from "@playwright/test";
+import { type Browser, chromium } from "@playwright/test";
 import { z } from "zod";
-import { expectTimeout } from "./expect-timeout";
-import { issueDetailsButton, openIssueDetails } from "./issue-details";
-import { withIssuePage } from "./issue-page-option";
+import {
+  BrowserOrderSchema,
+  browserCase,
+  type Driver,
+  MissingProjectForceStart,
+  ProjectSurfaceSchema,
+} from "./force-start-browser";
 
 const exec = promisify(execFile);
 interface Config {
@@ -97,25 +102,6 @@ const CommandOrderSchema = z.object({
   as: z.string(),
   issue: z.string(),
 });
-const ProjectSurfaceSchema = z.object({
-  key: z.string(),
-  view: z.enum(["Board", "List"]),
-  filter: z.string(),
-  neighbor: z.string(),
-});
-const BrowserOrderSchema = z.object({
-  op: z.literal("browser"),
-  as: z.string(),
-  issue: z.string(),
-  visible: z.boolean(),
-  newPage: z.boolean(),
-  project: ProjectSurfaceSchema.optional(),
-  conversation: z.boolean().optional(),
-  permission: z.enum(["absent-field", "failed-read"]).optional(),
-  click: z.boolean().optional(),
-  state: z.string().optional(),
-  code: z.string().optional(),
-});
 const BeginBrowserOrderSchema = z.object({
   op: z.literal("begin-browser"),
   name: z.string(),
@@ -176,7 +162,6 @@ const OrderSchema = z.discriminatedUnion("op", [
 type Order = z.output<typeof OrderSchema>;
 type RequestOrder = z.output<typeof RequestOrderSchema>;
 type CommandOrder = z.output<typeof CommandOrderSchema>;
-type BrowserOrder = z.output<typeof BrowserOrderSchema>;
 type MintOrder = z.output<typeof MintOrderSchema>;
 type BrokerOrder = z.output<typeof BrokerOrderSchema>;
 type ConsentOrder = z.output<typeof ConsentOrderSchema>;
@@ -249,9 +234,6 @@ const browserRefreshes = new Map<string, () => void>();
 let browser: Browser | undefined;
 let serial = 0;
 let failure = "standalone driver response";
-/** `expect` for what the page shows, at the browser suite's wait for the server and the page
- *  (`expectTimeout`): no test runner sets one here, and Playwright's own default is 5 s. */
-const expectPage = expect.configure({ timeout: expectTimeout });
 function safe(text: string): string {
   if ([...secrets].some((secret) => secret.length > 3 && text.includes(secret)))
     throw new Error("credential appeared in evidence; output withheld");
@@ -558,378 +540,26 @@ async function command(order: CommandOrder) {
   await evidence(`${++serial}-${order.op}-${order.as}-${order.issue}.json`, answer);
   return answer;
 }
-class MissingProjectForceStart extends Error {}
-
-async function browserCase(
-  order: BrowserOrder,
-  refresh?: { ready: () => void; wait: Promise<void> }
-) {
-  const c = cookieCredential(order.as);
-  // Playwright itself adds --no-sandbox (chromiumSandbox is unset) and --disable-dev-shm-usage,
-  // which Chromium needs as a non-root user in the Job's gVisor container.
-  browser ??= await chromium.launch({ executablePath: config.browser, headless: true });
-  const context = await browser.newContext({
-    baseURL: config.url,
-    viewport: { width: 1440, height: 1000 },
-    serviceWorkers: "block",
-  });
-  const value = c.cookie.slice(c.cookie.indexOf("=") + 1);
-  await context.addCookies([
-    { name: "dsession", value, url: config.url, httpOnly: true, sameSite: "Lax" },
-  ]);
-  if (order.newPage) await withIssuePage(context, c.owner);
-  const trace: unknown[] = [];
-  const forcePosts: string[] = [];
-  const project = order.project;
-  if (project) {
-    context.on("request", (req) => {
-      const path = new URL(req.url()).pathname;
-      if (req.method() === "POST" && path.endsWith("/force-start-requests")) forcePosts.push(path);
-    });
-  }
-  let failPermissionReads = false;
-  let failedPermissionReads = 0;
-  await context.route("**/auth/whoami", async (route) => {
-    if (failPermissionReads) {
-      await route.abort("failed");
-    } else if (order.permission === "absent-field") {
-      const response = await route.fetch();
-      if (response.status() !== 200) {
-        await route.fulfill({ response });
-        return;
-      }
-      const body = object(await response.json());
-      expect(body.force_start, "older-server case begins with a real granted answer").toBe(true);
-      // Model an older server's answer shape: remove only force_start and change nothing else.
-      delete body.force_start;
-      await route.fulfill({ response, json: body });
-    } else await route.continue();
-  });
-  context.on("requestfailed", (req) => {
-    const path = new URL(req.url()).pathname;
-    if (path === "/auth/whoami") {
-      failedPermissionReads++;
-      trace.push({ method: req.method(), path, failure: req.failure()?.errorText });
-    }
-  });
-  context.on("response", (response) => {
-    const req = response.request();
-    const path = new URL(req.url()).pathname;
-    if (path.startsWith("/api/") || path === "/auth/whoami")
-      trace.push({ method: req.method(), path, status: response.status() });
-  });
-  const page = await context.newPage();
-  const surface = project?.view ?? (order.newPage ? "outline" : "classic");
-  const prefix = `${++serial}-page-${order.as}-${order.issue}-${surface}${order.conversation ? "-conversation" : ""}`;
-  const projectPath = project && `/projects/${project.key}/issues`;
-  const issues =
-    project?.view === "Board"
-      ? page.getByRole("region", { name: "Project board", exact: true })
-      : page.getByRole("table", { name: "Project issues table", exact: true });
-  const host = (key: string) =>
-    issues.locator(
-      project?.view === "Board" ? `[data-board-card="${key}"]` : `tr[data-issue-row="${key}"]`
-    );
-  const priority = (key: string) =>
-    host(key).getByRole("button", { name: `Priority of ${key} P0`, exact: true });
-  const actionName = `Force start ${order.issue}`;
-  const control = (project ? host(order.issue) : page).getByRole("button", {
-    name: actionName,
-    exact: true,
-  });
-  const postPath = `/api/v2/issues/${order.issue}/force-start-requests`;
-  let uiError: string | undefined;
-  try {
-    const readPermission = async (response: Response, visible: boolean) => {
-      const body = object(await response.json());
-      expect(body.login, "actual browser identity answered").toBe(c.owner);
-      if (order.permission === "absent-field")
-        expect(body, "older-server answer omits only the permission field").not.toHaveProperty(
-          "force_start"
-        );
-      else expect(body.force_start, "actual browser permission answer").toBe(visible);
-      trace.push({ path: "/auth/whoami", login: body.login, force_start: body.force_start });
-      await response.finished();
-    };
-    const openSurface = async () => {
-      if (project) {
-        failure = `${surface} preflight: view selection`;
-        const toggle = page.getByRole("button", { name: project.view, exact: true });
-        await toggle.click();
-        await expectPage(toggle).toHaveAttribute("aria-pressed", "true");
-        await expectPage(page).toHaveURL((url) => url.pathname === projectPath);
-        await expectPage(issues).toBeVisible();
-        return;
-      }
-      if (order.newPage) {
-        await expectPage(page.getByTestId("issue-column")).toBeVisible();
-        await expectPage(page.locator("[data-issue-page]")).toHaveCount(1);
-        await page.keyboard.press("Shift+M");
-        await expectPage(page.getByTestId("desktop-margin-shell")).toBeVisible();
-      } else {
-        // The helper waits Playwright's default, so the header is awaited here first.
-        await expectPage(issueDetailsButton(page)).toBeVisible();
-        await openIssueDetails(page);
-        await expectPage(page.locator("[data-issue-page]")).toHaveCount(0);
-      }
-    };
-    const shot = (suffix: string) =>
-      page.screenshot({ path: join(config.out, `${prefix}${suffix}.png`), fullPage: true });
-    const checkProjectRows = async () => {
-      if (!project) return;
-      await expectPage(host(order.issue), `${surface} target ${order.issue}`).toHaveCount(1);
-      await expectPage(priority(order.issue), `${surface} target has numeric P0`).toBeVisible();
-      await expectPage(priority(project.neighbor), `${surface} unrelated row has P0`).toBeVisible();
-    };
-    const capture = async (suffix: string, visible: boolean) => {
-      await page.setViewportSize({ width: 1440, height: 1000 });
-      if (project) {
-        failure = `${surface} preflight: project and both numeric P0 controls`;
-        await checkProjectRows();
-        await priority(order.issue).scrollIntoViewIfNeeded();
-        if (visible && suffix === "") {
-          await evidence(`${prefix}-preflight.json`, {
-            path: projectPath,
-            view: project.view,
-            target: order.issue,
-            ordinary: project.neighbor,
-            priority: 0,
-          });
-          await shot("-preflight-desktop");
-        }
-        failure = `${surface}: scoped ${actionName} visibility`;
-        if (visible) {
-          try {
-            await expectPage(control, failure).toBeVisible();
-          } catch (cause) {
-            await checkProjectRows();
-            await expectPage(control).toHaveCount(0);
-            throw new MissingProjectForceStart(failure, { cause });
-          }
-          await expectPage(page.getByRole("button", { name: actionName, exact: true })).toHaveCount(
-            1
-          );
-        } else {
-          await expectPage(page.getByRole("button", { name: actionName, exact: true })).toHaveCount(
-            0
-          );
-        }
-      } else if (visible) await expectPage(control).toBeVisible();
-      else await expectPage(control).toHaveCount(0);
-      await page.screenshot({
-        path: join(config.out, `${prefix}${suffix}-desktop.png`),
-        fullPage: true,
-      });
-      await page.setViewportSize({ width: 390, height: 844 });
-      if (project) await checkProjectRows();
-      else if (order.newPage)
-        await expectPage(page.getByRole("dialog", { name: "Details", exact: true })).toBeVisible();
-      if (visible) await expectPage(control).toBeVisible();
-      else await expectPage(control).toHaveCount(0);
-      await page.screenshot({
-        path: join(config.out, `${prefix}${suffix}-phone.png`),
-        fullPage: true,
-      });
-    };
-    if (order.permission === "failed-read") await page.clock.install();
-    const initial = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === "/auth/whoami" &&
-        response.status() === 200,
-      { timeout: 60_000 }
-    );
-    await page.goto(
-      project
-        ? `${projectPath}?q=${encodeURIComponent(project.filter)}`
-        : `/issues/${order.issue}${order.conversation ? "/conversation" : ""}`
-    );
-    await readPermission(await initial, order.visible);
-    await openSurface();
-    failure = "browser scoped control visibility";
-    await capture("", order.visible);
-    if (refresh !== undefined && !order.click) {
-      // The rig deletes this signed-in person's stored grant between these two orders.
-      refresh.ready();
-      await refresh.wait;
-      await page.setViewportSize({ width: 1440, height: 1000 });
-      failure = "browser revoked grant refresh";
-      const refreshed = page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" &&
-          new URL(response.url()).pathname === "/auth/whoami" &&
-          response.status() === 200,
-        { timeout: 60_000 }
-      );
-      await page.reload();
-      await readPermission(await refreshed, false);
-      await openSurface();
-      await capture("-revoked", false);
-    }
-    if (order.permission === "failed-read") {
-      expect(order.visible, "failed refresh begins with granted browser authority").toBe(true);
-      failPermissionReads = true;
-      // Use the app's stale-query focus refetch, without reloading or replacing cached data.
-      await page.evaluate(() => {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          value: "hidden",
-        });
-        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-      });
-      await page.clock.fastForward(31_000);
-      await page.evaluate(() => {
-        Object.defineProperty(document, "visibilityState", {
-          configurable: true,
-          value: "visible",
-        });
-        document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
-      });
-      await expectPage.poll(() => failedPermissionReads).toBeGreaterThan(0);
-      failure = "browser hides cached authority after failed permission refresh";
-      await capture("-failed-read", false);
-      if (project) await checkProjectRows();
-      else if (order.newPage) await expectPage(page.getByTestId("issue-column")).toBeVisible();
-      else await expectPage(issueDetailsButton(page)).toBeVisible();
-    }
-    let result: Record<string, unknown> = {},
-      status: number | undefined;
-    if (order.click) {
-      const selection =
-        project?.view === "List"
-          ? host(project.neighbor).getByRole("checkbox", {
-              name: `Select ${project.neighbor}`,
-              exact: true,
-            })
-          : undefined;
-      if (project) {
-        await page.setViewportSize({ width: 1440, height: 1000 });
-        await selection?.check();
-        if (selection) await expectPage(selection).toBeChecked();
-        await control.focus();
-      }
-      const originalHost = project ? await host(order.issue).elementHandle() : undefined;
-      const answer = page
-        .waitForResponse(
-          (response) =>
-            response.request().method() === "POST" && new URL(response.url()).pathname === postPath,
-          { timeout: 90_000 }
-        )
-        .catch(() => null);
-      if (project) await control.press("Enter");
-      else await control.click();
-      const response = await answer;
-      if (response === null) throw new Error("Force start POST did not answer within 90s");
-      status = response.status();
-      result = object(await response.json());
-      if (project && refresh && order.state === "pending") {
-        const id = z.string().parse(result.request_id);
-        expect(result, "real project-surface POST").toMatchObject({
-          issue: order.issue,
-          state: "pending",
-        });
-        await evidence(`${prefix}-pending.json`, { status, body: publicValue(result) });
-        const displayed = page.getByRole("status").filter({ hasText: id });
-        const checkView = async () => {
-          expect(new URL(page.url()).pathname, "action stayed on the same project surface").toBe(
-            projectPath
-          );
-          await expectPage(
-            page.getByRole("button", { name: project.view, exact: true })
-          ).toHaveAttribute("aria-pressed", "true");
-          if (selection) await expectPage(selection).toBeChecked();
-        };
-        const recordUIError = async (stage: string, cause: unknown) => {
-          const hostDetached =
-            originalHost !== undefined && !(await originalHost.evaluate((el) => el.isConnected));
-          uiError = redact(`${surface} ${stage}; hostDetached=${hostDetached}\n${describe(cause)}`);
-          await evidence(`${prefix}-ui-error.json`, { stage, hostDetached, error: uiError });
-          await shot("-ui-error");
-        };
-        try {
-          await expectPage(displayed).toContainText("Pending. No outcome is known.");
-          await expectPage(displayed).toBeVisible();
-          await expectPage(control).toBeFocused();
-          await checkView();
-          await shot("-pending");
-        } catch (cause) {
-          await recordUIError("pending confirmation", cause);
-        }
-        // The test holds only publication, not admission; release it after the actual pending
-        // answer so the same page can recover the stored decision, even when the row moved.
-        refresh.ready();
-        await refresh.wait;
-        if (!uiError) {
-          try {
-            const check = page.getByRole("button", { name: "Check result", exact: true });
-            await expectPage(check).toBeVisible();
-            const recovery = page
-              .waitForResponse(
-                (response) =>
-                  response.request().method() === "GET" &&
-                  new URL(response.url()).pathname === `${postPath}/${id}`,
-                { timeout: 60_000 }
-              )
-              .catch(() => null);
-            await check.click();
-            const recovered = await recovery;
-            if (recovered === null) throw new Error("Check result did not read the saved request");
-            expect(recovered.status()).toBe(200);
-            const body = publicValue(await recovered.json());
-            await evidence(`${prefix}-recovered.json`, body);
-            expect(body).toMatchObject({
-              result: { request_id: id, issue: order.issue, state: "started" },
-            });
-            await expectPage(displayed).toContainText("Started.");
-            await expectPage(displayed).toBeVisible();
-            await checkView();
-          } catch (cause) {
-            await recordUIError("terminal confirmation", cause);
-          }
-        }
-      } else if (order.state) {
-        failure = "browser displayed daemon result";
-        expect(result.state, "browser real daemon result").toBe(order.state);
-        const displayed = page
-          .getByRole("status")
-          .filter({ hasText: z.string().parse(result.request_id) });
-        await expectPage(displayed).toContainText(
-          order.state === "started" ? "Started." : z.string().parse(result.code)
-        );
-      }
-      if (order.code) {
-        failure = "browser named prerequisite refusal";
-        expect(result.code, failure).toBe(order.code);
-        if (!order.state)
-          await expectPage(
-            page
-              .getByRole("alert")
-              .filter({ hasText: z.string().parse(result.error ?? result.message) })
-          ).toBeVisible();
-      }
-      await page.screenshot({
-        path: join(config.out, `${prefix}-result-phone.png`),
-        fullPage: true,
-      });
-      await page.setViewportSize({ width: 1440, height: 1000 });
-      await page.screenshot({
-        path: join(config.out, `${prefix}-result-desktop.png`),
-        fullPage: true,
-      });
-    }
-    if (project)
-      expect(
-        forcePosts,
-        `${surface} must issue only the scoped POST, and only when clicked`
-      ).toEqual(order.click ? [postPath] : []);
-    if (order.click) await evidence(`${prefix}-result.json`, { status, body: publicValue(result) });
-    await evidence(`${prefix}-http.json`, trace);
-    return { status, body: result, stderr: uiError };
-  } finally {
-    await evidence(`${prefix}-http.json`, trace);
-    await context.close();
-  }
-}
+/** This driver as its browser proof takes it (force-start-browser.ts). */
+const driver: Driver = {
+  url: config.url,
+  out: config.out,
+  async browser() {
+    // Playwright itself adds --no-sandbox (chromiumSandbox is unset) and --disable-dev-shm-usage,
+    // which Chromium needs as a non-root user in the Job's gVisor container.
+    browser ??= await chromium.launch({ executablePath: config.browser, headless: true });
+    return browser;
+  },
+  person: cookieCredential,
+  serial: () => ++serial,
+  stage: (text) => {
+    failure = text;
+  },
+  evidence,
+  publicValue,
+  redact,
+  describe,
+};
 /** The request or command a `begin` order started under `name`. */
 function begun(name: string): Promise<unknown> {
   const found = pending.get(name);
@@ -971,12 +601,13 @@ async function act(order: Order): Promise<unknown> {
     case "legion":
       return command(order);
     case "browser":
-      return browserCase(order);
+      return browserCase(driver, order);
     case "begin-browser": {
       const ready = Promise.withResolvers<void>();
       const refresh = Promise.withResolvers<void>();
       browserRefreshes.set(order.name, () => refresh.resolve());
       const result = browserCase(
+        driver,
         { ...order, op: "browser", visible: true },
         { ready: () => ready.resolve(), wait: refresh.promise }
       );

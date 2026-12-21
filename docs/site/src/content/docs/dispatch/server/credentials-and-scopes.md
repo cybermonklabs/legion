@@ -58,8 +58,10 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
-A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
-Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
+A Dispatch sign-in holds the scopes its person approved: `person`, `p0`, `issue-create` and `force-start`, each only if requested and approved, possibly none.
+Both `p0` and `force-start` start unticked on its consent page.
+Force start is offered only to a current holder, and Dispatch checks the person's current grant again when verifying the token.
+Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0` or `force-start`; it may also hold `issue-create`, and may request any of them without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
@@ -114,9 +116,9 @@ Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resol
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`, every scope of `model.Scopes`.
+A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`, plus their current explicit `force-start` grant, if any.
 A personal token holds `p0` or `issue-create` only where its maker gave it, at the mint or at a later change of its scopes, and may hold either alone.
-A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]` (`defaultTokenScopes`).
+A mint that names no scopes gives every ordinary scope its maker holds except `p0`, `issue-create` and `force-start`, for a browser and for a token alike; a browser's default remains `["person", "approve"]` (`callerScopes` and `mintDefaultScopes` in `internal/dispatch/api/agent_tokens.go`).
 A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 The machine-login page starts a requested `issue-create` ticked.
@@ -126,7 +128,23 @@ With it on, issue creation requires `person` or `issue-create` within existing p
 Neither scope bypasses P0 or parent rules.
 Apart from Dispatch sign-ins and the token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
-Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
+Personal tokens cannot combine `read` with `approve`, `p0`, `issue-create` or `force-start`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
+
+The OAuth scope `force-start` is the independent capacity-override permission for one eligible run.
+It requires neither `person` nor `p0`, and a token may hold it alone.
+Dispatch records the authorized request, and the project's daemon decides whether the run may start.
+It has no generic browser, broker or personal-token default.
+The configured owner seed (`DISPATCH_FORCE_START_OWNER`, [Force start](/legion/dispatch/server/force-start/)) gives one person an explicit grant.
+Person and token grants live in `explicit_scope_grants`, outside the ordinary scope arrays.
+An older build's rewrite of those arrays neither drops nor grants `force-start`.
+Current credential scopes include the grant, but historical `act.scopes` never records `force-start`.
+Minting, widening a token's scopes and Dispatch sign-in consent require the current resolved credential to hold the scope.
+Browser kind alone grants no authority.
+Settings and consent offer its checkbox only while a successful `GET /api/v1/whoami` read names it for the caller.
+A failed refresh removes the offer even when the query cache retains an earlier successful answer.
+The mint and consent send filters omit a previously ticked Force start choice after that failure.
+The new-token and consent boxes start unticked, and clearing Act as you leaves Force start unchanged.
+On the new-token form, Read only clears Force start, and Force start clears Read only.
 
 ## Read-only tokens
 
@@ -137,9 +155,9 @@ It refuses `read` with `invalid_request` on an exchange for a job entry's token,
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
-A `read-person` token that names its person holds the `person` scope alone, never `approve` or `p0`, and every other read-only broker token holds no OAuth scope.
+A `read-person` token that names its person holds the `person` scope alone, never `approve`, `p0` or `force-start`, and every other read-only broker token holds no OAuth scope.
 A personal token minted with `read` is read-only too (`POST /api/v1/me/agent-tokens` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-Dispatch serves a read-only token on the reads of its read class that do not set `RefuseReadOnly` (`readEntry.RefuseReadOnly` in `internal/dispatch/api/read_classes.go`) and on the [caller-introspection routes](#caller-introspection), and on no other route.
+Dispatch serves a read-only token on the reads of its read class that do not set `RefuseReadOnly` (`readEntry.RefuseReadOnly` in `internal/dispatch/api/read_classes.go`) and on the [caller-introspection routes](#caller-introspection), and on the [Force start grant inventory](/legion/dispatch/server/force-start/), and on no other route.
 Every GET route declares a read class (`routeDecl.Read` in `internal/dispatch/api/routes_table.go`, or `routeRow.Read` in `internal/dispatch/api/routes_versions.go`): a read or a GET that writes.
 A read can still record token use, rebuild caches from stored data, or store a [search record](/legion/dispatch/server/search/).
 `register` refuses to mount a table with a GET row that has no class.
@@ -264,9 +282,9 @@ That person stays inside Dispatch: the result such a token writes names the run'
 Dispatch serves it on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope`, `internal/dispatch/api/routes_table.go`), so a route added later stays closed to it until its declaration admits it.
 No `routeRow`, the declaration of a `/api/v2` route, states it: of the two kinds of declaration only `routeDecl` has the field, which `v1Route` copies to the mounted route (`apiRoute.ResultsScope`, `internal/dispatch/api/routes_versions.go`).
 [`resultsOnlyRefusal` and `refuseLimitedToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/server.go) read that permission from the mounted declarations; it does not follow an assumed successor.
-It may also call the [caller-introspection routes](#caller-introspection).
+It may also call the [caller-introspection routes](#caller-introspection) and the [Force start grant inventory](/legion/dispatch/server/force-start/), `GET /api/v2/force-start-grants`, which every authenticated credential reaches (`AllCredentialsRead`).
 Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
-The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
+The refusal's message names the routes of the results list, the Force start grant inventory and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
 ## Approve-only tokens
@@ -288,6 +306,7 @@ A state the route does not declare is the decoder's `400 STATE_INVALID`.
 The `/api/v2` document lists the `403` on the operations the token may not call whole but those of the delivery and Legion rows of the INFRA-979 tree and of the test hooks, which list no refusal codes.
 The list is compiled against the route table once, as the table is built (`applyApprovePolicy`), and the table's rows carry what it admits.
 A table the list does not map onto is refused when it is built, so Dispatch does not start: an entry that names a route the table does not mount or names a route twice, a successor that is missing, deleted or not mounted, a state the successor does not declare or a state for a successor that takes none, a state for a successor the decoder does not read, where no state check holds the token, and no state for a successor that takes several operations by state.
+The token may also call the [Force start grant inventory](/legion/dispatch/server/force-start/), `GET /api/v2/force-start-grants`, which every authenticated credential reaches (`AllCredentialsRead`).
 Every other route of the table, and `GET /ws/live`, answers it `403 APPROVE_ONLY_TOKEN` (`contracts.DispatchApproveOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes and everything else it does.
 The refusal's message names both versions' routes of the approve list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
 The answer route serves every kind of ask, so `recordAnswer`, which both versions' answers call, refuses such a token the answer of any ask that is not an approval request with the same `403 APPROVE_ONLY_TOKEN`, once the ask's kind is read inside the answer's transaction and before anything is written (`approveOnlyAnswerRefusal`): a question's answer, its free text among it, is no approval.

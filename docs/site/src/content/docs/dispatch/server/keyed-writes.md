@@ -17,6 +17,7 @@ The fingerprint holds the route's pattern, so one key sent to a `/api/v1` route 
 A key is 1 to 128 letters, digits, `.`, `_`, `:` and `-`, bare or double-quoted, and belongs to the caller who sent it:
 a person's canonical login (from the dashboard or through a personal token), a CI job's run for its results token (`ci-run:<repository>#<check run>`, since the person its result entry names sent nothing), a service token's subject, or the shared agent token.
 Dispatch keeps each key's answer for 24 hours (`request_keys`, migration `0137`); the [maintenance sweep](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go) deletes older rows.
+A key is its caller's and not its session's, so the Force start decision `PUT`, which one session alone may make, refuses every other caller before the layer looks its key up, claims it or replays what it holds (`gateForceStartPublisher`, [Force start](/legion/dispatch/server/force-start/)).
 
 For an array or bodiless success, `Prefer: return=representation; include="dispatch-recipients"` asks this build for an object whose `value` is the original answer and whose `write_recipients` names its audience.
 A negotiated `204` becomes `200` with `value: null`.

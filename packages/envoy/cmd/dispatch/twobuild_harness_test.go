@@ -16,8 +16,8 @@
 // (twobuild_item_blocks_test.go), the board moves between equal neighbours beside a release that
 // takes its project's rank lock first (twobuild_ranks_across_projects_test.go), and the explicit
 // force-start grants this tree keeps through the rewrite of the personal tokens that hold them by
-// the first-rollout build and by the previous build (twobuild_force_start_test.go). This file is
-// the harness every twobuild_*_test.go starts its builds with.
+// the previous build (twobuild_force_start_test.go). This file is the harness every
+// twobuild_*_test.go starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names

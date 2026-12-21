@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,6 +74,10 @@ type forceStackRig struct {
 	handed          []string
 	sequence        int
 	actors          map[string]dispatch.ForceStartActor
+	// startsMu guards starts, every start's task hand-over (overrides.beforeStartTask): the
+	// outbox lanes append to it and firstPrompt reads it.
+	startsMu sync.Mutex
+	starts   []forceStackStart
 }
 
 type forceStackReply struct {
@@ -163,6 +168,11 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			o.controllerFirstWake = time.Hour
 			o.holdOutbox = func(row record.OutboxRow) bool {
 				return row.Kind == record.OutboxKindForceStartPublish && r.holdPublication.Load()
+			}
+			o.beforeStartTask = func(_ context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
+				r.startsMu.Lock()
+				defer r.startsMu.Unlock()
+				r.starts = append(r.starts, forceStackStart{row: row.ID, issue: row.Issue, role: payload.Role, named: payload.Claim, generation: payload.Generation, entry: payload.Entry})
 			}
 		},
 	}, nil)
@@ -466,6 +476,36 @@ func (r *forceStackRig) decision(id string) record.ForceStartDecision {
 	return *got
 }
 
+// forceStackStart is a start row at the hand-over of its task to the claim. The outbox mints that
+// task's delivery id from the row (outboxDeliveryPrefix and the row id), so the row is the
+// structured record a worker frame's delivery id is matched to.
+type forceStackStart struct {
+	row        int64
+	issue      string
+	role       claim.Role
+	named      claim.Token
+	generation uint64
+	entry      int64
+}
+
+// startDelivery is the delivery id of the first start handed to token's claim at generation and
+// entry, and false while no such start has reached its hand-over.
+func (r *forceStackRig) startDelivery(token claim.Token, generation uint64, entry int64) (string, bool) {
+	r.t.Helper()
+	r.startsMu.Lock()
+	defer r.startsMu.Unlock()
+	for _, start := range r.starts {
+		owner, err := record.ClaimOrOwn(r.daemon.project, start.issue, start.role, start.named)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		if owner == token && start.generation == generation && start.entry == entry {
+			return fmt.Sprintf("%s%d", outboxDeliveryPrefix, start.row), true
+		}
+	}
+	return "", false
+}
+
 func (r *forceStackRig) firstPrompt(result dispatch.ForceStartResult, expected dispatch.ForceStartActor, kind string) {
 	r.t.Helper()
 	decision := r.decision(result.RequestID)
@@ -514,9 +554,14 @@ func (r *forceStackRig) firstPrompt(result dispatch.ForceStartResult, expected d
 			r.t.Logf("firstPrompt launcher/agent log tail:\n%s", podsLog)
 		}
 	}()
+	// The worker's first prompt is the frame that carries the delivery id of the first start
+	// handed to this claim at this generation and entry, never a frame read by its words.
+	delivery := testwait.Until(r.t, "the first start handed to the claim at its generation and entry", func() (string, bool) {
+		return r.startDelivery(claim.Token(entry.Claim), *result.Generation, entry.Entry)
+	})
 	prompt := testwait.Until(r.t, "actual initial shimwire prompt delivery", func() (idleRigMessage, bool) {
 		for _, prompt := range r.daemon.agents.prompts(result.Issue, entry.Role) {
-			if prompt.Delivery != "" && strings.Contains(prompt.Text, entry.Task) {
+			if prompt.Delivery == delivery {
 				return prompt, true
 			}
 		}

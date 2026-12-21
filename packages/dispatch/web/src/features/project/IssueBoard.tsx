@@ -58,7 +58,7 @@ import {
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
-import { ForceStartControl } from "../issue/ForceStartControl";
+import { FORCE_START_TRIGGER_SELECTOR, ForceStartControl } from "../issue/ForceStartControl";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
 import { ProgressChips } from "../issue/ProgressChips";
@@ -146,7 +146,7 @@ class BoardForceStartFocus extends Component<
       card === null ||
       key === undefined ||
       !this.props.boardRef.current?.contains(card) ||
-      button.getAttribute("aria-label") !== `Force start ${key}`
+      !button.matches(FORCE_START_TRIGGER_SELECTOR)
     ) {
       return null;
     }
@@ -162,7 +162,7 @@ class BoardForceStartFocus extends Component<
     const key = CSS.escape(snapshot.key);
     this.props.boardRef.current
       ?.querySelector<HTMLButtonElement>(
-        `[data-board-card="${key}"] button[aria-label="Force start ${key}"]`
+        `[data-board-card="${key}"] ${FORCE_START_TRIGGER_SELECTOR}`
       )
       ?.focus();
   }
@@ -184,8 +184,9 @@ class BoardForceStartFocus extends Component<
  * an `article` so nothing interactive is nested in a control.
  *
  * Under its key and title, the card's row has these groups, in this order: Unread (the dot),
- * Priority, Claim, Progress (its task and child counts, together), Route (the mark of a route
- * nobody holds), Labels (the first ten, then "+N" for the rest, wrapping inside their own box)
+ * Priority, Force start (only for a credential whose whoami answer grants it), Claim, Progress
+ * (its task and child counts, together), Route (the mark of a route nobody holds), Labels (the
+ * first ten, then "+N" for the rest, wrapping inside their own box)
  * and Asks (the open-asks count). Each is one flex item, so a card too narrow for them moves the
  * last group that does not fit to the next line whole. Which cards' labels the reader opened is
  * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.

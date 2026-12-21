@@ -757,6 +757,12 @@ It probes each server directly for merge support, requiring it from the current 
 Against a previous build that supports merges, including the same-tree pairing, the blocker commands instead exit 0 and print the resulting list and the added, removed or unchanged keys; every case keeps at least one dependency.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
+Beside the previous release, the test holds an explicit `force-start` grant through the earlier build's rewrite of the personal tokens that hold it (`TestAnExplicitForceStartGrantSurvivesTheEarlierBuildsTokenRewrite` in `twobuild_force_start_test.go`).
+This tree boots with `DISPATCH_FORCE_START_OWNER` naming one person and mints that person's tokens, two of them holding `force-start`, and the earlier build reads each token and writes its scopes back whole, as it read them.
+A build that does not read the grant writes back the ordinary scopes alone.
+A build that reads it, as this tree built as the previous build does, writes `force-start` back with them, since a rewrite that leaves it out revokes the grant.
+This tree then still resolves both tokens and that person as holding `force-start`, and no other token, no other person and not the shared agent token as holding it.
+`explicit_scope_grants` keeps each grant's holder, giver and time, and `GET /api/v2/force-start-grants` lists exactly those rows.
 For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2`, the first-rollout build, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its dashboard publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
 The test ages the build's departure time, and its publish before it, past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).

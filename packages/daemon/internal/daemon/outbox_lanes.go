@@ -325,17 +325,10 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	// second connection it asks for while holding one (poolguard.ErrNestedAcquire).
 	ctx = pg.Worker(ctx, pg.ClassOutbox)
 	kinds := record.LaneKinds(lane.key.Lane)
-	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
+	if lane.key.Lane == record.LaneBoard {
 		// A pending publication may survive a return to dispatch_token_file. Keep it queued
 		// for a broker-enabled boot without letting it keep this board lane awake.
-		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
-			return kind == record.OutboxKindProjectControllerPublish
-		})
-	}
-	if lane.key.Lane == record.LaneBoard && r.putForceStartState == nil {
-		kinds = slices.DeleteFunc(kinds, func(kind record.OutboxKind) bool {
-			return kind == record.OutboxKindForceStartPublish
-		})
+		kinds = slices.DeleteFunc(kinds, r.missingPublisher)
 	}
 	clock := r.timers()
 	var next supervise.Cancel
