@@ -143,6 +143,8 @@ Each R4 part that drives code `W` predates compares `P` with nothing at `P`, log
 
 - `r4/outputs/merge-state-resolution`, since `W` has no merge-state reader;
 
+- `r4/outputs/context-end-path`, since `W` writes no line when a request's context ends;
+
 - in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
 
 Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `BASE_COMMIT`, the main the head contains, and `--artifacts` storing the evidence directory, which holds the copied records.
@@ -926,6 +928,9 @@ Before a step whose budget would bring its process to the next rate reading, the
 No window holds the restart, and each process's App group time is logged beside the plan's budget of it (`App entry group r4/listener-reason ... budget=<duration> window=10m0s`).
 The plan restarts each side once, before the ninth reason, and `TestIdentifierR4AppGroupRestartsWhereItsBudgetReachesTheReading` holds it to restart before a step that would reach the reading and before no other, at the same steps whatever a side's own times.
 `roster/lifetime` stops its process while the agents read's shared fetch is held at the listener hook: the case waits until the hook holds the read, stops the process, waits until the stop has ended the held read there, and only then lets later reads through, so each side's outcome, its status and call count, is what a stop makes of a held read and compares exactly; a read the hook does not hold before the stop, or a stop that does not end it, fails the case's setup by name.
+`outputs/context-end-path` reads, on a test-hooked stack of `B` and of `H`, a document whose name holds a lone CR by that name, while the harness holds `artifact_versions` in a transaction of its own, a table that read's handler reads only once every layer has passed it.
+Once a statement waits on that hold the case cancels the read, so its context ends while its handler runs, and it compares the line Dispatch writes then (`r4HookPathCase`): `B`'s names the decoded path in the escaped spelling slog's text handler writes, `H`'s names the words `a path that holds a lone carriage return` in its place (D13), its time binds to its side's window, its `remote` to its side's own connection, and every other attribute is exact.
+A read that ends before a statement waits on the hold, or a cancel that writes no such line naming the read's connection, fails the case's setup by name.
 `delivery-title/resolve-error` writes one comment as the person on `W`, `B` and `H` before its first window, so every side's stack holds the person graph node a comment's author takes before any window, whatever earlier cases left there.
 `target-read/moved-role-send` cuts the listener's NATS connection just after the proxy relays the answers to the role's two claim reads, so that the holder's session read starts on a reconnecting connection.
 Which answer a try gets is decided inside the listener, so each side's native probe takes another try on its stack after a miss it names, and its Dispatch drive another on a stack of its own, within `r4NativeMovedRoleCutTries` and `r4NativeMovedRoleDispatchTries` tries.
