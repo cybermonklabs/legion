@@ -393,6 +393,7 @@ async function tradeAnswer(request: Request): Promise<Response> {
     person: fakeBrokerOperator,
     project_scope: "named",
     session,
+    valid_for: 8,
     ...(project === "" ? {} : { projects: [project], scope: "legion-status" }),
   });
   return Response.json({
