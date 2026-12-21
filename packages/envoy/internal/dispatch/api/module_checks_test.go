@@ -135,3 +135,7 @@ func miscChecksTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v2/issues/{key}/results/dry-run": true,
+})

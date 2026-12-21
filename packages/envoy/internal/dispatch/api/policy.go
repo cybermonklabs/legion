@@ -39,6 +39,9 @@ type Policy struct {
 	ApproveOnly         bool
 	ApproveState        string
 	ApproveApprovalAsks bool
+	Delegation          DelegationWrite
+	DelegationState     string
+	DelegationRead      bool
 	// ResultsScope is a route a results token may call.
 	ResultsScope bool
 	// CallerIntrospection marks a route every credential class reaches.
@@ -117,6 +120,7 @@ func (p Policy) WithDefaults(defaults Policy) Policy {
 var operationOnlyFields = []string{
 	"Auth", "OAuthScopes", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
+	"Delegation", "DelegationState", "DelegationRead",
 }
 
 // defaultRefusals names each field of a module's default Policy that only a route's own
@@ -147,7 +151,7 @@ func (row routeRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm, AnswersLatency: row.AnswersLatency,
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields,
+		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 	}
 }
 
@@ -160,12 +164,13 @@ func (declaration routeDecl) policy() Policy {
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
+		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
 		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
 		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
 		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
 		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
-		AbsentFields: declaration.AbsentFields,
+		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
@@ -190,7 +195,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, Resumes: p.Resumes,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
-		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields,
+		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()
@@ -200,5 +205,8 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 	if strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") || pattern == versionPrefix(apiV2) {
 		version = apiV2
 	}
-	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope}
+	return apiRoute{
+		routeRow: row, Version: version, ResultsScope: p.ResultsScope,
+		Delegation: p.Delegation, DelegationState: p.DelegationState,
+	}
 }

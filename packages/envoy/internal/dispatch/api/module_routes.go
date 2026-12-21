@@ -66,6 +66,7 @@ func (route apiRoute) policy() Policy {
 	policy := route.routeRow.policy()
 	policy.ResultsScope = route.ResultsScope
 	policy.ApproveOnly, policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
+	policy.Delegation, policy.DelegationState = route.Delegation, route.DelegationState
 	return policy
 }
 

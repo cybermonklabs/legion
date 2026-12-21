@@ -672,3 +672,8 @@ func rewriteDefineTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddDelegationComputationRows(map[string]bool{
+	"POST /api/v2/markdown-round-trips":      true,
+	"POST /api/v2/markdown-file-round-trips": true,
+})

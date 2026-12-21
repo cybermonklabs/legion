@@ -17,6 +17,7 @@ var routePostV1MessagesIdReply = declareRoute(routeDecl{
 	Reread:     (*server).rereadMessageReply,
 	Successor:  successorIs(http.MethodPost, "/messages/{id}/replies"),
 	WriteClass: scopeSession,
+	Delegation: delegationMessageReply,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: replyRead{}, Request: messageReplyInput{}, Params: messageReplyQuery{},
