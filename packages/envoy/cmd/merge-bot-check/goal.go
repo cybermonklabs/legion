@@ -220,6 +220,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	// The walk ends at the boundary, or with none at a commit committed goalWalkFloor before the week
 	// before's start; the commits below it are not recorded.
 	floor := r.From.Add(-goalWeek - goalWalkFloor)
+	boundary := r.From.Add(-goalWeek - goalBoundarySlack)
 	for i := range r.MainHistory.Commits {
 		commit := &r.MainHistory.Commits[i]
 		if commit.CommittedAt.Before(floor) {
@@ -235,7 +236,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 			continue
 		}
 		commit.Pulls, commit.PullsRead = pulls, true
-		if pull, _ := commit.merge(); pull != nil && pull.MergedAt.Before(r.From.Add(-goalWeek-goalBoundarySlack)) {
+		if commit.mergedBefore(boundary) {
 			r.MainHistory.Commits = r.MainHistory.Commits[:i+1]
 			break
 		}
@@ -250,7 +251,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	}
 	r.Merged, r.MergedBefore = append([]int{}, merged...), append([]int{}, before...)
 	facts := map[int]bool{}
-	fetch := func(numbers []int) error {
+	readPullRequests := func(numbers []int) error {
 		for _, number := range numbers {
 			if facts[number] {
 				continue
@@ -264,10 +265,10 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		}
 		return nil
 	}
-	if err := fetch(merged); err != nil {
+	if err := readPullRequests(merged); err != nil {
 		return err
 	}
-	read := func(first, last time.Time) error {
+	readDispatchDays := func(first, last time.Time) error {
 		for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
 			var groups struct {
 				Groups []groupRecord `json:"groups"`
@@ -293,11 +294,11 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	// proved and the check reports UNKNOWN, so the reads reach the day before each creation.
 	utcDay := func(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 	first := utcDay(r.From).AddDate(0, 0, -1)
-	if err := read(first, utcDay(end)); err != nil {
+	if err := readDispatchDays(first, utcDay(end)); err != nil {
 		return err
 	}
 	for {
-		if err := fetch(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
+		if err := readPullRequests(newGoalReadiness(r.Groups, r.Stagings).candidates(r.From, end)); err != nil {
 			return err
 		}
 		earliest := first
@@ -310,7 +311,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		if !earliest.Before(first) {
 			break
 		}
-		if err := read(earliest, first.AddDate(0, 0, -1)); err != nil {
+		if err := readDispatchDays(earliest, first.AddDate(0, 0, -1)); err != nil {
 			return err
 		}
 		first = earliest
@@ -322,7 +323,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	onMain := goalOnMain(r)
 	for i := range r.PullRequests {
 		pr := &r.PullRequests[i]
-		if pr.Base == "" || pr.Base == goalMainBranch || pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number {
+		if pr.Base == "" || pr.Base == goalMainBranch || goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain) {
 			continue
 		}
 		stack, err := c.pullStack(ctx, o.repo, pr.Number)

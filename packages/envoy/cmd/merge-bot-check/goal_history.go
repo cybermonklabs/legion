@@ -103,16 +103,18 @@ func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalH
 	return h
 }
 
+func (c goalCommit) mergedBefore(at time.Time) bool {
+	pull, _ := c.merge()
+	return pull != nil && pull.MergedAt.Before(at)
+}
+
 // goalBoundary is the index of the walk's boundary in r's recorded history: the first commit, newest
 // first, whose pull request (goalCommit.merge) merged before the week before's start, with
 // goalBoundarySlack; -1 for none. Main moves forward through its first-parent commits in order, so
 // every older commit merged before it, and the walk ends there.
 func goalBoundary(r *goalRecord) int {
 	start := r.From.Add(-goalWeek - goalBoundarySlack)
-	return slices.IndexFunc(r.MainHistory.Commits, func(c goalCommit) bool {
-		pull, _ := c.merge()
-		return pull != nil && pull.MergedAt.Before(start)
-	})
+	return slices.IndexFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.mergedBefore(start) })
 }
 
 // goalHistoryUnusable is why main's recorded first-parent history cannot place merges into main,

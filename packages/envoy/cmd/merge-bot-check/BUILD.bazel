@@ -6,6 +6,7 @@ go_library(
         "dispatch.go",
         "failed_targets.go",
         "github.go",
+        "github_request.go",
         "goal.go",
         "goal_history.go",
         "goal_journal.go",

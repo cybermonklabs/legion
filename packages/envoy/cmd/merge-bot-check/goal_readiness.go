@@ -242,10 +242,14 @@ func goalMerged(pr pullRequest, from, end time.Time) bool {
 // goalMainBranch is the branch whose merges R10 counts, cybermonklabs/legion's default branch.
 const goalMainBranch = "main"
 
+func goalMergeIsOnMain(commit string, number int, onMain map[string]int) bool {
+	return commit != "" && onMain[commit] == number
+}
+
 // goalLanded reports whether pr merged into main in the window: its merge commit is a first-parent
 // commit of main that GitHub's commits/pulls answer gives as pr's merge (goalOnMain).
 func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool {
-	return goalMerged(pr, from, end) && pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number
+	return goalMerged(pr, from, end) && goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain)
 }
 
 // goalTarget is the branch pr merges into, its merge target, or why that is unknown: main for a
@@ -254,7 +258,7 @@ func goalLanded(pr pullRequest, from, end time.Time, onMain map[string]int) bool
 // of, so an upper layer based on the layer below targets main, open or not; else its base.
 func goalTarget(pr pullRequest, onMain map[string]int) (target, unknown string) {
 	switch {
-	case pr.MergeCommitSHA != "" && onMain[pr.MergeCommitSHA] == pr.Number:
+	case goalMergeIsOnMain(pr.MergeCommitSHA, pr.Number, onMain):
 		return goalMainBranch, ""
 	case pr.Base == "":
 		return "", "its base was not read"
@@ -411,16 +415,37 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	from, end := r.From, r.end()
 	slices.SortFunc(population, goalRankOrder)
 	top := population[:(len(population)+9)/10]
+	goalJudgeMedian(top, len(population), out)
+	goalJudgeHourlyWait(from, r.Days*24+1, readiness, top, out)
+	goalJudgeMergeFloor(from, end, r.Days, population, merged, before, countKnown, out)
+	goalJudgeBacklog(from, end, readiness, population, out)
+
+	var mergedWaits []time.Duration
+	for _, p := range population {
+		if goalMerged(p.pr, from, end) {
+			mergedWaits = append(mergedWaits, p.wait)
+		}
+	}
+	if len(mergedWaits) == 0 {
+		out.summary = append(out.summary, "median wait of the merged pull requests: none merged")
+	} else {
+		out.summary = append(out.summary, fmt.Sprintf("median wait of the %d merged pull requests: %s", len(mergedWaits), goalMedian(mergedWaits)))
+	}
+}
+
+func goalJudgeMedian(top []goalReady, population int, out *result) {
 	waits := make([]time.Duration, len(top))
 	for i, p := range top {
 		waits[i] = p.wait
 	}
 	median := goalMedian(waits)
-	out.summary = append(out.summary, fmt.Sprintf("top-ranked 10%%: %d of %d ready pull requests; median wait %s", len(top), len(population), median))
+	out.summary = append(out.summary, fmt.Sprintf("top-ranked 10%%: %d of %d ready pull requests; median wait %s", len(top), population, median))
 	if median > goalMedianLimit {
-		out.fail("top-ranked 10%% median wait %s exceeds 2h (%d of %d ready pull requests)", median, len(top), len(population))
+		out.fail("top-ranked 10%% median wait %s exceeds 2h (%d of %d ready pull requests)", median, len(top), population)
 	}
+}
 
+func goalJudgeHourlyWait(from time.Time, readings int, readiness goalReadiness, top []goalReady, out *result) {
 	// At each hourly reading the oldest of the top-ranked 10% ready and not merged has waited at
 	// most 4 hours. One of unknown readiness that has waited over 4 hours makes the reading UNKNOWN
 	// unless one that is ready has too, which fails it; one that has waited 4 hours or less cannot
@@ -432,7 +457,7 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		reason string
 	}
 	var oldest, firstOver, firstUnknown reading
-	readings, over, unknown := r.Days*24+1, 0, 0
+	over, unknown := 0, 0
 	for hour := range readings {
 		this, unread := reading{at: from.Add(time.Duration(hour) * time.Hour)}, reading{}
 		for _, p := range top {
@@ -480,7 +505,9 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		out.unread("at the hourly reading of %s the readiness of #%d, which has waited %s, over 4h, is unknown: the latest group left it out %s (%d of %d readings unknown)",
 			firstUnknown.at.Format(time.RFC3339), firstUnknown.number, firstUnknown.wait, firstUnknown.reason, unknown, readings)
 	}
+}
 
+func goalJudgeMergeFloor(from, end time.Time, days int, population []goalReady, merged, before int, countKnown bool, out *result) {
 	newly := 0
 	for _, p := range population {
 		if !p.first.Before(from) && p.first.Before(end) {
@@ -490,8 +517,8 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	// The floor is the smaller of the week before's merges a day and the window's newly ready a day,
 	// so after a week before with no merges it is 0 and cannot fail. Below the smaller of the two is
 	// below both: merged/days < before/7 and merged/days < newly/days.
-	days := float64(r.Days)
-	mergesADay, beforeADay, newlyADay := float64(merged)/days, float64(before)/7, float64(newly)/days
+	daysPerWindow := float64(days)
+	mergesADay, beforeADay, newlyADay := float64(merged)/daysPerWindow, float64(before)/7, float64(newly)/daysPerWindow
 	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))
 	if before == 0 {
 		floor += ", which cannot fail after a week before with no merges"
@@ -501,11 +528,13 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 		out.summary = append(out.summary, fmt.Sprintf("the floor is not judged: the count of merges into main is UNKNOWN; newly ready a day: %.2f", newlyADay))
 	default:
 		out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
-		if merged < newly && merged*7 < before*r.Days {
+		if merged < newly && merged*7 < before*days {
 			out.fail("merges a day %.2f fall below %s", mergesADay, floor)
 		}
 	}
+}
 
+func goalJudgeBacklog(from, end time.Time, readiness goalReadiness, population []goalReady, out *result) {
 	// No more are ready and not merged at the end than at the start. Those of unknown readiness at
 	// either end bound the two counts: more known at the end than may be at the start fails, no
 	// more that may be at the end than are known at the start passes, and anything between is
@@ -538,17 +567,5 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	case last+len(lastUnread) > start:
 		out.unread("whether more are ready and not merged at the end than at the start is unknown: %d at the start and %d at the end, and the readiness of %s is unknown",
 			start, last, strings.Join(unread, ", "))
-	}
-
-	var mergedWaits []time.Duration
-	for _, p := range population {
-		if goalMerged(p.pr, from, end) {
-			mergedWaits = append(mergedWaits, p.wait)
-		}
-	}
-	if len(mergedWaits) == 0 {
-		out.summary = append(out.summary, "median wait of the merged pull requests: none merged")
-	} else {
-		out.summary = append(out.summary, fmt.Sprintf("median wait of the %d merged pull requests: %s", len(mergedWaits), goalMedian(mergedWaits)))
 	}
 }
