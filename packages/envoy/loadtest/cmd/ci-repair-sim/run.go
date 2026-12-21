@@ -48,7 +48,7 @@ func runCmd(ctx context.Context, args []string) error {
 	fs.StringVar(&o.natsURL, "nats", "", "the hub's NATS URL")
 	fs.StringVar(&o.dispatchURL, "dispatch", "", "Dispatch's base URL, for /metrics")
 	fs.StringVar(&o.out, "out", "", "the directory to write the run's files to")
-	fs.StringVar(&o.startFile, "start-file", "", "the traffic starts once this file exists")
+	fs.StringVar(&o.startFile, "start-file", "", "the traffic starts once this file exists, and no earlier than the time (RFC 3339) it holds")
 	fs.StringVar(&o.fixtures, "fixtures", filepath.Join("scripts", "fixtures", "github", "recorded"), "the recorded bodies, relative to packages/envoy")
 	fs.StringVar(&o.repairSource, "repair-source", "", "internal/dispatch/cievents/repair.go, whose dueNeeds query the backlog sampler runs")
 	fs.StringVar(&o.phases, "phases", "1x=1h,10x=3h,1x-after=2h", "the phases: name=duration, scale from the name's NNx")
@@ -113,16 +113,21 @@ func runCmd(ctx context.Context, args []string) error {
 		case <-time.After(time.Second):
 		}
 	}
+	notBefore, err := startNotBefore(o.startFile)
+	if err != nil {
+		return err
+	}
 	generated := time.Now()
-	cfg.Start = generated.Add(o.lead).Truncate(time.Second)
+	cfg.Start = trafficStart(generated.Add(o.lead), notBefore)
 	world := Generate(shapes, cfg)
 	bodies, err := BodiesOf(world)
 	if err != nil {
 		return err
 	}
 	standIn.SetWorld(world)
-	fmt.Printf("world generated in %s: %d heads, %d runs, %d deliveries; traffic starts at %s\n",
-		time.Since(generated).Round(time.Millisecond), len(world.Heads), len(world.Runs), len(world.Deliveries), cfg.Start.Format(time.RFC3339))
+	fmt.Printf("world generated in %s: %d heads, %d runs, %d deliveries; traffic starts at %s (the start file's earliest: %s)\n",
+		time.Since(generated).Round(time.Millisecond), len(world.Heads), len(world.Runs), len(world.Deliveries), cfg.Start.Format(time.RFC3339),
+		orUnknown(formatTime(notBefore)))
 	if time.Now().After(cfg.Start) {
 		fmt.Printf("WARNING: the world took past its start (%s) to generate; its first deliveries go out late\n", cfg.Start.Format(time.RFC3339))
 	}
@@ -175,6 +180,47 @@ func runCmd(ctx context.Context, args []string) error {
 	}
 	obs.stop()
 	return obs.write(standIn.Requests())
+}
+
+// startNotBefore is the time the start file holds (RFC 3339), zero where it holds none. The harness
+// writes the time 6 minutes after the CI lane's activation returned, so every GitHub time of the
+// traffic is more than 5 minutes after the activation's database time: the margin past which
+// INFRA-7179's rule (spec v26) counts a fact as made after the activation.
+func startNotBefore(path string) (time.Time, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	text := strings.TrimSpace(string(b))
+	if text == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("the start file %s: %w", path, err)
+	}
+	return t, nil
+}
+
+// trafficStart is the traffic's start: earliest, or notBefore where that is later, rounded up to a
+// whole second, as GitHub's times are.
+func trafficStart(earliest, notBefore time.Time) time.Time {
+	start := earliest
+	if notBefore.After(start) {
+		start = notBefore
+	}
+	if whole := start.Truncate(time.Second); whole.Before(start) {
+		return whole.Add(time.Second)
+	}
+	return start
+}
+
+// formatTime is t in RFC 3339, "" for the zero time.
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // parsePhases reads "name=duration,…", each name's scale its leading NNx ("10x" is 10).
