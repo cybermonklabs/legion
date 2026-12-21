@@ -8727,8 +8727,8 @@ def gated : State :=
         id := "z", «at» := 1, state := TaskRunning, line := [stepOf Planning Planner "q"] }],
     runs := [run 1 Implementer "i" 1, run 2 Tester "t" 1] }
 
-/-- A held pass leaves the task at testing, asks its ancestry read and ends the reporting run. The gate, which task
-`z` keeps shut, asks `a`'s read wherever it is read (doc.go:569-574, as LEGION ruled on 2026-12-15, 22:33Z). -/
+/-- A held pass stays at testing, asks for its current ancestry read and ends the reporting run.
+The request is emitted even when the gate cannot open. -/
 theorem attesting_pass_waits :
     Valid gated (tester VerdictPass) ∧ Passing gated 200 (tester VerdictPass) ∧
     (step gated (NewReport 200 (tester VerdictPass))).1.tasks.map (fun u => (u.«at», u.wait)) =

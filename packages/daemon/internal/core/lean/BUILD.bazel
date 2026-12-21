@@ -38,6 +38,7 @@ lean_cores(
             "//packages/daemon/internal/core/leancopy:leancopy_test",
             "//packages/daemon/internal/core/leanlink:leanlink_test",
         ],
+        "plan-waits": ["//packages/daemon/internal/plan:plan_test"],
         "step-daemon": [
             "//packages/daemon/internal/core/daemon:daemon_test",
             "//packages/daemon/internal/core/daemon/leancopy:leancopy_test",
@@ -75,6 +76,7 @@ harness_test(
     src = "entry-test.test.sh",
     data = [
         "entry-test.sh",
+        ":Cores.Workflow.GateRepair",
         ":Cores.Workflow.C5",
         ":Cores.Workflow.Witnesses.MergedGate",
         ":Cores.Workflow.ProgressCloseRead",

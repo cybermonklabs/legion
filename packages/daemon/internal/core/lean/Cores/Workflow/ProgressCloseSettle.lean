@@ -51,7 +51,7 @@ namespace Close
 passed, the task of the same view moved to a state that is neither passed nor waiting for its attestation (returned,
 rejoined, released from its wait for its agent), or verifying where it merges (its merge taken). -/
 def CloseMoved (x y : Task) : Prop :=
-  y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed ∨ isDone x = true) ∧
+  y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed ∨ x.state = TaskDone) ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
       (y.state = TaskVerifying ∧ merges y = true)))
 
@@ -121,12 +121,11 @@ theorem closeMoved_done {x y : Task} (h : CloseMoved x y) (hd : y.state = TaskDo
   · rw [hs] at hd; exact absurd hd (by decide)
   · rw [hs] at hd; exact absurd hd (by decide)
 
-/-- A verifying task the close read it leaves as it was: the close moves only a running or passed task. -/
+/-- A verifying task stands through the close. The stale-gate repair only rejoins done attesters. -/
 theorem closeMoved_verifying {x y : Task} (h : CloseMoved x y) (hv : x.state = TaskVerifying) : y = x := by
-  rcases h with h | ⟨-, hx | hx, -⟩
+  rcases h with h | ⟨-, hx | hx | hx, -⟩
   · exact h
-  · rw [hv] at hx; exact absurd hx (by decide)
-  · rw [hv] at hx; exact absurd hx (by decide)
+  all_goals rw [hv] at hx; exact absurd hx (by decide)
 
 /-! ## Small readings -/
 
@@ -592,6 +591,33 @@ theorem gate_ready_input_finished {s : State} {t a u : Task} {i : Nat}
     (hu : u ∈ s.tasks) (hne : u.id ≠ t.id) (missing : GateMissingAt s t a i u.id) :
     Finished u = true :=
   ready u hu hne missing.2.2.2.1
+
+/-- The scheduled repair is requested by a real gate at an exact failed check, using
+the stored current head of that check's input. -/
+theorem staleGateInput_at_missing {s : State} {t a b : Task} {i : Nat}
+    (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hMerge : merges b = false) (hHead : b.passedHead ≠ "") (miss : GateMissingAt s t a i b.id) :
+    staleGateInput s a (Int64.ofNat (i + 1)) b.id = some { key := b.id, head := b.passedHead } := by
+  obtain ⟨hrun, hwait, hmerges, hstep, hlast, hpos⟩ := hg
+  obtain ⟨-, -, -, hread, hstale⟩ := miss
+  have gatePassed : gatedPassed t = true := by simp [gatedPassed, hmerges, hrun, hwait, hstep, hlast]
+  have hw := List.any_eq_true.mpr
+    (show ∃ merger ∈ s.tasks, (gatedPassed merger &&
+      decide (merger.«at» < Int64.ofNat merger.line.length) && !onMain merger &&
+      reads s.tasks merger.id b.id && !gateInputCovered s merger a (Int64.ofNat (i + 1)) b.id) = true from
+      ⟨t, ht, by simp [gatePassed, hpos, hoff, hread, hstale]⟩)
+  simp [staleGateInput, taskOf_mem hN hb, hDone, hMerge, hHead, hw, bne_iff_ne]
+
+theorem staleGateOrdinal_at_missing {s : State} {t a b : Task} {i : Nat}
+    (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) (hb : b ∈ s.tasks)
+    (hg : AtMergeGate t) (hoff : onMain t = false) (hDone : b.state = TaskDone)
+    (hMerge : merges b = false) (hHead : b.passedHead ≠ "") (miss : GateMissingAt s t a i b.id) :
+    staleGateOrdinal s a i = true := by
+  have read := staleGateInput_at_missing hN ht hb hg hoff hDone hMerge hHead miss
+  unfold staleGateOrdinal
+  exact Bool.and_eq_true.mpr ⟨miss.2.1,
+    List.any_eq_true.mpr ⟨b.id, miss.2.2.1, by rw [read]; rfl⟩⟩
 
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)

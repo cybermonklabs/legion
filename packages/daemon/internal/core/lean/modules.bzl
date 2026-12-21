@@ -420,6 +420,11 @@ MODULES = {
         "Cores.Daemon.WorkflowRun",
         "Cores.Workflow.PullRequestMergeWitness",
     ],
+    "Cores.PlanWaits.Link": [
+        "Cores.Codec",
+        "Cores.PlanWaits.Model",
+    ],
+    "Cores.PlanWaits.Model": [],
     "Cores.Tree": [
         "Cores.Tree.Cases",
         "Cores.Tree.Faults.AnyUnlabelledStops",
@@ -1126,6 +1131,9 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.GateRepair": [
+        "Cores.Workflow.LackingRules",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
     ],
@@ -1695,6 +1703,13 @@ MODULES = {
 
 # Each step entry's lean.modules and lean.archive, and the package of its go.fuzz target.
 ENTRIES = {
+    "plan-waits": {
+        "archive": "Cores.PlanWaits.Link",
+        "fuzz_package": "packages/daemon/internal/plan",
+        "modules": [
+            "Cores.PlanWaits.Model",
+        ],
+    },
     "step-daemon": {
         "archive": "Cores.Daemon.WorkflowLink",
         "fuzz_package": "packages/daemon/internal/core/daemon",

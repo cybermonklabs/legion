@@ -3816,7 +3816,7 @@ theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (sett
           h.rejoinAttester (Or.inr he) (h4.settings.1.symm.trans ha) (h4.settings.2.symm.trans hl)
       exact h5.good
     · have h5 : rejoinStaleFinishedAttesters before = before := by
-        simp [rejoinStaleFinishedAttesters, staleAttesterMoves, hl]
+        simp [rejoinStaleFinishedAttesters, staleRejoinIndices, staleAttesterMoves, hl]
       rw [h5]
       exact h4.good
 

@@ -18,9 +18,9 @@ the allocator at 3. The copy's settle of the attestations changes nothing there 
 because a task that waits at the merge's gate whose read is due and can never be asked, no run of it standing, is
 returned by the settle's return pass (`returnLacking`, LEGION's decision of 2026-12-17 08:05Z), and this module reads a
 shut gate the later passes keep. The settle's final pass (`rejoinStaleFinishedAttesters`) rejoins only a finished task
-that implements nothing, and every task here implements, so it keeps the gate's stepping too (`rejoinStale_of_noMoves`).
-Each planted output below changes one field the held move does not write, and the statements
-reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejected`
+that implements nothing; every task here and in each planted output implements, so that pass changes nothing either
+(`rejoinStale_of_noMoves`). Each planted output below changes one field the held move does not write, and the
+statements reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejected`
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
 `settleMovesFor_copy` and `settlePassesFor_copy` check are the registered statements word for word):
 

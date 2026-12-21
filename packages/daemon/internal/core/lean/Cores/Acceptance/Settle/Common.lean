@@ -138,7 +138,7 @@ theorem settleWith_patchedSettle_at (bad out : Stepping)
 it rejoins only the tasks those moves name. -/
 theorem rejoinStale_of_noMoves {st : Stepping} (h : staleAttesterMoves st.s = []) :
     rejoinStaleFinishedAttesters st = st := by
-  simp [rejoinStaleFinishedAttesters, h]
+  simp [rejoinStaleFinishedAttesters, staleRejoinIndices, h]
 
 instance (T : Task) (m : List Effect) : Decidable (AsksJoin T m) := by
   unfold AsksJoin

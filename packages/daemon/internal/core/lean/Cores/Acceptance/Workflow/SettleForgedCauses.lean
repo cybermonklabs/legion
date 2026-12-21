@@ -16,7 +16,7 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
 (`SettlePasses.lean`) refuses both: at every input with distinct task ids and every event of kind `Settle`, whatever
-its other fields, its four passes fix a step function's answer as the copy's (`settle_fixed`): the attestation pass by
+its other fields, its ordered passes fix a step function's answer as the copy's (`settle_fixed`): the attestation pass by
 `settled_determines`, the run end and the joins by their equations, and the release pass by `heldReleased_unique`,
 whose `ReleaseOne` states each release whole: a task not held at its retro left, a hold that still holds it told
 (`HoldTold`), or its place entered (`entry_unique`). `refutes_join_running` and `refutes_owe_retro` are the
