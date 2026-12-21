@@ -1995,6 +1995,9 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 			return false, err
 		}
 	}
+	// The move carries the settlement's reading (reportedMove): the head the report decides at and
+	// its verdict, which the move's own writes (the passed head it records) do not read again.
+	s.reported = &reportedMove{head: reportedReviewHead(s, pulls.own, task, row, ""), passed: step.passed()}
 	if step.passed() {
 		if err := e.passAttestedByReport(ctx, tx, s, task, step); err != nil {
 			return false, err
@@ -2013,6 +2016,41 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 		return false, err
 	}
 	return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
+}
+
+// reportedMove is the reading of a review step its report alone decides (githubDecides false) that
+// a move on that report carries on its scope (TaskScope.reported), taken before the move writes
+// anything: the head the report decides at (reportedReviewHead, the core's passedReviewHead there)
+// and whether the report passes (joinedStep.passed over its verdict and named failures). The move
+// records its passed head, binds the slot and ends the review's run by it (transitionReporting,
+// nameMoveEnd), and never asks again who decides after its own writes.
+type reportedMove struct {
+	head   string
+	passed bool
+}
+
+// reportedMoveOf is the reading a move on trigger of s's task carries: s's own where its settlement
+// took one (settleByReport), else, for a review's pass on a step GitHub does not decide, the
+// report's reading of handoff, the reviewer's row, read before the move writes anything; nil for
+// every other move.
+func (e *Engine) reportedMoveOf(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, handoff record.PhaseRow, pr *record.PullRequest) (*reportedMove, error) {
+	if s.reported != nil || trigger != TriggerReviewApproved {
+		return s.reported, nil
+	}
+	decides, err := e.githubDecides(ctx, tx, s, pr)
+	if err != nil || decides {
+		return nil, err
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return nil, err
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	report := joinedStep{row: handoff, byReport: true}
+	if report.named, err = e.reportNamed(ctx, tx, s, task, reviewPosition(s), run); err != nil {
+		return nil, err
+	}
+	return &reportedMove{head: reportedReviewHead(s, pr, task, handoff, ""), passed: report.passed()}, nil
 }
 
 // reportStale says whether the report of the review step at place of task, an attester on a plan

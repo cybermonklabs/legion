@@ -16,8 +16,9 @@ import (
 // inputs it failed (each a fail of C's run's entry and join attempt), the inputs it read (a read at
 // the joined head), the inputs whose passed head the base holds (on main), whether C's own pull
 // request merged, the head C's pull request stands at (headOne, its joined head, where empty), the
-// GitHub decision the reviewer's row holds (none where nil), and C's steps, its reviewer's last
-// (["reviewer"] where empty).
+// GitHub decision the reviewer's row holds (none where nil), C's steps, its reviewer's last
+// (["reviewer"] where empty), the commit the report names (headOne where empty), and whether a task
+// D that needs C merges in C's place (C the merging task where not).
 type attesterReport struct {
 	verdict      string
 	failed, read []string
@@ -26,6 +27,8 @@ type attesterReport struct {
 	head         string
 	decision     *record.ReviewDecision
 	steps        []string
+	commit       string
+	downstream   bool
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
@@ -51,6 +54,10 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	}
 	at := len(steps)
 	tasks = append(tasks, planTask{id: "c", steps: steps, agents: agents, needs: inputs, state: record.TaskRunning, place: stepPlace(at)})
+	if r.downstream {
+		tasks = append(tasks, planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"c"},
+			state: record.TaskWaiting, place: stepPlace(1)})
+	}
 	f := newAttestationFixture(t, tasks...)
 	pr := f.pulls["c"]
 	pr.HeadSHA = cmp.Or(r.head, headOne)
@@ -84,7 +91,7 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 		return nil
 	})
 	reviewed := reviewerRowOf(t, f.pool, f.issue.Key, "c")
-	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = headOne, "c-review", 1, r.verdict, "a breaks"
+	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = cmp.Or(r.commit, headOne), "c-review", 1, r.verdict, "a breaks"
 	reviewed.CompletedAt, reviewed.Decision = stepClock, r.decision
 	seedPhase(t, f.pool, reviewed)
 	for _, id := range r.onMain {

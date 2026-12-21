@@ -90,6 +90,15 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
+	// A move on a report that alone decides its review step (githubDecides false) carries the
+	// settlement's reading of it (reportedMove), taken here before the move writes anything: the
+	// passed head the move records and the binding it writes read it, and never ask again who
+	// decides once the move's own writes moved the task's passed head off the base.
+	reported, err := e.reportedMoveOf(ctx, tx, s, trigger, handoff, pr)
+	if err != nil {
+		return err
+	}
+	s.reported = reported
 	// An attesting task has no implementation step of its own. Return only the inputs its
 	// report failed, before the ordinary same-task return can stop it.
 	attesting := len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0
@@ -147,16 +156,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			}
 			// A review step GitHub does not decide (githubDecides false: the task's own work, or every
 			// input it attests, is on main) passes at the head its report decides at, the workflow
-			// core's passedReviewHead there (reportedReviewHead), and not at an approval's head.
-			if trigger == TriggerReviewApproved {
-				decides, err := e.githubDecides(ctx, tx, s, pr)
-				if err != nil {
-					return err
-				}
-				if !decides {
-					task, _ := s.plan.TaskOf(w.Task)
-					head = reportedReviewHead(s, pr, task, handoff, "")
-				}
+			// core's passedReviewHead there (reportedReviewHead), and not at an approval's head: the
+			// reading the move carries (reportedMove).
+			if reported != nil {
+				head = reported.head
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
@@ -189,16 +192,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	if trigger == TriggerReviewApproved && pr != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
 		// The binding is of the effective review approval of the task's head: GitHub's approval
-		// where GitHub decides the step, and where it does not (githubDecides false: the task's own
-		// work, or every input it attests, is on main) the report's, at the head the report decides
-		// at (reportedReviewHead), and only where the report is a pass (joinedStep.passed over its
-		// named failures): a fail of work on main moves on as after a pass (settleByReport) but
-		// approves nothing, and a request for changes or an approval GitHub holds beside the report
-		// never binds.
-		decides, err := e.githubDecides(ctx, tx, s, pr)
-		if err != nil {
-			return err
-		}
+		// where GitHub decides the step, and where it does not the report's, at the head the report
+		// decides at, and only where the report is a pass: the reading the move carries
+		// (reportedMove), taken before the move wrote the passed head. A fail of work on main moves on
+		// as after a pass (settleByReport) but approves nothing, and a request for changes or an
+		// approval GitHub holds beside the report never binds.
 		// The entry the approval was of is the one the reviewer's run stands on where the task
 		// stands (entryRunOn): the reviewer's entry is its run's.
 		reviewed, err := e.entryRunOn(ctx, tx, issue, w, claim.RoleReviewer)
@@ -207,14 +205,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		}
 		head := ""
 		switch {
-		case !decides:
-			task, _ := s.plan.TaskOf(w.Task)
-			report := joinedStep{row: handoff, byReport: true}
-			if report.named, err = e.reportNamed(ctx, tx, s, task, reviewPosition(s), reviewed); err != nil {
-				return err
-			}
-			if report.passed() {
-				head = cmp.Or(reportedReviewHead(s, pr, task, handoff, ""), pr.HeadSHA)
+		case reported != nil:
+			if reported.passed {
+				head = cmp.Or(reported.head, pr.HeadSHA)
 			}
 		case handoff.Decision != nil:
 			head = handoff.Decision.Head
