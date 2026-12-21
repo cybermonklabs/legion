@@ -7,7 +7,7 @@ The nightly run of `.github/workflows/e2e.yaml` runs `issue-create-clients.sh` a
 `composed-workflows.sh` runs a control only when a person gives it `--control`.
 So without the tests below, a broken control shows only when its driver next runs.
 
-Each control patch has a test in the build graph that applies the patch to a copy of what it mutates and builds the copy, with no run.
+The build graph can either compile a mutant or run a test against it.
 A pull request that changes the patch, its driver, or the code the patch applies to runs that test, so the break fails the pull request and names the control.
 The test runs in the test legs of `ci.yaml`, which select it from the graph like any other test.
 
@@ -18,6 +18,12 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
   It takes no fuzz, as neither the drivers' `patch --fuzz=0` nor composed-workflows' `git apply` does, and `--forward`, which no driver passes, refuses a patch the package already holds rather than reversing it.
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
+
+- A Go control that runs a test: `go_control_run_test` links the patched library into the test and any binaries in the test's runfiles.
+  It repeats the test's tags, services and environment and uses that test's configured runfiles.
+  Give it the exact test or subtest name and a diagnostic from the expected failing assertion.
+  A passing test, a different failure, or no matching `=== RUN` line fails the control.
+  A script test supplies its arguments and its equivalent run line.
 
 - A TypeScript control: a `ts_control_test` of `bazel/controls.bzl` in `scripts/BUILD.bazel`, a `bun_script_test` that applies the patch in its copy of the tree, then runs the type checks the driver runs, or that the web build a person makes for the driver runs: the dashboard's app program, and for `signin-scopes` contracts and cipher-client first.
   It runs neither the dashboard's bundle build nor, for `signin-scopes`, contracts' `gen:go` and the Go builds after it.

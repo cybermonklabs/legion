@@ -1,0 +1,51 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel:controls.bzl", "control_must_fail_test", "go_control_run_test")
+
+sh_test(
+    name = "control_run_test",
+    srcs = ["control_run_test.sh"],
+    args = ["$(rootpath //bazel:control_run.sh)"],
+    data = [
+        "//:bazel_pins",
+        "//bazel:control_run.sh",
+    ],
+)
+
+go_control_run_test(
+    name = "control_noop_inner",
+    filter = "TestAnswer",
+    library = "//bazel/controltest/fixture",
+    message = "the fixture answer changed",
+    patch = "noop.patch",
+    tags = ["manual"],
+    test = "//bazel/controltest/fixture:fixture_test",
+)
+
+control_must_fail_test(
+    name = "control_noop_must_fail",
+    control = ":control_noop_inner",
+)
+
+go_control_run_test(
+    name = "control_e2e_rebuild",
+    deadline = 900,
+    env = {
+        "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
+        "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },
+    filter = "TestExecutorReconcile/run/a_running_tool_is_attached",
+    library = "//packages/daemon/internal/agentsession/driver",
+    message = "want the tool's own result",
+    patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
+    services = ["postgres"],
+    tags = ["x86_64"],
+    test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

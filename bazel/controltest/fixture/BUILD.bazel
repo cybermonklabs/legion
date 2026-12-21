@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "fixture",
+    srcs = ["fixture.go"],
+    importpath = "github.com/sjawhar/legion/bazel/controltest/fixture",
+    visibility = ["//visibility:private"],
+)
+
+go_test(
+    name = "fixture_test",
+    srcs = ["fixture_test.go"],
+    embed = [":fixture"],
+    visibility = ["//bazel/controltest:__pkg__"],  # keep
+)
