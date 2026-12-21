@@ -2537,6 +2537,18 @@ func main() {
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
+	for cfg.MachineID == "gke" {
+		if _, err := bus.OpenKeyValue(stopping, client.Connection(), client.JS(), "envoy_storeaudit_later"); err == nil {
+			break
+		}
+		logger.Slog().Warn("waiting for the bucket envoy_storeaudit_later before /v1/sessions")
+		select {
+		case <-stopping.Done():
+			logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "wait for envoy_storeaudit_later"))
+			shutdownListener(logger, parts, listenerLoops{})
+		case <-time.After(2 * time.Second):
+		}
+	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
 	// During a rolling deploy the old task still holds the durable's push binding, and nats.Bind
