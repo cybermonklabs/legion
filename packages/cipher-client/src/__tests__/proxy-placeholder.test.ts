@@ -8,6 +8,7 @@
 // the client's injected clock, so no row sleeps.
 
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
@@ -127,7 +128,7 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
 });
 
 test("the proxy password is read independently of the application placeholder and held for redaction", async () => {
-  const password = `airlock-approve-${"b7".repeat(13)}C`;
+  const password = `airlock-${randomBytes(16).toString("hex")}-a-`;
   const broker = stubBroker(() => ({
     body: placeholderAnswer((answer) => {
       (answer.proxy as Record<string, unknown>).proxy_password = password;

@@ -26,7 +26,11 @@
 // which loads none of the envoy-client modules this file runs the session with.
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { holdUrlUserinfo, scrubError, scrubProcessStreams } from "../../../contracts/src/held-secrets";
+import {
+  holdUrlUserinfo,
+  scrubError,
+  scrubProcessStreams,
+} from "../../../contracts/src/held-secrets";
 import type { ApproveRoute } from "../../../envoy-client/src/bearer";
 import { brokerCredential } from "../../../envoy-client/src/broker-credential";
 import { DispatchClient } from "../../../envoy-client/src/dispatch-http";
