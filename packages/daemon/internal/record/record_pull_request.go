@@ -152,7 +152,11 @@ type PullRequest struct {
 	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
 	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
 	ReviewDecision *ReviewDecision
-	State          PullRequestState
+	// Approval is the approval of this pull request as the task's own, which the workflow core
+	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
+	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	Approval *Approval
+	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's

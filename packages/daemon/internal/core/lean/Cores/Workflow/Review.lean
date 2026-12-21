@@ -92,21 +92,37 @@ def stuckMergeStateWords (pr : PullRequest) (outcome : MergeOutcome) : String :=
     held := s!" GitHub holds {pr.reviewRequests} review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet."
   return s!"the reviewer approved head {pr.head} on pull request {prName pr.repo pr.number}, and GitHub reports that head {pr.mergeState} rather than one it would merge.{held} {pr.checks}. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open"
 
+/-- `workflow.commentReviewsDecideNothing`. -/
+def commentReviewsDecideNothing : String :=
+  "under review_on_github comment no review of the review App decides a round"
+
+/-- `workflow.verdictEnds`. -/
+def verdictEnds (head : String) : String :=
+  s!"only the reviewer's verdict at its completion at {head} or a REQUEST_CHANGES ends the round"
+
 def personApprovalUnreadWords (completedAt approved : String) (pr : PullRequest) : String := Id.run do
   let mut completedAt := completedAt
   if completedAt == "" then
     completedAt := "no head"
-  return s!"a person approved head {approved} on pull request {prName pr.repo pr.number}, and the reviewer completed its round at {completedAt}, so it has not read the approved code: only the reviewer's own APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
+  let mut ends := s!"only the reviewer's own APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
+  if pr.commentReviews then
+    ends := verdictEnds pr.head
+  return s!"a person approved head {approved} on pull request {prName pr.repo pr.number}, and the reviewer completed its round at {completedAt}, so it has not read the approved code: {ends}"
 
 def undecidedWords (d : ReviewDecision) (pr : PullRequest) : String := Id.run do
   let mut words :=
     s!"the reviewer completed its round on pull request {prName pr.repo pr.number} with no review that decides it: only an APPROVE of head {pr.head} or a REQUEST_CHANGES ends the round, from an account with write access to the repository or from the reviewer's own submit_review, which the daemon posts as the review App at the head its record holds (a review-App review the daemon did not submit for the reviewer's claim, or one it posted at a head the pull request has left, decides nothing), and a COMMENT decides nothing"
+  if pr.commentReviews then
+    words := s!"the reviewer completed its round on pull request {prName pr.repo pr.number} with no verdict that decides it: {commentReviewsDecideNothing}, so only the reviewer's verdict approve or changes at its completion at head {pr.head}, or an APPROVE of that head or a REQUEST_CHANGES from an account with write access to the repository, ends the round"
   if d.refused != "" then
     words := words ++ "; a review that would otherwise have decided this round was set aside - " ++ d.refused
   return words
 
-def setAsideWords (approved : String) (pr : PullRequest) : String :=
-  s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so only an APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
+def setAsideWords (approved : String) (pr : PullRequest) : String := Id.run do
+  let mut ends := s!"only an APPROVE of {pr.head} or a REQUEST_CHANGES ends the round"
+  if pr.commentReviews then
+    ends := verdictEnds pr.head
+  return s!"the reviewer approved {approved} on pull request {prName pr.repo pr.number}, which does not approve head {pr.head}: a push since may have changed code, so {ends}"
 
 def stuckRoleMessageWords (reason : String) : String :=
   "The round you approved is stuck: " ++ reason ++ "."

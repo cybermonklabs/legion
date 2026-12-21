@@ -195,6 +195,13 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		fact := intake.OpenedOn(repo, branch, pull)
 		fact.Reopened = recorded.numbered(repo, pull.Number) != nil
 		fact.StreamAt = at
+		// A reopen at another head than the record holds is a move the workflow core classifies
+		// from the commits it brought (recordedHeadCommits; R13 v117).
+		if fact.Reopened {
+			if fact.Commits, err = w.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA, pull.Base.Ref); err != nil {
+				return nil, fmt.Errorf("read the commits of %s#%d at %s: %w", repo, pull.Number, pull.Head.SHA, err)
+			}
+		}
 		eventID := fmt.Sprintf("opened-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, repo, pull.Number, time.Now().UnixNano())
 		if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 			return nil, fmt.Errorf("apply the open pull request %s#%d read from GitHub: %w", repo, pull.Number, err)

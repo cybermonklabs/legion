@@ -144,17 +144,18 @@ var otherFactBoundedReads = map[string]string{
 	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
 	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, as many as a review's",
 	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
+	"ReadHeadCommits":          "a synchronize, a close or a reopen of a pull request has the commits its new head brought read before it is applied (readHeadCommits): one AckWait window holding the read of the recorded head and the compare GitHub answers; it is no review, so recordedPullRequest answers true with no read of the pool and the review resolver does not touch it: one bounded window, fewer than a review's two",
 	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field
 // name, with what each is instead. Nothing bounds them and nothing in the limit answers for them.
 var consumerSpecNotReads = map[string]string{
-	"Now":             "the clock Consumers reads when it records a consumer opened or a message handled and when Lag measures an age; it leaves neither the process nor the handling's own goroutine",
 	"RankWatch":       "admission's watch of another project's issue, which the decode asks whether its current decision's read set, or a read still out, names the issue or a blocker of it (Admission.RankWatch); it reads a map in the process under a mutex and waits on nothing else",
 	"WakeOutbox":      "the outbox lane's wake a give-up calls once its transaction has committed a notice, after the handling; it signals a channel and waits on nothing",
 	"DispatchGivenUp": "the issue reconcile's wake a give-up of a Dispatch message calls once its transaction has committed, after the handling; it records the issue under a mutex, signals a channel and waits on nothing",
 	"DispatchGap":     "the issue reconcile's wake the creation of the Dispatch consumer past a gap calls, at an open of the consumers, outside every handling; it marks a flag under a mutex, signals a channel and waits on nothing",
+	"Connect":         "the dial of one fresh consumer name's own NATS connection, which the consumers make when they open, create or read a consumer (OpenConsumers, SetRepositories, SetRankProjects, Lag) on fresh names; no fact's handling calls it",
 }
 
 // recordedPullRequestRead is the one bounded read of a review's handling that reflection cannot

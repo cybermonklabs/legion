@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The plugin loads on upstream Oh My Pi 19 as well as on the fork the repository pins. Upstream
+  refused the whole extension, so its sessions had no Envoy and no `dispatch` command: the
+  `envoy-message` card's renderer imported `Box`, `Spacer` and `Text` from `@oh-my-pi/pi-tui`,
+  which upstream no longer serves an extension. The card is now rows drawn at a width, which both
+  hosts take, measured with the host's own text width and with its border glyphs read from either
+  host's theme; it shows terminal escapes and control characters as nothing and a tab as three
+  spaces. The pack check now fails a bundle that upstream Oh My Pi 19.8.2 would refuse: one that
+  statically imports a name or module upstream does not serve an extension, or dynamically imports
+  an `@oh-my-pi/pi-tui` subpath it does not serve (`scripts/host-exports.json`).
+time: 2026-12-19T03:54:32Z
+custom:
+  Issue: INFRA-9257

@@ -317,11 +317,13 @@ func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *te
 		got := r.apply(reviewed.Key, workflow.NewReport(0, reviewed))
 		effects := workflowEffects(got.Effects)
 		// The round answers nothing, so the review-stuck notice is followed by the round's ask (site
-		// (ii)), which the runner sends nothing for at once (TestARoundIsNotSentAtOnce).
-		if len(effects) != 2 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
-			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" || effects[1].Kind != workflow.EffectRound {
-			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion, then the round", got.Effects)
+		// (ii)), which the composed route turns into the Open of its round obligation in the same step:
+		// no round effect reaches the runner, and the table holds the round's entry.
+		if len(effects) != 1 || effects[0].Kind != workflow.EffectNotice || effects[0].Notice.Kind != workflow.NoticeReviewStuck ||
+			effects[0].Notice.Topic == "" || effects[0].Notice.Summary == "" {
+			t.Fatalf("the reviewer's report emitted %+v, want the review-stuck notice naming the reviewer's topic and the completion alone", got.Effects)
 		}
+		roundEntry(t, r)
 		n := effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
 	})

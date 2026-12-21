@@ -169,6 +169,37 @@ func TestAPassedTasksCloseEndsNoHold(t *testing.T) {
 	}
 }
 
+// A task whose steps passed holds no completion, on main or not, so its own pull request open at
+// another head tells nothing and open at its passed head moves nothing (record.PhaseAt reads a
+// passed task as done, so main's engine never raised the event for it). Each case starts from the
+// passed state of TestAPassedTasksCloseEndsNoHold with the pull request open. Its control: the same
+// state with the task still running its step, where the other head is told and the passed head
+// moves the task on.
+func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	implementing := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
+	for _, head := range []string{"a2", "a1"} {
+		open := PullRequest{State: PullRequestOpen, Head: head, Repo: "acme/widgets", Number: 42}
+		passed := State{
+			Attests: true, RunningAgentsKnown: true, Generation: 1, PullRequest: open,
+			Tasks: []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskPassed, PassedHead: "a1",
+				JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}, PullState: PullRequestOpen, PullHead: head}},
+			Rows: []Row{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Commit: "a1", Completed: 1}},
+			Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true}},
+		}
+		got, effects := Step(passed, pullRequestAt(300, open, true))
+		if len(effects) != 0 || !reflect.DeepEqual(got.Tasks, passed.Tasks) {
+			t.Errorf("the pull request of a passed task open at %s emitted\n%s\nand left tasks %+v; want nothing emitted and the task as it was",
+				head, encoded(effects), got.Tasks)
+		}
+		running := passed
+		running.Tasks = []Task{{ID: "a", Line: []LineStep{implementing}, At: 1, State: TaskRunning, PullState: PullRequestOpen, PullHead: head}}
+		if _, effects := Step(running, pullRequestAt(300, open, true)); len(effects) == 0 {
+			t.Errorf("the pull request of a running task open at %s emitted nothing; want the other head told or the task moved on", head)
+		}
+	}
+}
+
 // The loader computes PassedHeadOnMain at the task's passed head (WF-OM1), so the end of a hold as
 // work on main, which writes the head on main as the passed head, keeps the fact only where that
 // head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
@@ -235,8 +266,8 @@ func toldAt(id core.EffectID, head string) Effect {
 		"When the work should not go on, decide LEG-7's phase as for a pull request closed without merging."}}
 }
 
-// pullRequestAt is a pull request event of task a's pr. It names no Own: the core derives whether pr
-// is the task's own pull request from the State it applies to (ownPullRequest).
+// pullRequestAt is a pull request event of task a's pr. Whether pr is the task's own pull request is
+// the core's judgement, from the State it applies to (State.OwnsPullRequest).
 func pullRequestAt(at core.Time, pr PullRequest, tells bool) Event {
 	return NewPullRequest(at, PullRequestEvent{Task: "a", PullRequest: pr, Tells: tells})
 }

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -78,9 +79,17 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
+	// The move is classified as its webhook's would be (readHeadCommits, from the head the record
+	// holds, on the base the record names, else the one GitHub answered): "of course merging main
+	// doesn't reset an approval" (INFRA-3570 R13 v117), so a read that finds a merge of main keeps
+	// the approval, as the synchronize does.
+	commits, err := w.readHeadCommits(ctx, pr.Repo, current.HeadSHA, head, cmp.Or(pr.Base, storetext.Text(pull.Base.Ref)))
+	if err != nil {
+		return pr, fmt.Errorf("read the commits %s brought: %w", head, err)
+	}
 	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
 	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
-		ReadHeadSHA: current.HeadSHA, ReadHeadUpdatedAt: current.HeadUpdatedAt}
+		ReadHeadSHA: current.HeadSHA, ReadHeadUpdatedAt: current.HeadUpdatedAt, Commits: commits}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
 	}

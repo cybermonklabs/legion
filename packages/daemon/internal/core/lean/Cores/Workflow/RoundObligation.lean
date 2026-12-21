@@ -2,6 +2,7 @@ import Lean.Meta.Tactic.Simp.Simproc
 import Lean.Elab.Tactic.ElabTerm
 import Cores.Workflow.Step
 import Cores.Workflow.Rows.Frame
+import Cores.Workflow.SettleRepeat
 
 /-!
 # The review round's obligation is open only while the round runs unanswered
@@ -3215,14 +3216,14 @@ theorem taskIndex_lt_of_mem {l : List Task} {id : String} (h : id ∈ l.map (·.
   rw [taskIndex_eq, hk]
   exact ⟨hkl, rfl⟩
 
-/-- What the settle of the attestations does: the finish, then for each task of the finish's snapshot a rejoin, a move
-on of a task that runs and waits for its attestation, or nothing. -/
-theorem settleAttestations_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q st) (hf : Q (finishAttested st))
+/-- What one pass of the settle of the attestations does: the finish, then for each task of the finish's snapshot a
+rejoin, a move on of a task that runs and waits for its attestation, or nothing. -/
+theorem settlePass_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q st) (hf : Q (finishAttested st))
     (hr : ∀ t ∈ (finishAttested st).s.tasks, ∀ y, Q y → Q (rejoinAttester y (taskIndex y.s.tasks t.id).1))
     (hm : ∀ t ∈ (finishAttested st).s.tasks, t.state = TaskRunning → t.wait = WaitAttestation →
       ∀ y c n w, Q y → Q (moveOn y (taskIndex y.s.tasks t.id).1 c n w)) :
-    Q (settleAttestations st) := by
-  ro_unfold [Workflow.settleAttestations]
+    Q (settlePass st) := by
+  ro_unfold [Workflow.settlePass]
   split
   · exact h0
   · first
@@ -3236,6 +3237,16 @@ theorem settleAttestations_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q
       | exact hy
       | exact hr t ht y hy
       | (refine hm t ht ?_ ?_ y _ _ _ hy <;> simp_all)
+
+/-- What the settle of the attestations does: its pass, again until a pass is quiet, each pass the finish, then for
+each task of that pass's finish a rejoin, a move on of a task that runs and waits for its attestation, or nothing. -/
+theorem settleAttestations_cases (Q : Stepping → Prop) (st : Stepping) (h0 : Q st)
+    (hf : ∀ x, Q x → Q (finishAttested x))
+    (hr : ∀ x, Q x → ∀ t ∈ (finishAttested x).s.tasks, ∀ y, Q y → Q (rejoinAttester y (taskIndex y.s.tasks t.id).1))
+    (hm : ∀ x, Q x → ∀ t ∈ (finishAttested x).s.tasks, t.state = TaskRunning → t.wait = WaitAttestation →
+      ∀ y c n w, Q y → Q (moveOn y (taskIndex y.s.tasks t.id).1 c n w)) :
+    Q (settleAttestations st) :=
+  SettleRepeat.settle_inv Q (fun x hx => settlePass_cases Q x hx (hf x hx) (hr x hx) (hm x hx)) st h0
 
 /-- What the settle's last pass does: for each task of the state it begins with, a return of its last implementation,
 a rejoin, or nothing. -/
@@ -3373,9 +3384,10 @@ theorem RM.rejoin {A : List Task} {I : String} {n : Nat} {x : Stepping} {k : Nat
     · exact Or.inl hr
     · exact Or.inr ⟨hr0, fun hA => NR.moots hR (hm0 hA)⟩
 
-theorem RM.settleAttestations {A : List Task} {I : String} {n : Nat} {x : Stepping} (h : RM A I n x)
+/-- One pass of the settle of the attestations keeps `RM` and adds no round effect. -/
+theorem RM.settlePass {A : List Task} {I : String} {n : Nat} {x : Stepping} (h : RM A I n x)
     (hI : x.s.issue = I) (hN : (A.map (·.id)).Nodup) :
-    RM A I n (settleAttestations x) ∧ NR (x.effects.map km) I (settleAttestations x) := by
+    RM A I n (settlePass x) ∧ NR (x.effects.map km) I (settlePass x) := by
   have hids : ∀ y, RM A I n y → (y.s.tasks.map (·.id)).Nodup := fun y hy => by rw [RM.ids hy]; exact hN
   have hS : (finishAttested x).s.tasks.map (·.id) = A.map (·.id) :=
     (KeysKept.ids (KK.finishAttested (A := x.s.tasks) (KeysKept.refl _))).trans (RM.ids h)
@@ -3385,7 +3397,7 @@ theorem RM.settleAttestations {A : List Task} {I : String} {n : Nat} {x : Steppi
     refine (taskIndex_lt_of_mem ?_).1
     rw [RM.ids hy, ← hS]
     exact List.mem_map_of_mem ht
-  refine settleAttestations_cases (fun y => RM A I n y ∧ NR (x.effects.map km) I y) x
+  refine settlePass_cases (fun y => RM A I n y ∧ NR (x.effects.map km) I y) x
     ⟨h, hI, [], by simp, by simp⟩ ?_ ?_ ?_
   · exact ⟨RM.step h (KK.finishAttested (KeysKept.refl _)) (NR.finishAttested ⟨rfl, [], by simp, by simp⟩),
       NR.finishAttested ⟨hI, [], by simp, by simp⟩⟩
@@ -3394,6 +3406,18 @@ theorem RM.settleAttestations {A : List Task} {I : String} {n : Nat} {x : Steppi
   · rintro t ht - - y c n' w ⟨hy, hyR⟩
     exact ⟨RM.step hy (KK.moveOn (KeysKept.refl _) (hids y hy) (hlt t ht y hy))
       (NR.moveOn ⟨rfl, [], by simp, by simp⟩), NR.moveOn hyR⟩
+
+/-- The settle of the attestations, its pass again until a pass is quiet, keeps `RM` and adds no round effect: each
+pass keeps `RM` and adds none to the effects the pass before it left. -/
+theorem RM.settleAttestations {A : List Task} {I : String} {n : Nat} {x : Stepping} (h : RM A I n x)
+    (hI : x.s.issue = I) (hN : (A.map (·.id)).Nodup) :
+    RM A I n (settleAttestations x) ∧ NR (x.effects.map km) I (settleAttestations x) := by
+  refine SettleRepeat.settle_inv (fun y => RM A I n y ∧ NR (x.effects.map km) I y) ?_ x
+    ⟨h, hI, [], by simp, by simp⟩
+  rintro y ⟨hy, hyi, ks, he, hk⟩
+  obtain ⟨hy', hi', ks', he', hk'⟩ := RM.settlePass hy hyi hN
+  refine ⟨hy', hi', ks ++ ks', ?_, fun k hk'' => (List.mem_append.mp hk'').elim (hk k) (hk' k)⟩
+  rw [he', he, List.append_assoc]
 
 theorem RM.returnLacking {A : List Task} {I : String} {n : Nat} {x : Stepping} (h : RM A I n x)
     (hI : x.s.issue = I) : RM A I n (returnLacking x) ∧ NR (x.effects.map km) I (returnLacking x) := by
@@ -3438,13 +3462,13 @@ abbrev SettleP (B : Stepping) (ti : Nat) (T : Task) (y : Stepping) : Prop :=
       (y.s.tasks.getD ti default = T ∧ (∀ o ∈ y.s.owed, o.task ≠ T.id) ∧ roundWaits y.s T = false))
 
 set_option maxHeartbeats 1000000 in
-/-- Through the settle of the attestations, the task at `ti` whose round runs unanswered keeps it running unanswered,
-or holds no episode: the finish keeps it (it has not passed), another task's rejoin or move on keeps it (`UW.moveOn`:
-the settle moves on only a task that waits for its attestation, which `T` does not), and its own rejoin clears its
-episode. -/
-theorem settle_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.map (·.id)).Nodup)
+/-- Through one pass of the settle of the attestations, the task at `ti` whose round runs unanswered keeps it running
+unanswered, or holds no episode: the finish keeps it (it has not passed), another task's rejoin or move on keeps it
+(`UW.moveOn`: the settle moves on only a task that waits for its attestation, which `T` does not), and its own rejoin
+clears its episode. -/
+theorem settlePass_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.map (·.id)).Nodup)
     (hti : ti < B.s.tasks.length) (hU : Unanswered B.s ti = true) :
-    ((settleAttestations B).s.tasks.getD ti default).round = 0 ∨ Unanswered (settleAttestations B).s ti = true := by
+    ((settlePass B).s.tasks.getD ti default).round = 0 ∨ Unanswered (settlePass B).s ti = true := by
   obtain ⟨hrun, hwait, hstand, howed, hrw⟩ := unanswered_parts hU
   generalize hT : B.s.tasks.getD ti default = T at hrun hwait hstand howed hrw
   have hTp : T.state ≠ TaskPassed := by rw [hrun]; decide
@@ -3459,8 +3483,8 @@ theorem settle_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.map (
     refine taskIndex_lt_of_mem ?_
     rw [hAids y hy, ← hSids]
     exact List.mem_map_of_mem ht
-  have hP : SettleP B ti T (settleAttestations B) := by
-    refine settleAttestations_cases (SettleP B ti T) B ⟨RM.refl B _ (Nat.le_refl _), rfl, Or.inr ⟨hT, howed, hrw⟩⟩
+  have hP : SettleP B ti T (settlePass B) := by
+    refine settlePass_cases (SettleP B ti T) B ⟨RM.refl B _ (Nat.le_refl _), rfl, Or.inr ⟨hT, howed, hrw⟩⟩
       ?_ ?_ ?_
     · refine ⟨RM.step (RM.refl B _ (Nat.le_refl _)) (KK.finishAttested (KeysKept.refl _))
           (NR.finishAttested ⟨rfl, [], by simp, by simp⟩),
@@ -3538,6 +3562,24 @@ theorem settle_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.map (
   rcases hfin with h0 | ⟨h1, h2, h3⟩
   · exact Or.inl h0
   · exact Or.inr (unanswered_of h1 hrun hwait hstand h2 h3)
+
+/-- Through the settle of the attestations, its pass again until a pass is quiet, the task at `ti` whose round runs
+unanswered keeps it running unanswered, or holds no episode: each pass keeps the task ids and their count, keeps the
+round unanswered or clears the episode (`settlePass_keeps_unanswered`), and keeps each task's episode or clears it
+(`RM.settlePass`), so a task that holds none after a pass holds none after the next. -/
+theorem settle_keeps_unanswered (B : Stepping) (ti : Nat) (hN : (B.s.tasks.map (·.id)).Nodup)
+    (hti : ti < B.s.tasks.length) (hU : Unanswered B.s ti = true) :
+    ((settleAttestations B).s.tasks.getD ti default).round = 0 ∨ Unanswered (settleAttestations B).s ti = true := by
+  refine (SettleRepeat.settle_inv (fun y => (y.s.tasks.map (·.id)).Nodup ∧ ti < y.s.tasks.length ∧
+      ((y.s.tasks.getD ti default).round = 0 ∨ Unanswered y.s ti = true)) ?_ B ⟨hN, hti, Or.inr hU⟩).2.2
+  rintro y ⟨hyN, hyt, hy⟩
+  have hR := (RM.settlePass (RM.refl y y.s.issue (Nat.le_refl _)) rfl hyN).1
+  refine ⟨by rw [RM.ids hR]; exact hyN, by rw [hR.2.1]; exact hyt, ?_⟩
+  rcases hy with h0 | hu
+  · rcases (hR.2.2 ti).2 with e | ⟨e, -⟩
+    · exact Or.inl (e.trans h0)
+    · exact Or.inl e
+  · exact settlePass_keeps_unanswered y ti hyN hyt hu
 
 /-! ### (c) at the end of the completion's step -/
 
@@ -3771,6 +3813,8 @@ theorem witness_asked_then_rejoined :
 #guard_msgs in #print axioms completion_settled
 /-- info: 'Workflow.RoundObligation.settle_round' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_round
+/-- info: 'Workflow.RoundObligation.settlePass_keeps_unanswered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settlePass_keeps_unanswered
 /-- info: 'Workflow.RoundObligation.settle_keeps_unanswered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_keeps_unanswered
 /-- info: 'Workflow.RoundObligation.witness_asked_then_rejoined' depends on axioms: [propext, Classical.choice, Quot.sound] -/

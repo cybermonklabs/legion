@@ -58,13 +58,6 @@ func ConflictReviewer(ctx context.Context, store record.Store, tx pgx.Tx, pr rec
 	return row, true, nil
 }
 
-func reviewDecisionCopy(decision *record.ReviewDecision) record.ReviewDecision {
-	if decision != nil {
-		return *decision
-	}
-	return record.ReviewDecision{}
-}
-
 func deferredReviewOf(row record.PhaseRow, pr *record.PullRequest) *record.DeferredReviewStuck {
 	if row.Decision == nil || pr == nil || pr.State != record.PullRequestOpen {
 		return nil

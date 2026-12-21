@@ -24,6 +24,7 @@ go_test(
         "table_names_field_test.go",
         "table_test.go",
         "workflow_lean_test.go",
+        "workflow_round_test.go",
         "workflow_start_workpoint_test.go",
         "workflow_test.go",
         "workflow_workpoint_test.go",

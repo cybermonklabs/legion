@@ -185,12 +185,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who a verified token names, whether that token only reads, only writes results
-// (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
-// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
-// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
-// sign-in's Caller also carries its non-nil Consented scope set.
+// Caller retains the authenticated subject and the token's operation limits, including read-only,
+// results-only, approve-only and delegated authority, so a service can enforce those limits.
+// It also carries the legion-status and issue-create scopes and a Dispatch sign-in's Consented
+// scope set. It never carries the token.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -198,6 +196,10 @@ type Caller struct {
 	// Person is the person that session acts for. A Caller names a person or a service, never
 	// both and never neither: an answer that names no person names the service it is.
 	Person string
+	// PersonPod is whether the broker minted this token for a person's pod, which acts for its
+	// person but is never the person themselves: a reader that takes an act as the person's own
+	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).
+	PersonPod bool
 	// Service is the service a caller that names no person is, as the broker's own
 	// configuration names it: the fleet the machine presenting the token belongs to, the
 	// service a read entry names, the account of an account entry naming no person, which the
@@ -247,8 +249,9 @@ type Caller struct {
 	// commit, its repository and the check run of its job.
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
+	// Person, or, for an agent box's token, which names no person, the person its session name
+	// belongs to (oauth.ClaimHeldFor), until they sign in again, or until a refresh confirms them.
+	// The Verifier sets it from the answer and keeps it as long as it keeps any affirmative answer
 	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
 	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
 	Held bool
@@ -263,6 +266,10 @@ type Caller struct {
 	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
 	// that settle what a person settles (the approve list) and the caller-introspection routes.
 	ApproveOnly bool
+	// Delegated requires the service's delegation policy, not ordinary session-write authority.
+	Delegated bool
+	// ActingSession is the checked daemon session, distinct from the subject in Session.
+	ActingSession string
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.
 	Approve bool
@@ -315,8 +322,14 @@ type Options struct {
 	// caller. New refuses a Verifier without one rather than letting a release lose the bound
 	// quietly.
 	Address func(r *http.Request) string
-	// HTTP sends the introspection; nil is a client bounded at introspectTimeout.
+	// HTTP sends the introspection; nil is a client bounded at introspectTimeout, or, with WaitArm
+	// set, a client with no Timeout of its own.
 	HTTP *http.Client
+	// WaitArm bounds each introspection in introspectTimeout's place. A test of the broker's
+	// answers passes testwait.BoundArm, so a local stub broker answering late on a loaded runner
+	// is not taken for a broker that cannot be reached; a test of the bound itself passes none.
+	// nil keeps introspectTimeout.
+	WaitArm WaitArm
 	// AddressLimit is each source address's introspection bucket; the zero value is
 	// DefaultAddressLimit.
 	AddressLimit ratelimit.Limit
@@ -325,14 +338,9 @@ type Options struct {
 	// does an answer's 'exp', which the broker dated — so a test's clock starts from the real one
 	// and moves forward from there rather than naming an arbitrary instant.
 	Now func() time.Time
-	// The three switches below each admit one limited token by one rule: a verifier built with the
-	// switch accepts that token and marks its Caller (ReadOnly, ResultsOnly or ApproveOnly), and
-	// the service holds every route it does not choose closed to such a caller. Without the switch
-	// the token is ErrNotASession, for the read-only and the results token as on a build before the
-	// switch existed: a service that leaves it unset, the Envoy listener among them, reads no such
-	// mark, so admitting the token there would open every route that service serves to a token
-	// minted only to read or only to write results, and would read an approve-only token as its
-	// person's ordinary token on every route that service serves.
+	// Each limited-token switch requires the mounting service to enforce that token's route and
+	// write policy. Without the switch the complete token is refused as ErrNotASession, since
+	// admitting it as an ordinary session would discard the authority limit.
 	//
 	// ServesReadOnly admits a read-only token (Caller.ReadOnly), with its cut (Caller.Cut). Only
 	// Dispatch sets it, and Dispatch decides which of its routes such a caller may call
@@ -344,6 +352,8 @@ type Options struct {
 	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it:
 	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
+	// ServesDelegation requires the service to restrict delegated writes and retain both identities.
+	ServesDelegation bool
 }
 
 // Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
@@ -361,13 +371,14 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
+	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
+	arm WaitArm
 
-	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
-	// servesResults is Options.ServesResults, whether it lets a results answer through; and
-	// servesApproveOnly is Options.ServesApproveOnly, whether it lets an approve-only one through.
+	// Each opt-in stays explicit so SessionCaller and existing services refuse new token shapes.
 	servesReadOnly    bool
 	servesResults     bool
 	servesApproveOnly bool
+	servesDelegation  bool
 }
 
 // proofOrigin is one origin of Options.Origins as the verifier keeps it.
@@ -426,6 +437,9 @@ func New(options Options) (*Verifier, error) {
 	client := options.HTTP
 	if client == nil {
 		client = &http.Client{Timeout: introspectTimeout}
+		if options.WaitArm != nil {
+			client = &http.Client{}
+		}
 	}
 	now := options.Now
 	if now == nil {
@@ -438,6 +452,7 @@ func New(options Options) (*Verifier, error) {
 		account:   options.Account,
 		origins:   origins,
 		http:      client,
+		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
 		addresses: ratelimit.NewKeyed(limit),
@@ -447,6 +462,7 @@ func New(options Options) (*Verifier, error) {
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
+		servesDelegation:  options.ServesDelegation,
 	}, nil
 }
 
@@ -549,34 +565,22 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
 	return token, answer, caller, nil
 }
 
-// SessionCaller is the NATS auth service's reading of the broker's answer about a token as a
-// session's caller (internal/cipher/natscallout): sessionCaller with every switch off, so it
-// serves no read-only, no results and no approve-only token, as a verifier built without
-// Options.ServesReadOnly, Options.ServesResults and Options.ServesApproveOnly serves none. It
-// holds no proof to the key; whoever calls it checks the proof its credential carries against
-// answer.Thumbprint.
+// SessionCaller keeps every limited-token switch off because the NATS auth service has no
+// route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false)
+	return sessionCaller(answer, false, false, false, false)
 }
 
-// sessionCaller is the one reading of the broker's answer about a token as a session's caller:
-// Verify and Live make it through live with their verifier's Options.ServesReadOnly and
-// Options.ServesResults and Options.ServesApproveOnly, and the NATS auth service through
-// SessionCaller with all three off. The token is live (ErrNotActive), bound to a key
-// (ErrKeyMismatch: no proof can be the key it does not have), and issued for acting as a session
-// in a shape this package reads, a read-only one only when servesReadOnly is set, a results one
-// only when servesResults is and an approve-only one only when servesApproveOnly is
-// (ErrNotASession); the Caller it names is callerOf the answer. A job's token, which names a
-// service and no person, is read in its two shapes: named with exactly one project, and public
-// with 0 to oauthwire.MaxProjects private projects.
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly bool) (Caller, error) {
+// sessionCaller applies each opt-in before producing a Caller, so every verifier entry point
+// and the NATS auth service use the same fail-closed interpretation.
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -590,11 +594,9 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	// The rest is the shape and the list the Projects beside it are read under. The shape is the
 	// project scope read together with the OAuth scope: a project-scope word this package does
 	// not know, or a shape the broker mints no token in, is a token it cannot read, and is refused
-	// here rather than taken as a token that names no project at all (ErrNotASession). A
-	// read-only token passes only a verifier whose service serves one, a results token only a
-	// verifier whose service serves results tokens, an approve-only token only a verifier whose
-	// service serves approve-only tokens, and a public token only beside a service and no person
-	// (shapeOf). A named token is held to one project, an operator's entry's or a restricted
+	// here rather than taken as a token that names no project at all (ErrNotASession). Each
+	// limited shape requires its service's opt-in. A public token requires a service and no
+	// person (shapeOf). A named token is held to one project, an operator's entry's or a restricted
 	// member's machine login's, or names none for an account entry that names none: such an entry
 	// names a person, or names no person and acts as its account, which is the token's service and
 	// is always a whole Kubernetes account subject
@@ -626,9 +628,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Session == "" || (answer.Person == "" && answer.Service == "") || answer.ClientID != ExchangeClientID ||
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
+		(shape == shapeDelegated && !servesDelegation) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope) ||
+		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
 		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}

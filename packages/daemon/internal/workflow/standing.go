@@ -666,6 +666,13 @@ func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, ow
 	return pullRequestPart(works, own, pulls), linkedPart(works, pulls), nil
 }
 
+// AcceptancePart is acceptancePart as the workflow core's notice carrier reads it: the core's move
+// into the owner's acceptance tells the phase-finished notice that hands the architect its
+// acceptance (INFRA-3570 S3), and its `Pull request:` line is the engine's words.
+func (e *Engine) AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error) {
+	return e.acceptancePart(ctx, tx, issue, own)
+}
+
 // acceptancePart is the `Pull request:` line of the phase-finished notice that hands the architect
 // its acceptance of issue (transition, dispatch://INFRA-5910 decision 21): each open pull request
 // of the issue's set (pullRequestSet), each named as owner/name#number at its head, own first where

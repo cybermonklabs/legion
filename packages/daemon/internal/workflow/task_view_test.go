@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -173,28 +174,18 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	mustTake(t, "A's completed review", f.complete("a", claim.RoleReviewer, "reviewer", "", "a-reviewed"))
 
 	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-		if err != nil {
-			return err
-		}
-		row.Decision = &record.ReviewDecision{State: "approved", Head: "head-a"}
-		if err := engine.store.PutPhase(ctx, tx, row); err != nil {
-			return err
-		}
 		pr, err := engine.scopePullRequestRow(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		pulls, err := engine.roundPullsOn(ctx, tx, s, pr)
-		if err != nil {
-			return err
+		if pr == nil {
+			t.Fatal("A has no pull request to approve")
 		}
-		moved, err := engine.settleRound(ctx, tx, s, row, pulls, round{}, "the reviewer")
-		if err != nil {
+		// A person's approval of head-a: the workflow core decides the round (INFRA-3570 S3) and
+		// moves A on, in this transaction.
+		if _, err := engine.review(ctx, tx, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: 7001,
+			State: "approved", CommitID: "head-a", Author: "a-person", AuthorCanWrite: true, SubmittedAt: engine.Now()}); err != nil {
 			return err
-		}
-		if !moved {
-			t.Fatal("A's approved last step did not pass")
 		}
 		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
