@@ -248,6 +248,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "shfmt",
+    repository = "shfmt",
+    target = "shfmt",
+)
+
+linux_tool(
     name = "squawk",
     repository = "squawk",
     target = "squawk",
@@ -311,6 +317,7 @@ linux_tool(
             "quint_evaluator",
         ],
         "shellcheck": ["shellcheck"],
+        "shfmt": ["shfmt"],
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
