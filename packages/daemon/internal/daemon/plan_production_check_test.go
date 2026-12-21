@@ -41,21 +41,20 @@ import (
 )
 
 // A production check after one merge: under `production_check: tester`, an issue whose plan is
-// `implementer tester` waits in verifying at its merge, and the check of its merge gives its first
-// look to the tester's own session, the one that tested the task: the claim takes it where its pane
-// still runs, and a resume of that session where an idle release has stopped it. An issue whose
-// plan is `implementer reviewer` runs no tester, and the check's first look opens on a fresh tester
-// session, a spawn that resumes none. Each issue waits in verifying while its check is open, and
-// each check ends with the tester's report. The control is `production_check: off`, under which the
-// same walk opens no check.
+// `implementer tester acceptance:owner` waits in verifying at its merge, and the check's first
+// look goes to the session that tested the task: the claim takes it where its pane still runs,
+// and resumes that session where an idle release has stopped it. An issue whose plan is
+// `implementer reviewer acceptance:owner` runs no tester, so the check opens on a fresh tester
+// session. Each issue waits in verifying while its check is open, and each check ends with the
+// tester's report. The control is `production_check: off`, under which the same walk opens no check.
 func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan with a tester and a plan with none", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
 			config.Project{ProductionCheck: claim.RoleTester})
-		r.givePlan("implementer", "tester")
+		r.givePlan("implementer", "tester", "acceptance:owner")
 		r.openGate(phase.Implementing)
-		r.walkSteps([]string{"implementer", "tester"})
+		r.walkSteps([]string{"implementer", "tester", "acceptance:owner"})
 		tester := r.worker(claim.RoleTester)
 		session := tester.session
 		opened, lookID := r.lookOpens(tester)
@@ -65,12 +64,12 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 		r.reportLook(tester, opened, lookID)
 
 		r.on(r.issues[1].key)
-		r.givePlan("implementer", "reviewer")
+		r.givePlan("implementer", "reviewer", "acceptance:owner")
 		r.openGate(phase.Implementing)
-		r.walkSteps([]string{"implementer", "reviewer"})
+		r.walkSteps([]string{"implementer", "reviewer", "acceptance:owner"})
 		fresh := r.worker(claim.RoleTester)
 		if launches := r.launchesOfRole(claim.RoleTester); len(launches) != 1 || launches[0] != "Spawn" || lastLaunch(t, r.rt, fresh.token).ResumeSessionFile != "" {
-			t.Fatalf("%s's tester was launched %v, want one Spawn that resumes no session: no tester ran on the plan `implementer reviewer`, so the check opens on a fresh session", r.key, launches)
+			t.Fatalf("%s's tester was launched %v, want one Spawn that resumes no session: no tester ran before the merge, so the check opens on a fresh session", r.key, launches)
 		}
 		freshOpened, freshLookID := r.lookOpens(fresh)
 		r.reportLook(fresh, freshOpened, freshLookID)
@@ -78,9 +77,9 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 
 	t.Run("control: production_check off opens none", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-		r.givePlan("implementer", "tester")
+		r.givePlan("implementer", "tester", "acceptance:owner")
 		r.openGate(phase.Implementing)
-		r.walkSteps([]string{"implementer", "tester"})
+		r.walkSteps([]string{"implementer", "tester", "acceptance:owner"})
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			if r.checkOpened() {
 				t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
@@ -712,10 +711,11 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 		"\n:::check{#c-sibling surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA sibling production observation is recorded.\n:::\n")
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
-	r.givePlan("implementer", "tester")
+	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
+	r.runStep("tester", answerPass, phase.Accepting)
+	r.accept()
 	r.retro()
 	merged, status, body := checks.mergeAndComplete(r.number, doneByChecksMergeCommit)
 	if status != http.StatusOK {

@@ -30,26 +30,26 @@ import (
 )
 
 // A plan in another order than the default steps' runs to done: the issue whose plan is
-// `implementer reviewer tester` launches its implementer, its reviewer and its tester in that order.
+// `implementer reviewer tester acceptance:owner` launches its implementer, reviewer and tester in that order.
 // The tester fails the task through the completion route, and the implementer takes it again in
 // the session it registered, with no launch of its own, told the tester's handoff record and its
-// verdict. The reviewer and the tester then run again, the tester's pass moves the issue to merging
-// with the retro beside the merge, the retro rates the plan, and the merge ends the walk at done.
-// The control is a second issue given the same steps as `implementer tester reviewer`: it launches
-// its tester before its reviewer, and the same check of the order must fail.
+// verdict. The reviewer and tester then run again. After the tester passes and the owner signs
+// off, the retro rates the plan and the merge ends the walk at done. The control puts the
+// tester before the reviewer, which the same check of the order must reject.
 func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 	walked, control := r.issues[0].key, r.issues[1].key
 	order := []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}
-	r.givePlan("implementer", "reviewer", "tester")
+	r.givePlan("implementer", "reviewer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Reviewing)
 	r.runStep("reviewer", answerPass, phase.Testing)
 	r.runStep("tester", answerFail, phase.Implementing)
 	r.implementAfterTheTestersFail()
 	r.runStep("reviewer", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
+	r.runStep("tester", answerPass, phase.Accepting)
+	r.accept()
 	r.retro()
 	r.merge()
 	if err := r.launchedInOrder(order); err != nil {
@@ -57,14 +57,14 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	}
 
 	r.on(control)
-	r.givePlan("implementer", "tester", "reviewer")
+	r.givePlan("implementer", "tester", "reviewer", "acceptance:owner")
 	r.openGate(phase.Implementing)
-	r.walkSteps([]string{"implementer", "tester", "reviewer"})
+	r.walkSteps([]string{"implementer", "tester", "reviewer", "acceptance:owner"})
 	err := r.launchedInOrder(order)
 	if want := "in the order implementer, tester, reviewer, merger"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("control: the check of the order of %s's launches, whose plan is `implementer tester reviewer`, says %v, want it to say it launched them %s", control, err, want)
+		t.Fatalf("control: the check of the order of %s's launches, whose plan is `implementer tester reviewer acceptance:owner`, says %v, want it to say it launched them %s", control, err, want)
 	}
-	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
+	t.Logf("%s walked `implementer reviewer tester acceptance:owner` to done; control: %v", walked, err)
 }
 
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
@@ -119,20 +119,20 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 }
 
 // A step that reads the implementer's pull request waits for an implementer step before it:
-// register_plan of `tester implementer reviewer` is refused (testerFirstRefused), and so is
-// `implementer planner`, since no step attests a's work (unattestedRefused). register_plan of
-// `implementer planner tester` answers 200, and the issue walks it: no planner starts while the
-// implementer works, GitHub lists the pull request from the implementer's completion on, the
-// planner starts after that completion with the pull request recorded open, its pass moves the
-// issue to testing, and the tester's pass to merging with the retro beside the merge; the retro and
-// the merge end the walk at done.
+// register_plan refuses the tester-first plan with or without owner acceptance. It also refuses
+// `implementer planner acceptance:owner` because none of its steps attests a's work. With a tester
+// after the planner, the plan runs: no planner starts until the implementer opens the pull request.
+// Then the planner and tester pass, the owner signs off, and the retro and merge end the walk.
 func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
-	r.unattestedRefused("implementer", "planner")
+	r.refusedPlanWithoutRows("tester-first-without-acceptance.md", []string{"tester", "implementer", "reviewer"},
+		api.PlanReason{Task: "a", Reason: testerFirstReason},
+		api.PlanReason{Task: "a", Reason: "task a merges, so its last step must be acceptance:owner."})
+	r.unattestedRefused("implementer", "planner", "acceptance:owner")
 
-	r.givePlan("implementer", "planner", "tester")
+	r.givePlan("implementer", "planner", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -150,32 +150,36 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 		return pr != nil && pr.Number == r.number && pr.State == record.PullRequestOpen
 	})
 	r.runStep("planner", answerPass, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
+	r.runStep("tester", answerPass, phase.Accepting)
+	r.accept()
 	r.retro()
 	r.merge()
 }
 
-// testerFirstReason is the one reason register_plan gives the plan `tester implementer reviewer`:
-// its first step reads the pull request of an implementer no step before it names.
+// testerFirstReason reports that the tester has no preceding implementer step.
 const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
-// testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
-// reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for
-// task a, and the issue holds no plan rows. It answers the refusal's body. The reviewer attests a's
-// work, so the tester before the implementer is the plan's one cause.
+// testerFirstRefused checks that the order is the only cause of refusal: the reviewer attests
+// a's work and the last step is owner acceptance.
 func (r *ownerStepsRig) testerFirstRefused() string {
+	r.t.Helper()
+	return r.refusedPlanWithoutRows("tester-first.md", []string{"tester", "implementer", "reviewer", "acceptance:owner"},
+		api.PlanReason{Task: "a", Reason: testerFirstReason})
+}
+
+// refusedPlanWithoutRows checks the exact reasons and that the refused plan was not stored.
+func (r *ownerStepsRig) refusedPlanWithoutRows(document string, steps []string, want ...api.PlanReason) string {
 	t := r.t
 	t.Helper()
-	status, body := r.registerPlan(r.document("tester-first.md", planOf("tester", "implementer", "reviewer")), 1)
+	status, body := r.registerPlan(r.document(document, planOf(steps...)), 1)
 	var refusal api.PlanRefusal
 	if status == http.StatusConflict {
 		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
 			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
 		}
 	}
-	want := []api.PlanReason{{Task: "a", Reason: testerFirstReason}}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `tester implementer reviewer` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", status, body, want)
+		t.Fatalf("register_plan of the plan `%s` = %d %s, want 409 PLAN_REFUSED with reasons %+v", strings.Join(steps, " "), status, body, want)
 	}
 	if rows := r.planRows(); rows != 0 {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
@@ -188,22 +192,8 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 // step after it attests a's work (register_plan): it answers 409 PLAN_REFUSED with the one reason
 // unattestedReason, and the issue holds no plan rows.
 func (r *ownerStepsRig) unattestedRefused(steps ...string) {
-	t := r.t
-	t.Helper()
-	status, body := r.registerPlan(r.document("unattested.md", planOf(steps...)), 1)
-	var refusal api.PlanRefusal
-	if status == http.StatusConflict {
-		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
-		}
-	}
-	want := []api.PlanReason{unattestedReason}
-	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `%s` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", strings.Join(steps, " "), status, body, want)
-	}
-	if rows := r.planRows(); rows != 0 {
-		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
-	}
+	r.t.Helper()
+	r.refusedPlanWithoutRows("unattested.md", steps, unattestedReason)
 }
 
 // pullRequest is the pull request the daemon's store records for the walk's issue, nil for none.

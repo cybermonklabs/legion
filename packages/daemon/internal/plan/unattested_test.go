@@ -161,19 +161,20 @@ func TestLegionsDefaultStepsAttestTheImplementersWork(t *testing.T) {
 	}
 }
 
-// A deployment whose projects set `default_steps: [implementer, reviewer]` runs a reviewer after
-// the implementer, which attests its work, so the loader takes those steps with no warning. The
-// control is the implementer alone, which it takes and warns of.
+// The reviewer is what attests the implementation in the default steps. The owner's
+// acceptance alone does not attest it.
 func TestAnImplementerAndAReviewerAsDefaultStepsAttestTheImplementersWork(t *testing.T) {
 	t.Parallel()
-	if got := slices.Concat(Refusals(oneTask(DefaultTask, "implementer reviewer"), builtin), Unattested(oneTask(DefaultTask, "implementer reviewer"), builtin)); len(got) != 0 {
-		t.Fatalf("Refusals and Unattested of implementer reviewer = %+v, want none", got)
+	attested := oneTask(DefaultTask, "implementer reviewer acceptance:owner")
+	if got := slices.Concat(Refusals(attested, builtin), Unattested(attested, builtin)); len(got) != 0 {
+		t.Fatalf("Refusals and Unattested of implementer reviewer acceptance:owner = %+v, want none", got)
 	}
-	if got := Refusals(oneTask(DefaultTask, "implementer"), builtin); len(got) != 0 {
-		t.Fatalf("Refusals(implementer) = %+v, want none", got)
+	control := oneTask(DefaultTask, "implementer acceptance:owner")
+	if got := Refusals(control, builtin); len(got) != 0 {
+		t.Fatalf("Refusals(implementer acceptance:owner) = %+v, want none", got)
 	}
-	if got, want := Unattested(oneTask(DefaultTask, "implementer"), builtin), []Refusal{{Task: DefaultTask, Reason: unattestedReason(DefaultTask, "implementer", 1)}}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("Unattested(implementer) = %+v, want %+v", got, want)
+	if got, want := Unattested(control, builtin), []Refusal{{Task: DefaultTask, Reason: unattestedReason(DefaultTask, "implementer", 1)}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Unattested(implementer acceptance:owner) = %+v, want %+v", got, want)
 	}
 }
 

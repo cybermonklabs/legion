@@ -16,15 +16,15 @@
 # prints `== <name>`, what it observed and one line `ok <name>` or `FAIL <name>`; the first that
 # fails ends the run non-zero, naming it:
 #   - plan-written: the owner's session writes plan.md on the first issue with one block
-#     `:::plan_task{#a steps="implementer reviewer"}` through `dispatch artifact`, and the daemon's
+#     `:::plan_task{#a steps="implementer reviewer acceptance:owner"}` through `dispatch artifact`, and the daemon's
 #     own client reads version 1 back with that one block;
 #   - plan-registered: before the gate opens, POST /legion/v1/plans/register with the architect's
-#     grant and version 1 answers 200 with one task a naming implementer and reviewer;
-#   - walk-implementer-reviewer: the gate opens and the issue walks implementing and reviewing,
+#     grant and version 1 answers 200 with one task a naming implementer, reviewer and acceptance:owner;
+#   - walk-implementer-reviewer: the gate opens and the issue walks implementing, reviewing and accepting,
 #     then merging with the retro beside it. GitHub's merge takes it to verifying until its close
 #     checks pass, or through to done when they already passed. No planner or tester is launched;
 #   - steps-read: `dispatch steps --issue <KEY>` as the person prints task a's step 1 implementer
-#     and step 2 reviewer, plus the retro and the merge, each ended passed, and no other run; the
+#     and step 2 reviewer, then step 3 acceptance, the retro and the merge, each ended passed, and no other run; the
 #     line `task a needs …` of the plan before them is no run, and the check passes over it;
 #   - walk-default-steps: the second issue, given no plan, walks planning, implementing, testing,
 #     then reviewing, accepting (the architect's sign-off), and merging with the retro beside it.
@@ -36,18 +36,16 @@
 #     The same check then fails, naming its issue_plans rows as [].
 #   - control-refused: a plan whose task a names `implementer checker` is refused 409 PLAN_REFUSED
 #     with the reason that no deployment and no plan defines the role checker, naming task a;
-#   - control-no-plan-rows: the fourth issue is given the plan `implementer reviewer`, and its rows
+#   - control-no-plan-rows: the fourth issue is given `implementer reviewer acceptance:owner`, and its rows
 #     are deleted before its gate opens; it starts a planner, and the check of
 #     walk-implementer-reviewer fails on it;
-#   - control-tester-first: register_plan of `tester implementer reviewer` on the fifth issue is
-#     refused 409 PLAN_REFUSED with the one reason that step 1 names the tester and no step before
-#     it the implementer whose pull request it reads, naming task a, and records nothing;
-#   - walk-any-order: the fifth issue is given the plan `implementer reviewer tester`; it walks
-#     implementing, reviewing and testing, then merging with the retro beside it. Its merge takes
-#     it to verifying or done. Its implementer, reviewer and tester first launch in that order,
-#     and `dispatch steps --issue <KEY>` prints task a's step 1 implementer, step 2 reviewer and
-#     step 3 tester, plus the retro and the merge, each ended passed, and nothing else;
-#   - control-report-required: the sixth issue is given the plan `implementer tester`, and its
+#   - control-tester-first: `tester implementer reviewer acceptance:owner` is refused because the
+#     tester cannot read the implementer's pull request before it exists. It records nothing;
+#   - walk-any-order: the fifth issue implements, reviews, tests, and accepts in that order,
+#     then merges with its retro beside it. Its merge takes it to verifying or done. The
+#     implementer, reviewer and tester launch in that order; `dispatch steps --issue <KEY>`
+#     prints those three steps, then acceptance, retro and merge, all passed, and no other run;
+#   - control-report-required: the sixth issue is given `implementer tester acceptance:owner`, and its
 #     implementer's completion with no report is refused 400
 #     HANDOFF_REPORT_REQUIRED: it stands in implementing, no tester is launched, and the record
 #     check of one-call-completion fails on it;

@@ -317,11 +317,15 @@ func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch
 // records the reads and answers them.
 func requireWrittenSizes(r *ownerStepsRig, conn *pgx.Conn, what, artifact string, version int, tasks ...sizeTask) sizeDocumentObservation {
 	r.t.Helper()
+	return requireWrittenSizePlan(r, conn, what, artifact, version, sizeMarkdown(tasks...), tasks...)
+}
+
+func requireWrittenSizePlan(r *ownerStepsRig, conn *pgx.Conn, what, artifact string, version int, want string, tasks ...sizeTask) sizeDocumentObservation {
+	r.t.Helper()
 	got := readSizeDocument(r, conn, artifact, version)
 	if got.Live.Version != version || got.Current.Version != version || got.Current.Token != got.Live.Token {
 		r.t.Fatalf("%s: the live text of %s is not its version %d: %+v", what, artifact, version, got)
 	}
-	want := sizeMarkdown(tasks...)
 	for _, text := range []struct{ read, markdown string }{
 		{"the live text", got.Live.Markdown},
 		{"/api/v2's document read", got.Current.Markdown},

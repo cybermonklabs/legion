@@ -401,9 +401,9 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 }
 
 // closedBehindAnImplementingTurn drives a root's run as far as its close while the implementer's
-// turn of implementing runs (INFRA-5602's s20). LEGION-208's owner gives its plan, `implementer
-// reviewer`, and its first step starts as the admission pass starts it, which starts the run; the
-// implementer takes its implementing task, and a person sets the issue done while that turn runs.
+// turn of implementing runs (INFRA-5602's s20). LEGION-208's owner gives its plan, and its
+// implementing step starts as the admission pass starts the run. The implementer takes its task,
+// and a person sets the issue done while that turn runs.
 // The run had no retro, so the close keeps the implementer, the agent of the retro on main, for
 // the retro it owes, whose start waits behind the running turn. It answers the harness, its
 // record of every fact the routes applied, and the implementer's claim.
@@ -416,7 +416,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)

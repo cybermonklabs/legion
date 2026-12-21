@@ -733,14 +733,15 @@ A 200 proves admission; a 409 proves absence only when `PLAN_REFUSED` explicitly
 The route names every reason that applies, and both tasks of the two-task probe are tasks that no task needs: an answer of only the limits on such tasks and on tasks that merge takes the task count, and keeps those limits in the evidence.
 Wherever the task count is taken, a separate probe makes the second task need the first; where several tasks are refused outright, that prerequisite is recorded as not probed, not as absent, and a refusal of `needs` never makes the task count absent.
 Any other refusal, including a refusal of `needs` alone on the two-task probe, is a rig error rather than evidence that several tasks are unsupported.
-`joinedSteps` uses two one-task plans differing only in the join: `implementer tester+reviewer` and `implementer tester reviewer`.
+`joinedSteps` uses two one-task plans whose steps differ only in the join: `implementer tester+reviewer acceptance:owner` and `implementer tester reviewer acceptance:owner`.
 The unjoined baseline must be taken.
 A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
 It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
-Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
+Attestation is present only when the head's `plan-check` refuses the unattested plan (`implementer acceptance:owner`) with a reason naming attestation.
+A 200 records it absent, and any other answer is a rig error that names the probe and the answer.
 The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
 Where attestation is present, it reads which steps attest an implementation task from the head's own code.

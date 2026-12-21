@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -235,6 +236,34 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 		r.t.Fatalf("register_plan of %s's plan %q = %d %s, want 200", r.key, strings.Join(steps, " "), status, body)
 	}
 	return artifact
+}
+
+// seedPreAcceptanceReviewPlan leaves the plan an older daemon could store, for walks whose
+// subject is the state reached by the last review without sign-off.
+func (r *ownerStepsRig) seedPreAcceptanceReviewPlan() {
+	r.t.Helper()
+	artifact := r.document("plan.md", planOf("implementer", "reviewer"))
+	ctx := r.t.Context()
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("no issue %s to seed the plan on", r.key)
+		}
+		v := record.PlanVersion{Issue: r.key, Generation: issue.Generation, Version: 1,
+			Source: record.PlanSourceOwner, ArtifactID: artifact, GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
+		task := record.PlanTask{Issue: r.key, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			State: record.TaskWaiting, BlockText: "Make the change the issue asks for."}
+		steps := []record.PlanStep{
+			{Issue: r.key, Generation: issue.Generation, Task: "a", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation, Agent: "implementer"},
+			{Issue: r.key, Generation: issue.Generation, Task: "a", Position: 2, Role: "reviewer", Type: planmodel.TypeReview, Agent: "reviewer"},
+		}
+		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+	}); err != nil {
+		r.t.Fatalf("seed the legacy review plan of %s: %v", r.key, err)
+	}
 }
 
 // openGate is the opening of the walk's issue's gate (firstStep), which must start first.

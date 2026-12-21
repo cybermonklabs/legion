@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
+// The architect of a tree gives a plan for a child the daemon has not recorded, which stores it at
+// generation 0. The root walks a stored plan from before mandatory sign-off: the backlog child
+// would refuse a sign-off, and the test needs that child open when the root reaches verifying. A person
 // closes the root, the linger closes its tree, and a person sets the root todo again. The root's
 // work merged, so that request starts the root's next change at generation 2 (D17 of the
 // done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
@@ -56,7 +56,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			child := r.childInBacklog()
 			var given *record.StoredPlan
 			if tc.given {
-				artifact := r.documentOf(child, "plan.md", planOf("implementer", "reviewer"))
+				artifact := r.documentOf(child, "plan.md", planOf("implementer", "reviewer", "acceptance:owner"))
 				if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 					t.Fatalf("register_plan of %s's plan = %d %s, want 200", child, status, body)
 				}
@@ -66,7 +66,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 					t.Fatalf("the plan of %s at generation 0 = %+v, want version 1 of %s given by %s", child, given, artifact, architect)
 				}
 			}
-			r.givePlan("implementer", "reviewer")
+			r.seedPreAcceptanceReviewPlan()
 			r.openGate(phase.Implementing)
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
@@ -132,8 +132,8 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				return
 			}
 			if taken.Version.Source != record.PlanSourceOwner || taken.Version.ArtifactID != given.Version.ArtifactID || taken.Version.Version != 1 ||
-				taken.Version.GivenBy != architect || taken.Tasks[0].Task != "a" || stepRoles(taken.Steps["a"]) != "implementer reviewer" {
-				t.Fatalf("the plan of %s at generation %d = %+v, want version 1 of %s given by %s, task a with the steps implementer reviewer",
+				taken.Version.GivenBy != architect || taken.Tasks[0].Task != "a" || stepWords(taken.Steps["a"]) != "implementer reviewer acceptance:owner" {
+				t.Fatalf("the plan of %s at generation %d = %+v, want version 1 of %s given by %s, task a with the steps implementer reviewer acceptance:owner",
 					child, generation, taken, given.Version.ArtifactID, architect)
 			}
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
@@ -202,11 +202,13 @@ func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.Stor
 	return stored
 }
 
-// stepRoles is the roles of steps in their order, one space between two.
-func stepRoles(steps []record.PlanStep) string {
+func stepWords(steps []record.PlanStep) string {
 	roles := make([]string, len(steps))
 	for i, step := range steps {
 		roles[i] = step.Role
+		if step.AgentKey != "" {
+			roles[i] += ":" + step.AgentKey
+		}
 	}
 	return strings.Join(roles, " ")
 }

@@ -49,7 +49,7 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 				h.handoffs.documents = map[string]string{planDoc: root}
 				h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 				h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-				h.handoffs.givePlan(planDoc, 1, taskBlock(task, "implementer reviewer"))
+				h.handoffs.givePlan(planDoc, 1, taskBlock(task, "implementer reviewer acceptance:owner"))
 				if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 					t.Fatalf("the owner's plan for %s while it waits on a person = %d %s, want 200", root, given.Code, given.Body)
 				}

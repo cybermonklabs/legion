@@ -58,9 +58,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
-// tester, so an implementer's completion the daemon takes moves the issue into testing.
-var afterMergePlan = []string{"implementer", "tester"}
+// afterMergePlan starts with the implementer and tester, so taking the implementer's completion
+// moves the issue into testing.
+var afterMergePlan = []string{"implementer", "tester", "acceptance:owner"}
 
 // afterMergeRequestEnv names the variable issue-branch-after-merge.ts reads its request from.
 const afterMergeRequestEnv = "ISSUE_BRANCH_AFTER_MERGE_REQUEST"

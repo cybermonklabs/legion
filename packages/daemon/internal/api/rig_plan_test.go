@@ -58,17 +58,16 @@ func TestRigPlanCheck(t *testing.T) {
 		want   int
 		holds  string
 	}{
-		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader gives this plan to learn whether the label refuses an
-		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
-		// above, whose reviewer attests the task, is its control.
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
+		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer acceptance:owner")}, nil, http.StatusOK, `"id":"rig-a"`},
+		// The rig's feature reader gives this plan (label-features.ts UNATTESTED_PLAN).
+		// Owner acceptance is last in both rows, but only the reviewer above attests the work.
+		{"owner acceptance does not attest the implementation", []rigPlanBlock{task("rig-unattested", "implementer acceptance:owner")}, nil, http.StatusConflict, "attests its work"},
 		// A step of a role neither the deployment nor the plan defines is refused at every label
 		// this entry builds at, where a plan of two tasks is not: a label that runs several tasks
 		// of one plan takes one.
-		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
+		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober acceptance:owner")}, nil, http.StatusConflict, "rig-prober"},
 		// The same plan with the role given as the deployment's is taken.
-		{"a deployment role given in the request is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, []rigPlanRole{{Name: "rig-prober", Type: plan.TypeReview, PromptFile: "/roles/prober.md"}}, http.StatusOK, `"id":"rig-a"`},
+		{"a deployment role given in the request is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober acceptance:owner")}, []rigPlanRole{{Name: "rig-prober", Type: plan.TypeReview, PromptFile: "/roles/prober.md"}}, http.StatusOK, `"id":"rig-a"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// register_plan takes a document by its Dispatch id, a UUID.

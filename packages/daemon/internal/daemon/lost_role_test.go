@@ -26,7 +26,7 @@ import (
 )
 
 // A task whose role the deployment no longer defines stops. The daemon boots with checker defined;
-// issue A stands at step 2 of `implementer checker` with its checker at work, issue B at step 1 of
+// issue A stands at step 2 of `implementer checker acceptance:owner` with its checker at work, issue B at step 1 of
 // the same plan with checker next, and issue C of the default steps has its planner at work. The
 // daemon restarts with checker taken out
 // of the settings. It boots; A's task and B's are stopped with `step 2 names the role checker,
@@ -48,17 +48,17 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	running, waiting, byDefault := r.issues[0].key, r.issues[1].key, r.issues[2].key
 
 	r.on(running)
-	r.givePlan("implementer", "checker")
+	r.givePlan("implementer", "checker", "acceptance:owner")
 	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", running, first)
+		t.Fatalf("%s, given `implementer checker acceptance:owner`, opened its gate at %s, want implementing", running, first)
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 	r.worker(deploymentChecker).take()
 
 	r.on(waiting)
-	r.givePlan("implementer", "checker")
+	r.givePlan("implementer", "checker", "acceptance:owner")
 	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s, given `implementer checker`, opened its gate at %s, want implementing", waiting, first)
+		t.Fatalf("%s, given `implementer checker acceptance:owner`, opened its gate at %s, want implementing", waiting, first)
 	}
 	r.worker(claim.RoleImplementer).take()
 

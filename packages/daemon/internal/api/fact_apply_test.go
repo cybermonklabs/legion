@@ -276,7 +276,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			r.statuses.documents = map[string]string{planDoc: "LEGION-208"}
 			r.statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}}
 			r.statuses.plans = map[string]dispatch.DocumentVersion{}
-			r.statuses.givePlan(planDoc, 9, taskBlock("a", "implementer reviewer"))
+			r.statuses.givePlan(planDoc, 9, taskBlock("a", "implementer reviewer acceptance:owner"))
 			seedTree(t, r.h, "LEGION-208")
 			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
 			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)

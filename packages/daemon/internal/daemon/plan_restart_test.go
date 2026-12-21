@@ -37,7 +37,7 @@ import (
 )
 
 // The daemon restarts between the start of a step and its completion. An issue's
-// owner gives the plan `implementer reviewer`, and the implementer starts: one launch, one start of
+// owner gives `implementer reviewer acceptance:owner`, and the implementer starts: one launch, one start of
 // task a's step 1 (step_starts) and its start record. The daemon stops and a second one boots on the
 // same store: it launches no implementer again, raises no new entry, counts no second start, and the
 // record is the same one. The implementer completes, under the key that names task a and pass 0;
@@ -60,7 +60,7 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		r := rig(t)
 		err := r.restartBetweenStartAndCompletion(r.deletePlanRows)
 		if err == nil {
-			t.Fatalf("the restart of %s with its plan rows deleted passed the check of the plan implementer reviewer", r.key)
+			t.Fatalf("the restart of %s with its plan rows deleted passed the check of the owner's plan", r.key)
 		}
 		var mismatch *restartedStepStartsMismatch
 		if !errors.As(err, &mismatch) {
@@ -86,7 +86,7 @@ func (m *restartedStepStartsMismatch) Error() string {
 func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	t := r.t
 	t.Helper()
-	r.givePlan("implementer", "reviewer")
+	r.givePlan("implementer", "reviewer", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
@@ -249,14 +249,14 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 }
 
-// stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
-// take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
+// stopAtTesting walks the walk's issue to testing, has its tester take its task, and has its owner
+// stop task a there (stop_task). Once the tester's turn ends, the
 // outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
 // tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
 func (r *ownerStepsRig) stopAtTesting() string {
 	t := r.t
 	t.Helper()
-	r.givePlan("implementer", "tester")
+	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)
@@ -277,13 +277,12 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	return r.key
 }
 
-// holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
-// in reviewing (seedChildInReviewing), through its implementer and an approving review: it passes
-// its last step, its plan has no acceptance, and the child is still in the workflow, so Legion holds
-// it before its retro. It answers the issue's key.
+// holdForChildren walks a stored plan from before mandatory sign-off. The child's work holds the
+// parent before its retro after its last review passes. A current plan cannot reach that hold
+// this way: the child in reviewing refuses the parent's sign-off.
 func (r *ownerStepsRig) holdForChildren() string {
 	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
+	r.seedPreAcceptanceReviewPlan()
 	r.openGate(phase.Implementing)
 	r.seedChildInReviewing()
 	r.runStep("implementer", answerPass, phase.Reviewing)
@@ -355,10 +354,12 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					t.Parallel()
 					natsURL := workflowNATS(t)
 					r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
-					artifact := r.givePlan("implementer", "tester")
+					artifact := r.givePlan("implementer", "tester", "acceptance:owner")
 					r.openGate(phase.Implementing)
 					r.runStep("implementer", answerPass, phase.Testing)
-					r.runStep("tester", answerPass, phase.Merging)
+					r.runStep("tester", answerPass, phase.Accepting)
+					r.accept()
+					r.worker(claim.RoleArchitect).endTurn()
 					r.retro()
 					merger := r.worker(claim.RoleMerger)
 					merger.take()
@@ -478,9 +479,9 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						// finds the first restart's start queued and untaken.
 						r.heldOutbox.hold(r.key, record.OutboxKindSupervise)
 					}
-					// A reviewer attests each restarted task's work. A tester there would leave the retained
-					// task's version 2 the stopped task's `implementer tester`, which changes nothing.
-					restart("first restart", 2, strings.Replace(planOf("implementer", "reviewer"), "#a ", "#"+selection.task+" ", 1), selection.task, selection.pass)
+					// The reviewer attests the restarted work and makes version 2 differ from the stopped
+					// task's `implementer tester acceptance:owner` when the restart retains the task ID.
+					restart("first restart", 2, textPlan(selection.task, "implementer reviewer acceptance:owner", "Make the change the issue asks for."), selection.task, selection.pass)
 					implementer := r.worker(claim.RoleImplementer)
 					take := func(what string) {
 						t.Helper()
@@ -519,14 +520,15 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 						if !row.taken && len(implementer.prompts) != 0 {
 							t.Fatalf("the implementer holds %d prompts after the second stop, want the first restart's start never sent", len(implementer.prompts))
 						}
-						restart("second restart", 3, textPlan(selection.again, "implementer reviewer", "Make the change the issue asks for, within the retry's budget."),
+						restart("second restart", 3, textPlan(selection.again, "implementer reviewer acceptance:owner", "Make the change the issue asks for, within the retry's budget."),
 							selection.again, selection.againPass)
 						take("second restart")
 					} else {
 						take("first restart")
 					}
 					r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "the reported retry is fixed", Commit: stepRecordsHead}, phase.Reviewing)
-					r.runStep("reviewer", answerPass, phase.Merging)
+					r.runStep("reviewer", answerPass, phase.Accepting)
+					r.accept()
 					// The restart keeps the issue generation, whose retro already reported.
 					if got := r.restartStateOf(r.key).retro; !reflect.DeepEqual(got, before.retro) {
 						t.Fatalf("the fixing work's retro = %+v, want the same completed retro %+v", got, before.retro)
@@ -657,7 +659,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 		t.Parallel()
 		natsURL := workflowNATS(t)
 		r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}), 1, config.Project{})
-		r.givePlan("implementer", "reviewer")
+		r.givePlan("implementer", "reviewer", "acceptance:owner")
 		r.openGate(phase.Implementing)
 		child, defect := r.seedRunningChildChange()
 		r.continueRunningChildChange(child, defect, "a", 3, 0)
@@ -669,7 +671,7 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			steps, err := planwords.ParseSteps("implementer reviewer")
+			steps, err := planwords.ParseSteps("implementer reviewer acceptance:owner")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -684,14 +686,14 @@ func TestARunningChildsNextChangeSurvivesTodoAndBootBeforeWithdrawal(t *testing.
 				r.restartWith(func() { r.cfg.AdmissionCap = 1 })
 				r.waitBoots(2)
 			}
-			r.givePlan("implementer", "reviewer")
+			r.givePlan("implementer", "reviewer", "acceptance:owner")
 			r.openGate(phase.Implementing)
 			if held {
 				root := r.key
 				r.restartChild("An open sibling holding the parent's implementation")
 				r.waitPhaseOf(root, phase.AwaitingChildren)
 				r.on(r.issues[1].key)
-				r.givePlan("implementer", "reviewer")
+				r.givePlan("implementer", "reviewer", "acceptance:owner")
 				r.openGate(phase.Implementing)
 				r.worker(claim.RoleImplementer).take()
 				r.on(root)

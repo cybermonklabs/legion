@@ -24,16 +24,16 @@
 // The driver then gives version 2 of that plan through register_plan's own checks and fact
 // (plan.Refusals, intake.PlanGiven, which the workflow judges, attestation among it): a as it was, waiting
 // b changed to a step of the implementer's role under a key of its own, whose agent the workflow
-// names `implementer-2` (record.NameAgents), and a new task c, which needs a and b and reviews
-// both. The pod was built without that slot: the daemon's runtime reads it as drift of the kind a
-// start waits on (runtime.DriftRoles), which drains, and the walk opens an update round over the
-// pod at once (planSlotsDrift), while b and c still wait for a. From that version on, every act is the
-// daemon's own. The first round's read finds the unpushed work and keeps the pod (roundKeeps,
-// keepPodForRound): the round ends with no replacement. The role pushes in a later turn, which the
-// stand-in holds open after the push; the slot still lacking opens a second round, whose clean
-// read lets it replace the pod at its bound, in the middle of that turn. The daemon takes back the
-// task whose turn the replacement cut off (supervise's displaced) and sends it again to the
-// implementer, resumed in its session in the new pod, which holds both works.
+// names `implementer-2` (record.NameAgents), and a new merging task c, which needs a and b, reviews
+// both, and ends with the owner's acceptance. The pod was built without the implementer-2 slot:
+// the daemon's runtime reads it as drift of the kind a start waits on (runtime.DriftRoles), which
+// drains, and the walk opens an update round (planSlotsDrift) while b and c still wait for a.
+// From then on, every act is the daemon's own. The first round's read finds the unpushed work and
+// keeps the pod (roundKeeps, keepPodForRound): the round ends with no replacement. The role pushes
+// in a later turn, which the stand-in holds open after the push. The missing slot opens a second
+// round, whose clean read lets it replace the pod at its bound, in the middle of that turn. The
+// daemon takes back the task whose turn the replacement cut off (supervise's displaced) and sends
+// it again to the implementer, resumed in its session in the new pod, which holds both works.
 //
 // Each part records the task, the session, the pod and the open request before and after
 // (report.json in the evidence). Every step prints `== <name>`, what it read, and `ok <name>` or
@@ -893,24 +893,23 @@ func (r *upgradeRun) planSlot(s *upgradeStep) {
 // taskTitle is the issue's title, which is also the text of its plan's task a.
 func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r.issue }
 
-// upgradePlan is the owner's plan at version, as its document gives it. Version 1 holds task a,
-// whose one step is the implementer's, and task b, which needs a and so is the plan's one task that
-// merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
-// changes b to a step of the implementer's role under a key of its own, and adds task c, which
-// needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
-// implements, c's reviewer attests the work of both (plan's unattestedTasks), so the workflow takes
-// such a version while a runs and b and c wait. The workflow names b's agent implementer-2
-// (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
-// version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
+// upgradePlan is the owner's plan at version, as its document gives it. Version 1 seeds a stored
+// plan from before mandatory acceptance: task a implements, and merging task b reviews a's work.
+// Version 2 keeps running a, gives waiting b a keyed implementer, and adds merging task c. The
+// reviewer on c attests the work of both a and b before the owner's acceptance. The workflow
+// names b's agent implementer-2 and c's agent reviewer (record.NameAgents), keeping the reviewer
+// slot from version 1; implementer-2 is the only slot version 2 adds.
 func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {
-	reviewer := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
 	a := planmodel.Task{ID: "a", Text: r.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}}
-	b := planmodel.Task{ID: "b", Text: "automatic upgrade proof: the work after " + r.issue, Needs: []string{"a"}, Steps: reviewer}
+	b := planmodel.Task{ID: "b", Text: "automatic upgrade proof: the work after " + r.issue, Needs: []string{"a"}, Steps: []planmodel.Step{{Role: string(claim.RoleReviewer)}}}
 	if version == 1 {
 		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
 	b.Steps = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}}
-	c := planmodel.Task{ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"}, Steps: reviewer}
+	c := planmodel.Task{ID: "c", Text: "automatic upgrade proof: the review of the work of " + r.issue, Needs: []string{"a", "b"}, Steps: []planmodel.Step{
+		{Role: string(claim.RoleReviewer)},
+		{Role: "acceptance", Key: "owner"},
+	}}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
 }
 

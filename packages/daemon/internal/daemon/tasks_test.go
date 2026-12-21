@@ -167,9 +167,10 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	r.giveExamplePlan()
 	r.openGate(phase.Implementing)
 	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
+	r.signOffSink("e")
 	owner, retro := r.nextStep("the retro of task e")
 	if retro.task != "e" || retro.phase != string(phase.Retro) {
-		t.Fatalf("after e's test the walk was given %s step %d of task %s, want the retro of e",
+		t.Fatalf("after e's sign-off the walk was given %s step %d of task %s, want the retro of e",
 			retro.phase, retro.place, retro.task)
 	}
 	owner.mu.Lock()

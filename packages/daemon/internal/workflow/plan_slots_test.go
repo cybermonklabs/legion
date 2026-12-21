@@ -49,7 +49,7 @@ func TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten(t *testing.T)
 				root := stepRoot(t, pool, phase.Admitted)
 				give := func(version int, key string) intake.PlanGiven {
 					given := ownersPlan(t, root.Key, root.Generation, version,
-						givenTask(t, "Build and check.", "implementer", tc.role+":"+key))
+						givenTask(t, "Build and check.", "implementer", tc.role+":"+key, "acceptance:owner"))
 					if tc.role == "prober" {
 						given.Plan.Roles = append(given.Plan.Roles, plan.PlanRole{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe."})
 					}
@@ -297,9 +297,9 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 					t.Fatalf("record the retained claim's owner and session agent: %v", err)
 				}
 			}
-			words := tc.steps
-			if words == nil {
-				words = []string{"implementer", tc.role}
+			words := []string{"implementer", tc.role}
+			if tc.steps != nil {
+				words = slices.Concat(tc.steps, []string{"acceptance:owner"})
 			}
 			given := ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build and check.", words...))
 			if tc.steps == nil {
@@ -319,8 +319,8 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 				mustTake(t, "the configured plan", result)
 				if tc.wantNames != nil {
 					stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-					if got := storedAgentNames(t, stored, "a"); !slices.Equal(got, tc.wantNames) {
-						t.Fatalf("the stored names = %q, want %q", got, tc.wantNames)
+					if got, want := storedAgentNames(t, stored, "a"), slices.Concat(tc.wantNames, []claim.Agent{""}); !slices.Equal(got, want) {
+						t.Fatalf("the stored names = %q, want %q", got, want)
 					}
 				}
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})

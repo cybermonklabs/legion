@@ -95,7 +95,7 @@ projects:
       - {repo: sjawhar/legion, workflow: .github/workflows/release.yaml, step: Apply}
   WIDGETS:
     production_check: off
-    default_steps: [implementer, reviewer]
+    default_steps: [implementer, reviewer, acceptance:owner]
 gates:
   design: root-issues
 github_apps:

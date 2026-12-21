@@ -26,7 +26,7 @@ func taskNeeding(id string, needs ...string) Block {
 func planOfTasksAToE(t *testing.T) Plan {
 	t.Helper()
 	return planOf(t, 1, taskNeeding("a"), taskNeeding("b"), taskNeeding("c", needWord("b")),
-		taskNeeding("d", needWord("a"), needWord("c")), taskNeeding("e", needWord("d")))
+		taskNeeding("d", needWord("a"), needWord("c")), stepsNeeding("e", "implementer reviewer acceptance:owner", "d"))
 }
 
 // FromBlocks gives each task's Needs as the ids of the tasks they name, in the order the block
@@ -191,7 +191,7 @@ func TestATaskThatNeedsItselfIsRefused(t *testing.T) {
 // Supported without the sink refusal, whose answer to a and b lacks the first reason. A plan
 // whose tasks all lead to one task is taken.
 func TestTwoTasksThatNoTaskNeedsAreNotCarriedOutYet(t *testing.T) {
-	two := planOf(t, 1, taskNeeding("b"), taskNeeding("a"))
+	two := planOf(t, 1, stepsNeeding("b", "implementer reviewer acceptance:owner"), stepsNeeding("a", "implementer reviewer acceptance:owner"))
 	if got := Sinks(two.Tasks); !reflect.DeepEqual(got, []string{"a", "b"}) {
 		t.Fatalf("Sinks(b, a) = %q, want [a b], in id order", got)
 	}

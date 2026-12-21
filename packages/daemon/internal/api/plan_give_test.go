@@ -36,7 +36,7 @@ import (
 // stands at admitted; LEGION-209, the issue whose plan is given, and LEGION-211 and LEGION-212,
 // whose architects are sub-architects of the tree while their issues stand in it, are members of
 // it at generation 1 where a case records them. Dispatch holds childDoc, LEGION-209's document, at
-// versions 1 to 3, each the one task a with the steps implementer and reviewer.
+// versions 1 to 3, each the one task a with the steps implementer, reviewer and acceptance:owner.
 
 // planWorld is the harness of these tests: the server, the engine it applies facts with, and the
 // architects of LEGION-208 (root), LEGION-211 (sub) and LEGION-212 (third).
@@ -63,7 +63,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 		"LEGION-209": {Key: "LEGION-209", Status: "backlog", Parent: &parent},
 	}
 	for version := 1; version <= 3; version++ {
-		h.handoffs.givePlan(childDoc, version, taskBlock("a", "implementer reviewer"))
+		h.handoffs.givePlan(childDoc, version, taskBlock("a", "implementer reviewer acceptance:owner"))
 	}
 	members := []string{"LEGION-211", "LEGION-212"}
 	if recorded {
@@ -82,7 +82,7 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 // needs none, and the act task a stands at where it runs (`running`, the contract entry
 // 20261125174555 running-step), running "" for a task a that does not run.
 func planAnswer(version int, added, running string) string {
-	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[]`
+	task := `{"id":"a","steps":["implementer","reviewer","acceptance:owner"],"needs":[]`
 	if running != "" {
 		task += `,"running":[` + running + `]`
 	}
@@ -613,7 +613,7 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	}
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
 	fact := intake.PlanGiven{Issue: "LEGION-209", Generation: 1, GivenBy: w.root.token, Plan: plan.Plan{ArtifactID: childDoc, Version: 1,
-		Tasks: []plan.Task{{ID: "a", Steps: implementerReviewer, Text: "Do the change."}}}}
+		Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "Do the change."}}}}
 	deliver := func(what string) map[string]string {
 		t.Helper()
 		result, err := intake.ApplyFact(context.Background(), w.h.store.Pool(), "api", id, fact, daemonHandlers(w.engine)...)
@@ -633,13 +633,12 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	assertProcessedEvent(t, w.h, id)
 }
 
-// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
-// implementer, as a release before the check of attestation took it from the root's architect. A
-// later version given through register_plan, which the daemon's workflow decides, is judged
-// against it (workflow's compareVersion, plan.UnattestedSince): one that leaves a as it was is
-// taken and stored as version 2; one that changes a's steps and leaves it unattested is refused
-// naming a, and the workflow stores nothing. The control is a version that attests a, taken and
-// stored. The workflow's own tests read the line each give logs.
+// The plan in force of LEGION-209 is version 1 of childDoc. Task a ends in owner acceptance but
+// has no attester: a release before the attestation check took it from the root's architect.
+// The workflow compares later versions with it (compareVersion, plan.UnattestedSince). Version 2
+// is taken if a is unchanged or gains an attester. If it changes a and leaves it unattested,
+// register_plan refuses it naming a, and the workflow stores nothing. The workflow's own tests
+// read the line each give logs.
 func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
 	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
@@ -648,22 +647,25 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 		steps   string // the steps of task a in version 2
 		refused bool
 	}{
-		{name: "a version that leaves a as it was", steps: "implementer"},
-		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner", refused: true},
-		{name: "a version that attests a", steps: "implementer reviewer"},
+		{name: "a version that leaves a as it was", steps: "implementer acceptance:owner"},
+		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner acceptance:owner", refused: true},
+		{name: "a version that attests a", steps: "implementer reviewer acceptance:owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
 			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
 					GivenBy: w.root.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
-				step := record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}
-				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", Merges: true, State: record.TaskWaiting}
+				steps := []record.PlanStep{
+					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+				}
+				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 			}); err != nil {
 				t.Fatalf("record version 1 of the plan of LEGION-209: %v", err)
 			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"))
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer acceptance:owner"))
 			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
 
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)

@@ -42,8 +42,8 @@ func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester:a reviewer"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer"))
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester:a reviewer acceptance:owner"))
+	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer acceptance:owner"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("register version 1 = %d %s, want 200", recorder.Code, recorder.Body)
@@ -62,11 +62,11 @@ func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *
 	}); err != nil {
 		t.Fatalf("read the plan of LEGION-208: %v", err)
 	}
-	if len(steps) != 3 {
-		t.Fatalf("version 2 stored %d steps of task a, want 3", len(steps))
+	if len(steps) != 4 {
+		t.Fatalf("version 2 stored %d steps of task a, want 4", len(steps))
 	}
-	if steps[0].Agent != "implementer-2" || steps[1].Agent != "implementer" || steps[2].Agent != "reviewer" {
-		t.Fatalf("version 2 names %q, %q and %q, want implementer-2 (fresh step), implementer (key a keeps it) and reviewer",
-			steps[0].Agent, steps[1].Agent, steps[2].Agent)
+	if steps[0].Agent != "implementer-2" || steps[1].Agent != "implementer" || steps[2].Agent != "reviewer" || steps[3].Agent != "" {
+		t.Fatalf("version 2 names %q, %q, %q and %q, want implementer-2 (fresh step), implementer (key a keeps it), reviewer and no agent for owner acceptance",
+			steps[0].Agent, steps[1].Agent, steps[2].Agent, steps[3].Agent)
 	}
 }

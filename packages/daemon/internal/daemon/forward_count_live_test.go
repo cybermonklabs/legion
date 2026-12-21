@@ -162,7 +162,7 @@ func (l *forwardCountLive) acme() {
 		forwardCountJob, map[bool]string{true: "passing", false: "failing"}[l.control == "no-failure"], stepRecordsHead)
 
 	p.on("ACME-3")
-	l.walk(p, "ACME-3", "implementer", "reviewer")
+	l.walk(p, "ACME-3", "implementer", "reviewer", "acceptance:owner")
 	l.returns(p, claim.RoleImplementer, acmeThreeReason)
 	l.note("ACME-3: the retro of a task of the implementer and the reviewer returned it for an unmet requirement")
 }

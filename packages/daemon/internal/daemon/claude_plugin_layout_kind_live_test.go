@@ -466,10 +466,11 @@ func (r *layoutCaptureRun) keepCheckerStep(dir string, held api.OperatorClaim) {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
 	if issue.Phase != phase.Step || task.State != record.TaskRunning ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || len(steps) != 2 ||
+		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || len(steps) != 3 ||
 		steps[0].Role != "implementer" || steps[0].Type != planmodel.TypeImplementation ||
-		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting {
-		r.t.Fatalf("the checker is not running step 2 of implementer checker: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
+		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting ||
+		steps[2].Role != "acceptance" || steps[2].Type != planmodel.TypeReview || steps[2].AgentKey != "owner" {
+		r.t.Fatalf("the checker is not running step 2 of implementer checker acceptance:owner: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
 	}
 	token, err := record.StepRunClaim(r.project, issue.Key, held.Role, steps[1], true)
 	if err != nil || token != held.Token {

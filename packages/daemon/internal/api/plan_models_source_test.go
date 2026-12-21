@@ -30,7 +30,7 @@ func TestRegisterPlanNamesTheSourceOfAWithheldRolesModel(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", "architect")
 	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,
 		Attributes: map[string]string{"type": "testing", "model": "m-missing"}, Text: "Probe the change."}
-	statuses.givePlan(planDoc, 4, role, taskBlock("a", "implementer prober"))
+	statuses.givePlan(planDoc, 4, role, taskBlock("a", "implementer prober acceptance:owner"))
 	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("the unlisted model's plan returned %d, want 409: %s", answer.Code, answer.Body)
@@ -51,7 +51,7 @@ func TestRegisterPlanNamesTheSourceOfAWithheldRolesModel(t *testing.T) {
 		t.Error("the refused plan recorded a fact")
 	}
 	role.Attributes["model"] = pasted
-	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
+	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober acceptance:owner"))
 	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
 		t.Errorf("the configured role's model lost membership: %d %s", accepted.Code, accepted.Body)
 	}

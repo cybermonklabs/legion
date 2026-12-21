@@ -505,7 +505,7 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 		for name, reader := range map[string]struct{ body, place string }{
 			"a refusal of the project":     {projects("  " + key + ": {production_check: bogus}\n"), `projects[1].production_check must be off or tester (got "bogus")`},
 			"the project's key twice":      {projects("  " + key + ": {}\n  " + key + ": {}\n"), "projects[2] names the project projects[1] names: "},
-			"the project's default_steps":  {projects("  " + key + ": {default_steps: [implementer, checker]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
+			"the project's default_steps":  {projects("  " + key + ": {default_steps: [implementer, checker, acceptance:owner]}\n"), "projects[1].default_steps: step 2 of task default names the role checker"},
 			"the project's slack_channels": {projects("  " + key + ": {slack_channels: [C0ABCXYZ]}\n"), "projects[1].slack_channels needs controller: daemon"},
 			"the project's memory":         {projects("  " + key + ": {memory: {mode: on}}\n"), "projects[1].memory is on and names no config_files"},
 			"two of the project's experiments that set plan": {projects("  " + key + ": {experiments: {alpha: {unit: issue, variants: [{name: a, plan: default}]}, beta: {unit: issue, variants: [{name: b, plan: owner}]}}}\n"),

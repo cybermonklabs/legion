@@ -25,11 +25,11 @@
 # non-zero, naming it:
 #   - tasks-at-one-time: the example plan of the spec, a and b `implementer reviewer` needing
 #     nothing, c and d `implementer:cd reviewer:r`, c needing b and d needing a and c, and e
-#     `tester` needing d; once the gate opens a and b both run, their first steps taken by two
-#     agents in two directories, while c, d and e wait; then c starts once b has passed its own
-#     steps, d once a and c have, e once d has, e's pull request merges, the issue is done, and
-#     every launch of the issue went into its one pod, each agent that took a step launched once,
-#     and once more for each time the daemon started it again as a reviewer at a new head in its
+#     `tester acceptance:owner` needing d; once the gate opens a and b both run, their first steps
+#     taken by two agents in two directories, while c, d and e wait. Then c starts once b passes its
+#     own steps, d once a and c have, and e once d has. The owner signs off e and its merge lands.
+#     Every launch of the issue goes into its one pod. Each agent launches once, plus each time
+#     the daemon starts it again as a reviewer at a new head in its
 #     session;
 #   - steps-read: `dispatch steps --issue <KEY>` as the person, read while a's and b's first steps
 #     both run, each agent in the turn the driver holds open, prints the line of each of the five
@@ -39,7 +39,7 @@
 #     step passed, as `task d needs [a,c]: 1 implementer:cd passed, 2 reviewer:r passed`, a passed
 #     run of each step, and e's retro and merge;
 #   - step-waits-for-agent: on the second issue, x and y each one step `implementer:k` and z
-#     `tester` needing both; once the gate opens x and y run, and y's step waits for its agent with
+#     `tester acceptance:owner` needing both; once the gate opens x and y run, and y's step waits for its agent with
 #     no start of its own; x's step is given to k; once it passes, y's step is given to k's claim in
 #     its one session, the implementer was launched once, and once y's step passes z runs;
 #   - later-version: on the third issue, while a (`implementer:a reviewer:ar`) runs its first step,
@@ -51,7 +51,7 @@
 #   - cycle-refused: on the fourth issue, at admitted, a plan whose a needs b and b needs a is
 #     refused 409 PLAN_REFUSED among whose reasons is `task a needs itself: a needs b, b needs a.`,
 #     and the issue holds no plan row.
-# The joined case's checks, on the plan a and b `implementer`, c needing both `tester reviewer`:
+# The joined case's checks, on the plan a and b `implementer`, c needing both `tester reviewer acceptance:owner`:
 #   - joined-concurrent: the joined issue's run selects the rules of task attestations
 #     (run_retros.task_attestations); once the gate opens a and b both run, neither step waiting
 #     for its agent, their first steps taken by two agents, both in a turn, in two directories,
@@ -88,8 +88,8 @@
 #   - joined-post-fix-unattested: in a fixture of that predicate, the passing certificate of a read
 #     at the first joined head qualifies a's final commit and not a's fixed commit, every other
 #     certificate, task and step the same;
-#   - joined-merge-ready: once c's reviewer approved the corrected head, the merge gate of c (the
-#     workflow core's mergeAttested) lets c past it to its retro and merge at that head, c's joined
+#   - joined-merge-ready: once c's reviewer approved the corrected head and the owner signs off,
+#     the merge gate of c (the workflow core's mergeAttested) lets c past it to its retro and merge at that head, c's joined
 #     head and its pull request's (c's recorded place): a's fixed commit attested by c's tester and
 #     reviewer there, b's final commit by c's tester at a head that holds it and by c's reviewer
 #     there, c's tester's and reviewer's rows passed there, and at most one start of c's merge, one

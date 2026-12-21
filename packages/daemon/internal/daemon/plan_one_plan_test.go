@@ -389,7 +389,7 @@ func TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks(t *testing.T) {
 	})
 	t.Run("default steps with no planner", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
-			config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}})
+			config.Project{DefaultSteps: []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}})
 		r.ownerWritesThePlan()
 	})
 }
@@ -399,7 +399,7 @@ func (r *ownerStepsRig) ownersPlanOverThePlannersBlocks() {
 	t := r.t
 	t.Helper()
 	const dOne, dTwo = "Owner text three", "Owner text four"
-	doc := r.document("plan.md", textPlan("a", "planner implementer reviewer", dOne))
+	doc := r.document("plan.md", textPlan("a", "planner implementer reviewer acceptance:owner", dOne))
 	if status, body := r.registerPlan(doc, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 	}

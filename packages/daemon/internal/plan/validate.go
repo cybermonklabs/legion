@@ -105,6 +105,7 @@ const (
 	taskOwner
 	taskPartOf
 	taskIssue
+	mergingAcceptance
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -143,6 +144,7 @@ var causeWords = [causes]string{
 	taskOwner:              "tasks that name owner",
 	taskPartOf:             "tasks that are a part of another task",
 	taskIssue:              "tasks that bind another issue's workflow",
+	mergingAcceptance:      "merging tasks whose last step is not acceptance:owner",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -839,8 +841,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // no implementation-type step may omit the implementer: Legion opens its pull request and its
 // owner does its retro. The one sink's work merges as the issue's.
 //
-// Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
-// order. A task with no steps uses the project's defaults, which pass these same checks.
+// The final step of a merging task must be the owner's acceptance. A task without steps uses
+// the project's validated defaults unless it names a sub-owner.
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
@@ -849,7 +851,8 @@ func Supported(p Plan, d Deployment) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	merging := Merging(p.Tasks)
+	if len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
@@ -857,8 +860,25 @@ func Supported(p Plan, d Deployment) []Refusal {
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
 		taskReasons(task, roles, &found)
+		steps := StepsOf(task, defaultSteps)
+		if len(steps) == 0 || endsInOwnerAcceptance(steps) {
+			continue
+		}
+		if _, merges := slices.BinarySearch(merging, task.ID); merges {
+			found.add(mergingAcceptance, task.ID, func() string {
+				return fmt.Sprintf("task %s merges, so its last step must be acceptance:owner.", task.ID)
+			})
+		}
 	}
 	return found.refusals()
+}
+
+func endsInOwnerAcceptance(steps []Step) bool {
+	if len(steps) == 0 {
+		return false
+	}
+	last := steps[len(steps)-1]
+	return last.Role == "acceptance" && last.Key == "owner"
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps

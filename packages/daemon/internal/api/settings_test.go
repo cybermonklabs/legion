@@ -569,12 +569,12 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		t.Errorf("projects.WIDGETS.production_check = %q, want the file's off as the word", got)
 	}
 	// The project that names no `default_steps` shows the steps it runs by default, today's line
-	// up to the owner's acceptance with the tester before the reviewer. The project that names two
-	// steps shows those two, each as the word the file takes.
+	// up to the owner's acceptance with the tester before the reviewer. The project with its own
+	// steps shows them as the file writes them, with no planner or tester inserted.
 	if got, want := settings.Projects["LEGION"].DefaultSteps, []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Errorf("projects.LEGION.default_steps = %q, want %q, which a project that names no key runs", got, want)
 	}
-	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer"}; !slices.Equal(got, want) {
+	if got, want := settings.Projects["WIDGETS"].DefaultSteps, []string{"implementer", "reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Errorf("projects.WIDGETS.default_steps = %q, want the file's %q", got, want)
 	}
 	if settings.ProductionCheckHours != 240 {

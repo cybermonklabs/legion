@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The live proof that a role the settings define runs a step of an issue's plan: the settings file
 # defines checker, a role of the type testing with a prompt file and a model, the owner of an issue
-# gives Legion the plan `implementer checker` with register_plan before the issue's gate opens, and
-# the whole daemon runs the implementer, then the checker on the model the settings give it, then
-# the retro and the merge. The driver (packages/daemon/internal/daemon/roles_live_test.go, which
+# gives Legion `implementer checker acceptance:owner` with register_plan before the gate opens.
+# The daemon runs the implementer, then the checker on its configured model, then the owner's
+# acceptance, retro and merge. The driver (packages/daemon/internal/daemon/roles_live_test.go, which
 # this script builds with `-tags e2e`) writes the settings file and loads it with the daemon's own
 # loader, builds and starts the real Dispatch server from this checkout's packages/envoy on a
 # database of its own, boots the whole daemon with dispatch_url at it over three issues of one
@@ -17,20 +17,20 @@
 #     prober: {type: testing, prompt_file: prober.md}}`) answers RoleOf(checker) with the type
 #     testing, the prompt file beside the file, the model checker-model and the review App;
 #   - plan-registered: POST /legion/v1/plans/register of plan.md, one task a with
-#     `steps="implementer checker"`, under the architect's grant before the gate opens, answers 200
+#     `steps="implementer checker acceptance:owner"`, under the architect's grant before the gate opens, answers 200
 #     with that one task;
 #   - walk-implementer-checker: the gate opens at implementing, the implementer completes, the
 #     checker launches with a spawn spec naming checker-model and a prompt holding its prompt
 #     file's text, its task names the issue, the task's text and ` Step 1 (implementer) reported:`,
-#     its pass runs the retro and the merge to done, and no planner and no tester is launched;
+#     after the checker passes and the owner accepts, the retro and merge run to done. No planner or tester launches;
 #   - checker-model: `dispatch steps --issue <KEY>` prints step 2 of task a as checker, type
 #     testing, with the model checker-model, ended passed, then the retro and the merge;
 #   - owner-lists-checker: the architect's launch spec, as the fake runtime recorded it and composed
 #     as a live launch composes it, holds `checker (testing)`;
 #   - retro-rated: the retro's record names rating 4 and the reason "The plan fit the work.", and
 #     `dispatch plans --project <PROJECT>` prints the issue with the owner's plan
-#     `implementer checker` and that one rating;
-#   - control-no-model: the second issue, given `implementer prober`, whose role names no model,
+#     `implementer checker acceptance:owner` and that one rating;
+#   - control-no-model: the second issue, given `implementer prober acceptance:owner`, whose role names no model,
 #     walks to done, and `dispatch steps` prints its step 2 with the model stand-in/model, the
 #     model the driver's pane answers with for a launch that named none;
 #   - control-no-role: the daemon restarts on the settings with checker taken out, and register_plan

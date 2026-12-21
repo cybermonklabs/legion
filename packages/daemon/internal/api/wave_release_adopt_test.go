@@ -836,7 +836,7 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	a.statuses.documents = map[string]string{memberDoc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 1}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer"))
+	a.statuses.givePlan(memberDoc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
 	siblingBefore := a.record(sibling)
 
 	if recorder := registerPlan(a.harness, a.architect.grant(t), member, memberDoc, 1); recorder.Code != http.StatusOK {
@@ -1102,18 +1102,20 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
 	}
 	block := func(text string) dispatch.DocumentBlock {
-		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
+		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer acceptance:owner"}, Text: text}
 	}
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	a.statuses.documents = map[string]string{memberDoc: member, liveMemberDoc: liveMember, mergedMemberDoc: mergedMember, handedRootDoc: handedRoot}
 	a.statuses.approvals = map[string]dispatch.Approval{memberDoc: {State: "none", LatestVersion: 2}, liveMemberDoc: {State: "none", LatestVersion: 1},
 		mergedMemberDoc: {State: "none", LatestVersion: 1}, handedRootDoc: {State: "none", LatestVersion: 1}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(memberDoc, 1, block("Version one."))
+	legacy := block("Version one.")
+	legacy.Attributes["steps"] = "planner implementer"
+	a.statuses.givePlan(memberDoc, 1, legacy)
 	a.statuses.givePlan(memberDoc, 2, block("Version two."))
-	a.statuses.givePlan(liveMemberDoc, 1, block("Version one."))
-	a.statuses.givePlan(mergedMemberDoc, 1, block("Version one."))
-	a.statuses.givePlan(handedRootDoc, 1, block("Version one."))
+	for _, doc := range []string{liveMemberDoc, mergedMemberDoc, handedRootDoc} {
+		a.statuses.givePlan(doc, 1, block("Version one."))
+	}
 
 	t.Run("an architect of a tree the member's Dispatch parent chain does not reach is refused", func(t *testing.T) {
 		other := newLiveClaim(t, a.harness, otherTree, claim.RoleArchitect)
@@ -1216,9 +1218,8 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		t.Fatal(err)
 	}
 	// parkedTree seeds the parked tree holding member at at, with Dispatch showing member at
-	// dispatchStatus under adoptionTree; doc holds version 1 (implementer reviewer) and 2 (planner
-	// implementer reviewer), and otherDoc version 1 (implementer reviewer). Each plan's reviewer
-	// attests its implementer's work, which the workflow asks of a plan.
+	// dispatchStatus under adoptionTree. The plans in doc start at implementing in version 1 and
+	// at planning in version 2; otherDoc holds the earlier owner's plan.
 	parkedTree := func(t *testing.T, a *adoptionHarness, at phase.Phase, generation uint64, status, dispatchStatus string) {
 		t.Helper()
 		lingered := time.Now().Add(-time.Hour)
@@ -1230,9 +1231,9 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		a.statuses.documents = map[string]string{doc: member, otherDoc: member}
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}, otherDoc: {State: "none", LatestVersion: 1}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
-		a.statuses.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer"))
+		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
+		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer acceptance:owner"))
+		a.statuses.givePlan(otherDoc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
 	}
 	// putPlan writes version 1 of artifact for member at generation, task a waiting on implementer
 	// and reviewer, given by giver an hour ago.
@@ -1293,8 +1294,8 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		a.statuses.documents = map[string]string{doc: adoptionChild}
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
-		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
+		a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
+		a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer acceptance:owner"))
 		if recorder := registerPlan(a.harness, a.architect.grant(t), adoptionChild, doc, 2); recorder.Code != http.StatusOK {
 			t.Fatalf("register_plan of version 2 = %d %s, want it taken", recorder.Code, recorder.Body)
 		}

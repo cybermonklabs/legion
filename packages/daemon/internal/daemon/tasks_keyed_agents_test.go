@@ -26,13 +26,11 @@ import (
 // keyedAgentsPlan is the check's plan (Verification version 65): c has the steps implementer with
 // the key cd and reviewer with the key r; d needs c and has the same two steps; a has the steps
 // implementer and reviewer with no key; x and y need nothing and each has one step, implementer
-// with the key k; and e needs a, d, x and y and has one step, reviewer with no key, so the plan has
-// one last task. A step of the key owner other than acceptance is another issue's work, which this
-// head does not carry, so the plan holds none (the check's words).
+// with the key k; and e needs a, d, x and y and runs the reviewer and the owner's acceptance.
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
-		"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}}
+		"x": "implementer:k", "y": "implementer:k", "e": "reviewer acceptance:owner"}}
 
 // Check p9-agents-tasks (v-agents-tasks). The plan runs, the first review of a requesting changes,
 // until every step of c, d, a, x and y has run. The implementer of d runs in the session that

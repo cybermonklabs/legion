@@ -287,6 +287,9 @@ func (l *tasksLive) tasksAtOneTime() {
 		step, _ := taskStepOf(starts[task].prompt)
 		l.workStep(starts[task].agent, step)
 	}
+	tester, step := l.walkUntil("task e's tester", func(s taskStep) bool { return s.task == "e" && s.phase == string(phase.Testing) })
+	l.workStep(tester, step)
+	l.signOffSink("e")
 	l.walkUntil("the next step of "+l.key, nil)
 	l.tasksNow("once e's pull request merged")
 	l.startedAfter("c", "b")
@@ -407,7 +410,7 @@ func planLinesHold(out string, want []string) error {
 }
 
 // stepRecordTypes is the type a step record of each role of the example plan names.
-var stepRecordTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing"}
+var stepRecordTypes = map[string]string{"implementer": "implementation", "reviewer": "review", "tester": "testing", "acceptance": "review"}
 
 // overlapRuns says whether out, what `dispatch steps --issue key` printed while a and b both ran,
 // holds the header of the plan's five tasks and exactly two runs: the first steps of a and b, each
@@ -514,7 +517,7 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 // agentsPlan is the plan of step-waits-for-agent: x and y each one step of the key k, and z, which
 // needs both, so the plan has one last task.
 var agentsPlan = tasksPlan{order: []string{"x", "y", "z"}, needs: map[string][]string{"z": {"x", "y"}},
-	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester"}}
+	steps: map[string]string{"x": "implementer:k", "y": "implementer:k", "z": "tester acceptance:owner"}}
 
 // stepWaitsForAgent is the check step-waits-for-agent, on the plan of x and y whose one step each
 // is of the key k (agentsPlan): once the gate opens, x and y both run. y works on a branch of its
@@ -582,13 +585,13 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 // and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr acceptance:owner"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr acceptance:owner"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
+		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr acceptance:owner"}}
 	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr acceptance:owner"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
@@ -661,7 +664,7 @@ func (l *tasksLive) laterVersion() {
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
 // cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
-// work, so the control's cut of a's need leaves a plan register_plan takes.
+// work. The control cuts a's need and gives b the final owner acceptance because b now merges.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
 
@@ -670,7 +673,9 @@ var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{
 // cycle (cycleReason), and the issue holds no plan row.
 func (l *tasksLive) cycleRefused() {
 	l.t.Helper()
-	form := l.controlled("cycle-cut", l.planText(cyclePlan), `{#a needs="`+l.blockRef("b")+`" `, `{#a `)
+	form := l.controlled("cycle-cut", l.planText(cyclePlan),
+		`{#a needs="`+l.blockRef("b")+`" `, `{#a `,
+		`{#b needs="`+l.blockRef("a")+`" steps="implementer reviewer"}`, `{#b needs="`+l.blockRef("a")+`" steps="implementer reviewer acceptance:owner"}`)
 	status, body := l.registerPlan(l.document("plan.md", form), 1)
 	l.note("register_plan of the plan given: %d %s", status, strings.TrimSpace(body))
 	if status != http.StatusConflict {

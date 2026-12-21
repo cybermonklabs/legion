@@ -43,18 +43,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownerStepsPlan is the plan the owner of the driver's first issue gives: one task a, whose steps
-// are the implementer and then the reviewer.
-var ownerStepsPlan = []string{"implementer", "reviewer"}
+// ownerStepsPlan runs the implementer and reviewer before the owner's acceptance.
+var ownerStepsPlan = []string{"implementer", "reviewer", "acceptance:owner"}
 
 // ownerStepsAnyOrder is the plan the owner of the driver's fifth issue gives: one task a whose
 // tester runs after its reviewer, in another order than the default steps'.
-var ownerStepsAnyOrder = []string{"implementer", "reviewer", "tester"}
+var ownerStepsAnyOrder = []string{"implementer", "reviewer", "tester", "acceptance:owner"}
 
-// ownerStepsCompletionPlan is the plan the owners of the driver's sixth and seventh issues give:
-// one task a, the implementer then the tester, so one call finishes the implementer's step and the
-// step that waits on the pull request's checks is the tester's.
-var ownerStepsCompletionPlan = []string{"implementer", "tester"}
+// ownerStepsCompletionPlan starts with the implementer and tester: one call finishes the
+// implementer's step, then the tester can wait on the pull request's checks.
+var ownerStepsCompletionPlan = []string{"implementer", "tester", "acceptance:owner"}
 
 // ownerStepsWaitingOn is what the tester of those issues declares it waits on, and
 // ownerStepsWakeAhead how far ahead of the declaration its wake time stands: well beyond the run,
@@ -64,21 +62,16 @@ const (
 	ownerStepsWakeAhead = 2 * time.Hour
 )
 
-// ownerStepsLive is one run of the proof: the rig over five issues of one project, and the
+// ownerStepsLive is one run of the proof: the rig over seven issues of one project, and the
 // person's CLI over the same rig (reads).
 type ownerStepsLive struct {
 	*ownerStepsRig
 	reads *stepRecordsLive
 }
 
-// TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
-// seven issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third finishes the default walk and checks its rows before and after deletion,
-// the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
-// gate opens, the fifth is refused the plan `tester implementer reviewer` and then walks its
-// owner's plan `implementer reviewer tester`, the sixth finishes its implementer's step with one
-// call carrying its report and then waits on CI, and the seventh declares such a wait whose CI
-// never settles.
+// TestOwnerStepsLive walks accepted plans, the default steps and refused plans against one daemon
+// and one Dispatch. It checks owner sign-off, step order, stored steps, and single-call completion
+// followed by a wait for continuous integration checks.
 func TestOwnerStepsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 7)
@@ -130,7 +123,7 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-tester-first", func() {
 		l.on(anyOrder)
-		l.note("register_plan of `tester implementer reviewer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
+		l.note("register_plan of `tester implementer reviewer acceptance:owner` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
 	})
 	l.check("walk-any-order", func() {
 		l.on(anyOrder)
@@ -140,7 +133,7 @@ func TestOwnerStepsLive(t *testing.T) {
 		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
 			l.t.Fatal(err)
 		}
-		l.note("%s walked implementing, reviewing, testing and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
+		l.note("%s walked implementing, reviewing, testing, accepting and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
 		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
 	})
 

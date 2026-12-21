@@ -20,7 +20,7 @@ import (
 // last task this release takes (plan.Supported's single sink).
 var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "tester"}}
+	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "tester acceptance:owner"}}
 
 // Check p9-three-of-one-role (v-three-of-one-role). Once Legion takes the plan, the three steps run
 // at one time: the first step of each of a, b and c is given before any of them is done, and the

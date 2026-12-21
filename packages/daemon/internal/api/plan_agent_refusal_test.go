@@ -40,8 +40,8 @@ func TestARegisteredVersionThatWouldRenameAKeyNumbersTheFreshStep(t *testing.T) 
 	}).Handler
 	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester reviewer"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer"))
+	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer:a tester reviewer acceptance:owner"))
+	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer tester:a reviewer acceptance:owner"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("register version 1 = %d %s, want 200", recorder.Code, recorder.Body)
@@ -65,7 +65,7 @@ func TestARegisteredVersionThatWouldRenameAKeyNumbersTheFreshStep(t *testing.T) 
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"implementer-2", "implementer", "reviewer"}; !slices.Equal(names, want) {
+	if want := []string{"implementer-2", "implementer", "reviewer", ""}; !slices.Equal(names, want) {
 		t.Fatalf("the stored agents of version 2 = %q, want %q: the fresh implementer takes implementer-2 and key a keeps implementer", names, want)
 	}
 }

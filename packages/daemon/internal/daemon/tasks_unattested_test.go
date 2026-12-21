@@ -51,21 +51,22 @@ type unattestedShape struct {
 }
 
 var unattestedShapes = []unattestedShape{
-	// a is the one task, so no other task needs it, and its line has no step that attests.
-	{name: "no_reader", plan: tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}},
+	// a is the sole task. Its owner's acceptance does not attest its implementation.
+	{name: "no_reader", plan: tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer acceptance:owner"}}},
 	// b needs a, but b implements, so b's tester attests b alone (record.StoredPlan.AttestedInputs).
 	{name: "reader_attests_itself", plan: tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
-	// Version 1 has c, an integration task whose tester attests a; version 2 deletes c while a works.
+		steps: map[string]string{"a": "implementer", "b": "implementer tester acceptance:owner"}}},
+	// c's tester attests a. Removing c makes a the merge task, so a already ends with
+	// acceptance to let the new version reach the attestation check.
 	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
+		steps: map[string]string{"a": "implementer acceptance:owner", "c": "tester acceptance:owner"}}, removeWhileAWorks: "c"},
 	// c reads a with the owner's acceptance, a step of the type review that attests nothing
 	// (record.AttestingStep).
 	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
 	// The control: c is an integration task whose tester attests a.
 	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
+		steps: map[string]string{"a": "implementer", "c": "tester acceptance:owner"}}, control: true},
 }
 
 func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *testing.T) {
@@ -120,6 +121,12 @@ func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *test
 				t.Logf("c stands at the owner's acceptance; a is %s with passing attestations %v; the owner's sign-off of c = %d %s",
 					r.taskStates()["a"], r.attestationsOf("a"), status, body)
 				walkOn = status == http.StatusOK
+			} else if shape.control || shape.removeWhileAWorks != "" {
+				if shape.removeWhileAWorks != "" {
+					r.signOffSink("a")
+				}
+				r.walkOn(func() bool { return r.took("c", phase.Testing) == 1 })
+				r.signOffSink("c")
 			}
 			for walkOn && !r.done {
 				c, next := r.nextStep("the next step of " + r.key)
@@ -175,18 +182,16 @@ func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, bo
 	return true
 }
 
-// The plan in force of the issue is version 1, task a with the one step implementer, stored as a
-// release before the check of attestation took it (seedUnattestedPlan); the daemon then restarts on
-// the same store. After the restart, a give again of version 1, and version 2, which changes only
-// a's text, are each taken with exactly one plan_would_refuse line at Warn that names the version,
-// a and the reason. Version 3, which changes a's steps to `implementer planner`, and version 4,
-// which gives its implementer a key, are each refused naming a, store nothing and log one
-// plan_refused_unattested line and no warning (assertUnattestedRefusal). The control, version 5,
-// attests a with a reviewer, and is taken with no warning.
+// Version 1 is a stored plan whose task a has `implementer acceptance:owner` but no attester.
+// After a restart, the daemon takes that version again and takes version 2, which changes only
+// a's text. Each logs exactly one plan_would_refuse warning. Version 3 adds a planner before
+// acceptance, and version 4 keys the implementer. Both are refused: no rows change, and each
+// logs one plan_refused_unattested line and no warning. The control, version 5, adds an attesting
+// reviewer before acceptance and is taken without a warning.
 func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}))
+	artifact := r.document("plan.md", r.planText(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer acceptance:owner"}}))
 	r.seedUnattestedPlan(artifact)
 	r.restartAttestation()
 	give := func(version int) (int, string, []string, planRecord) {
@@ -227,8 +232,8 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 		what, steps string
 		version     int
 	}{
-		{what: "version 3, which changes a's steps to implementer planner", steps: "implementer planner", version: 3},
-		{what: "version 4, which gives a's implementer a key", steps: "implementer:solo", version: 4},
+		{what: "version 3, which adds a planner before acceptance", steps: "implementer planner acceptance:owner", version: 3},
+		{what: "version 4, which gives a's implementer a key", steps: "implementer:solo acceptance:owner", version: 4},
 	} {
 		r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": change.steps}}, change.version)
 		var before planRecord
@@ -237,7 +242,7 @@ func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 		stored("after "+change.what, 1, 2)
 	}
 
-	r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer"}}, 5)
+	r.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task", "attributes": map[string]any{"steps": "implementer reviewer acceptance:owner"}}, 5)
 	status, body, lines, _ = give(5)
 	if status != http.StatusOK || len(lines) != 0 {
 		t.Errorf("control: version 5, which attests a, = %d %s with the lines %q, want 200 and no plan_would_refuse line", status, body, lines)
@@ -295,16 +300,18 @@ func (r *tasksRig) storedPlans() (versions []int, tasks, steps int) {
 	return versions, tasks, steps
 }
 
-// seedUnattestedPlan stores version 1 of artifact as the plan in force of the rig's issue at
-// generation 1, its one task a with the one step implementer, given by the issue's architect: a
-// plan a release before the check of attestation took, which this release never judged.
+// seedUnattestedPlan stores version 1 as a release before the attestation check would have: its
+// only task implements and ends in owner acceptance, but nothing attests the implementation.
 func (r *tasksRig) seedUnattestedPlan(artifact string) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact), Source: record.PlanSourceOwner,
 			GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: r.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Write a.txt, the work of task a.", State: record.TaskWaiting}
-		steps := []record.PlanStep{{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"}}
+		steps := []record.PlanStep{
+			{Issue: r.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
+			{Issue: r.key, Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: "review", AgentKey: "owner"},
+		}
 		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		r.t.Fatalf("store version 1 of the plan of %s as a release before the check took it: %v", r.key, err)

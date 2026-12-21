@@ -271,7 +271,7 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
 	var document stored
 	if plan != nextChangeDiagnosisNoPlanRows {
-		document = owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester reviewer", nextChangeDiagnosisTaskText), "")
+		document = owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester reviewer acceptance:owner", nextChangeDiagnosisTaskText), "")
 		if status, body := owner.registerPlan(document.id, document.version); status != http.StatusOK {
 			t.Fatalf("register_plan of the change's plan = %d %s, want 200", status, body)
 		}
@@ -334,7 +334,7 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 		t.FailNow()
 	}
 	if plan == nextChangeDiagnosisRestartedTask {
-		revised := owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester", nextChangeDiagnosisTaskText), owner.live(document.id).Token)
+		revised := owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester acceptance:owner", nextChangeDiagnosisTaskText), owner.live(document.id).Token)
 		if revised.id != document.id || revised.version <= document.version {
 			t.Fatalf("the revised plan = %+v, want a later version of %+v", revised, document)
 		}

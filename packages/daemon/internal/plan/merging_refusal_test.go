@@ -14,8 +14,9 @@ import (
 // "a needed task merges explicitly" and "two tasks that no task needs" fail.
 func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
 	t.Parallel()
-	a, b, bNeedsA := taskNeeding("a"), taskNeeding("b"), taskNeeding("b", "a")
-	aMerges, aMergesFalse := taskNeeding("a"), taskNeeding("a")
+	a, b, bNeedsA := stepsNeeding("a", "implementer reviewer acceptance:owner"),
+		stepsNeeding("b", "implementer reviewer acceptance:owner"), stepsNeeding("b", "implementer reviewer acceptance:owner", "a")
+	aMerges, aMergesFalse := stepsNeeding("a", "implementer reviewer acceptance:owner"), stepsNeeding("a", "implementer reviewer acceptance:owner")
 	aMerges.Attributes["merges"] = "true"
 	aMergesFalse.Attributes["merges"] = "false"
 

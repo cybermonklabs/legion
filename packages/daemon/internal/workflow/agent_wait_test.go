@@ -300,7 +300,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
 			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "z", steps: []string{"reviewer", "acceptance:owner"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		assertSupportedPlan(t, pool, root.Key, root.Generation)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
@@ -454,7 +454,7 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"reviewer", "acceptance:owner"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)

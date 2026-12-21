@@ -18,7 +18,7 @@
 #     `planning: 2 issues — 2 a (on)`, and `legion state --json` shows on each issue its
 #     assignment of `planning`, arm `a`, mode `on`, with the instant of its draw; control: before
 #     either issue the same command prints `planning: none`;
-#   - owner-plan-taken: the owner of the first of them gives the plan `implementer reviewer`, which
+#   - owner-plan-taken: the first issue's owner gives `implementer reviewer acceptance:owner`, which
 #     register_plan answers 200; once the person opens its gate, its run starts at implementing on
 #     the owner's plan;
 #   - default-not-taken: the daemon is stopped and booted again with the arm `b` in force, and a

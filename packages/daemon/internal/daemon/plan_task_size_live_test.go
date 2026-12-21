@@ -70,6 +70,8 @@ const sizeMost = 10000
 // sizeSteps is the steps attribute of every task of every plan this driver writes.
 const sizeSteps = "implementer reviewer"
 
+const sizeRegistrationSteps = sizeSteps + " acceptance:owner"
+
 // sizeBody is the text of the one task, a, of the plans sizePlan writes.
 const sizeBody = "Make the change."
 
@@ -223,7 +225,10 @@ func TestPlanTaskSizeLive(t *testing.T) {
 	})
 	proof.step("c-size-plan", func() {
 		r := newOwnerStepsRig(t, proof, d, 1, config.Project{})
-		artifact := r.document("plan.md", sizePlan("45"))
+		registeredPlan := func(size string) string {
+			return strings.Replace(sizePlan(size), `steps="`+sizeSteps+`"`, `steps="`+sizeRegistrationSteps+`"`, 1)
+		}
+		artifact := r.document("plan.md", registeredPlan("45"))
 		status, body := r.registerPlan(artifact, 1)
 		requireSizeRegistration(r, 1, status, body)
 		r.openGate(phase.Implementing)
@@ -233,9 +238,11 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		if before.State != string(supervise.StateWorking) || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
 			t.Fatalf("the implementer is not held working at an entry of its own claim %s: %+v", implementer.token, before)
 		}
-		first := requireSizeDocument(r, conn, artifact, 1, "45")
-		r.editPlan(artifact, sizeOp("a", "90"), 2)
-		second := requireSizeDocument(r, conn, artifact, 2, "90")
+		first := requireWrittenSizePlan(r, conn, "registered plan", artifact, 1, registeredPlan("45"), sizeTask{"a", "45", sizeBody})
+		edit := sizeOp("a", "90")
+		edit["attributes"].(map[string]any)["steps"] = sizeRegistrationSteps
+		r.editPlan(artifact, edit, 2)
+		second := requireWrittenSizePlan(r, conn, "size-only version of registered plan", artifact, 2, registeredPlan("90"), sizeTask{"a", "90", sizeBody})
 		if first.Live.Token == second.Live.Token || strings.Replace(first.Live.Markdown, `size="45"`, `size="90"`, 1) != second.Live.Markdown {
 			t.Fatalf("version 2 changes more than task a's size: version 1 %+v, version 2 %+v", first.Live, second.Live)
 		}
@@ -709,7 +716,7 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		r.t.Fatal(err)
 	}
-	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeSteps)) {
+	if got.Plan.Version != version || len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "a" || !slices.Equal(got.Plan.Tasks[0].Steps, strings.Fields(sizeRegistrationSteps)) {
 		r.t.Fatalf("register_plan of version %d took %s, want that version with task a and its steps", version, body)
 	}
 	return got.Plan.Tasks[0].Running

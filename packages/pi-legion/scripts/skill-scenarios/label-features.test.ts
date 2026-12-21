@@ -520,7 +520,7 @@ test("attestation's sentences are those of the owner's prompts and of each sub-o
 // from a cause's name rather than the head's own answer, probed over a list of the rig's own rather
 // than the step roles the head's code declares, or with the implementer itself or a bare
 // `acceptance` among them. The planted head declares this repository's five step roles, takes
-// `implementer tester` alone and refuses every other role's plan, naming attestation, so the
+// the tester probe alone and refuses every other role's plan, naming attestation, so the
 // record lists tester alone, and each probe's request and answer are its evidence; a head that
 // declares other roles is probed over those.
 test("attestation's steps are the head's own step roles whose probe its plan-check takes, the implementer left out", () => {
@@ -531,22 +531,21 @@ test("attestation's steps are the head's own step roles whose probe its plan-che
     stepRoles: attestation.stepRoles,
     steps: attestation.steps,
   }).toEqual({ present: true, stepRoles: PLAN_ROLES, steps: ["tester"] });
-  // Each one-task plan-check request the entry was given whose steps are an implementer and one
-  // role, bare or with the key `owner`: the attestation probes, in the order they were sent.
+  // The baseline uses a different task ID. Read the role probes in the order they were sent.
   const probed = requestsSeen(fixture.entryDir).flatMap((seen) => {
     const request = PlanRequest.safeParse(seen);
     const steps =
-      request.success && request.data.blocks.length === 1
+      request.success && request.data.blocks.length === 1 && request.data.blocks[0]?.id === "rig-a"
         ? request.data.blocks[0]?.attributes.steps
         : undefined;
-    return steps !== undefined && /^implementer [a-z][a-z0-9-]*(:owner)?$/.test(steps)
+    return steps !== undefined && /^implementer (?:[a-z][a-z0-9-]* )?acceptance:owner$/.test(steps)
       ? [steps]
       : [];
   });
   expect(probed).toEqual([
-    "implementer planner",
-    "implementer tester",
-    "implementer reviewer",
+    "implementer planner acceptance:owner",
+    "implementer tester acceptance:owner",
+    "implementer reviewer acceptance:owner",
     "implementer acceptance:owner",
   ]);
   expect(attestation.evidence).toContain(

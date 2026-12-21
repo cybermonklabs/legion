@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The live proof that a role an owner's plan defines runs a step of that plan: the owner of an issue
 # writes plan.md with a role block, prober of the type testing on the model prober-model, and the
-# task `implementer prober`, gives it to Legion with register_plan before the issue's gate opens,
-# and the whole daemon runs the implementer, then the prober with the plan's prompt on the plan's
-# model, then the retro and the merge. The driver
+# task `implementer prober acceptance:owner`, then registers the plan before the gate opens.
+# The daemon runs the implementer, then the prober with the plan's prompt and model, then the
+# owner's acceptance, retro and merge. The driver
 # (packages/daemon/internal/daemon/plan_roles_live_test.go, which this script builds with
 # `-tags e2e`) builds and starts the real Dispatch server from this checkout's packages/envoy on a
 # database of its own, boots the whole daemon with dispatch_url at it, no role of the deployment and
@@ -20,14 +20,13 @@
 #   - role-block-stored: `dispatch artifact` writes plan.md on the first issue as the owner's
 #     session, and version 1 read with ?blocks=true lists plan_role prober with type=testing,
 #     model=prober-model and the plan's prompt as its body, and plan_task a;
-#   - plan-role-runs: register_plan of that version is taken (200, one task a naming implementer and
-#     prober); the gate opens at implementing, the implementer completes, the prober launches with a
+#   - plan-role-runs: register_plan answers 200 with all three steps of task a. The gate opens at
+#     implementing, the implementer completes, and the prober launches with a
 #     spawn spec naming prober-model and a prompt holding the plan's, its task names the issue, the
-#     task's text and ` Step 1 (implementer) reported:`, and its pass starts the merger and the
-#     retro beside it, which run to done; `dispatch steps --issue <KEY>` prints step 1
-#     implementer, then step 2 prober of type testing with the model prober-model, then the retro
-#     and the merge, each ended passed;
-#   - control-no-role-block: the second issue's plan, the same task with no role block, is refused
+#     task's text and ` Step 1 (implementer) reported:`. After the prober passes and the owner
+#     accepts, the retro and merge run to done. The step reader prints all five passed runs and
+#     names prober-model for step 2;
+#   - control-no-role-block: `implementer prober` with no role block is refused
 #     409 PLAN_REFUSED naming prober, and leaves no plan rows;
 #   - model-not-listed: the third issue's plan, prober on the model other-model, is refused 409
 #     PLAN_REFUSED naming other-model and the listed prober-model, and leaves no plan rows.

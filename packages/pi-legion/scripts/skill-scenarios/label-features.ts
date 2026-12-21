@@ -36,10 +36,11 @@ import { SubOwnerLaunchAnswer, SubOwnerLaunchRequest } from "./sub-owner-launch"
 
 const ENTRY = "packages/pi-legion/scripts/skill-scenarios/label-texts.sh";
 const ARTIFACT = "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80";
+const OWNER_ACCEPTANCE = "acceptance:owner";
 const task = (id: string, attributes: Record<string, string> = {}) => ({
   id,
   type: "plan_task",
-  attributes: { steps: "implementer reviewer", ...attributes },
+  attributes: { steps: `implementer reviewer ${OWNER_ACCEPTANCE}`, ...attributes },
   text: "Build the feature probe's widget.",
 });
 /** A supported one-task plan whose one task, rig-a, names ROLE as its sub-owner (`owner`) and so no
@@ -58,19 +59,19 @@ export const FEATURE_PLANS = {
     artifactId: ARTIFACT,
     version: 2,
     latestVersion: 2,
-    blocks: [task("rig-a", { steps: "implementer reviewer:rig-agent" })],
+    blocks: [task("rig-a", { steps: `implementer reviewer:rig-agent ${OWNER_ACCEPTANCE}` })],
   }),
   joinedSteps: PlanRequest.parse({
     artifactId: ARTIFACT,
     version: 2,
     latestVersion: 2,
-    blocks: [task("rig-a", { steps: "implementer tester+reviewer" })],
+    blocks: [task("rig-a", { steps: `implementer tester+reviewer ${OWNER_ACCEPTANCE}` })],
   }),
   unjoinedSteps: PlanRequest.parse({
     artifactId: ARTIFACT,
     version: 2,
     latestVersion: 2,
-    blocks: [task("rig-a", { steps: "implementer tester reviewer" })],
+    blocks: [task("rig-a", { steps: `implementer tester reviewer ${OWNER_ACCEPTANCE}` })],
   }),
   manyTasks: PlanRequest.parse({
     artifactId: ARTIFACT,
@@ -86,35 +87,24 @@ export const FEATURE_PLANS = {
   }),
   subOwners: subOwnerPlan("architect"),
 };
-/** The attestation capability probe: a supported one-task plan whose steps are `implementer`
- * alone, so that no step after the implementer's attests its implementation. Attestation is the
- * rule that Legion refuses such a task, so only a refusal of this plan that names attestation
- * shows it: a prompt's sentence that names attestation is no rule. */
+/** The owner's acceptance does not attest the implementer's work. Ending the probe with
+ * acceptance permits it to test only the attestation refusal. */
 export const UNATTESTED_PLAN = PlanRequest.parse({
   artifactId: ARTIFACT,
   version: 2,
   latestVersion: 2,
-  blocks: [task("rig-a", { steps: "implementer" })],
+  blocks: [task("rig-unattested", { steps: `implementer ${OWNER_ACCEPTANCE}` })],
 });
-/** The key a step role takes in the attestation probe's step word: acceptance's, the one key this
- * release carries out for that role (packages/daemon's plan/validate_steps.go stepReasons refuses
- * acceptance with no key, and plan.go's movesBack walks it as `acceptance:owner`), the word the
- * project's default steps use. Every other role is probed by its bare name. */
-const ROLE_KEYS: Readonly<Record<string, string>> = { acceptance: "owner" };
-/** Where the head's plan-check refuses UNATTESTED_PLAN: for ROLE, a step role the head declares
- * (not the implementer), a supported one-task plan whose steps are `implementer <role>`, with
- * ROLE's key where ROLE_KEYS gives one, which differs from the others only in the step after the
- * implementer's. The head's plan-check takes it where that step attests the implementation step,
- * and refuses it, naming attestation, where it does not. */
 export function attestPlan(role: string): PlanRequest {
-  const key = ROLE_KEYS[role];
+  const steps =
+    role === "acceptance"
+      ? `implementer ${OWNER_ACCEPTANCE}`
+      : `implementer ${role} ${OWNER_ACCEPTANCE}`;
   return PlanRequest.parse({
     artifactId: ARTIFACT,
     version: 2,
     latestVersion: 2,
-    blocks: [
-      task("rig-a", { steps: `implementer ${key === undefined ? role : `${role}:${key}`}` }),
-    ],
+    blocks: [task("rig-a", { steps })],
   });
 }
 /** The step roles the head's daemon declares, as label-features.go -step-roles reads them from its

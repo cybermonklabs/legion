@@ -68,13 +68,12 @@ const (
 
 // v-steps, whole. The settings define checker (type testing, a prompt file, the model
 // checker-model). Issue A gives no plan and walks the five default steps, then starts its retro and
-// merger together. Issue B gives `implementer checker`: it launches the implementer, then the
-// checker, and no planner and no tester; the checker's spawn spec names checker-model and the
-// prompt file's text; its task names B, holds the task's text and ` Step 1 (implementer) reported:`.
-// Its pass starts the merger and the retro together. The merge proceeds while the retro is
-// unfinished, then the retro rates the plan. The read `dispatch steps --issue B` makes names step 2
-// checker, type testing, model checker-model (the model that answered), and the retro with its rating
-// and reason. Issue C gives `implementer reviewer tester`: the reviewer runs before the tester.
+// merger together. Issue B launches the implementer, then the checker, and no planner or tester.
+// The checker gets its configured model, prompt and the implementer's report. After owner sign-off
+// the merge proceeds while the retro is unfinished, then the retro rates the plan. The read
+// `dispatch steps --issue B` names step 2 as checker, type testing, model checker-model (the model
+// that answered), and the retro with its rating and reason. Issue C runs its reviewer before its
+// tester.
 //
 // Controls: (1) a role with no model (prober) has its step record name stand-in/model, the model
 // its agent answered with for a launch that named none; (2) an issue given B's plan whose plan
@@ -109,25 +108,27 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 
 	r.on(checked)
-	r.givePlan("implementer", "checker")
+	r.givePlan("implementer", "checker", "acceptance:owner")
 	if err := r.walkImplementerChecker(); err != nil {
 		t.Fatal(err)
 	}
 	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
 		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
 		{kind: "step", step: 2, role: "checker", typ: "testing", model: deploymentCheckerModel},
+		{kind: "step", step: 3, role: "acceptance", typ: "review"},
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
 
 	r.on(reordered)
-	r.givePlan("implementer", "reviewer", "tester")
+	r.givePlan("implementer", "reviewer", "tester", "acceptance:owner")
 	if first := r.openGate(); first != phase.Implementing {
-		t.Fatalf("%s, given `implementer reviewer tester`, opened its gate at %s, want implementing", reordered, first)
+		t.Fatalf("%s, given `implementer reviewer tester acceptance:owner`, opened its gate at %s, want implementing", reordered, first)
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	r.review("APPROVED", phase.Testing)
-	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.lastStepInto())
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Accepting)
+	r.accept()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
 	r.merge()
@@ -135,15 +136,16 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
 		{kind: "step", step: 2, role: "reviewer", typ: "review", model: stepRecordsModel},
 		{kind: "step", step: 3, role: "tester", typ: "testing", model: stepRecordsModel},
+		{kind: "step", step: 4, role: "acceptance", typ: "review"},
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
 
 	t.Run("control 1: a role with no model", func(t *testing.T) {
 		r.on(unmodelled)
-		r.givePlan("implementer", "prober")
+		r.givePlan("implementer", "prober", "acceptance:owner")
 		if first := r.openGate(); first != phase.Implementing {
-			t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", unmodelled, first)
+			t.Fatalf("%s, given `implementer prober acceptance:owner`, opened its gate at %s, want implementing", unmodelled, first)
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 		prober := r.worker(deploymentProber)
@@ -151,13 +153,15 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 			t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
 		}
 		prober.take()
-		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+		r.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Accepting)
+		r.accept()
 		r.awaitLaunch(r.token(claim.RoleMerger))
 		r.retro()
 		r.merge()
 		waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
 			{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
 			{kind: "step", step: 2, role: "prober", typ: "testing", model: stepRecordsModel},
+			{kind: "step", step: 3, role: "acceptance", typ: "review"},
 			{kind: "retro", role: "implementer"},
 			{kind: "merge", role: "merger"},
 		})
@@ -165,7 +169,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 
 	t.Run("control 2: the plan rows deleted before the gate opens", func(t *testing.T) {
 		r.on(rowsDeleted)
-		r.givePlan("implementer", "checker")
+		r.givePlan("implementer", "checker", "acceptance:owner")
 		r.deletePlanRows()
 		err := r.walkImplementerChecker()
 		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
@@ -186,12 +190,10 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	})
 }
 
-// walkImplementerChecker is the walk of B's plan, `implementer checker`, on the walk's issue: its
-// gate opens at implementing, the implementer works its step, the checker launches with the model
-// and the prompt the settings give it, its task names the issue, the task's text and the
-// implementer's report, and its pass starts the merger and the retro together; no planner and no
+// walkImplementerChecker opens the gate and runs the implementer, the checker and the owner's
+// acceptance. The checker gets the configured model and prompt, the task text and the
+// implementer's report. After acceptance, the merger and retro start together; no planner or
 // tester is launched. The merge proceeds before the retro completes and rates the plan.
-// The error names the first thing that does not hold.
 func (r *deploymentRolesRig) walkImplementerChecker() error {
 	r.t.Helper()
 	if first := r.openGate(); first != phase.Implementing {
@@ -216,12 +218,13 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 			return fmt.Errorf("the checker's task lacks %q:\n%s", want, task)
 		}
 	}
-	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, r.lastStepInto())
+	r.finish(checker, "", api.HandoffCompleteRequest{Summary: "every check holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Accepting)
+	r.accept()
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	retro := r.worker(claim.RoleImplementer)
 	retro.take()
 	if pending := r.d.claim(retro.token).Pending; pending == nil || pending.Phase != "" {
-		return fmt.Errorf("the implementer's task after the checker's pass is %+v, want the retro with no phase", pending)
+		return fmt.Errorf("the implementer's task after owner acceptance is %+v, want the retro with no phase", pending)
 	}
 	r.merge()
 	if status, body := r.complete(retro, r.retroCompletion(&stepRecordsRating)); status != http.StatusOK {
@@ -230,7 +233,7 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 	retro.endTurn()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
 		if launches := r.launches(role); len(launches) != 0 {
-			return fmt.Errorf("%s's %s was launched %v on the plan `implementer checker`, want never", r.key, role, launches)
+			return fmt.Errorf("%s's %s was launched %v on the plan `implementer checker acceptance:owner`, want never", r.key, role, launches)
 		}
 	}
 	return nil
@@ -315,7 +318,7 @@ func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T
 	ctx := context.Background()
 	checkerStep := string(deploymentChecker) + ":k"
 	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
+		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer acceptance:owner"}}
 	artifact := r.document("plan.md", r.planText(p))
 	r.registeredRunning(artifact, 1)
 	p.steps["a"] = "implementer tester:k"

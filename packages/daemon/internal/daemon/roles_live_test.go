@@ -2,8 +2,8 @@
 
 // The live proof's driver of the roles of a deployment: the settings file defines checker, a role
 // of the type testing with a prompt file and a model, the owner of an issue gives Legion the plan
-// `implementer checker`, and the whole daemon runs the implementer, then the checker, whose launch
-// and step record name the model the settings give it, then the retro and the merge.
+// `implementer checker acceptance:owner`. The checker's launch and step record name its configured
+// model. The owner then signs off, and the retro and merge run.
 // scripts/e2e/roles.sh builds this driver with `-tags e2e` and owns the nats-server and the
 // PostgreSQL it runs against.
 //
@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -75,10 +76,9 @@ type rolesLive struct {
 	settings string
 }
 
-// TestRolesLive drives the proof's checks against one booted daemon and one Dispatch, over three
-// issues of one project: the first walks its owner's plan `implementer checker`, the second
-// `implementer prober`, whose role names no model, and the third is given `implementer checker`
-// once the daemon has restarted with checker taken out of the settings.
+// TestRolesLive walks an issue with a configured model for its checker and one with none for its
+// prober. It then restarts the daemon without checker and checks that registering a plan that
+// names checker is refused.
 func TestRolesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -102,14 +102,14 @@ func TestRolesLive(t *testing.T) {
 		if err := l.walkImplementerChecker(); err != nil {
 			t.Fatal(err)
 		}
-		l.note("%s walked implementing, step (checker on %s) and merging, with its retro beside the merge, to done; no planner and no tester was launched", l.key, deploymentCheckerModel)
+		l.note("%s walked implementing, step (checker on %s), accepting and merging, with its retro beside the merge, to done; no planner and no tester was launched", l.key, deploymentCheckerModel)
 	})
 	l.step("checker-model", func() { l.stepRead(2, "checker", "testing", deploymentCheckerModel) })
 	l.step("owner-lists-checker", l.ownerListsChecker)
 	l.step("retro-rated", l.retroRated)
 	l.step("control-no-model", func() {
 		l.on(unmodelled)
-		l.givePlan("implementer", "prober")
+		l.givePlan("implementer", "prober", "acceptance:owner")
 		l.walkProber()
 		l.stepRead(2, "prober", "testing", stepRecordsModel)
 	})
@@ -183,14 +183,12 @@ func roleNames(roles []config.Role) []claim.Role {
 	return names
 }
 
-// planRegistered is the owner giving Legion version 1 of plan.md, one task a whose steps are the
-// implementer and then the checker, before the issue's gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and checker.
+// planRegistered registers the owner's plan before the gate opens and checks the response names
+// every step of task a.
 func (l *rolesLive) planRegistered() {
 	t := l.t
 	t.Helper()
-	plan := l.document("plan.md", deploymentPlanOf("implementer", "checker"))
+	plan := l.document("plan.md", deploymentPlanOf("implementer", "checker", "acceptance:owner"))
 	status, body := l.registerPlan(plan, 1)
 	if status != http.StatusOK {
 		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
@@ -199,20 +197,18 @@ func (l *rolesLive) planRegistered() {
 	if err := json.Unmarshal([]byte(body), &taken); err != nil {
 		t.Fatalf("decode the answer of register_plan %s: %v", body, err)
 	}
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", "checker"}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and checker", body)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", "checker", "acceptance:owner"}) {
+		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer, checker and acceptance:owner", body)
 	}
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of plan.md (%s) on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
 }
 
-// walkProber walks the plan `implementer prober` on the walk's issue: its gate opens at
-// implementing, the implementer works its step, the prober launches with no model in its spawn spec
-// and passes, and the retro and the merge walk it to done.
+// walkProber runs the implementer, the prober and the owner's acceptance before the retro and merge.
 func (l *rolesLive) walkProber() {
 	t := l.t
 	t.Helper()
 	if first := l.openGate(); first != "implementing" {
-		t.Fatalf("%s, given `implementer prober`, opened its gate at %s, want implementing", l.key, first)
+		t.Fatalf("%s, given `implementer prober acceptance:owner`, opened its gate at %s, want implementing", l.key, first)
 	}
 	l.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, "step")
 	prober := l.worker(deploymentProber)
@@ -220,11 +216,12 @@ func (l *rolesLive) walkProber() {
 		t.Fatalf("the prober's spawn spec names the model %q, want none: the settings give prober none", model)
 	}
 	prober.take()
-	l.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, l.lastStepInto())
+	l.finish(prober, "", api.HandoffCompleteRequest{Summary: "every probe holds", Commit: stepRecordsHead, Verdict: "pass"}, phase.Accepting)
+	l.accept()
 	l.awaitLaunch(l.token(claim.RoleMerger))
 	l.retro()
 	l.merge()
-	l.note("%s walked implementing, step (prober, its spawn spec naming no model) and merging, with its retro beside the merge, to done", l.key)
+	l.note("%s walked implementing, step (prober, its spawn spec naming no model), accepting and merging, with its retro beside the merge, to done", l.key)
 }
 
 // stepRead runs `dispatch steps --issue <KEY>` as the person and holds that it prints step 2 of task
@@ -317,14 +314,14 @@ func (l *rolesLive) ownerListsChecker() {
 // retroRated holds the rating the retro of the walk's issue gave the plan: the record of its retro,
 // as GET /api/v1/issues/{key}/steps answers the read `dispatch steps` makes, names rating 4 and the
 // reason "The plan fit the work." (waitDeploymentSteps), and `dispatch plans --project <PROJECT>`
-// run as the person prints the issue with the owner's plan of one task, `implementer checker`, and
-// that one rating with its reason.
+// prints the issue with its owner's plan and that one rating.
 func (l *rolesLive) retroRated() {
 	t := l.t
 	t.Helper()
 	waitDeploymentSteps(l.stepRecordsRig, "a", true, []deploymentStepWant{
 		{kind: "step", step: 1, role: "implementer", typ: "implementation", model: stepRecordsModel},
 		{kind: "step", step: 2, role: "checker", typ: "testing", model: deploymentCheckerModel},
+		{kind: "step", step: 3, role: "acceptance", typ: "review"},
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
@@ -351,9 +348,7 @@ func (l *rolesLive) retroRated() {
 	}
 }
 
-// ratedLineHolds says whether out, what `dispatch plans --project <PROJECT>` printed, lists the walk's
-// issue with the owner's plan of one task, `implementer checker`, and the one rating 4/5 with its
-// reason.
+// ratedLineHolds checks the issue's one-task plan and its retro's one rating of 4/5.
 func (l *rolesLive) ratedLineHolds(out string) error {
 	lines, err := parsePlans(l.cfg.Project, out)
 	if err != nil {
@@ -363,8 +358,8 @@ func (l *rolesLive) ratedLineHolds(out string) error {
 	switch {
 	case at < 0:
 		return fmt.Errorf("no line of %s", l.key)
-	case lines[at].plan != "owner (1 tasks: implementer checker)":
-		return fmt.Errorf("%s prints plan %s, want owner (1 tasks: implementer checker)", l.key, lines[at].plan)
+	case lines[at].plan != "owner (1 tasks: implementer checker acceptance:owner)":
+		return fmt.Errorf("%s prints plan %s, want owner (1 tasks: implementer checker acceptance:owner)", l.key, lines[at].plan)
 	case len(lines[at].ratings) != 1 || lines[at].ratings[0] != (printedRating{rating: deploymentRating, reason: deploymentReason}):
 		return fmt.Errorf("%s prints the ratings %+v, want the one rating %d/5 %q", l.key, lines[at].ratings, deploymentRating, deploymentReason)
 	}

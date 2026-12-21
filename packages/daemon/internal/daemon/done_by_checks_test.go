@@ -1963,7 +1963,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			if scenario.held {
 				// Replacing the stopped task is the supported release; no store edit or
 				// forced execution stands in for the owner's decision.
-				owner.givePlan("implementer", "tester")
+				owner.givePlan("implementer", "tester", "acceptance:owner")
 			} else {
 				registerGate()
 				r.walkPlanning()

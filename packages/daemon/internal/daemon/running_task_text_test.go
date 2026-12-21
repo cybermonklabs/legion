@@ -186,7 +186,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		const one, two = "Text one", "Text two"
 		// b needs a so this two-task plan has one sink and a's text can change while b waits.
 		markdown := textPlan("a", "implementer reviewer", one) +
-			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester\"}\nText of b.\n:::\n"
+			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" steps=\"tester acceptance:owner\"}\nText of b.\n:::\n"
 		plan := r.document("plan.md", markdown)
 		r.registeredRunning(plan, 1)
 		r.openGate(phase.Implementing)
@@ -239,7 +239,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 	t.Run("every later start and default steps", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 		const one, two, three = "Text one", "Text two", "Text three"
-		plan := r.document("plan.md", textPlan("a", "implementer reviewer", one))
+		plan := r.document("plan.md", textPlan("a", "implementer reviewer acceptance:owner", one))
 		if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 			t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 		}
@@ -308,7 +308,7 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		holdsText(t, "second reviewer", takeText(reviewer), two, one)
 
 		r.editPlan(plan, map[string]any{"op": "retype", "block": "a", "type": "plan_task",
-			"attributes": map[string]any{"steps": "implementer tester reviewer"}}, 3)
+			"attributes": map[string]any{"steps": "implementer tester reviewer acceptance:owner"}}, 3)
 		status, body := r.registerPlan(plan, 3)
 		var refusal api.PlanRefusal
 		if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" ||
@@ -317,19 +317,20 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		}
 		reviewer.endTurn()
 		r.approve(reviewer, r.number)
-		r.waitPhase(phase.Merging)
+		r.waitPhase(phase.Accepting)
+		r.accept()
 		holdsText(t, "retro", takeText(fresh), two, one)
 
-		// The step records in Dispatch count the starts and attempts of a run with no version 2: each
-		// step of a twice, its first attempt and the one after the review's return, and the merge and
-		// the retro once, which the approval starts together. The lost session and the resume start no
-		// attempt.
+		// The text-only edit and the session changes start no attempt. The implementer and
+		// reviewer run twice because review returned the task; acceptance, merge and retro
+		// run once.
 		r.waitSteps("task a's step records", func(read stepRecordsRead) error {
 			want := []struct {
 				kind          string
 				step, attempt int
 				role          string
-			}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"}, {"merge", 0, 1, "merger"}, {"retro", 0, 1, "implementer"}}
+			}{{"step", 1, 1, "implementer"}, {"step", 2, 1, "reviewer"}, {"step", 1, 2, "implementer"}, {"step", 2, 2, "reviewer"},
+				{"step", 3, 1, "acceptance"}, {"merge", 0, 1, "merger"}, {"retro", 0, 1, "implementer"}}
 			for _, w := range want {
 				if got := read.find(w.kind, w.step, w.attempt); got.ID == "" || got.Task != "a" || got.Role != w.role {
 					return fmt.Errorf("the read holds %+v for %s %d attempt %d, want task a's record of the %s", got, w.kind, w.step, w.attempt, w.role)

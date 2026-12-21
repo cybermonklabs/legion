@@ -184,7 +184,8 @@
         "production_check": "off",
         "default_steps": [
           "implementer",
-          "reviewer"
+          "reviewer",
+          "acceptance:owner"
         ],
         "deploys": []
       }

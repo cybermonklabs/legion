@@ -42,7 +42,7 @@ func writeLayoutCaptureConfig(t testing.TB, f layoutCaptureFile) string {
 		"daemon_url": f.DaemonURL, "envoy_url": f.EnvoyURL, "envoy_token_file": f.EnvoyTokenFile,
 		"operator_token_file": f.OperatorTokenFile, "dispatch_url": f.DispatchURL, "dispatch_token_broker": true,
 		"nats_urls": f.NatsURLs, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
-		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker"}}}, "admission_cap": 10,
+		"projects": map[string]any{f.Project: map[string]any{"default_steps": []string{"implementer", "checker", "acceptance:owner"}}}, "admission_cap": 10,
 		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
 		"github_apps": map[string]any{
 			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},

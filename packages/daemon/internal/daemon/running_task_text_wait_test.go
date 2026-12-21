@@ -128,7 +128,7 @@ func (r *ownerStepsRig) startsImplementing(steps, text string) string {
 	return artifact
 }
 
-// Issue A runs its owner's task a, `implementer reviewer`, with the text "Text one", and its
+// Issue A runs its owner's task a with the text "Text one", and its
 // implementer takes its start. In the middle of that phase the architect releases a Dispatch child
 // filed under A, and the admission pass moves A to awaiting_children holding implementing, on the
 // task its implementer was given. During the wait the owner gives version 2, whose one change is
@@ -142,7 +142,7 @@ func TestAReturnWithAChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	const one, two = "Text one", "Text two"
-	plan := r.startsImplementing("implementer reviewer", one)
+	plan := r.startsImplementing("implementer reviewer acceptance:owner", one)
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
@@ -179,7 +179,7 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	const one, two = "Text one", "Text two"
-	plan := r.startsImplementing("implementer reviewer", one)
+	plan := r.startsImplementing("implementer reviewer acceptance:owner", one)
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 
@@ -203,20 +203,19 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 // the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
 // admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
 // gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes and its tester passes its task's last step, which moves B into merging with its retro
-// beside it, where B, whose task has no review step and so no live binding, keeps no slot, and A
-// takes the slot: its implementer's delivered start holds "Text two" in its owner's part, which
-// ends the task, and no "Text one".
+// completes, and its tester passes before the owner's acceptance. B has no reviewer binding,
+// so it gives up its slot at acceptance. Its owner signs off. A takes the slot, and its
+// implementer's delivered start ends with "Text two" in its owner's part and has no "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 	waiting, holding := r.issues[0].key, r.issues[1].key
 	const one, two = "Text one", "Text two"
-	plan := r.startsImplementing("implementer reviewer", one)
+	plan := r.startsImplementing("implementer reviewer acceptance:owner", one)
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 	r.on(holding)
-	r.givePlan("implementer", "tester")
+	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()
@@ -235,7 +234,8 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
 	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
-	r.runStep("tester", answerPass, phase.Merging)
+	r.runStep("tester", answerPass, phase.Accepting)
+	r.accept()
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }

@@ -19,10 +19,10 @@ import (
 )
 
 // A version of the plan document that nobody gave Legion changes nothing. Dispatch holds the
-// plan document of LEGION-208 at two versions: version 1, `implementer reviewer`, which its owner
-// gives with register_plan, and version 2, `planner implementer reviewer`, which is the newest and
-// which nobody gives. The route reads the document at the version given (planAt), and the
-// daemon's own workflow takes that version: once the first step of LEGION-208 starts, it stands in
+// plan document of LEGION-208 at two versions. Its owner gives version 1, which starts with the
+// implementer, and nobody gives the newest version, which starts with the planner. The route
+// reads the document at the version given (planAt), and the daemon's own workflow takes that
+// version: once the first step of LEGION-208 starts, it stands in
 // implementing, the first step of version 1, and its plan is version 1's alone. A route that read
 // the newest version would start planning, the first step of version 2.
 func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
@@ -33,8 +33,8 @@ func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 2}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
-	h.handoffs.givePlan(planDoc, 2, taskBlock("a", "planner implementer reviewer"))
+	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer acceptance:owner"))
+	h.handoffs.givePlan(planDoc, 2, taskBlock("a", "planner implementer reviewer acceptance:owner"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
@@ -76,7 +76,7 @@ func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
 	if want := []int{1}; !reflect.DeepEqual(versions, want) {
 		t.Fatalf("the plan in force of %s is version %v, want %v", root, versions, want)
 	}
-	if want := []string{"implementer", "reviewer"}; !reflect.DeepEqual(steps, want) {
+	if want := []string{"implementer", "reviewer", "acceptance"}; !reflect.DeepEqual(steps, want) {
 		t.Fatalf("task a of %s walks %v, want version 1's %v", root, steps, want)
 	}
 }

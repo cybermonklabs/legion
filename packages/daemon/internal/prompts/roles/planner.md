@@ -42,6 +42,7 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
   - Its `parent` is `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
   - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write `:::plan_task{#default}` with no `steps`. Give it the start task's text.
   - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
+  - Tell the architect if a merging task's explicit steps do not end with `acceptance:owner`.
   - When a person asks for an estimate, put expected work time in the task's text, in minutes or hours.
 - **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
 

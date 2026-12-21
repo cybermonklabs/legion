@@ -35,7 +35,7 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	addDoneChildForParentTesting(r)
 
 	const one, two = "Text one", "Text two"
-	plan := r.document("plan.md", textPlan("a", "implementer tester", one))
+	plan := r.document("plan.md", textPlan("a", "implementer tester acceptance:owner", one))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 	}

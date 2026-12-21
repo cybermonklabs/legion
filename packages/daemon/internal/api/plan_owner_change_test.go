@@ -23,10 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
-// implementer, which the sub-architect gave while LEGION-211 stood in the tree LEGION-208, and a
-// release before the check of attestation took. The root's architect gives a version that leaves a
-// as it was: version 2, or version 1 again. In the race rows, a hook that runs after the route's
+// The plan in force of LEGION-209 is version 1 of childDoc. Task a ends in owner acceptance but
+// has no attester: the sub-architect gave it while LEGION-211 stood in the tree LEGION-208, and a
+// release before the attestation check took it. The root's architect gives a version that leaves
+// a as it was: version 2, or version 1 again. In the race rows, a hook that runs after the route's
 // reads and before the fact's transaction (intake.TestHooks.BeforeTransaction) moves LEGION-211 to
 // a tree of its own, so the version in force is only an earlier owner's when the fact applies: the
 // workflow judges the give as the run's first plan and refuses it PLAN_REFUSED with the reason of
@@ -53,14 +53,17 @@ func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
 			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
 					GivenBy: w.sub.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
-				step := record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}
-				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", Merges: true, State: record.TaskWaiting}
+				steps := []record.PlanStep{
+					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation},
+					{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 2, Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+				}
+				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 			}); err != nil {
 				t.Fatalf("store version 1 of the plan of LEGION-209 as the sub-architect's: %v", err)
 			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"))
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer"))
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer acceptance:owner"))
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer acceptance:owner"))
 			if tc.move == "before" {
 				w.leaves(t, "LEGION-211")
 			}

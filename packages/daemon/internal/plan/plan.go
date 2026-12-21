@@ -690,7 +690,7 @@ func Line(steps []Step, merges bool) []phase.Phase {
 // readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
 // reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {
-	return movesBack()[phase.Pair(from, to)]
+	return movesBack()[[2]phase.Phase{from, to}]
 }
 
 // MoveBackRefusal explains a pair no accepted task makes as a move back.
@@ -701,9 +701,8 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read.
-var movesBack = sync.OnceValue(func() map[string]bool {
+// movesBack is CanMoveBack's set, built at its first read.
+var movesBack = sync.OnceValue(func() map[[2]phase.Phase]bool {
 	roles := slices.Clone(builtinRoles)
 	for _, name := range []string{"deployment-a", "deployment-b"} {
 		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
@@ -712,17 +711,18 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	for _, role := range roles {
 		d.Roles[role.Name] = role
 	}
-	found := map[string]bool{}
+	found := map[[2]phase.Phase]bool{}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+		if len(steps) > 0 {
+			tasks := [...]Task{{ID: DefaultTask, Steps: steps}, {ID: "sink", Needs: []string{DefaultTask}}}
+			validAsMergingTask := endsInOwnerAcceptance(steps) && len(Refusals(Plan{Tasks: tasks[:1]}, d)) == 0
+			if validAsMergingTask || len(Refusals(Plan{Tasks: tasks[:]}, d)) == 0 {
+				line := Line(steps, validAsMergingTask)
+				for at, from := range line {
+					for _, to := range line[:at] {
+						found[[2]phase.Phase{from, to}] = true
+					}
 				}
 			}
 		}

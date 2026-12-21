@@ -3,7 +3,7 @@
 // The live proof's driver of a role an owner's plan defines: the owner of an issue writes plan.md
 // with a role block, prober of the type testing on the model prober-model, through the real
 // `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the
-// implementer, then the prober with the plan's prompt on the plan's model, then the retro and the
+// implementer, the prober with the plan's prompt and model, then the owner's acceptance, retro and
 // merge. scripts/e2e/plan-roles.sh builds this driver with `-tags e2e` and owns the nats-server and
 // the PostgreSQL it runs against.
 //
@@ -54,8 +54,8 @@ type planRolesLive struct {
 
 // TestPlanRolesLive drives the proof's checks against one booted daemon and one Dispatch, over three
 // issues of one project: the first walks its owner's plan, which defines prober and names
-// `implementer prober`; the second, the control, is given the same task with no role block; the
-// third is given prober on the model other-model, which the deployment does not list.
+// `implementer prober acceptance:owner`; the two refusal controls omit the role block or put
+// prober on the unlisted model other-model.
 func TestPlanRolesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
@@ -79,17 +79,17 @@ func TestPlanRolesLive(t *testing.T) {
 	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
 	l.check("control-no-role-block", func() {
 		l.on(noBlock)
-		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither the deployment nor the plan defines.")
+		l.refused(deploymentPlanOf("implementer", string(planProber)), "step 2 of task a names the role prober, which neither the deployment nor the plan defines.")
 	})
 	l.check("model-not-listed", func() {
 		l.on(otherModel)
-		l.refused(planWithProber("other-model", true), "step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model.")
+		l.refused(planWithProber("other-model", "implementer", string(planProber)), "step 2 of task a names the role prober, whose model other-model the deployment does not list; it lists prober-model.")
 	})
 }
 
 // roleBlockStored is the owner's session, the architect's claim of the walk's issue, writing plan.md
 // on the issue (planWithProber: the role block prober of the type testing on prober-model, then task
-// a `implementer prober`) through the real `dispatch artifact` command, which prints the document's
+// a `implementer prober acceptance:owner`) through the real `dispatch artifact` command, which prints the document's
 // reference `dispatch://<KEY>/artifact/plan-md`, and the daemon's own client reading it back at
 // version 1 with its blocks (GET /api/v1/artifacts/{id}/versions/1?blocks=true): the block
 // plan_role prober with type=testing, model=prober-model and the prompt as its body, and the block
@@ -100,7 +100,8 @@ func (l *planRolesLive) roleBlockStored() string {
 	t.Helper()
 	owner := l.worker(claim.RoleArchitect)
 	shell := cliShell{t: t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
-	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", "plan.md", "--content", planWithProber(planProberModel, true))
+	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", "plan.md", "--content",
+		planWithProber(planProberModel, "implementer", string(planProber), "acceptance:owner"))
 	printed := string(out.stdout) + string(out.stderr)
 	if code != 0 {
 		t.Fatalf("`dispatch artifact --issue %s --name plan.md` as the owner's session %s exited %d: %s", l.key, owner.session, code, printed)
@@ -150,12 +151,8 @@ func (l *planRolesLive) roleBlockStored() string {
 	return id
 }
 
-// planRoleRuns is the owner giving version 1 of plan, before the gate opens, with POST
-// /legion/v1/plans/register under the architect's grant: 200, the plan at version 1 with one task a
-// naming implementer and prober. The issue then walks `implementer prober` (walkImplementerProber),
-// and `dispatch steps --issue <KEY>`, run as the person, prints step 1 implementer of the type
-// implementation, then step 2 prober of the type testing with the model prober-model, then the
-// retro and the merge, each ended passed, and no other run.
+// planRoleRuns registers the plan before the gate opens, then walks the implementer, prober and
+// owner's acceptance. The CLI must print those steps, the retro and the merge, each ended passed.
 func (l *planRolesLive) planRoleRuns(plan string) {
 	t := l.t
 	t.Helper()
@@ -165,14 +162,14 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	}
 	var taken api.PlanRegisterResponse
 	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber)}) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer and prober", body)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, []string{"implementer", string(planProber), "acceptance:owner"}) {
+		t.Fatalf("register_plan answered %s, want version 1 with one task a naming implementer, prober and acceptance:owner", body)
 	}
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1 of %s on %s: 200 %s", plan, l.key, strings.TrimSpace(body))
 	if err := l.walkImplementerProber(); err != nil {
 		t.Fatal(err)
 	}
-	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), and merging with the retro beside the merge, to done", l.key, planProberModel)
+	l.note("%s walked implementing, step (prober, its spawn spec naming %s and its prompt holding the plan's), accepting and merging with the retro beside the merge, to done", l.key, planProberModel)
 	var out string
 	var err error
 	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
@@ -187,7 +184,7 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 		}
 	}
 	if err != nil {
-		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober`: %v", l.key, out, err)
+		t.Fatalf("`dispatch steps --issue %s` printed\n%s\nand the read does not hold the walk of `implementer prober acceptance:owner`: %v", l.key, out, err)
 	}
 	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -195,15 +192,13 @@ func (l *planRolesLive) planRoleRuns(plan string) {
 	}
 }
 
-// planRoleLinesHold says whether out, what `dispatch steps --issue <issue>` printed, is exactly the
-// four runs of task a under a header of one task (taskLinesHold): step 1 implementer of the type
-// implementation, step 2 prober of the type testing, the retro and the merge, each attempt 1, with
-// an agent, ended passed; and whether step 1 names the model stand-in/model and step 2 the model
-// prober-model. The error names the first run that is missing or wrong.
+// planRoleLinesHold checks the five passed runs of task a, the implementer's model and the
+// prober's configured model.
 func planRoleLinesHold(issue, out string) error {
 	want := []stepWant{
 		{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
 		{kind: "step", step: 2, attempt: 1, role: string(planProber), typ: "testing", result: "passed"},
+		{kind: "step", step: 3, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
 		{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
 		{kind: "merge", attempt: 1, role: "merger", result: "passed"},
 	}

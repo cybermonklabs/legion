@@ -56,7 +56,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		}
 		return issue
 	}
-	l.givePlan("implementer", "tester")
+	l.givePlan("implementer", "tester", "acceptance:owner")
 	l.openGate(phase.Implementing)
 	l.implement()
 	tester := l.worker(claim.RoleTester)
@@ -66,7 +66,8 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 		t.Fatalf("the tester's phase completion %s, want it taken", passed)
 	}
 	tester.endTurn()
-	l.waitPhase(phase.Merging)
+	l.waitPhase(phase.Accepting)
+	l.accept()
 	l.retro()
 	l.merge()
 	opened, lookID := l.lookOpens(tester)

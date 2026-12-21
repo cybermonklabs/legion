@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Legion refuses a merging task whose explicit steps do not end with `acceptance:owner`. The same check applies to a project's configured default steps. A task that does not merge does not need owner acceptance.
+time: 2026-12-21T08:54:33Z
+custom:
+  Issue: INFRA-3570

@@ -1576,8 +1576,8 @@ func (r *stepModelsLive) driveChain() {
 	r.chained = true
 }
 
-// givePlan uploads plan.md onto issue as its person, one task a whose steps are the implementer's
-// and the tester's (planOf). It has its architect give version 1 of it (register_plan).
+// givePlan uploads plan.md onto issue as its person, with one task a that starts with the
+// implementer and tester. It has its architect give version 1 of it (register_plan).
 func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.t.Helper()
 	var created struct {
@@ -1586,7 +1586,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 		} `json:"artifact"`
 	}
 	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester")}, http.StatusCreated, &created)
+		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester", "acceptance:owner")}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
 	}
@@ -1595,7 +1595,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the plan's registration", "register_plan of %s's plan = %d %s, want 200", issue.key, status, body)
 	}
-	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
+	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer, tester and acceptance:owner", issue.key, created.Artifact.ID, stepModelsTask)
 }
 
 // openGate is the person approving issue's spec at version 1 and its architect registering that

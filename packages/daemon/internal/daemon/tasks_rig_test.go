@@ -202,11 +202,11 @@ type tasksPlan struct {
 
 // examplePlan is the spec's example plan: a and b run `implementer
 // reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
-// e, which needs d, runs `tester` alone.
+// e, which needs d, runs the tester and the owner's acceptance.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
-		"d": "implementer:cd reviewer:r", "e": "tester"}}
+		"d": "implementer:cd reviewer:r", "e": "tester acceptance:owner"}}
 
 // newTasksRig readies the owner's rig over a repository whose main holds x.txt with one line
 // (newTasksPodRig), boots its daemon under the Kubernetes runtime's fake (boot) and registers its
@@ -1184,6 +1184,8 @@ func (r *tasksRig) walkFromGate() {
 		step, _ := taskStepOf(starts[task].prompt)
 		r.workStep(starts[task].agent, step)
 	}
+	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
+	r.signOffSink("e")
 	r.walkOn(nil)
 }
 
@@ -1212,6 +1214,21 @@ func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 		r.take(c, prompt, step)
 		return c, step
 	}
+}
+
+// signOffSink answers the one task that merges. End the architect's turn so that a retro owned
+// by the same architect can start.
+func (r *tasksRig) signOffSink(task string) {
+	r.t.Helper()
+	r.waitPhase(phase.Accepting)
+	architect := r.worker(claim.RoleArchitect)
+	architect.ownTurn()
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff",
+		api.SignOffRequest{GrantID: architect.grant(), Issue: r.key, Task: task}, false)
+	if status != http.StatusOK {
+		r.t.Fatalf("the architect's sign-off of task %s of %s = %d %s, want 200", task, r.key, status, body)
+	}
+	architect.endTurn()
 }
 
 // workStep is c's agent working step, a step of a task it took, as the step's phase does: a review

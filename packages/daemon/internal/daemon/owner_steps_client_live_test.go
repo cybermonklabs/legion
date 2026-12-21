@@ -59,9 +59,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// clientPlan is the plan every issue of the run is given: one task a, the implementer then the
-// tester, so a failed tester's returnTo has an earlier step to name.
-var clientPlan = []string{"implementer", "tester"}
+// clientPlan starts with the implementer and tester so a failed tester's returnTo has an earlier
+// step to name.
+var clientPlan = []string{"implementer", "tester", "acceptance:owner"}
 
 type ownerStepsClientLive struct {
 	*ownerStepsRig
@@ -253,8 +253,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 			t.Fatalf("the tester's pass after the refused return %s, want it taken", taken)
 		}
 		tester.endTurn()
-		l.waitPhase(phase.Merging)
-		l.note("the tester's pass after it: %s; %s reached merging, with its retro beside the merge", taken, returnRefused)
+		l.waitPhase(phase.Accepting)
+		l.accept()
+		l.note("the tester's pass after it: %s; after owner sign-off, %s reached merging with its retro beside the merge", taken, returnRefused)
 	})
 
 	// The plugin of the release before. This daemon refuses a registration at any contract but its

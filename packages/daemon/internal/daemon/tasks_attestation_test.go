@@ -29,7 +29,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}})
+		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer acceptance:owner"}})
 	if control == "early-start" {
 		r.exec(`update plan_tasks set needs = array['a'] where issue = $1 and task = 'c'`, r.key)
 	}
@@ -158,6 +158,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("C's reviewer did not start at the corrected tested head: %+v", review)
 	}
 	r.workStep(reviewer, review)
+	r.signOffSink("c")
 	for !r.done {
 		c, step := r.nextStep("the attested sink's retro or merge")
 		if step.phase == string(phase.Merging) {
@@ -233,7 +234,7 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 		needs: map[string][]string{"c": {"a", "b"}, "d": {"a"}, "e": {"c", "d"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester"}})
+		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester acceptance:owner"}})
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	a, _ := taskStepOf(starts["a"].prompt)
@@ -288,6 +289,8 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	if !r.ancestor(continued, r.lasts["d"]) || !r.ancestor(corrected, r.lasts["d"]) {
 		t.Fatal("D's voluntary merge discarded its own work or omitted the attested head")
 	}
+	r.walkOn(func() bool { return r.took("e", phase.Testing) == 1 })
+	r.signOffSink("e")
 	r.walkOn(nil)
 	if !r.done || r.took("d", phase.Implementing) != 1 {
 		t.Fatal("the fully attested early-dependent walk did not finish without an automatic restart")
