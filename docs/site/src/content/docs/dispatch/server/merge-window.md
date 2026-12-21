@@ -464,6 +464,8 @@ A read that another attempt of the head brings settles no attempt that is not ye
 So a write whose answer was lost costs at most two complete reads of its own: the next pass's, and, where that pass came within two minutes of the write, one more five minutes later (`mergewindow.PassInterval`).
 A read that fails moves the head's next read five minutes on; a head that a pass's read budget does not reach, or that falls past the pass's 60 heads (`publicationReadsPerPass`), stays due for the next pass.
 Create and patch attempts share limits of 60 per rolling minute and 400 per rolling hour across every repository and replica on one App installation.
+The limit also counts writes of other check names by Dispatch's publisher, without sharing their publication records with `merge-window`.
+For those checks, a first run at a pull request head, including a run replacing another App's, uses at most half of either limit; a first run on an active merge group can use the full limit.
 Reservations are atomic in Postgres; refused requests count, but requests held locally before sending do not.
 Failures post first among planned new runs, which post before every patch.
 Within each conclusion, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their verdict holds the queue, and their check has no delivery rank.

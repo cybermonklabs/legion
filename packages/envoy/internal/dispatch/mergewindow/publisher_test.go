@@ -1,0 +1,293 @@
+package mergewindow_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const publisherCheck = "Dispatch verification"
+
+type publisherFixture struct {
+	*mergewindowtest.GitHub
+	Store     *store.Store
+	Clock     *clocktest.Fake
+	t         *testing.T
+	publisher *mergewindow.CheckPublisher
+}
+
+func newPublisher(t *testing.T) publisherFixture {
+	t.Helper()
+	db := storetest.Open(t)
+	github, client := mergewindowtest.NewPublicationGitHub(t)
+	c := clocktest.Held()
+	return publisherFixture{GitHub: github, Store: db, Clock: c, t: t, publisher: &mergewindow.CheckPublisher{
+		Pool: db.Pool, GitHub: client, CheckName: publisherCheck,
+		Tables: mergewindow.CheckRunTables, Clock: c,
+	}}
+}
+
+func (f publisherFixture) Exec(query string, args ...any) {
+	f.t.Helper()
+	if _, err := f.Store.Pool.Exec(f.t.Context(), query, args...); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f publisherFixture) publish(posts ...mergewindow.HeadPost) mergewindow.PublishOutcome {
+	f.t.Helper()
+	ctx := f.t.Context()
+	lease, err := f.Store.Pool.Acquire(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer lease.Release()
+	out, err := f.publisher.Publish(ctx, lease, mergewindowtest.Repo, posts)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+func (f publisherFixture) post(conclusion string) mergewindow.HeadPost {
+	return mergewindow.HeadPost{Head: "1111111111111111111111111111111111111111", Conclusion: conclusion, Title: "Decision", Summary: "Evidence", Revision: 17,
+		Current: func(context.Context, store.Queryer) (bool, error) { return true, nil }}
+}
+
+func (f publisherFixture) row(head string) (id, revision, app int64, conclusion string, confirmed bool) {
+	f.t.Helper()
+	if err := f.Store.Pool.QueryRow(f.t.Context(), `select check_run_id, decision_revision, app_id, conclusion, confirmed
+		from check_run_verdicts where repo=$1 and head_sha=$2 and check_name=$3`, mergewindowtest.Repo, head, publisherCheck).
+		Scan(&id, &revision, &app, &conclusion, &confirmed); err != nil {
+		f.t.Fatal(err)
+	}
+	return
+}
+
+func (f publisherFixture) attempts(table string, count int) time.Time {
+	f.t.Helper()
+	at := f.Clock.Now().Add(-time.Second).Truncate(time.Microsecond)
+	f.Exec(`insert into `+table+` (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`, at, count)
+	return at
+}
+
+func (f publisherFixture) group(head string) {
+	f.t.Helper()
+	f.Exec(`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1,$2,'queue/main',$2)`, mergewindowtest.Repo, head)
+}
+
+func TestTheCheckRunJournalPostsAFinishedRunUnderItsName(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.Exec(`insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at)
+		values ($1,$2,42,'success','Window decision','',$3)`, mergewindowtest.Repo, post.Head, f.Clock.Now())
+	f.Exec(`insert into check_run_verdicts (repo,head_sha,check_name,check_run_id,conclusion,title,summary_sha256,posted_at,app_id)
+		values ($1,$2,'Legion merge order',43,'success','Order decision','',$3,1)`, mergewindowtest.Repo, post.Head, f.Clock.Now())
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Created != 1 || len(writes) != 1 || writes[0].Name != publisherCheck || writes[0].Status != "completed" || writes[0].Conclusion != "failure" {
+		t.Fatalf("want one finished Dispatch verification failure, got %+v, %+v", out, writes)
+	}
+	id, rev, app, conclusion, confirmed := f.row(post.Head)
+	if id != writes[0].ID || rev != 17 || app != 1 || conclusion != "failure" || !confirmed {
+		t.Fatalf("wrong publication: run=%d revision=%d app=%d conclusion=%s confirmed=%t", id, rev, app, conclusion, confirmed)
+	}
+	var windowID, orderID int64
+	if err := f.Store.Pool.QueryRow(t.Context(), `select check_run_id from merge_window_verdicts where repo=$1 and head_sha=$2`,
+		mergewindowtest.Repo, post.Head).Scan(&windowID); err != nil || windowID != 42 {
+		t.Fatalf("verification changed the legacy window row: run=%d err=%v", windowID, err)
+	}
+	if err := f.Store.Pool.QueryRow(t.Context(), `select check_run_id from check_run_verdicts where repo=$1 and head_sha=$2 and check_name='Legion merge order'`,
+		mergewindowtest.Repo, post.Head).Scan(&orderID); err != nil || orderID != 43 {
+		t.Fatalf("verification changed the other named check's row: run=%d err=%v", orderID, err)
+	}
+}
+
+func TestThePublisherPatchesTheTitleOfAnUnchangedConclusion(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.publish(post)
+	post.Title, post.Revision = "Different title", 18
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Patched != 1 || len(writes) != 2 || writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Conclusion != "" || writes[1].Title != "Different title" {
+		t.Fatalf("want an output-only patch, got %+v, %+v", out, writes)
+	}
+}
+
+func TestThePublisherUpdatesTheConclusionOfItsRunInPlace(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	f.publish(post)
+	post.Conclusion, post.Revision = "failure", 18
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Updated != 1 || len(writes) != 2 || writes[1].Method != http.MethodPatch || writes[1].ID != writes[0].ID || writes[1].Status != "completed" || writes[1].Conclusion != "failure" {
+		t.Fatalf("want an in-place conclusion update, got %+v, %+v", out, writes)
+	}
+	if id, rev, _, conclusion, confirmed := f.row(post.Head); id != writes[0].ID || rev != 18 || conclusion != "failure" || !confirmed {
+		t.Fatalf("wrong updated publication: run=%d revision=%d conclusion=%s confirmed=%t", id, rev, conclusion, confirmed)
+	}
+}
+
+func TestThePublisherCreatesARunForANewHead(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.publish(post)
+	post.Head = "2222222222222222222222222222222222222222"
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Created != 1 || len(writes) != 2 || writes[1].ID == writes[0].ID || writes[1].Head != post.Head {
+		t.Fatalf("want a separate run for the new head, got %+v, %+v", out, writes)
+	}
+}
+
+func TestThePublisherSkipsASupersededSuccess(t *testing.T) {
+	for _, update := range []bool{false, true} {
+		name := "create"
+		if update {
+			name = "update"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newPublisher(t)
+			post := f.post("failure")
+			if update {
+				f.publish(post)
+			}
+			before := f.GitHub.Attempts()
+			post.Conclusion = "success"
+			post.Current = func(context.Context, store.Queryer) (bool, error) { return false, nil }
+			out := f.publish(post)
+			if out.Superseded != 1 || f.GitHub.Attempts() != before {
+				t.Fatalf("superseded success reached GitHub: %+v", out)
+			}
+		})
+	}
+}
+
+func TestALostCreateOfTheCheckRunJournalIsFoundByItsExternalID(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: post.Head, Conclusion: post.Conclusion, Status: http.StatusBadGateway})
+	if out := f.publish(post); out.Complete {
+		t.Fatalf("lost create was considered complete: %+v", out)
+	}
+	f.Clock.Advance(time.Minute)
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || len(writes) != 1 || f.GitHub.PublicationReads() == 0 {
+		t.Fatalf("lost create was not recovered: %+v, %+v", out, writes)
+	}
+	var externalID string
+	if err := f.Store.Pool.QueryRow(t.Context(), `select head_sha || ':' || id from check_run_post_attempts where received_run_id=$1 and not unresolved`, writes[0].ID).Scan(&externalID); err != nil || writes[0].ExternalID != externalID {
+		t.Fatalf("lost run did not match its journal's external ID: got %q want %q, err=%v", writes[0].ExternalID, externalID, err)
+	}
+	if id, rev, _, _, confirmed := f.row(post.Head); id != writes[0].ID || rev != 17 || !confirmed {
+		t.Fatalf("wrong recovered run: id=%d revision=%d confirmed=%t", id, rev, confirmed)
+	}
+}
+
+func TestBothJournalsShareTheInstallationBudget(t *testing.T) {
+	for _, table := range []string{"merge_window_post_attempts", "check_run_post_attempts"} {
+		t.Run(table, func(t *testing.T) {
+			f := newPublisher(t)
+			post := f.post("failure")
+			attemptedAt := f.attempts(table, 60)
+			f.group(post.Head)
+			if out := f.publish(post); !out.RetryAt.Equal(attemptedAt.Add(time.Minute)) || len(f.Posted()) != 0 {
+				t.Fatalf("full installation budget did not refuse the publisher until the minute rolls: %+v", out)
+			}
+			if table == "check_run_post_attempts" {
+				f.Exec(`update check_run_post_attempts set attempted_at=now() - interval '1 second'`)
+				id, due, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1")
+				if id != 0 || due.IsZero() || err != nil {
+					t.Fatalf("window budget did not count named attempts: id=%d due=%v err=%v", id, due, err)
+				}
+			}
+		})
+	}
+}
+
+func TestAFirstCreateLeavesHalfTheBudgetToTheWindow(t *testing.T) {
+	f := newPublisher(t)
+	f.attempts("merge_window_post_attempts", 30)
+	if out := f.publish(f.post("failure")); out.RetryAt.IsZero() || len(f.Posted()) != 0 {
+		t.Fatalf("first failure create spent the window's share: %+v", out)
+	}
+	f.Exec(`update merge_window_post_attempts set attempted_at=now() - interval '1 second'`)
+	if id, _, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id == 0 || err != nil {
+		t.Fatalf("window could not reserve its share: id=%d err=%v", id, err)
+	}
+}
+
+func TestThePublisherHoldsANewSuccessAfterALostCreate(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("success")
+	f.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+	f.publish(post)
+	f.Clock.Advance(10 * time.Second)
+	out := f.publish(post)
+	if out.Complete || out.RetryAt.IsZero() || f.GitHub.Attempts() != 1 {
+		t.Fatalf("retried a success still in flight: %+v", out)
+	}
+	f.Clock.Advance(20 * time.Second)
+	if out := f.publish(post); !out.Complete || out.Created != 1 || f.GitHub.Attempts() != 2 {
+		t.Fatalf("hold did not end: %+v", out)
+	}
+}
+
+func TestARowOfAnotherAppIsNoRunAfterTheAppSwitch(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.publish(post)
+	f.Exec(`update check_run_verdicts set app_id=42 where head_sha=$1`, post.Head)
+	f.GitHub.SetRunApp(f.Posted()[0].ID, 42)
+	out := f.publish(post)
+	writes := f.Posted()
+	if !out.Complete || out.Created != 1 || len(writes) != 2 || writes[1].Method != http.MethodPost || writes[1].ID == writes[0].ID {
+		t.Fatalf("did not replace the old App's run: %+v, %+v", out, writes)
+	}
+}
+
+func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.Exec(`insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, app_id, posted_at)
+		select $1, lpad(i::text,40,'0'), $2, i, 'success', '', '', 42, $3 from generate_series(1,1000) i`, mergewindowtest.Repo, publisherCheck, f.Clock.Now())
+	posts := make([]mergewindow.HeadPost, 1001)
+	for i := range posts[:1000] {
+		posts[i] = post
+		posts[i].Head = fmt.Sprintf("%040d", i+1)
+	}
+	posts[1000] = post
+	f.group(post.Head)
+	f.attempts("merge_window_post_attempts", 30)
+	out := f.publish(posts...)
+	writes := f.Posted()
+	if out.Complete || out.RetryAt.IsZero() || len(writes) != 1 || writes[0].Head != post.Head {
+		t.Fatalf("replacement backlog took the merge group's share: %+v, %d writes", out, len(writes))
+	}
+	f.Exec(`update merge_window_post_attempts set attempted_at=now() - interval '1 second'`)
+	f.Exec(`update check_run_post_attempts set attempted_at=now() - interval '1 second'`)
+	if id, _, err := mergewindow.ReserveCheckWrite(t.Context(), f.Store.Pool, "installation:1"); id == 0 || err != nil {
+		t.Fatalf("window could not reserve after replacement backlog: id=%d err=%v", id, err)
+	}
+}
+
+func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
+	f := newPublisher(t)
+	post := f.post("failure")
+	f.group(post.Head)
+	f.attempts("merge_window_post_attempts", 59)
+	if out := f.publish(post); !out.Complete || out.Created != 1 {
+		t.Fatalf("live group blocked below the full budget: %+v", out)
+	}
+}
