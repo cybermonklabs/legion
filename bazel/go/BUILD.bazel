@@ -42,6 +42,27 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# This repository's one Go module downloader (module_proxy.bzl), which dispatch_release_source
+# (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
+exports_files(
+    ["module-proxy.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# module-proxy.sh's check of the module files around the download, with a stand-in go: in
+# workspace mode a changed go.mod, go.work or sums file refused, in released mode reported, and an
+# unchanged tree's pinned zip kept.
+harness_test(
+    name = "module_proxy_test",
+    size = "small",
+    src = "module-proxy.test.sh",
+    data = [
+        "module-proxy.sh",
+        "//bazel/tools:go-module-pinned.sh",
+    ],
+    tags = ["block-network"],
+)
+
 # wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
 # inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
 # that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the

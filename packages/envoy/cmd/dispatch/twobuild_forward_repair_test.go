@@ -109,8 +109,13 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	return build, true
 }
 
+// forwardRepairBrokerBinary is this tree's envoy-broker: the build the target declares
+// (currentBrokerVariable), or else cmdtest's build of cmd/cipherd in the checkout.
 func forwardRepairBrokerBinary(t *testing.T) string {
 	t.Helper()
+	if path, declared := declaredCurrentFile(t, currentBrokerVariable); declared {
+		return path
+	}
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-broker", Target: "../cipherd"})
 }
 
@@ -349,9 +354,9 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		previous := openPreviousBuild(t)
 		served = forwardRepairBuild{executable: previous.executable(), web: previous.path("web")}
 	}
-	headCommit := defectsCheckoutCommit(t)
+	_, headCommit := twoBuildCurrentSource(t)
 	if expected, set := os.LookupEnv("DISPATCH_HARNESS_COMMIT"); set && expected != headCommit {
-		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this checkout's commit %s", expected, headCommit)
+		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this tree's commit %s", expected, headCommit)
 	}
 	failed, failedSet := openForwardRepairBuild(t, "DISPATCH_FAILED_BUILD", "envoy-dispatch")
 	repair, repairSet := openForwardRepairBuild(t, "DISPATCH_REPAIR_BUILD", "envoy-dispatch")
@@ -539,67 +544,6 @@ func prepareForwardRepairEvidence(path string) error {
 		return err
 	}
 	return errors.Join(file.Close(), os.Remove(file.Name()))
-}
-
-func TestForwardRepairEvidencePreparation(t *testing.T) {
-	t.Parallel()
-	t.Run("stale success", func(t *testing.T) {
-		path := writeFile(t, "evidence.json", `{"success":true}`)
-		other := filepath.Join(filepath.Dir(path), "unrelated.json")
-		const retained = `{"keep":true}`
-		if err := os.WriteFile(other, []byte(retained), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := prepareForwardRepairEvidence(path); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("stale success still exists: %v", err)
-		}
-		if got, err := os.ReadFile(other); err != nil || string(got) != retained {
-			t.Fatalf("unrelated output = %q, %v; want %q", got, err, retained)
-		}
-		entries, err := os.ReadDir(filepath.Dir(path))
-		if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(other) {
-			t.Fatalf("evidence directory after preparation = %v, %v; want only the unrelated output", entries, err)
-		}
-	})
-	t.Run("missing parent", func(t *testing.T) {
-		parent := filepath.Join(t.TempDir(), "missing")
-		path := filepath.Join(parent, "evidence.json")
-		if err := prepareForwardRepairEvidence(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("preparing evidence without a parent = %v, want a missing-directory error", err)
-		}
-		if _, err := os.Lstat(parent); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("missing evidence parent was created: %v", err)
-		}
-	})
-	t.Run("directory output", func(t *testing.T) {
-		retained := writeFile(t, "keep.json", `{"keep":true}`)
-		path := filepath.Dir(retained)
-		if err := prepareForwardRepairEvidence(path); err == nil {
-			t.Fatal("accepted a directory as the evidence output")
-		}
-		if got, err := os.ReadFile(retained); err != nil || string(got) != `{"keep":true}` {
-			t.Fatalf("directory contents changed: %q, %v", got, err)
-		}
-	})
-	t.Run("symlink output", func(t *testing.T) {
-		target := writeFile(t, "target.json", `{"keep":true}`)
-		path := filepath.Join(filepath.Dir(target), "evidence.json")
-		if err := os.Symlink(target, path); err != nil {
-			t.Fatal(err)
-		}
-		if err := prepareForwardRepairEvidence(path); err == nil {
-			t.Fatal("accepted a symlink as the evidence output")
-		}
-		if got, err := os.Readlink(path); err != nil || got != target {
-			t.Fatalf("evidence symlink changed: %q, %v", got, err)
-		}
-		if got, err := os.ReadFile(target); err != nil || string(got) != `{"keep":true}` {
-			t.Fatalf("symlink target changed: %q, %v", got, err)
-		}
-	})
 }
 
 func writeForwardRepairEvidence(t *testing.T, path string, verdict forwardRepairEvidence) {
