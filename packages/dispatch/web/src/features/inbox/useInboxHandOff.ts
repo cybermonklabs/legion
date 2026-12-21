@@ -33,7 +33,7 @@ import { closestMatching } from "../shell/roving";
 import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
-import { type InboxListRow, rowId } from "./list-row";
+import type { InboxListRow } from "./list-row";
 import type { PhoneMore } from "./PhoneReadingView";
 import type { PaneSelection } from "./pane-selection";
 import type { InboxDismissRow } from "./useInboxDismiss";
@@ -86,7 +86,7 @@ export function useInboxHandOff({
   ownSendLeaving: (id: string) => boolean;
   paneRef: RefObject<HTMLElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: Pick<PaneSelection, "id" | "keepBegun" | "nextAfterSelected" | "retained">;
+  paneSelection: Pick<PaneSelection, "id" | "keepBegun" | "nextAfterSelected" | "retainedRow">;
   reach: PhoneMore["reach"];
   /** Whether the Dismissed window still owns a focus request for a row, which it lands once it
    *  draws that row (`DismissedWindowHandle`'s `focusTarget`). A move of the focus meanwhile
@@ -244,9 +244,8 @@ export function useInboxHandOff({
     // Change answer in the column, else to the column's scroller - the control now at its place.
     // Under a press live before the column began keeping the item, it took nothing it shows.
     if (place.kind === "pane" && place.container === paneRef.current) {
-      const shown = paneSelection.retained();
-      const askId =
-        shown !== undefined && rowId(shown) === place.id ? changedAskOf(shown) : undefined;
+      const shown = paneSelection.retainedRow(place.id);
+      const askId = shown === undefined ? undefined : changedAskOf(shown);
       const press =
         askId === undefined ? null : changeEndAfterKeep(paneSelection.keepBegun(place.id), askId);
       if (askId !== undefined && press !== null) {
@@ -292,12 +291,10 @@ export function useInboxHandOff({
             : (rows().find((row) => row.dataset.inboxRow === moved) ?? null);
         if (target !== null && landAt(place, target, press)) return true;
       }
-      const shown = paneSelection.retained();
       if (
         place.kind === "pane" &&
         place.container === paneRef.current &&
-        shown !== undefined &&
-        rowId(shown) === place.id &&
+        paneSelection.retainedRow(place.id) !== undefined &&
         pressAfterKeep(paneSelection.keepBegun(place.id), press)
       ) {
         return false;
@@ -392,8 +389,7 @@ export function useInboxHandOff({
     if (paneSelection.id !== undefined && paneRef.current?.contains(element)) {
       const id = paneSelection.id;
       // The list no longer holds a row the column keeps past it.
-      const kept = paneSelection.retained();
-      const item = byId.get(id) ?? (kept !== undefined && rowId(kept) === id ? kept : undefined);
+      const item = byId.get(id) ?? paneSelection.retainedRow(id);
       itemPlace.current = {
         kind: "pane",
         element,

@@ -6,7 +6,6 @@ import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
 import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
-import { askMovedTo, changedAskOf } from "./answer-changes";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
@@ -15,6 +14,7 @@ import { type KeepBegun, useKeepStart } from "./keep-start";
 import { type InboxListRow, rowId } from "./list-row";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import type { InboxSection } from "./sections";
+import { useSelectionPlace } from "./selection-place";
 
 /** A row as the reader last saw it: the band it was drawn under and the turn band it sat in,
  *  whatever the server says now. */
@@ -23,13 +23,6 @@ export interface PlacedRow {
   group: string;
   row: InboxListRow;
   section: InboxSection;
-}
-
-/** The rows a row of the reader's stood between, as they last saw it: either is undefined
- *  where it stood at that end of the list. */
-interface Neighbours {
-  above: string | undefined;
-  below: string | undefined;
 }
 
 type SelectMode = "column-default" | "push" | "replace";
@@ -209,6 +202,9 @@ export interface PaneSelection {
    */
   showing: (listed: readonly PlacedRow[]) => InboxListRow | undefined;
   retained: () => InboxListRow | undefined;
+  /** The row the column shows, as the Inbox last held it, if it has this id: a row the column
+   *  keeps past the list included; undefined otherwise. */
+  retainedRow: (id: string) => InboxListRow | undefined;
   /** Where the column began keeping the row with this id past the list (`useKeepStart`), while
    *  it keeps the row and in the commit that ends that keep; undefined otherwise. */
   keepBegun: (id: string) => KeepBegun | undefined;
@@ -316,49 +312,8 @@ export function usePaneSelection({
   const keepBegun = useKeepStart(() =>
     paneSubject.current?.kept === true ? paneSubject.current.row : undefined
   );
-  // The rows the selected one stood between when the list last held it, either of them
-  // undefined where it stood at that end: where it stood, rather than the one row the
-  // selection would move to, because that one row cannot say where it stood. For the last row
-  // there is nothing below, so the row above names it, and a step reading that as the row
-  // which took its place walks up for `j` and over a row for `k`.
-  //
-  // One record for every way a row leaves - the reader's own answer, which takes it once the
-  // server records it, their own snooze, which takes it once the write lands, and the server
-  // withdrawing, resolving or answering the question elsewhere - and read on every commit rather
-  // than when it is wanted, because by then the row has gone. While the selected row's snooze
-  // write is out the read is held, so where they are sent is read off the list as it stood when
-  // they deferred; the list keeps that row where it stood until the write lands, and moves it
-  // into `Snoozed` in the commit it lets go of it. The commit that drops the row holds it for the
-  // same reason: the row is gone from that commit's list, and where it was heading is exactly
-  // what the settling effect is about to read this for.
-  const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
-  /** The ask a change on the selected row changes (`changedAskOf`), read with `stoodBetween`. */
-  const selectedAsk = useRef<string | undefined>(undefined);
-  /** The rows the selected one stood between, below first. */
-  const neighbourOfSelected = (): string | undefined =>
-    stoodBetween.current.below ?? stoodBetween.current.above;
-  /** The row the list draws now for the selected row's ask under another id (`askMovedTo`). A
-   *  row the column keeps past the list, or whose keep this commit ended, leaves by the rules for
-   *  any row that leaves: what the list drew for its ask meanwhile did not move it. */
-  const movedSelected = (): string | undefined =>
-    selectedId === undefined || keepBegun(selectedId) !== undefined
-      ? undefined
-      : askMovedTo(
-          presented.current.map(({ row }) => row),
-          selectedAsk.current,
-          selectedId
-        );
-  /** Where the selection goes when the row it is on leaves the bands: the row its ask moved to,
-   *  else the next row the reader can see after it, else the nearest above it, else - where it
-   *  stood alone - the first other row the list draws now, at its place, so the column always
-   *  shows something they can act on. Done lists a kept thread's ask under the ask's own id once
-   *  the thread's row goes, say. */
-  const nextAfterSelected = (): string | undefined => {
-    const neighbour = movedSelected() ?? neighbourOfSelected();
-    if (neighbour !== undefined) return neighbour;
-    const first = presented.current.find(({ row }) => rowId(row) !== selectedId);
-    return first === undefined ? undefined : rowId(first.row);
-  };
+  const { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt } =
+    useSelectionPlace(presented, selectedId, keepBegun);
   /** Whether the selection's next change brings its row into view. A step, a pick, an address
    *  naming a row the list holds and an answer the reader recorded do. A selection the settling
    *  effect hands on - from a row that left the bands, whatever took it, or onto the first row
@@ -429,14 +384,9 @@ export function usePaneSelection({
       return next === undefined ? undefined : rowId(next.row);
     }
     // The column is holding a row past the list (their unsent answer, or a reply under way), so
-    // there is no row to step from: the place that row held is read off the rows it stood between,
-    // and the step runs from there rather than from the top of the list. The row it stood above
-    // took its place; where it stood last there is no such row, and the row it stood below is the
-    // one before the place it held.
-    const { above, below } = stoodBetween.current;
-    const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
-    const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
-    const stood = belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
+    // there is no row to step from: the step runs from the place that row held rather than from
+    // the top of the list.
+    const stood = stoodAt(visible);
     const next =
       stood === -1
         ? visible[delta === 1 ? 0 : visible.length - 1]
@@ -739,26 +689,7 @@ export function usePaneSelection({
     listedRows.current = listed;
     listAnswered.current = true;
     const visible = presented.current;
-    // Read here, where the rows stand as the reader sees them, and held while a snooze of the
-    // selected row is out, so the answer is the one taken as the reader deferred: the list keeps
-    // that row where it stood until the write lands, and moves it into `Snoozed` in the commit it
-    // lets go of it. Held too on a commit whose list no longer holds the selected row at all: that
-    // is the commit the settling effect reads this on, and the answer it wants is the one taken
-    // while the row was still there.
-    if (selectedId === undefined) {
-      stoodBetween.current = { above: undefined, below: undefined };
-      selectedAsk.current = undefined;
-    } else if (!snoozing.has(selectedId) && bulkSnoozing.size === 0) {
-      const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
-      if (at !== -1) {
-        stoodBetween.current = {
-          above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
-          below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
-        };
-        const placed = visible[at];
-        selectedAsk.current = placed === undefined ? undefined : changedAskOf(placed.row);
-      }
-    }
+    notePlace(selectedId !== undefined && (snoozing.has(selectedId) || bulkSnoozing.size !== 0));
     return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
   };
 
@@ -1029,6 +960,10 @@ export function usePaneSelection({
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
     retained: () => paneSubject.current?.row,
+    retainedRow: (id) => {
+      const row = paneSubject.current?.row;
+      return row !== undefined && rowId(row) === id ? row : undefined;
+    },
     keepBegun,
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.

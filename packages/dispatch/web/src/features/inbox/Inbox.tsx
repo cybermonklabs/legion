@@ -2154,18 +2154,17 @@ function InboxBody({
    *  (`takenByReader`), or the column kept it past the list for a change of its ask's answer,
    *  keeps it no longer, and their own act ended that change under a press made after the keep
    *  began (`changeEndAfterKeep`, the rule the landing on Change answer reads too). The start of
-   *  the keep answers only in the commit that ends it (`keepBegun`), the commit that lets the row
-   *  go. A press of theirs that was live before the keep began - a Save another tab's read
-   *  overtook - takes nothing when its write ends the change: the row left by that other write.
+   *  the keep (`keepBegun`) is read only once the column no longer shows the row. A press of
+   *  theirs that was live before the keep began - a Save another tab's read overtook - takes
+   *  nothing when its write ends the change: the row left by that other write.
    *  The one cause every hand-off of the Inbox accepts for a removal, and what the reading view
    *  reads to hand the view on (`usePaneSelection`). The selection is read only after it is drawn:
    *  the hand-offs and the settling run after the commit. */
   const readerTook = (id: string): boolean => {
     if (takenByReader(id)) return true;
+    if (paneSelection.retainedRow(id) !== undefined) return false;
     const begun = paneSelection.keepBegun(id);
     if (begun?.askId === undefined) return false;
-    const shown = paneSelection.retained();
-    if (shown !== undefined && rowId(shown) === id) return false;
     return changeEndAfterKeep(begun, begun.askId) !== null;
   };
   /** Whether Dispatch refused the Snooze that `name` (`snoozedHere`) keeps for the row with this

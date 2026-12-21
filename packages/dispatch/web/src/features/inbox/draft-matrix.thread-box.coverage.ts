@@ -737,17 +737,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers(
-    "usePaneSelection | - | form | (selectedId === undefined || keepBegun(selectedId) !== undefined) ? …",
-    { reason: REASONS[13] }
-  ),
-  ...answers("usePaneSelection | - | form | if (selectedId === undefined)", {
-    reason: REASONS[13],
-  }),
-  ...answers(
-    "usePaneSelection | - | form | if (!snoozing.has(selectedId) && bulkSnoozing.size === 0)",
-    { reason: REASONS[13] }
-  ),
-  ...answers(
     "usePaneSelection | - | form | if (selectedId !== undefined && (ownSendLanded(selectedId) || (paneSubject.current?.kept !== true && !candidates.some((row) => rowId(row) === selectedId))))",
     { reason: REASONS[13] }
   ),
