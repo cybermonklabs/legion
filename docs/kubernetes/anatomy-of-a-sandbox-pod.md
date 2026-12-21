@@ -856,8 +856,10 @@ On a retry after a provision failed or stopped anywhere between that add and the
 No role has started in such a workspace, since the roles start only once `workspace-init` succeeds.
 `workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` if it points at the unfinished working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its Git worktree entry.
 `workspace-registration` adds the workspace again, with a new creation record and marker.
-If no local bookmark exists, it tracks `legion/<KEY>` from origin when the branch exists.
-If no local bookmark or remote branch exists, the working copy starts on the default branch without a local issue bookmark.
+It starts at an existing unconflicted local bookmark.
+With no local bookmark, it tracks the issue's origin bookmark only if that bookmark is present, untracked and unconflicted.
+It refuses a conflicted origin bookmark, or a tracked origin branch whose local bookmark was deleted.
+If neither a local issue bookmark nor an origin branch exists, the working copy starts on the default branch without creating a local issue bookmark.
 With the store lock let go, `workspace-delete` deletes `<dir>.removing` without following a link, so the space the old workspace held is free before `checkout` checks out the whole tree, and on the tmux runtime the provisions of the repository's other issues do not wait for that delete.
 A provision stopped after `workspace-reset`'s rename and before `workspace-delete` ended leaves `<dir>.removing`, which the next provision's `workspace-delete` after `stale-locks` deletes.
 Where that stop came before the new workspace's registration, no workspace is left at `<dir>`, so the next provision runs no `checkout-check` or `workspace-reset`, and its `workspace-registration` adds the workspace again, forgetting the old registration first where `workspace-reset` stopped before its forget.
