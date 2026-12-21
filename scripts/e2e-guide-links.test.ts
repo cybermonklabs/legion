@@ -11,9 +11,7 @@ import {
 } from "./markdown-tree.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-/** The index of the live proofs, whose entries keep the anchors that links and citations land on. */
-const E2E_INDEX = "scripts/e2e/README.md";
-/** The documents of the live proofs, one per script and helper, which the index entries name. */
+const E2E_README = "scripts/e2e/README.md";
 const E2E_DOCS = "scripts/e2e/docs";
 
 /** The text GitHub reads a heading as: its words and code spans, its link markup dropped. */
@@ -83,12 +81,12 @@ function fault(target: string, anchor: string): string | undefined {
   return undefined;
 }
 
-test("every link of the live proofs' index lands", () => {
-  const faults = linksOf(E2E_INDEX).flatMap(({ url, line }) => {
-    const named = targetOf(E2E_INDEX, url);
+test("every link in the live proofs README lands", () => {
+  const faults = linksOf(E2E_README).flatMap(({ url, line }) => {
+    const named = targetOf(E2E_README, url);
     if (named === undefined) return [];
     const found = fault(named.target, named.anchor);
-    return found === undefined ? [] : [`${E2E_INDEX}:${line} ${found}`];
+    return found === undefined ? [] : [`${E2E_README}:${line} ${found}`];
   });
   expect(faults).toEqual([]);
 });
