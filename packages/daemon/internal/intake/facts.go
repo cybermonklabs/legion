@@ -2273,8 +2273,20 @@ type GateRegistered struct {
 	RequestAsk              string
 	RequestWaitsOnAgent     bool
 	ReviewedBy              dispatch.Actor
-	Basis                   *record.GateBasis
-	ViewOf                  string
+	// OlderApproval is the person's approval of a version below the latest that a version-mode
+	// read found as the document's newest review (api's olderReview), or nil. Only a version-mode
+	// registration of a deployment that gates a step carries one, on a basis or with none,
+	// including a basis the workflow drops for a root out of the workflow; a hash-mode read
+	// carries its approval through ApprovedVersion (ReadApproval) instead. It is what the read
+	// found, not what the step keeps, which classify.KeptOlderApproval decides, also before the
+	// approval's live event arrives.
+	OlderApproval *record.PersonApproval
+	// OlderChanges is the mark of a person's changes request on a version below the latest,
+	// found as the newest review by that same read, or nil. A stored approval placed before it
+	// was answered by that request, so the step keeps none of it (classify.KeptOlderApproval).
+	OlderChanges *record.EventMark
+	Basis        *record.GateBasis
+	ViewOf       string
 	// DigestOwed, Verdict, VerdictMark and CurrentSHA256 are what the read found of Dispatch's
 	// hash-gate verdict, as DispatchArtifact's fields of the same names say: each nil or zero where
 	// the read found none.
@@ -3210,17 +3222,18 @@ type WorkerSilent struct {
 func (f WorkerSilent) namedIssue() (string, bool) { return f.Issue, true }
 
 // WorkerBackgroundStalled is one claim the daemon's minute sweep read as a phase worker waiting
-// on background work of its own (Kinds) whose session's report, at ReportedAt, is older than
-// Bound (config.Config.WorkerBackground). The sweep applies it from the live claims, never from
-// an event, and its handler tells the architect and sends nothing (internal/daemon's
-// workerBackgroundEventID says what its id is). Claim is the claim the sweep read, as
-// WorkerSilent's is.
+// on background work of its own (Kinds, as its newest report named them) whose session first
+// reported that work running at Since, in the stretch of reports that have each said it runs
+// since then, more than Bound ago (config.Config.WorkerBackground, supervise.Claim's
+// ActivityBackgroundSince). The sweep applies it from the live claims, never from an event, and
+// its handler tells the architect and sends nothing (internal/daemon's workerBackgroundEventID
+// says what its id is). Claim is the claim the sweep read, as WorkerSilent's is.
 type WorkerBackgroundStalled struct {
 	Issue      string
 	Role       claim.Role
 	Claim      claim.Token
 	Generation uint64
-	ReportedAt time.Time
+	Since      time.Time
 	Kinds      []string
 	Bound      time.Duration
 }

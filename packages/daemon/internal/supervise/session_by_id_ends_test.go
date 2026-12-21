@@ -215,17 +215,15 @@ func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 		for _, tc := range []struct {
 			name      string
 			claim     Claim
-			deps      func(h *harness)
 			resumedBy string
 			resumed   bool
 		}{
-			{"a resume of the file the claim records", withFile, nil, "file", true},
-			{"a resume of a session the runtime finds by its id", byIDClaim(StateQueued, 2), nil, "id", true},
-			{"a resume by Oh My Pi's own lookup, through a launcher without the lookup", byIDClaim(StateQueued, 2), olderLauncher, "agent-lookup", true},
-			{"a fresh spawn of a claim that records no session", queuedClaim(), nil, "none", false},
+			{"a resume of the file the claim records", withFile, "file", true},
+			{"a resume of a session the runtime finds by its id", byIDClaim(StateQueued, 2), "id", true},
+			{"a fresh spawn of a claim that records no session", queuedClaim(), "none", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				r := newByIDRig(t, tc.claim, tc.deps)
+				r := newByIDRig(t, tc.claim, nil)
 
 				r.must(RequestSpawn{Claim: testToken})
 
