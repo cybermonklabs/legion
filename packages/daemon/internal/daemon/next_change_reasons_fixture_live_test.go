@@ -63,7 +63,7 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 		t.Fatal(err)
 	}
 	// Each subtest takes the external broker afresh. Its cleanup resets consumers and streams
-	// only after this case's daemon and Dispatch have stopped and their clients have closed.
+	// only after this case's daemon, Dispatch and listener have stopped and their clients have closed.
 	f.natsURL = testnats.URL(t)
 	js, err := jetstream.New(testnats.Connect(t, f.natsURL))
 	if err != nil {

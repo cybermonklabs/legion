@@ -866,7 +866,8 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 	})
 
 	// The rows whose record holds a gap until the late deliveries below. Mutant for the two short
-	// heads: ShortOf (cievents/record.go) answering false reads each a pass before its late run.
+	// heads: Head.readSuites (cievents/record.go) without its `case s.Short`, so that a suite short
+	// of its runs adds no suite_short gap, reads each a pass before its late run.
 	shortHead := ambiguousSceneOf(rows, rulesRepo, 35)
 	shortSuite := shortHead.attempt(1, ambiguousCIYAML, "pull_request", 1, shortHead.at(0, 0), "success")
 	shortPassed := shortHead.run(1, shortSuite, "short / test", "success", shortHead.at(0, 10))

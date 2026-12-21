@@ -406,8 +406,10 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 // at once, whether or not it is given a connect and a pool: the CI record watch that once ran
 // without the App is gone, since the CI-lane intake marks the check states owed as it changes
 // Dispatch's CI record. The holds are read after StartIntakes returns and before its stop, since an
-// intake's stop releases every hold the intake took. Mutant: the watch-only start back (it
-// connects; fails).
+// intake's stop releases every hold the intake took, so the read catches a hold StartIntakes takes
+// before it returns. An intake started in the background could take its hold after that read;
+// StartIntakes connects each intake before it starts one, so the refusing connect is what catches
+// such a start. Mutant: the watch-only start back (it connects; fails).
 func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -441,7 +443,7 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 			t.Fatalf("start %s: %v", start.what, err)
 		}
 		if holds := held(); holds != "" {
-			t.Errorf("the holds %q are held while %s run, want none", holds, start.what)
+			t.Errorf("the holds %q are held once StartIntakes of %s returned, want none", holds, start.what)
 		}
 		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
 	}

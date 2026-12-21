@@ -856,9 +856,10 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // had passed (unreadHead.expired) is read and recorded as one whose record does not carry it,
 // whatever its record says, and then stamped or left by the record after the read, as every head
 // read is; once the read's writes landed, the issues that hold its pull request are marked
-// (markPullRequest), whatever the writes changed, so the check states settler reads the record it
-// asked for, and once that mark landed the request is cleared (clearWholeRead). Only a read whose writes landed moves
-// a deadline that has passed on (stampRead, leftUnstamped). A read lists the head's workflow runs
+// (markPullRequest), whatever the writes changed, so the check states settler reads the record the
+// read wrote, and once that mark landed the request, which a settle of an earlier release made, is
+// cleared (clearWholeRead). Only a read whose writes landed moves a deadline that has passed on
+// (stampRead, leftUnstamped). A read lists the head's workflow runs
 // where its record lacks the facts of a GitHub Actions suite (readWorkflowRuns). A read whose
 // writes all landed and repaired the head's record is named at
 // INFO (noteRepair). A head whose records still carry nothing after its read is left unread to read

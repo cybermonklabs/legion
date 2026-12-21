@@ -591,10 +591,11 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 // moves the stored state of the new head and of the failed head to the map's answer: before the
 // import, the listener's settlement of each head and each settle a CI delivery asked for have
 // landed (ciSettled). The re-run's suite counts the one run of its newest attempt, which its
-// workflow_job delivery places there (cievents.ShortOf). The branch first points at a commit whose
-// file names no new job, so an import at any moment before the sync reads that commit and changes
-// no step's answer. The loopback GitHub is given no run, and the last step fails where a results
-// read or a settle reads CI at GitHub.
+// workflow_job delivery places there (cievents.Suite.Short, which the store function
+// ci_suite_short computes). The branch first points at a commit whose file names no new job, so an
+// import at any moment before the sync reads that commit and changes no step's answer. The
+// loopback GitHub is given no run, and the last step fails where a results read or a settle reads
+// CI at GitHub.
 func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 	t.Parallel()
 	server := startRulesServer(t)

@@ -694,9 +694,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // into the record with no mark (the marks of this build's batch are deleted), and k3 stays
 // published no. Once the holder lets go, this build's intake takes the durable over, which marks
 // ACME-1 before it binds the durable (markOpenHeadsOwed), and the settle publishes k3 at H1 yes,
-// with roles [ci] and ci_case success. The CI intake marks the same way when it takes its own hold,
-// which the delivery package holds a test of. It fails at a settler that appends no
-// check.state_changed, and where the take-over makes no such mark.
+// with roles [ci] and ci_case success. The CI intake marks so too after its bind (a delivery test).
+// It fails at a settler that appends no check.state_changed, and where the take-over marks none.
 func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesIntakeRig(t, checkStatesWithCI)
@@ -914,10 +913,9 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 // handlers, then cievents.MarkOwed in the batch's transaction), marks ACME-1 and the linking issue
 // owed, one mark each, and the settle that reads them publishes k3 at H1 yes, from ci, with no
 // request to GitHub. The same delivery again is a batch that changes nothing the record serves, and
-// marks no issue. Mutants: the writer of these deliveries calls no cievents.MarkOwed, or
-// check_states_owe_commit marks nothing (no mark after the batch, and k3 stays no); MarkOwed marks
-// a head whose served facts did not change (a mark after the same delivery again). The CI intake's
-// own commit is mutated where it is called, in the delivery package.
+// marks no issue. Mutants: cieventstest.Writer calls no MarkOwed, or check_states_owe_commit marks
+// nothing (no mark after the batch, and k3 stays no); MarkOwed marks a head whose served facts did
+// not change (a mark after the same delivery again). Tests in delivery mutate the CI intake's call.
 func TestALaneBatchThatChangesAHeadMarksTheIssuesThere(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)

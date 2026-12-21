@@ -412,7 +412,8 @@ func (l *rulesListener) sendCheckSuite(t *testing.T, repo, head string, pullRequ
 // run is run, a check run of GitHub Actions at head of repo, in attempt, an attempt of its workflow
 // run: completed where run completed, else in progress. A job's id is its check run's, so
 // Dispatch's record places run in that attempt, as it must each run it counts of a suite whose
-// newest attempt is above 1 (cievents.ShortOf).
+// newest attempt is above 1 (cievents.Suite.Short, which the store function ci_suite_short
+// computes).
 func rulesWorkflowJobWebhook(repo, head string, attempt rulesWorkflowRun, run map[string]any) map[string]any {
 	action := "in_progress"
 	if run["status"] == "completed" {
@@ -587,7 +588,8 @@ func ambiguousSuiteOf(run map[string]any) string {
 // (rulesListener.sendCheckSuite). It returns once the record holds every delivery: it awaits
 // Dispatch's CI intake once, after the last (rulesListener.awaitCIApplied). placed is the attempt
 // each run is a job of, by run id. A suite whose newest attempt is above 1 needs those jobs: the
-// record counts only the runs placed in that attempt against the count (cievents.ShortOf).
+// record counts only the runs placed in that attempt against the count (cievents.Suite.Short,
+// which the store function ci_suite_short computes).
 func ambiguousPostHead(t *testing.T, server *rulesServer, repo, head string, number int, runs []map[string]any, placed map[string]int, attempts ...rulesWorkflowRun) {
 	t.Helper()
 	listener := server.listener

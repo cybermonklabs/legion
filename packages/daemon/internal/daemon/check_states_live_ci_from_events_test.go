@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// The case group ci-from-events (INFRA-3663, plan-ci-from-events §7, W2-R2 Task R4): the check
-// states settler, both results routes and the daemon's read of an issue's results take a CI job's
-// result only from Dispatch's CI record, which only its CI-lane intake writes, from the copies of
-// GitHub's deliveries the listener publishes on GitHub's lane
+// The case group ci-from-events: the check states settler, both results routes and the daemon's
+// read of an issue's results take a CI job's result only from Dispatch's CI record, which only
+// its CI-lane intake writes, from the copies of GitHub's deliveries the listener publishes on
+// GitHub's lane
 // (`notifications.github.<owner>.<repo>.ci.<event>.<action>`) and the answers Dispatch's CI repair
 // publishes there (`….ci.repair`), and never from GitHub. Each row drives one issue of its own, whose
 // Verification document holds k3, a before_merge check whose ci_check names acme-unit, and its one
@@ -104,7 +104,7 @@ var statesCIFromEventsIssues = []statesIssueSpec{
 // statesWindowAppID is the GitHub App whose webhook the run's listener serves
 // (ENVOY_MERGE_WINDOW_APP_ID): 5341305, the App production's listener names. The listener records
 // and copies a `status` delivery only where that App's webhook sent it, with hook target type
-// integration and that App's id (plan-ci-from-events D17).
+// integration and that App's id.
 const statesWindowAppID = 5341305
 
 // statesFailedTitle is the output title of each failed run the group delivers.

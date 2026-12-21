@@ -33,8 +33,9 @@ The Job supplies these inputs:
 
 Use the same candidate fixture checkout for both binaries.
 The driver builds scratch Dispatch from that checkout, with its own file-copy database and events enabled.
-Each case uses another daemon database and resets the broker after both processes stop.
-GitHub, the notice listener, the OMP boot probe and the plugin package manifests are stand-ins.
+It also builds the Envoy listener from that checkout and runs it on the case's broker to take the check run of the boundary read.
+Each case uses another daemon database and resets the broker after the daemon, Dispatch and the listener stop.
+GitHub, the listener the daemon publishes its notices to, the OMP boot probe and the plugin package manifests are stand-ins.
 The GitHub App token commands print fixture placeholders.
 The tool probe answers the boot's plugin read, `config get retry.modelFallback --json` (disabled), and the boot gate's `--help` (which defines `--resume-in-cwd`) and `--version`.
 It records the argv of every other call, and any such call fails the case as an attempted agent launch.

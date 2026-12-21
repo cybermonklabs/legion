@@ -13,8 +13,9 @@ package main
 //     App whose every call goes to a loopback GitHub (countsGitHub, DISPATCH_GITHUB_API_BASE) that
 //     answers each call with GitHub's rate headers. `dispatch results` reads an issue's check CI
 //     proves from Dispatch's own CI record, which the test seeds as the CI-lane intake writes it
-//     (cieventstest), and sends GitHub no CI request; its one call there is its read of the pull
-//     requests of a result's commit no stored head names. A signed-in person reads a pull request
+//     (cieventstest), and sends GitHub no CI request; its calls there are its read of the
+//     repository acme/results, for its default branch, and its read of the pull requests of a
+//     result's commit no stored head names. A signed-in person reads a pull request
 //     through /api/github/rest/*, and GET /metrics then counts each read under its own caller kind,
 //     results and proxy, in envoy_dispatch_github_requests_total and
 //     envoy_dispatch_github_request_seconds, and the rate reading's first pass, which starts with
@@ -76,7 +77,8 @@ import (
 // The reads the counts test makes of its loopback GitHub: the head of the issue's pull request,
 // acme/results#3, whose check runs the results read reads from Dispatch's record and must not list
 // at GitHub; the commit of c2's pass, which heads no stored pull request, so the results read asks
-// GitHub for its pull requests; and the pull request a person reads through the GitHub proxy.
+// GitHub for the repository acme/results, for its default branch, and for that commit's pull
+// requests; and the pull request a person reads through the GitHub proxy.
 const (
 	countsHeadSHA         = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
 	countsCheckRunsPath   = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
@@ -92,9 +94,10 @@ const (
 // countsGitHub is the loopback GitHub of the counts test: one installation, 1, of the account
 // acme, covering every repository; the App's own reads under its JWT (the App, an empty
 // installation list for the rate reading, each repository's installation and the token mint); and,
-// under an installation token, no pull request of countsResultCommit and the pull request
-// acme/widgets#1. Every other answer is a 404, and each, a 404 among them, carries GitHub's rate
-// headers for the core budget. It counts each call an installation token makes, by path.
+// under an installation token, the repository acme/results, no pull request of countsResultCommit
+// and the pull request acme/widgets#1. Every other answer is a 404, and each, a 404 among them,
+// carries GitHub's rate headers for the core budget. It counts each call an installation token
+// makes, by path.
 type countsGitHub struct {
 	reset  int64
 	mu     sync.Mutex
@@ -331,7 +334,8 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
 		`, countsHeadSHA, key)
 		// c2's pass at a commit of acme/results that heads no stored pull request: the results read
-		// asks GitHub for that commit's pull requests, its one call there.
+		// asks GitHub for the repository acme/results, for its default branch, and for that commit's
+		// pull requests, its only calls there.
 		server.exec(t, "c2's pass at "+countsResultCommit, `
 			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 				check_sha256, role, commit_sha, commit_repo, verdict, failed, actor)

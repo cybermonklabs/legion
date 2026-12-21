@@ -223,12 +223,13 @@ func TestAWholeReadMakesTheRunsWhole(t *testing.T) {
 	}
 }
 
-// A head whose record its webhooks carry, which a pass stamped with no GitHub read, is read whole
-// once a settle asks for it (pull_request_heads.ci_read_whole_sha) and its newest event is
-// UnreadGrace old: not while that event is newer, and then once, its workflow runs listed, after
-// which the request is cleared and the next pass reads nothing. The control is the pass that
-// stamps a carried head with no read whatever its row asks.
-func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
+// A whole read (pull_request_heads.ci_read_whole_sha) that a settle of an earlier release asked of
+// a head whose record its webhooks carry, which a pass stamped with no GitHub read, is read once
+// the head's newest event is UnreadGrace old: not while that event is newer, and then once, its
+// workflow runs listed, after which the request is cleared and the next pass reads nothing. No
+// code of this release asks for one, so the test writes the request itself (askWholeRead). The
+// control is the pass that stamps a carried head with no read whatever its row asks.
+func TestAWholeReadAnEarlierReleaseAskedOfACarriedHeadIsRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	pull := head(65)
@@ -259,7 +260,7 @@ func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 	sent = h.github.count()
 	h.pass()
 	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
-		t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
+		t.Fatalf("the pass read the check runs of the head an earlier release asked a whole read of %d times, want once", len(asked))
 	}
 	if listed := h.workflowRunListings(sent, pull); listed != 1 {
 		t.Fatalf("the whole read listed the head's workflow runs %d times, want once", listed)
@@ -281,10 +282,11 @@ func TestTheSettlerAsksAWholeReadOfACarriedHead(t *testing.T) {
 	}
 }
 
-// A whole read a settle asked for, whose writes change the head's record, marks the issues that
-// hold its pull request owed a settle of their check states (markPullRequest), so the settler
-// reads the record it asked for: nothing else marks a write that makes the runs whole. The control
-// is a whole read that marks nothing: the issue holds no mark after it.
+// A whole read that a settle of an earlier release asked for, whose writes change the head's
+// record, marks the issues that hold its pull request owed a settle of their check states
+// (markPullRequest), so the settler reads the record the read made whole: nothing else marks a
+// write that makes the runs whole. The control is a whole read that marks nothing: the issue holds
+// no mark after it.
 func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -306,15 +308,16 @@ func TestAWholeReadMarksTheHeadsIssuesOwed(t *testing.T) {
 	if record := h.recordOf(pull, pull.number); record == nil || !record.RunsWhole || !record.SuiteFacts["900"].Known() {
 		t.Fatalf("after the whole read the record is %+v, want its runs whole and suite 900's facts", record)
 	}
-	h.requireMarks(after, map[string]int{issue: 1}, "a whole read a settle asked for, which wrote the head's record")
+	h.requireMarks(after, map[string]int{issue: 1}, "a whole read an earlier release asked for, which wrote the head's record")
 }
 
-// A whole read a settle asked for marks the head's issues owed even where its write changes
-// nothing, as where an earlier pass wrote the record whole and stopped before its mark, and keeps
-// the request until that mark lands: a pass whose mark fails leaves the request set, and the next
-// pass, which reads the head whole again and writes nothing new, marks the issue and clears it.
-// The controls are a pass that marks only a write that changed the record, and one that clears
-// the request whether or not its mark landed: either leaves the issue with no mark and no request.
+// A whole read that a settle of an earlier release asked for marks the head's issues owed even
+// where its write changes nothing, as where an earlier pass wrote the record whole and stopped
+// before its mark, and keeps the request until that mark lands: a pass whose mark fails leaves the
+// request set, and the next pass, which reads the head whole again and writes nothing new, marks
+// the issue and clears it. The controls are a pass that marks only a write that changed the
+// record, and one that clears the request whether or not its mark landed: either leaves the issue
+// with no mark and no request.
 func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
