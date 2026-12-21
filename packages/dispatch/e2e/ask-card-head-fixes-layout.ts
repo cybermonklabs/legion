@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type TestInfo } from "@playwright/test";
 
+import { INBOX_SPLIT_WIDTH } from "../web/src/features/shell/useDialog";
 import {
   createAsk,
   createComment,
@@ -15,7 +16,6 @@ import {
 import { indexedBlockAsk } from "./editor";
 import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
-import { READING_PANE_WIDTH } from "./reading-pane";
 
 const writer = {
   actor: { id: "e2e-card-head-layout", kind: "session" as const },
@@ -424,7 +424,7 @@ export function cardHeadLayoutChecks() {
           `${named}: inbox body`
         );
         const surface = await box(
-          width < READING_PANE_WIDTH ? readingView(page) : inboxPane(page),
+          width < INBOX_SPLIT_WIDTH ? readingView(page) : inboxPane(page),
           `${named}: reading surface`
         );
         const space = body.y - surface.y;
@@ -568,7 +568,7 @@ export function cardHeadLayoutChecks() {
     },
     async startsAtContentEdge({ page, scene }: LayoutArgs, info: TestInfo) {
       info.setTimeout(240_000);
-      for (const width of new Set([390, 1024, READING_PANE_WIDTH, 1146, 1440, 2560])) {
+      for (const width of [390, INBOX_SPLIT_WIDTH, 1146, 1280, 1440, 2560]) {
         for (const surface of ["inbox"] as const)
           for (const seed of [scene.question, scene.approval]) {
             const named = `row 14 ${surface}, ${seed.askId} at ${width}px`;
@@ -593,7 +593,7 @@ export function cardHeadLayoutChecks() {
     },
     async phoneControlsInHead({ page, scene }: LayoutArgs, info: TestInfo) {
       info.setTimeout(240_000);
-      for (const width of [390, READING_PANE_WIDTH - 2])
+      for (const width of [390, INBOX_SPLIT_WIDTH - 2])
         for (const surface of ["inbox", "drawer"] as const) {
           const named = `row 15 ${surface} at ${width}px`;
           const current = await openSurface(page, scene.question, surface, width);
@@ -703,7 +703,7 @@ export function cardHeadLayoutChecks() {
     async titleOnOneLine({ page, scene }: LayoutArgs, info: TestInfo) {
       info.setTimeout(240_000);
       expect(LONG_TITLE).toHaveLength(160);
-      for (const width of new Set([390, 1024, READING_PANE_WIDTH, 1146, 1440, 2560])) {
+      for (const width of [390, INBOX_SPLIT_WIDTH, 1146, 1280, 1440, 2560]) {
         for (const surface of ["inbox", "drawer"] as const)
           for (const seed of scene.titled) {
             const named = `row 16 ${surface}, ${seed.title === SHORT_TITLE ? "short" : "160-character"} title at ${width}px`;
