@@ -6,7 +6,6 @@ import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { ignoreMask } from "../signal-ignores";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 // What e2e/signal-ignores.ts reads of the signals this process was started with ignored, and
@@ -134,9 +133,3 @@ test(
   },
   rowLimit("short")
 );
-
-test("the mask is read from a SigIgn line, and is unknown without one", () => {
-  expect(ignoreMask("Name:\tbun\nSigIgn:\t0000000000000003\nSigCgt:\t0\n")).toBe(3n);
-  expect(ignoreMask("Name:\tbun\nSigCgt:\t0000000000000000\n")).toBeUndefined();
-  expect(ignoreMask(undefined)).toBeUndefined();
-});

@@ -3,11 +3,10 @@ import type { Frame, Page, Request } from "@playwright/test";
 
 import { isLiveSocket, loadsDocument, watchApiRequests, watchTraffic } from "../traffic";
 
-// Like e2e/__tests__/sends.test.ts, this file drives a helper of the suite through a stand-in for
-// the part of a page the helper touches, so it starts no browser. Every row that drives a watcher
-// reads `quietFor(0)`, which asks only whether a request is still in flight, so no row waits on
-// the clock. Each such row reads every watcher before it asserts, so a failure names each watcher
-// that failed it.
+// This file drives a helper of the suite through a stand-in for the part of a page the helper
+// touches, so it starts no browser. Every row that drives a watcher reads `quietFor(0)`, which
+// asks only whether a request is still in flight, so no row waits on the clock. Each such row
+// reads every watcher before it asserts, so a failure names each watcher that failed it.
 
 /** The frame a stand-in page loads its documents into, which the watchers compare a request's
  *  frame with. As a page's frame does, it answers `url()` with the URL it last committed: a row
