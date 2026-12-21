@@ -35,9 +35,6 @@ const (
 	goingGrantHeader = "header"
 )
 
-// GoingGrantKinds is every kind of grant going_run_grants.kind holds, the set its check holds.
-var GoingGrantKinds = []string{goingGrantSignIn, goingGrantIAP, goingGrantToken, goingGrantHeader}
-
 // Why a run's grant no longer names its person (goingGrantEnded.Reason): the reason its run stops
 // with.
 const (
@@ -86,36 +83,12 @@ type goingGrant struct {
 	token      *string
 }
 
-// recordGoingGrant writes grant as run's grant in tx, the transaction of the request that starts
-// the run or approves its plan, in place of any grant the run held, so an approval moves the run
-// to the credential that approved it. The request resolves grant from its own credential
-// (goingGrantOf) before it opens tx, since resolving a caller reads the store, which a request
-// holding a transaction may not (store.ErrNestedAcquire).
-func recordGoingGrant(ctx context.Context, tx pgx.Tx, run string, grant goingGrant) error {
-	if _, err := tx.Exec(ctx, `
-		insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
-		values ($1::uuid, $2, $3, $4, $5, $6::uuid)
-		on conflict (run_id) do update set
-		  kind = excluded.kind, login = excluded.login, generation = excluded.generation,
-		  expires_at = excluded.expires_at, token_id = excluded.token_id, granted_at = now()
-	`, run, grant.kind, grant.login, grant.generation, grant.expires, grant.token); err != nil {
-		return fmt.Errorf("record the run's grant: %w", err)
-	}
-	return nil
-}
-
-// goingGrantOf is the grant of r's credential, for the request that starts a run or approves its
-// plan: a person's sign-in, by the identity the deployment names its people with - its session
-// cookie, IAP's assertion, or the header of a test server or a local deployment - or a personal
-// token, by its row. Every other credential is refused 403 RUN_NEEDS_PERSON_CREDENTIAL, and so is
-// a request the command bar sent in-process, since a run's own calls start and approve nothing. A
-// caller that does not resolve is refused as optionalActor refuses it.
 func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
 	actor, human, err := s.optionalActor(r)
 	if err != nil {
 		return goingGrant{}, err
 	}
-	if goingServedInProcess(r.Context()) {
+	if actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		return goingGrant{}, errRunNeedsPersonCredential()
 	}
 	if !human {
@@ -148,8 +121,7 @@ func (s *server) goingGrantOf(r *http.Request) (goingGrant, error) {
 // do this.
 func errRunNeedsPersonCredential() *apiError {
 	return errorf(apicode.RunNeedsPersonCredential,
-		"a run acts with a person's own sign-in or personal agent token, and this request's credential is neither: "+
-			"a broker-issued token, the deployment's shared token and a service-account token start and approve no run")
+		"start a run with your own sign-in or personal agent token")
 }
 
 // goingGrantCaller is the caller a call of run is made as, resolved from the run's grant and from

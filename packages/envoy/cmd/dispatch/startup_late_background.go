@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -59,7 +60,8 @@ func (state *startupState) startLateBackgroundLoops() {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	// Timer that stays.
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and

@@ -333,6 +333,72 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	}
 }
 
+func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCredential(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	const run = "55555555-5555-4555-8555-555555555555"
+	const short = "66666666-6666-4666-8666-666666666666"
+	at := time.Unix(1700000000, 0)
+	alice := "alice"
+	owner := model.BrowserActor(alice)
+	withScope := model.Actor{Kind: "session", Owner: &alice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
+	withoutScope := owner.Recorded()
+	other := model.BrowserActor("bob")
+
+	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
+		ID: run, Conversation: run, Author: graphstore.AgentRunAuthor(alice), At: at,
+	})
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatal(err)
+	}
+	nodes, tuples = graphstore.InteractionFacts(graphstore.Interaction{
+		ID: short, Author: owner.Recorded(), Words: "Short answer", At: at, EndsAt: at.Add(time.Minute),
+	})
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		reader     model.Actor
+		run, short bool
+	}{
+		{"owner's browser", owner, true, true},
+		{"owner's personal token", withScope, true, false},
+		{"owner without person scope", withoutScope, false, true},
+		{"other person", other, false, false},
+		{"anonymous", model.Actor{}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, test := range []struct {
+				id   string
+				want bool
+			}{{run, tc.run}, {short, tc.short}} {
+				_, found, err := Node(ctx, tx, tc.reader, graphstore.KindInteraction, test.id, true)
+				if err != nil || found != test.want {
+					t.Errorf("load %s: found %t (%v), want %t", test.id, found, err, test.want)
+				}
+				for _, predicate := range []string{
+					VisibleKind(graphstore.KindInteraction, "$1", "$2"),
+					VisibleNode("$3::text", "$1", "$2"),
+					VisibleRow("n", "$2"),
+				} {
+					got := predicateHolds(t, ctx, tx, `select `+predicate+` from graph_nodes n where n.id = $1 and n.kind = $3`,
+						test.id, VisibilityArg(tc.reader), graphstore.KindInteraction)
+					if got != test.want {
+						t.Errorf("visibility of %s is %t, want %t (predicate: %s)", test.id, got, test.want, predicate)
+					}
+				}
+			}
+		})
+	}
+}
+
 // predicateHolds runs one statement that answers whether a rendered predicate holds.
 func predicateHolds(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, args ...any) bool {
 	t.Helper()

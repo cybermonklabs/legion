@@ -458,6 +458,17 @@ The [shared pacer](/legion/dispatch/server/rewrite-and-define/#one-pacer-per-dep
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and [Rewrite and Define](/legion/dispatch/server/rewrite-and-define/) says what each part does.
 
+## Command-bar runs
+
+Dispatch stores command-bar runs separately from short answers. A run's creator can read or stop
+it on `/api/v2/going-runs/{id}` or `/api/v2/going-runs/{id}/stop`, and can reconnect to its events
+with `Last-Event-ID` on `/api/v2/going-runs/{id}/events`.
+
+The maintenance sweep removes a conversation seven days after its newest run starts. It stops a
+run whose worker lease and remaining working time have expired. The server logs each terminal
+transition committed by the run store with `aid=bar-run`. A build with no command-bar worker
+leaves new runs queued; the short-answer model does not take them.
+
 ## Health check
 
 `GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is
