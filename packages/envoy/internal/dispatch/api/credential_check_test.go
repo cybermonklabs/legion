@@ -1612,8 +1612,19 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		// checks count from the upgrade's answer two and a half seconds after it, so the end
 		// falls half a second before a check. The socket wakes at that end rather than at the
 		// check after it (whileCallerResolves' wakeAtKeptEnd), so the check that asks the broker
-		// again starts at the kept answer's end with its whole second.
-		socketChecksResolve(t, rig.verifierClock, first.Add(check), keptEnd, check)
+		// again starts at the kept answer's end with its whole second. The check before that end
+		// is moved to directly: socketChecksResolve would then wait for the check one second
+		// after it, which the socket re-arms at the kept answer's end.
+		lastBefore := first
+		for lastBefore.Add(check).Before(keptEnd) {
+			lastBefore = lastBefore.Add(check)
+		}
+		socketChecksResolve(t, rig.verifierClock, first.Add(check), lastBefore, check)
+		beforeReads := rig.verifierClock.reads.Load()
+		fake.Set(lastBefore)
+		waitUntil(t, "the check before the kept answer's end to read the kept answer", func() bool {
+			return rig.verifierClock.reads.Load() > beforeReads
+		})
 		awaitArmedAt(t, fake, "the socket's check at its kept answer's end, between two checks", keptEnd)
 	})
 }
