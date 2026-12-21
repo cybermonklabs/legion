@@ -1184,9 +1184,11 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 // conflict is recorded and the reviewer's approval ends the round; accepting and retro ask nothing
 // of anyone, and the architect signs off and retro completes at that head as at any other. The
 // move into merging starts the merger and asks it, once, to merge the base forward. Its merge
-// landing tells it so and asks the reviewer for no new review, and
-// GitHub's merge of that head closes the issue. Across the whole run the implementer is sent no
-// merge-forward message, is started for no phase but retro, and counts no move back.
+// landing tells it so and asks the reviewer for no new review. The daemon reads that push as a
+// merge of main forward (landsMergeForward), so the reviewer's approval holds at the new head, no
+// rerun is owed, and GitHub's merge of that head closes the issue. Across the whole run the
+// implementer is sent no merge-forward message, is started for no phase but retro, and counts no
+// move back.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"ci", "pr-title"}}
@@ -1472,11 +1474,16 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 }
 
 // landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read.
+// forward landing, three minutes after the first conflicting read. It carries the read the daemon
+// makes of that move before it applies it (daemon's recordedHeadCommits): forwardHead merges main
+// into conflictHead, so the read finds no new work, and an approval of conflictHead holds at
+// forwardHead (the hosted proof's forward merge, TestAConflictPastTheReviewIsTheMergersLive). A
+// synchronize that carries no read is new work (newWorkOf).
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
+		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds
