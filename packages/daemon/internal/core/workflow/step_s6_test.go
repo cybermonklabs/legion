@@ -516,34 +516,44 @@ func TestStepWorkerLostOwesTheEntryAgain(t *testing.T) {
 }
 
 // The restart of a lost worker is bounded: where Limit of the points the core keeps of that claim's
-// run, this end counted, fall within the hour, the entry is not owed again and the issue's
-// architect is told that the restarts stopped; the end is kept as a point either way. The control:
-// the same end with the earlier points older than the hour owes the entry again.
+// run, this end counted, fall at that run, whenever each fell, the entry is not owed again and the
+// issue's architect is told that the restarts stopped; the end is kept as a point either way. The
+// count has no time window, so earlier points hours old count as much as points a second old. The
+// control: the same end with the earlier points kept of the claim's run of another step owes the
+// entry again, since each run of a step counts from none.
 func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 	t.Parallel()
 	const hour core.Time = 60 * 60 * 1000
 	at := 5 * hour
 	lost := WorkerLost{Claim: "t", Role: Tester, Limit: 3}
-	point := func(n int64, ago core.Time) LostWorker {
-		return LostWorker{Claim: "t", Task: "a", Place: 3, Entry: 1, At: at - ago, N: n}
+	point := func(n int64, place int64, ago core.Time) LostWorker {
+		return LostWorker{Claim: "t", Task: "a", Place: place, Entry: 1, At: at - ago, N: n}
 	}
-	twice := s6At(3)
-	twice.LostWorkers = []LostWorker{point(1, 2000), point(2, 1000)}
-	next, effects := Step(twice, NewWorkerLost(at, lost))
-	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectNotice}) || effects[0].Notice.Kind != NoticeRestartsStopped ||
-		effects[0].Notice.To != "L-1/architect" || effects[0].Notice.Task != "a" || effects[0].Notice.Place != 3 {
-		t.Fatalf("the third end within the hour emitted %v (%+v), want the architect's worker-restarts-stopped notice of task a at 3 alone", got, effects)
+	for _, c := range []struct {
+		name    string
+		earlier []LostWorker
+	}{
+		{name: "the third end a second after the others", earlier: []LostWorker{point(1, 3, 2000), point(2, 3, 1000)}},
+		{name: "the third end hours after the others", earlier: []LostWorker{point(1, 3, 3*hour), point(2, 3, hour+1000)}},
+	} {
+		twice := s6At(3)
+		twice.LostWorkers = c.earlier
+		next, effects := Step(twice, NewWorkerLost(at, lost))
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectNotice}) || effects[0].Notice.Kind != NoticeRestartsStopped ||
+			effects[0].Notice.To != "L-1/architect" || effects[0].Notice.Task != "a" || effects[0].Notice.Place != 3 {
+			t.Fatalf("%s emitted %v (%+v), want the architect's worker-restarts-stopped notice of task a at 3 alone", c.name, got, effects)
+		}
+		if want := append(slices.Clone(twice.LostWorkers), point(3, 3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
+			t.Errorf("%s kept %+v, want %+v", c.name, next.LostWorkers, want)
+		}
 	}
-	if want := append(slices.Clone(twice.LostWorkers), point(3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
-		t.Errorf("the third end within the hour kept %+v, want %+v", next.LostWorkers, want)
-	}
-	old := s6At(3)
-	old.LostWorkers = []LostWorker{point(1, hour+2000), point(2, hour+1000)}
-	next, effects = Step(old, NewWorkerLost(at, lost))
+	other := s6At(3)
+	other.LostWorkers = []LostWorker{point(1, 2, 2000), point(2, 2, 1000)}
+	next, effects := Step(other, NewWorkerLost(at, lost))
 	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
-		t.Fatalf("the control: an end whose earlier points are older than the hour emitted %v, want owe_entry and open", got)
+		t.Fatalf("the control: an end whose earlier points are of another step's run emitted %v, want owe_entry and open", got)
 	}
-	if want := append(slices.Clone(old.LostWorkers), point(3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
+	if want := append(slices.Clone(other.LostWorkers), point(1, 3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
 		t.Errorf("the control kept %+v, want %+v", next.LostWorkers, want)
 	}
 }
