@@ -619,6 +619,9 @@ func runtimeCaseControls(sub, scenario string) []string {
 func runtimeTell(t *testing.T) {
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one"})
 	s := h.awaitStaging("leaving staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+	// The bot comments in finishStagings, after the end is recorded, and every staging step starts
+	// with it: one whole step after the end was seen, the comment is written, or never will be.
+	h.awaitStagingClaims(2)
 	// The issue read shows the real comment link; following it reads the full body
 	// rather than the issue's deliberately abbreviated event preview.
 	issue := h.cli("read", "--issue", "ACME-1")
