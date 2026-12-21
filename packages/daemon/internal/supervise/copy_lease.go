@@ -314,6 +314,19 @@ func (m *Machine) promptTaken(id string, acked bool) {
 	m.leasePrompt = leasedPrompt{id: id, written: true, acked: p.acked || acked}
 }
 
+// restoreTakenPrompt reads the durable acknowledgement even if the shim is disconnected.
+// It reports whether the recorded process took the prompt.
+func (m *Machine) restoreTakenPrompt() bool {
+	p, loc := m.claim.Pending, m.claim.Locator
+	if p == nil || p.DeliveredAt.IsZero() || loc == nil || p.MarkedIn == "" || p.MarkedIn != loc.Incarnation {
+		return false
+	}
+	if p.ConfirmedAt.IsZero() {
+		m.promptTaken(p.ID, true)
+	}
+	return true
+}
+
 // inNoPrompt records the agent's word that it is in no prompt (an answered get_state that says it
 // is not streaming): a frame of the lease the agent never acknowledged starts no turn now, since the
 // pinned Oh My Pi streams from a prompt's admission. A prompt the agent acknowledged stays open: its

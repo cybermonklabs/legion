@@ -424,3 +424,78 @@ func TestAPhaseTaskRechecksItsWorkingCopyAfterAskingItsAgent(t *testing.T) {
 		})
 	}
 }
+
+func TestAnIdleTesterKeepsItsBusyRefusedTaskThroughCompactionWhileAnotherClaimHoldsAdoption(t *testing.T) {
+	t.Parallel()
+	r := newCopyRig(t)
+	h := r.tester
+	checks := 0
+	inTurn := h.deps.IssueInTurn
+	h.deps.IssueInTurn = func(copy AdoptionCopy) (claim.Token, bool) {
+		checks++
+		return inTurn(copy)
+	}
+	h.restart()
+	g := newGatedConn()
+	g.FailPrompt(busyRefusal())
+	h.conns.Register(h.token, g)
+	const task = "outbox:42"
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, ID: task, Task: "test the branch", Phase: phase.Testing, Generation: 7, Entry: 4}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the send", g.entered)
+	g.SetStreaming(true)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	g.release <- struct{}{}
+	h.m.Wait()
+	h.wantState(StateWorking)
+	if p := h.pending(); p.ID != task || p.SendFailures != 1 || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after refusal = %+v, want the original task unread with one refusal", p)
+	}
+
+	g.SetStreaming(false)
+	g.FailPrompt(nil)
+	r.implementer.must(StreamTurnStart{Claim: testToken})
+	before := checks
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+	if checks <= before {
+		t.Fatal("the explicit end did not try adoption")
+	}
+	before = checks
+	h.observe(runtime.Alive)
+	if checks <= before {
+		t.Fatal("the idle sweep did not try adoption")
+	}
+	before = checks
+	if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
+		t.Fatal(err)
+	}
+	h.m.Wait()
+	h.wantState(StateIdle)
+	if checks <= before || len(g.Compactions()) != 1 || len(g.Prompts()) != 1 {
+		t.Fatalf("compacted %d times, inspected adoption %d times, sent %d prompts; want a compact, a recheck and no resend while held", len(g.Compactions()), checks-before, len(g.Prompts()))
+	}
+
+	// Copy-release wakes rate-limit a recently refused send so two claims cannot
+	// wake each other's next failure. The other claim still holds the copy when
+	// that interval ends in this fixture, as it did throughout the compaction.
+	h.advance(h.deps.Timeouts.Probe)
+	before = checks
+	h.must(IssueTurnEnded{Claim: h.token})
+	if checks <= before || len(g.Prompts()) != 1 {
+		t.Fatalf("the task did not remain held after the refusal interval: checks=%d, prompts=%+v",
+			checks-before, g.Prompts())
+	}
+	r.implementer.must(StreamTurnEnd{Claim: testToken})
+	if v := r.implementer.m.View(); v.holds(issueCopy) {
+		t.Fatalf("the implementer's turn ended but its lease still holds the copy: %+v", v.CopyLease)
+	}
+	g.release <- struct{}{}
+	h.must(IssueTurnEnded{Claim: h.token})
+	if sent := g.Prompts(); len(sent) != 2 || sent[1].DeliveryID != task {
+		t.Fatalf("prompts after the holder ended = %+v, want one retry under %s", sent, task)
+	}
+}

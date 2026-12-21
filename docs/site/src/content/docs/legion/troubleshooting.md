@@ -1794,10 +1794,13 @@ A daemon restart starts that wait clock again because no stored record dates the
 The daemon queues no further turn-hold notice for that delivery while the task remains held.
 
 The limit does not end a running turn or an in-flight send.
-After the limit, the daemon gives the waiting adoption priority over new prompts and role notices it would send to other claims that may enter that working copy.
-This does not defer work the host starts itself, such as a job result or an Envoy message already forwarded to the host.
+After the limit, the daemon gives the waiting adoption priority over new prompts and ordinary role notices that could start a turn in that copy, including notices to the waiting role.
+A pod-update warning can pass a waiting adoption but still waits for a copy move already in progress.
+After the waiting role answers an open pod-update round, its adoption has no priority while that round is open.
+The daemon does not defer work the host starts itself, such as a job result or an Envoy message already forwarded to the host.
 When the lease that held the task ends, the daemon wakes the issue's other claims and adopts before sending the task, unless another hold remains.
-Once the adoption attempt returns, or the waiting delivery or process goes away, those claims can receive their deferred work.
+Deferred work can resume when adoption returns, the daemon cannot render the waiting task, or the task no longer needs the copy.
+The task loses priority if it moves to a separate declared wait, or its claim is suspended, replaced, or ends.
 
 The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.

@@ -38,10 +38,6 @@ var _ supervise.Store = (*Store)(nil)
 // bound" first, which add them again and let a roll forward run the migration again, and needs no
 // restore.
 //
-// The activity and step columns reflect what the session or its stream last reported. A
-// process's report stops counting when its recorded process ends or is replaced. These fields
-// let the daemon's sweep see what a quiet worker's own session says it is waiting on.
-//
 // Whether the delivery is a task of news alone (supervise.Delivery.NewsOnly) is the delivery's own
 // column (news_only), written and read beside the news it carries, so no writer of that news can
 // drop the mark. What the prompt a confirmation answers carried of that news
@@ -145,7 +141,6 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 	return s.putClaim(ctx, tx, c)
 }
 
-// endedActivityProcess is the life fence both UPDATE branches recheck under the row lock.
 const endedActivityProcess = `(locator is null or state = any($7::text[]) or death_charged or process_ended_at is not null)`
 
 var activityStoppedStates = runsNothingStates()
@@ -988,7 +983,6 @@ const ClaimsPageLimit = 1000
 // one statement through claims_project: EveryClaimOfProjectTx through a read-only transaction of
 // its own. A stored locator that does not validate refuses the whole read, naming the claim: a
 // daemon that loaded it would believe in a process it has no way to act on.
-// Startup uses RestoreClaimsOfProject to reconcile activity before this read.
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read the claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return s.EveryClaimOfProjectTx(ctx, tx, project)

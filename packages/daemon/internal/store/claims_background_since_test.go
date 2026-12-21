@@ -316,6 +316,14 @@ func TestAReplacementWithOnlyOneMatchingProcessKeyCannotRecoverActivity(t *testi
 					t.Fatal(err)
 				}
 			}
+			if _, err := st.RestoreClaimsOfProject(ctx, "legion"); err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range []claim.Token{attemptWrite.Token, attemptRollback.Token} {
+				if when, busy, kinds, reminder := storedActivity(t, st, token); !when.IsZero() || busy || kinds != "" || !reminder.IsZero() {
+					t.Errorf("startup restored a replaced process's activity for %s: %s, %v, %q, %s", token, when, busy, kinds, reminder)
+				}
+			}
 			gen := attemptWrite.Generation + tc.advance
 			if got, known, err := st.EndingClaimActivity(ctx, attemptWrite.Token, gen); err != nil || known {
 				t.Errorf("the replacement's teardown inherited activity: %+v, %v, %v", got, known, err)

@@ -3239,13 +3239,10 @@ func (m *Machine) buildOver(c Claim, event string) {
 	// be in. A row this release wrote never stands so: the turn's start and the send write the lease.
 	m.agentCopy, m.fresh, m.freshTakenBy, m.leaseEndUnwritten = "", false, "", false
 	m.promptSettled()
-	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
-		bound := p.MarkedIn != "" && c.Locator != nil && p.MarkedIn == c.Locator.Incarnation
-		if at, phase := p.phaseCopy(c.Issue); phase && (bound || p.MarkedIn == "") {
+	taken := m.restoreTakenPrompt()
+	if p := c.Pending; p != nil && (taken || (p.MarkedIn == "" && !p.DeliveredAt.IsZero())) {
+		if at, phase := p.phaseCopy(c.Issue); phase {
 			m.workIn(at)
-		}
-		if bound && p.ConfirmedAt.IsZero() {
-			m.promptTaken(p.ID, true)
 		}
 	}
 	if p := c.Pending; p != nil && c.CopyLease.Held() && m.leasePrompt.id == "" && p.Prompted && p.ConfirmedAt.IsZero() && p.DeliveredAt.IsZero() {
@@ -4499,13 +4496,16 @@ func (m *Machine) publish() {
 	} else if m.waitsOutLaunchFailures() {
 		view.until, view.WakeWaiting = m.relaunch.until, &WakeWaiting{Kind: WakeLaunchHeld}
 	}
+	var adoptionCopy AdoptionCopy
 	if m.deps.AdoptionWaitChanged != nil {
-		view.adoptionCopy, view.adoptionSince = m.waitingAdoption()
+		adoptionCopy, view.adoptionSince = m.waitingAdoption()
+		view.adoptionBranch = adoptionCopy.Branch
 	}
 	old := m.view.Swap(view)
 	if m.deps.AdoptionWaitChanged != nil && ((old == nil && !view.adoptionSince.IsZero()) ||
-		(old != nil && (old.adoptionCopy != view.adoptionCopy || old.adoptionSince != view.adoptionSince))) {
-		m.deps.AdoptionWaitChanged(view.adoptionCopy, view.adoptionSince)
+		(old != nil && (old.Issue != adoptionCopy.Issue || old.Token != adoptionCopy.Claim ||
+			old.adoptionBranch != view.adoptionBranch || old.adoptionSince != view.adoptionSince))) {
+		m.deps.AdoptionWaitChanged(adoptionCopy, view.adoptionSince)
 	}
 	if old != nil && old.Locator != nil && !old.ProcessGone && old.ProcessEndedAt().IsZero() &&
 		(view.ProcessGone || !view.ProcessEndedAt().IsZero()) {
@@ -4530,10 +4530,10 @@ func (m *Machine) pacedWake() *wake {
 // released is still to be decided (bootRelaunchOwed).
 type publishedView struct {
 	ClaimView
-	adoptionCopy  AdoptionCopy
-	adoptionSince time.Time
-	place         *wakepace.Place
-	until         time.Time
+	adoptionBranch string
+	adoptionSince  time.Time
+	place          *wakepace.Place
+	until          time.Time
 	// bootRelaunchOwed is Machine.bootRelaunchOwed at the publish, which SignOffLaunchOwed reads.
 	bootRelaunchOwed bool
 }
@@ -8032,8 +8032,13 @@ func (m *Machine) outlivedEnd() bool {
 		m.claim.LastTurnEnd = e.TurnEndBefore
 	}
 	m.claim.ProcessEnded = EndedProcess{}
-	if currentEnd && (m.claim.State == StateWorking && m.turnHolds() || m.leasePrompt.open()) {
-		m.growLease()
+	if currentEnd {
+		if !m.leasePrompt.open() {
+			m.restoreTakenPrompt()
+		}
+		if m.claim.State == StateWorking && m.turnHolds() || m.leasePrompt.open() {
+			m.growLease()
+		}
 	}
 	return true
 }

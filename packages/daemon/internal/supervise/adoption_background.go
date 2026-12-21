@@ -80,15 +80,15 @@ type AdoptionCopy struct {
 	Repository string
 }
 
-// waitingAdoption is published only while the delivery and the launch that waited still hold.
 func (m *Machine) waitingAdoption() (AdoptionCopy, time.Time) {
 	c, hold := &m.claim, m.adoptionTurnHold
 	copy := AdoptionCopy{Issue: c.Issue, Claim: c.Token}
 	p := c.Pending
 	if !hold.waiting || p == nil || p.ID != hold.delivery || p.Generation != hold.run ||
 		!p.ConfirmedAt.IsZero() || m.send != nil || m.held != nil || m.processGone ||
+		c.answeredOpenRound() || m.podReplacementHolds() ||
 		c.Locator == nil || c.DeathCharged || !c.ProcessEndedAt().IsZero() ||
-		(c.State != StateIdle && c.State != StateReady) {
+		(c.State != StateIdle && c.State != StateReady && c.State != StateWorking) {
 		return copy, time.Time{}
 	}
 	copy.Branch = p.BranchOf(c.Issue)

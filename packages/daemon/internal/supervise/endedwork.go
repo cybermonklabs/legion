@@ -670,11 +670,6 @@ func (m *Machine) endState() ClaimState {
 	return StateWorking
 }
 
-// launchActivity reads the report of the process the claim records now. If the process has
-// ended, it reads the report set aside for teardown instead of looking for a live report.
-// recordEnd decides whether the report describes the last turn. A report from before that
-// turn is not a report of its work, but still supplies the background work it names.
-//
 // The read is bounded as the writes of a decision are (bounded), so a store that has stopped
 // answering costs the record and never holds the let-go: a read that fails, and a daemon that
 // wires no read, are a launch with no report, which the record says rather than reading it as

@@ -202,9 +202,19 @@ func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
 			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err == nil {
 				t.Error("ordinary notice passed the gate")
 			}
-			_, keptErr := box.publishKept(rig.ctx, topic, "kept", nil, "kept")
-			if keptErr == nil {
-				t.Fatal("kept notice passed the gate")
+			row := record.OutboxRow{ID: 1, Issue: holding.Claim().Issue, CreatedAt: clock.Now()}
+			kept := keptRoleMessage{role: claim.RoleTester, message: "kept"}
+			ended, keptErr := box.publishKeptToRole(rig.ctx, row, holder, kept)
+			if ended != nil || keptErr == nil {
+				t.Fatalf("kept notice did not defer: %v, %v", ended, keptErr)
+			}
+			waitingTopic := notify.RoleTopicPrefix + string(waiter)
+			var adoptionWait roleAdoptionWait
+			if _, err := box.publishTo(rig.ctx, waitingTopic, "notice to waiter", nil, "waiter-notice"); !errors.As(err, &adoptionWait) {
+				t.Errorf("ordinary notice to the overdue waiter did not wait: %v", err)
+			}
+			if _, err := box.publishKept(rig.ctx, waitingTopic, "kept notice to waiter", nil, "waiter-kept"); !errors.As(err, &adoptionWait) {
+				t.Errorf("kept notice to the overdue waiter did not wait: %v", err)
 			}
 			if got := pub.published(); len(got) != 1 || got[0].key != "before" {
 				t.Fatalf("Envoy got %+v while an older adoption waited, want the pre-limit control only", got)
@@ -225,21 +235,21 @@ func TestEnvoyPublicationsWaitForAnOverdueAdoption(t *testing.T) {
 				handle(holding, supervise.StreamTurnEnd{Claim: holder})
 				handle(waiting, supervise.IssueTurnEnded{Claim: waiter})
 			}
-			row := record.OutboxRow{CreatedAt: clock.Now().Add(-keptRoleMessageHoldBound)}
-			if ended, err := box.keptRoleMessageEnded(rig.ctx, row, claimWake{}, keptRoleMessage{}); err != nil || ended == nil {
+			row.CreatedAt = clock.Now().Add(-keptRoleMessageHoldBound)
+			if ended, err := box.publishKeptToRole(rig.ctx, row, holder, kept); err != nil || ended == nil {
 				t.Fatalf("an ordinary overdue kept notice must expire: %v, %v", ended, err)
 			}
 			row.LastError = keptErr.Error()
-			if ended, err := box.keptRoleMessageEnded(rig.ctx, row, claimWake{}, keptRoleMessage{}); err != nil || ended != nil {
-				t.Fatalf("the kept notice held for adoption must get a publish attempt after its hour: %v, %v", ended, err)
+			if _, ok := keptErr.(roleAdoptionWait); !ok {
+				t.Fatalf("the queued executor wrapped the adoption wait: %v", keptErr)
 			}
 			if _, err := box.publishTo(rig.ctx, topic, "notice", nil, "notice"); err != nil {
 				t.Fatalf("publish the deferred notice: %v", err)
 			}
-			if _, err := box.publishKept(rig.ctx, topic, "kept", nil, "kept"); err != nil {
-				t.Fatalf("publish the deferred kept notice: %v", err)
+			if ended, err := box.publishKeptToRole(rig.ctx, row, holder, kept); err != nil || ended != nil {
+				t.Fatalf("publish the deferred kept notice after its hour: %v, %v", ended, err)
 			}
-			if got := pub.published(); len(got) != 4 || got[2].key != "notice" || got[3].key != "kept" {
+			if got := pub.published(); len(got) != 4 || got[2].key != "notice" || got[3].key != record.OutboxKey(row.ID) {
 				t.Fatalf("Envoy got %+v after the wait, want the same two deferred notices once", got)
 			}
 		})
@@ -331,5 +341,111 @@ func TestAnEarlierDaemonCanFindTheReportingProcessAliveBeforeRestore(t *testing.
 	}
 	if got := r.claimOf(fleetIssueA, claim.RoleImplementer); !got.ActivityBackground || !got.ActivityAt.Equal(activity.At) {
 		t.Errorf("the restored process lost its live report: %s, %v", got.ActivityAt, got.ActivityBackground)
+	}
+}
+
+type adoptionPriorityRig struct {
+	*issueRig
+	holder, waiter   claim.Token
+	holding, waiting *supervise.Machine
+	holderConn       *fake.Conn
+}
+
+func newAdoptionPriorityRig(t *testing.T, workingCopy func(context.Context, supervise.Claim, supervise.Delivery) (string, []byte, error)) *adoptionPriorityRig {
+	t.Helper()
+	rig := newIssueRig(t)
+	clock := &heldClock{at: fleetStart}
+	rig.sup.deps.Clock = clock
+	rig.sup.deps.AdoptionBackgroundLimit = adoptionBackgroundBound
+	rig.sup.deps.WorkingCopy = workingCopy
+	r := &adoptionPriorityRig{issueRig: rig, holderConn: fake.NewConn()}
+	r.holder, r.holding = rig.ready(claim.RoleTester, r.holderConn)
+	r.waiter, r.waiting = rig.ready(claim.RoleImplementer, fake.NewConn())
+	clock.advance(time.Minute)
+	r.decide(r.holding, supervise.StreamTurnStart{Claim: r.holder})
+	r.decide(r.waiting, supervise.RequestDeliver{Claim: r.waiter, Task: "implement", ID: "outbox:1", Phase: phase.Implementing, Generation: 1})
+	clock.advance(adoptionBackgroundBound + time.Minute)
+	r.decide(r.waiting, supervise.IssueTurnEnded{Claim: r.waiter})
+	return r
+}
+
+func (r *adoptionPriorityRig) decide(m *supervise.Machine, ev supervise.Event) {
+	r.t.Helper()
+	if err := m.Handle(r.ctx, ev); err != nil {
+		r.t.Fatalf("handle %T for %s: %v", ev, m.Claim().Token, err)
+	}
+	m.Wait()
+}
+
+func TestAnOverdueAdoptionDoesNotWithholdPodUpdateAsks(t *testing.T) {
+	t.Parallel()
+	const round = "pod:before-replacement"
+	r := newAdoptionPriorityRig(t, nil)
+	r.decide(r.holding, supervise.PodUpdateOpen{Claim: r.holder, Round: round, Reasons: "image update"})
+	r.decide(r.waiting, supervise.PodUpdateOpen{Claim: r.waiter, Round: round, Reasons: "image update"})
+	pub := &hookPublisher{}
+	box := &outbox{supervisor: r.sup, notices: pub, log: quietLogger(), project: r.project}
+	for i, m := range []*supervise.Machine{r.holding, r.waiting} {
+		c := m.Claim()
+		row := record.OutboxRow{ID: int64(i + 1), Issue: c.Issue}
+		if err := box.updateAsk(r.ctx, row, record.UpdateAsk{Claim: c.Token, Role: c.Role, Round: round, Pod: "before-replacement"}); err != nil {
+			t.Errorf("publish the update ask to %s: %v", c.Token, err)
+		}
+		if got := m.Claim().UpdateTaskedAt; got == nil {
+			t.Errorf("update ask to %s was not marked delivered", c.Token)
+		}
+	}
+	if got := pub.published(); len(got) != 2 || got[0].topic != notify.RoleTopicPrefix+string(r.holder) ||
+		got[1].topic != notify.RoleTopicPrefix+string(r.waiter) {
+		t.Fatalf("Envoy got %+v, want both roles asked before the adoption", got)
+	}
+}
+
+func TestAnUnrelatedTurnOfTheOverdueWaiterDoesNotGiveUpItsPriority(t *testing.T) {
+	t.Parallel()
+	r := newAdoptionPriorityRig(t, nil)
+	r.decide(r.waiting, supervise.StreamTurnStart{Claim: r.waiter})
+	if c := r.waiting.Claim(); c.Pending == nil || !c.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the host's turn was not independent of the waiting delivery: %+v", c.Pending)
+	}
+	r.decide(r.holding, supervise.RequestDeliver{Claim: r.holder, ID: "outbox:2", Task: "next prompt"})
+	r.decide(r.holding, supervise.StreamTurnEnd{Claim: r.holder})
+	if got := r.holderConn.Prompts(); len(got) != 0 {
+		t.Errorf("the holder overtook the waiting adoption while the waiter was in an unrelated turn: %+v", got)
+	}
+	r.decide(r.waiting, supervise.StreamTurnEnd{Claim: r.waiter})
+	if n := r.adoptions(); n != 1 {
+		t.Errorf("the waiter made %d adoptions after its own turn, want one", n)
+	}
+}
+
+func TestAnOverdueAdoptionReleasesPriorityWhenItsTaskCannotBeRendered(t *testing.T) {
+	t.Parallel()
+	badNews := errors.New("cannot decode the task news")
+	r := newAdoptionPriorityRig(t, func(_ context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+		if c.Role == claim.RoleImplementer {
+			return "", nil, badNews
+		}
+		return d.Task, d.News, nil
+	})
+	pub := &hookPublisher{}
+	box := &outbox{supervisor: r.sup, notices: pub, log: quietLogger(), project: r.project}
+	topic := notify.RoleTopicPrefix + string(r.holder)
+	var adoptionWait roleAdoptionWait
+	if _, err := box.publishTo(r.ctx, topic, "notice before the failed adoption", nil, "before"); !errors.As(err, &adoptionWait) {
+		t.Fatalf("the overdue task did not hold the first notice: %v", err)
+	}
+	r.decide(r.holding, supervise.StreamTurnEnd{Claim: r.holder})
+	if err := r.waiting.Handle(r.ctx, supervise.IssueTurnEnded{Claim: r.waiter}); !errors.Is(err, badNews) {
+		t.Fatalf("expected the pending task's render to fail: %v", err)
+	}
+	if got := r.waiting.Claim().Pending; got == nil || got.ID != "outbox:1" || r.adoptions() != 0 {
+		t.Fatalf("the failed render must leave the same task unsent: %+v", got)
+	}
+	if _, err := box.publishTo(r.ctx, topic, "notice after the failed adoption", nil, "after"); err != nil {
+		t.Errorf("a task that cannot be rendered still holds notices: %v", err)
+	}
+	if got := pub.published(); len(got) != 1 || got[0].key != "after" {
+		t.Errorf("emitted notices = %+v, want only the one after the failed render", got)
 	}
 }

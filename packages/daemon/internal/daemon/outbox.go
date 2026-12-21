@@ -474,7 +474,11 @@ func (r *outbox) publish(ctx context.Context, topic, message string, payload any
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
 // a held message bound to its role's launch reads (deliverHeld).
 func (r *outbox) publishTo(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	release, err := r.admitRolePublish(ctx, topic, dedupeKey)
+	return r.publishToWithPriority(ctx, topic, message, payload, dedupeKey, true)
+}
+
+func (r *outbox) publishToWithPriority(ctx context.Context, topic, message string, payload any, dedupeKey string, honorPriority bool) (string, error) {
+	release, err := r.admitRolePublish(ctx, topic, dedupeKey, honorPriority)
 	if err != nil {
 		return "", err
 	}
@@ -488,7 +492,7 @@ func (r *outbox) publishTo(ctx context.Context, topic, message string, payload a
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
 func (r *outbox) publishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	release, err := r.admitRolePublish(ctx, topic, dedupeKey)
+	release, err := r.admitRolePublish(ctx, topic, dedupeKey, true)
 	if err != nil {
 		return false, err
 	}
@@ -502,48 +506,47 @@ const roleAdoptionWaitPrefix = "role publication waits for working-copy adoption
 
 type roleAdoptionWait struct{ routineWaiting }
 
-func (r *outbox) admitRolePublish(ctx context.Context, topic, key string) (func(), error) {
-	if err := r.heldBack(ctx, topic, key); err != nil {
+func (r *outbox) admitRolePublish(ctx context.Context, topic, dedupeKey string, honorPriority bool) (func(), error) {
+	token, role := r.heldTopic(topic)
+	if !role || r.supervisor == nil {
+		return nil, nil
+	}
+	if err := r.heldBack(ctx, token, topic, dedupeKey); err != nil {
 		return nil, err
 	}
-	if token, role := r.heldTopic(topic); role && r.supervisor != nil {
-		if member, ok := r.supervisor.supervisedMember(token); ok {
-			release, blocker := r.supervisor.admitTurn(member.machine.NoticeCopy(), false)
-			if blocker != "" {
-				// This is not ErrNoHolder: the ordinary outbox retry must keep the notice.
-				return nil, roleAdoptionWait{routineWaiting{wait.Errorf("%s: %s waits for %s", roleAdoptionWaitPrefix, token, blocker)}}
-			}
-			return release, nil
-		}
+	m, ok := r.supervisor.supervisedMachine(token)
+	if !ok {
+		return nil, nil
 	}
-	return nil, nil
+	release, blocker := r.supervisor.admitTurnWithPriority(m.NoticeCopy(), false, honorPriority)
+	if blocker != "" {
+		return nil, roleAdoptionWait{routineWaiting{wait.Errorf("%s: %s waits for %s", roleAdoptionWaitPrefix, token, blocker)}}
+	}
+	return release, nil
 }
 
-// heldBack is the gate publish and publishKept share: nil when topic may be published to, and
-// otherwise why not.
-func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
-	if token, held := r.heldTopic(topic); held && r.supervisor != nil {
-		if m, ok := r.supervisor.Machine(token); ok {
-			if err := m.HoldsItsSession(ctx); err != nil {
-				var refusal claim.Refusal
-				if !errors.As(err, &refusal) {
-					return fmt.Errorf("ask whether %s holds its session before publishing to it: %w", token, err)
-				}
-				// One line per claim while its hold refuses, as holdRecorded writes one per
-				// refusal (warnRefusal): a held row asks again at each attempt of its backoff,
-				// and several rows of one claim take turns (outbox.unheldWarned).
-				if _, seen := r.unheldWarned.LoadOrStore(token, true); !seen {
-					log := r.log
-					if log == nil {
-						log = slog.Default()
-					}
-					log.Warn("outbox: not publishing to a claim that records a session it does not hold",
-						"topic", topic, "claim", token, "key", dedupeKey, "error", err)
-				}
-				return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
+// heldBack checks the session hold before a publication to the claim's role.
+func (r *outbox) heldBack(ctx context.Context, token claim.Token, topic, dedupeKey string) error {
+	if m, ok := r.supervisor.Machine(token); ok {
+		if err := m.HoldsItsSession(ctx); err != nil {
+			var refusal claim.Refusal
+			if !errors.As(err, &refusal) {
+				return fmt.Errorf("ask whether %s holds its session before publishing to it: %w", token, err)
 			}
-			r.unheldWarned.Delete(token)
+			// One line per claim while its hold refuses, as holdRecorded writes one per
+			// refusal (warnRefusal): a held row asks again at each attempt of its backoff,
+			// and several rows of one claim take turns (outbox.unheldWarned).
+			if _, seen := r.unheldWarned.LoadOrStore(token, true); !seen {
+				log := r.log
+				if log == nil {
+					log = slog.Default()
+				}
+				log.Warn("outbox: not publishing to a claim that records a session it does not hold",
+					"topic", topic, "claim", token, "key", dedupeKey, "error", err)
+			}
+			return fmt.Errorf("%w: %s records a session it does not hold, so nothing is published to it: %w", notify.ErrNoHolder, token, err)
 		}
+		r.unheldWarned.Delete(token)
 	}
 	return nil
 }
@@ -3825,7 +3828,7 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 	topic := notify.RoleTopicPrefix + string(token)
 	fields := []any{"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "claim", string(token), "role", payload.Role, "topic", topic}
 	outcome, err := machine.PublishUpdateAsk(ctx, payload.Round, func(ctx context.Context) (bool, error) {
-		return r.publishToRole(ctx, record.UpdateAskKey(token, row.ID), topic, payload.Message(row.Issue),
+		return r.publishPodUpdateAsk(ctx, record.UpdateAskKey(token, row.ID), topic, payload.Message(row.Issue),
 			"outbox update ask finished undelivered: no live session holds the role", fields...)
 	})
 	switch {
@@ -3895,19 +3898,17 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 	return workflow.RoleWorker(project, issue, role, runs)
 }
 
-// publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
-// (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
-// delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with
-// keep through publishKeptToRole, which also says how each executor that publishes to a role's
-// topic answers the publisher.
+// publishPodUpdateAsk sends a warning to the claim's role under the row's deduplication key.
 //
 // A topic with no live holder (notify.ErrNoHolder) ends the row: noHolder is logged at Info with
 // fields, and the answer is false with no error. Every other failure is returned as the
 // publisher gave it: a message the listener refuses for itself ends the row at that run with one
 // ERROR line and no follow-up (messageRefused, permanentRefusal, finishRefused), and every other
 // failure keeps its retry. The answer is true when the publisher took the message.
-func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolder string, fields ...any) (bool, error) {
-	err := r.publish(ctx, topic, message, message, key)
+func (r *outbox) publishPodUpdateAsk(ctx context.Context, key, topic, message, noHolder string, fields ...any) (bool, error) {
+	// A pod can be replaced when its round expires. Do not hold its push warning behind
+	// a waiting adoption, but keep the session check and the exclusion during a copy move.
+	_, err := r.publishToWithPriority(ctx, topic, message, message, key, false)
 	if errors.Is(err, notify.ErrNoHolder) {
 		r.log.Info(noHolder, append(fields, "error", err)...)
 		return false, nil

@@ -199,6 +199,46 @@ func TestARestartDoesNotKeepTheCopyLeaseOfARecordedEndedProcess(t *testing.T) {
 	}
 }
 
+func TestARecordedEndOverturnedAfterRestartKeepsTheTakenPromptsCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		oldMark  bool
+		wantHold bool
+	}{
+		{name: "the restored process took the prompt", wantHold: true},
+		{name: "a replaced process took the prompt", oldMark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			at := h.takePrompt()
+			row := h.store.load(h.token)
+			if row.Locator == nil || row.Pending == nil || row.Pending.MarkedIn != row.Locator.Incarnation ||
+				row.Pending.DeliveredAt.IsZero() || !row.Pending.ConfirmedAt.IsZero() || !row.CopyLease.Held() {
+				t.Fatalf("want the stored process's accepted prompt before its turn starts: %+v", row.Pending)
+			}
+			row.ProcessEnded = EndedProcess{At: h.clock.Now(), Generation: row.Generation, Incarnation: row.Locator.Incarnation}
+			if tc.oldMark {
+				row.Pending.MarkedIn = "previous-process"
+			}
+			if err := h.store.PutClaimAndDelivery(h.ctx, row, *row.Pending); err != nil {
+				t.Fatal(err)
+			}
+			h.restart()
+			h.conns.Remove(h.token)
+			if v := h.m.View(); v.holds(at) {
+				t.Fatalf("the ended process held %s at restart: %+v", at, v.CopyLease)
+			}
+			h.observe(runtime.Alive)
+			if v := h.m.View(); !v.ProcessEndedAt().IsZero() || v.holds(at) != tc.wantHold {
+				t.Fatalf("after the running verdict without a connection: end=%s, lease=%+v; want a hold on %s: %v",
+					v.ProcessEndedAt(), v.CopyLease, at, tc.wantHold)
+			}
+		})
+	}
+}
+
 // A lease a daemon start read back over a process the row no longer records also covers what the
 // process the row records added to it: here a prompt that process acknowledged, whose turn may
 // still start. The runtime's report that the earlier process is gone ends that process's part

@@ -379,8 +379,7 @@ func (s *supervisor) adoptionClone(adoption supervise.AdoptionCopy) string {
 // other claim of the issue. Each claim's report is read at the launch it runs now
 // (Deps.ClaimActivity), where the activity route writes it. A report of running work holds from
 // when it was read until a later report of the same launch says nothing runs, whatever turns came
-// between: a pane sends nothing while its jobs are unchanged. A claim whose process cannot run
-// (RunsNothing, ProcessGone, DeathCharged, or a recorded process end) is passed over.
+// between: a pane sends nothing while its jobs are unchanged.
 //
 // Another claim holds only where a job of its agent may run in the adopted working copy
 // (supervise.ClaimView.JobsIn): a copy its agent may be in now, any other copy whose phase task it
@@ -661,7 +660,6 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 	return unfinished, nil
 }
 
-// machineDeps wires the final copy check apart from admission to new daemon turns.
 func (s *supervisor) machineDeps() supervise.Deps {
 	deps := s.deps
 	deps.HoldReleased = s.wakeIssue
@@ -1259,6 +1257,12 @@ func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
 
 func (b *inbox) put(ev supervise.Event) {
 	b.mu.Lock()
+	if b.closed {
+		if _, adoptionWake := ev.(supervise.IssueTurnEnded); adoptionWake {
+			b.mu.Unlock()
+			return
+		}
+	}
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()

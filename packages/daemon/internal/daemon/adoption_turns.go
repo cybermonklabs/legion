@@ -27,7 +27,8 @@ type waitingAdoption struct {
 }
 
 type admittedTurn struct {
-	copy    supervise.AdoptionCopy
+	branch  string
+	claim   claim.Token
 	adopts  bool
 	blocked map[claim.Token]struct{}
 }
@@ -78,41 +79,49 @@ func sameTurnCopy(a, b string) bool { return a == "" || b == "" || a == b }
 // admitTurn closes the interval between deciding the next send may start and exposing it to
 // competing adoptions. An already admitted operation is not recalled when a wait becomes old.
 func (s *supervisor) admitTurn(copy supervise.AdoptionCopy, adopts bool) (func(), claim.Token) {
+	return s.admitTurnWithPriority(copy, adopts, true)
+}
+
+func (s *supervisor) admitTurnWithPriority(copy supervise.AdoptionCopy, adopts, honorPriority bool) (func(), claim.Token) {
+	issue := copy.Issue
 	limit := s.deps.AdoptionBackgroundLimit
-	if limit <= 0 || copy.Issue == "" {
+	if limit <= 0 || issue == "" {
 		return nil, ""
 	}
 	g := &s.turns
 	g.mu.Lock()
-	turns := g.issue(copy.Issue)
-	now := s.deps.Clock.Now()
-	var winner claim.Token
-	var oldest time.Time
-	for token, wait := range turns.waiting {
-		if sameTurnCopy(wait.branch, copy.Branch) && now.Sub(wait.since) >= limit &&
-			(winner == "" || wait.since.Before(oldest) || wait.since.Equal(oldest) && token < winner) {
-			winner, oldest = token, wait.since
+	turns := g.issue(issue)
+	if honorPriority {
+		now := s.deps.Clock.Now()
+		var winner claim.Token
+		var oldest time.Time
+		for token, wait := range turns.waiting {
+			if sameTurnCopy(wait.branch, copy.Branch) && now.Sub(wait.since) >= limit &&
+				(winner == "" || wait.since.Before(oldest) || wait.since.Equal(oldest) && token < winner) {
+				winner, oldest = token, wait.since
+			}
 		}
-	}
-	if winner != "" && winner != copy.Claim {
-		g.mu.Unlock()
-		return nil, winner
+		if winner != "" && (!adopts || winner != copy.Claim) {
+			g.mu.Unlock()
+			return nil, winner
+		}
 	}
 	for running := range turns.starts {
-		if (adopts || running.adopts) && sameTurnCopy(running.copy.Branch, copy.Branch) {
-			// A non-adopting send can finish at its acknowledgement, before the turn
-			// is reported. The adopter should retry at that turn's end or the sweep.
-			if running.adopts {
-				if running.blocked == nil {
-					running.blocked = make(map[claim.Token]struct{})
-				}
-				running.blocked[copy.Claim] = struct{}{}
-			}
-			g.mu.Unlock()
-			return nil, running.copy.Claim
+		if (!adopts && !running.adopts) || !sameTurnCopy(running.branch, copy.Branch) {
+			continue
 		}
+		// A non-adopting send can finish at its acknowledgement, before the turn
+		// is reported. The adopter should retry at that turn's end or the sweep.
+		if running.adopts {
+			if running.blocked == nil {
+				running.blocked = make(map[claim.Token]struct{})
+			}
+			running.blocked[copy.Claim] = struct{}{}
+		}
+		g.mu.Unlock()
+		return nil, running.claim
 	}
-	start := &admittedTurn{copy: copy, adopts: adopts}
+	start := &admittedTurn{branch: copy.Branch, claim: copy.Claim, adopts: adopts}
 	if turns.starts == nil {
 		turns.starts = make(map[*admittedTurn]struct{})
 	}
@@ -122,7 +131,7 @@ func (s *supervisor) admitTurn(copy supervise.AdoptionCopy, adopts bool) (func()
 		g.mu.Lock()
 		delete(turns.starts, start)
 		if len(turns.waiting) == 0 && len(turns.starts) == 0 {
-			delete(g.issues, copy.Issue)
+			delete(g.issues, issue)
 		}
 		g.mu.Unlock()
 		for token := range start.blocked {

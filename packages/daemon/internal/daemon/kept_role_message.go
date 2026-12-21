@@ -109,8 +109,6 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 			start = wake.view.LastReady
 		}
 	}
-	// The hour bounds the search for a holder, not a publication the daemon held back.
-	// Give that row a publish attempt before counting time against it again.
 	if r.now().Sub(start) >= keptRoleMessageHoldBound && !strings.HasPrefix(row.LastError, roleAdoptionWaitPrefix) {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
 			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
@@ -160,16 +158,11 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //   - every other failure: the error is returned, wrapped with the message's subject, and the row
 //     keeps its retry.
 //
-// The row is not held for a holder as an architect's notice is held, and it can reach a later
-// session than the one it was written for: for a role nobody claims, the listener hands a kept
-// copy to the first session that claims the role inside the hour, and a waiting row reaches the
-// first session that holds the role inside the hour after the later of the row's making and the
-// role's last ready (keptRoleMessageHoldBound, keptRoleMessageEnded), which can be a later round's.
-// That is intended — the role's topic names the issue's role, not one session of it — and the hour
-// bounds it: the listener drops a copy no live holder took inside its hour (roleKeepWindow,
-// packages/envoy/cmd/listener/role_keep.go), and a row ends at its own, so no session is handed a
-// message past its hour, and each message names its move back or its phases, so its reader judges
-// which round it was for.
+// The topic names the issue's role, not a session, so the notice can reach a later round.
+// The listener drops a kept copy no live holder took inside its hour (roleKeepWindow,
+// packages/envoy/cmd/listener/role_keep.go). The outbox measures its own hour from the later
+// of the row's creation and the role's last ready. A row delayed by working-copy adoption
+// can pass that limit if the role can still receive it (keptRoleMessageEnded).
 //
 // All nine executors that publish to a role's topic, these three among them, end a row whose
 // message the listener refuses for itself (notify.ErrMessageRefused) at that run, with one ERROR
@@ -180,7 +173,7 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 // sent, so a retry would never end.
 //
 // The six other executors each have their own rules for the publisher's other answers:
-// updateAsk, through publishToRole, ends the row for a topic with no holder and retries every
+// updateAsk ends the row for a topic with no holder and retries every
 // other failure; deliverNotice, an architect's notice, holds the row for a topic with no holder
 // while the owning architect can hold its role again (noticeAnswered); roleMessage ends the row
 // for a topic with no holder, waits for a holder the listener calls unresponsive

@@ -1275,12 +1275,6 @@ func (c Claim) openRoundHoldsTask() bool {
 // controller (pauseHolds). The task stays pending, decided nothing about and dropped for nothing,
 // and the resume's event sends it once the pause is over (ResumePause).
 func (m *Machine) sendPending(ctx context.Context) error {
-	checkingAdoption := false
-	defer func() {
-		if !checkingAdoption {
-			m.adoptionTurnHold.waiting = false
-		}
-	}()
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
@@ -1549,7 +1543,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// task waiting. The lease grows only after startSend takes the clone's slot: a denied try
 	// must not add this copy to an earlier lease that still covers other work.
 	if m.adopts(*p, commits) || p.StartAt.owed() {
-		checkingAdoption = true
 		held, err := m.adoptionHeld(ctx, conn, *p, askAgent)
 		if err != nil || held {
 			return err
@@ -1559,6 +1552,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 				m.endLeaseIfDone("the phase task did not send, and no work remains under the lease")
 			}
 		}()
+	} else {
+		m.adoptionTurnHold.waiting = false
 	}
 	// A resume task is written at its send, wherever that send is decided: one on a daemon that
 	// wires no answer to RootHears is still written from the record first (currentRootTask), since
@@ -1573,7 +1568,9 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.deps.WaitHolds != nil {
 		holds, err := m.deps.WaitHolds(ctx, m.claim, *p)
 		if err != nil || holds {
-			checkingAdoption = false
+			if holds {
+				m.adoptionTurnHold.waiting = false
+			}
 			return err
 		}
 	}
@@ -2575,7 +2572,6 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // sendPending read before it.
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
-		m.adoptionTurnHold.waiting = false
 		return err
 	}
 	d := *m.claim.Pending
@@ -2783,6 +2779,8 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	}
 	task, news, err := m.deps.WorkingCopy(ctx, m.claim, *p)
 	if err != nil {
+		// Retrying the same stored news cannot make it readable.
+		m.adoptionTurnHold.waiting = false
 		return fmt.Errorf("write again the working copy line of the task held for %s: %w", m.claim.Token, err)
 	}
 	if task == p.Task && bytes.Equal(news, p.News) {
