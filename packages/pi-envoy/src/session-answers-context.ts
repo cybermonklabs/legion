@@ -27,6 +27,7 @@ import {
   isSideTurn,
   leadingText,
   messageKey,
+  sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
@@ -50,6 +51,17 @@ const decided = processGlobal[DECIDED_KEY] ?? new WeakSet<object>();
 const legacyDecided = processGlobal[LEGACY_DECIDED_KEY] ?? new WeakSet<object>();
 processGlobal[DECIDED_KEY] = decided;
 processGlobal[LEGACY_DECIDED_KEY] = legacyDecided;
+
+/** Older take-aware copies mark a private request decided while omitting every list. Only a
+ *  copy that replays private requests can suppress another replay-capable copy. */
+const PRIVATE_DECIDED_KEY: unique symbol = Symbol.for(
+  "legion.pi-envoy.session-answers-private-requests.v1"
+);
+const privateGlobal = globalThis as typeof globalThis & {
+  [PRIVATE_DECIDED_KEY]?: WeakSet<object>;
+};
+const privateDecided = privateGlobal[PRIVATE_DECIDED_KEY] ?? new WeakSet<object>();
+privateGlobal[PRIVATE_DECIDED_KEY] = privateDecided;
 
 /** Publish safe decisions to older copies too, so a later old handler cannot add an unsafe list.
  *  Never read the v1 marker as evidence that a request passed this version's take rule. */
@@ -343,22 +355,28 @@ export function isAnswersSent(data: unknown): data is AnswersSent {
 
 /** Remove host-added lists an earlier handler already rebuilt at recorded anchors. Rebuild them
  *  once from their durable records, where kind/id take filtering can run. A stamp-0 answers
- *  message at an ANSWERS_SENT_ENTRY anchor is a host slot, not a person's quoted list. No item
+ *  message at an ANSWERS_SENT_ENTRY anchor is a host slot, not a person's quoted list. A private
+ *  request strips every such slot, including an unrecorded one an older handler placed. No item
  *  text is split or matched, and conversation messages retain their objects and order. */
 function withoutPlacedLists(
   messages: readonly unknown[],
-  entries: readonly unknown[]
+  entries: readonly unknown[],
+  privateRequest = false
 ): unknown[] | undefined {
-  const records = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
-  if (records.length === 0) return undefined;
-  const anchors = new Set(records.map((sent) => sent.after));
+  const anchors = privateRequest
+    ? undefined
+    : new Set(
+        customEntries(entries, ANSWERS_SENT_ENTRY)
+          .filter(isAnswersSent)
+          .map((sent) => sent.after)
+      );
+  if (anchors?.size === 0) return undefined;
   let anchor: string | undefined;
   let clean: unknown[] | undefined;
   for (const [index, message] of messages.entries()) {
     const text = leadingText(message, "user");
     if (
-      anchor !== undefined &&
-      anchors.has(anchor) &&
+      (privateRequest || (anchor !== undefined && anchors?.has(anchor) === true)) &&
       typeof message === "object" &&
       message !== null &&
       "timestamp" in message &&
@@ -506,6 +524,75 @@ function safeSent(
 interface TakeGate {
   readonly targeted: ReadonlyMap<string, SessionAnswer>;
   readonly takes: () => SessionAnswersTakes;
+}
+
+/** The last main-loop decision's safe lists, not the raw records it rebuilt. A Stop or take can
+ *  change an old list using metadata from that request's read without updating the old record.
+ *  Side turns must repeat that decision, even when a streaming reply changes their new input.
+ *  Keep one projection per session manager, shared between extension copies; an id change makes
+ *  the previous session's projection inapplicable. */
+const SENT_KEY: unique symbol = Symbol.for("legion.pi-envoy.session-answers-projection.v1");
+interface SentProjection {
+  readonly id: string;
+  readonly records: readonly AnswersSent[];
+  readonly withdrawn: ReadonlySet<string>;
+  readonly input: readonly unknown[];
+  readonly output: readonly unknown[];
+}
+const sentGlobal = globalThis as typeof globalThis & {
+  [SENT_KEY]?: WeakMap<object, SentProjection>;
+};
+const projections = sentGlobal[SENT_KEY] ?? new WeakMap<object, SentProjection>();
+sentGlobal[SENT_KEY] = projections;
+
+/** Observe the output of a take-aware copy that decided the main request before this copy.
+ *  Its placed bytes are safe even when the raw records cannot recover that decision. Preserve
+ *  structured sources only on an exact match; a later Stop omits an unverifiable list. */
+function rememberDecided(messages: readonly unknown[], request: SessionAnswersRequest): void {
+  const last = projections.get(request.session);
+  if (last?.id === request.id && (last.input === messages || last.output === messages)) return;
+  const entries = request.branch() ?? [];
+  const recorded = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
+  const records: AnswersSent[] = [];
+  let after: string | undefined;
+  for (const message of messages) {
+    const text = leadingText(message, "user");
+    if (
+      after !== undefined &&
+      isPerRequestMessage(message) &&
+      text !== undefined &&
+      isSessionAnswersText(text) &&
+      typeof message === "object" &&
+      message !== null &&
+      "content" in message &&
+      Array.isArray(message.content)
+    ) {
+      const blocks = message.content.flatMap((block: unknown) =>
+        typeof block === "object" &&
+        block !== null &&
+        "text" in block &&
+        typeof block.text === "string"
+          ? [block.text]
+          : []
+      ) as [string, ...string[]];
+      const source = recorded.findLast(
+        (sent) =>
+          sent.after === after &&
+          sent.blocks.length === blocks.length &&
+          sent.blocks.every((block, index) => block === blocks[index])
+      );
+      records.push(source ?? { after, blocks });
+      continue;
+    }
+    after = messageKey(message);
+  }
+  projections.set(request.session, {
+    id: request.id,
+    records,
+    withdrawn: withdrawnMessages(entries),
+    input: messages,
+    output: messages,
+  });
 }
 
 /** The take gate of a request carrying `messages`, with its read and recorded lists. A command
@@ -677,44 +764,52 @@ export const LEGACY_OMISSIONS: Readonly<
  * no longer holds, because a compaction summarized it or the branch moved, is left out of both. An
  * entry whose data does not read as one (`isAnswersSent`) is passed over, with no error and no log:
  * that costs a byte change only after a change of the entry's shape, which takes a new custom type.
- * Each is rebuilt without a message Stop withdrew (`safeSent`), and then without a targeted
- * message the list holds back (`takenSent`); a legacy record neither can rebuild is left out, and
- * `omitted` says why (`LegacyOmission`).
+ * With a take gate, each is rebuilt without a message Stop withdrew (`safeSent`), and then
+ * without a targeted message the list holds back (`takenSent`); a legacy record neither can
+ * rebuild is left out, and `omitted` says why (`LegacyOmission`). Without a gate, `recorded`
+ * is the main request's already-safe projection and `withdrawn` contains only newer Stops:
+ * keep its bytes, or omit an affected list rather than rerender a larger cut.
  */
 function rebuilt(
   messages: readonly unknown[],
   entries: readonly unknown[],
   withdrawn: ReadonlySet<string>,
   carried: CarriedAnswers | undefined,
-  gate: TakeGate
+  gate: TakeGate | undefined,
+  recorded: readonly AnswersSent[] = customEntries(entries, ANSWERS_SENT_ENTRY).filter(
+    isAnswersSent
+  )
 ):
   | {
       readonly messages: unknown[];
       readonly present: readonly AnswersSent[];
       readonly visible: readonly AnswersSent[];
       readonly omitted: LegacyOmission | undefined;
+      readonly records: readonly AnswersSent[];
     }
   | undefined {
-  const recorded = customEntries(entries, ANSWERS_SENT_ENTRY).filter(isAnswersSent);
   if (recorded.length === 0) return undefined;
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) lastAt.set(messageKey(message), index);
-  // A legacy list without identities cannot be differenced without guessing from people's text.
-  // Replace that prefix once a structured list can stand in for it, including after a restart.
-  let structuredLater =
-    hasStructuredSource(carried) && carried.text !== undefined && isList(carried.text);
   let resetThrough = -1;
-  for (let i = recorded.length - 1; i >= 0; i--) {
-    const sent = recorded[i];
-    if (sent === undefined || !lastAt.has(sent.after) || !isList(sent.blocks[0])) continue;
-    if (sent.snapshot !== undefined) structuredLater = true;
-    else if (sent.words === undefined && structuredLater) {
-      resetThrough = i;
-      break;
+  if (gate !== undefined) {
+    // Replace an opaque main-loop list once identities are available. A private replay
+    // has no new read and keeps the safe projection it was given.
+    let structuredLater =
+      hasStructuredSource(carried) && carried.text !== undefined && isList(carried.text);
+    for (let i = recorded.length - 1; i >= 0; i--) {
+      const sent = recorded[i];
+      if (sent === undefined || !lastAt.has(sent.after) || !isList(sent.blocks[0])) continue;
+      if (sent.snapshot !== undefined) structuredLater = true;
+      else if (sent.words === undefined && structuredLater) {
+        resetThrough = i;
+        break;
+      }
     }
   }
   const after = new Map<number, AnswersSent[]>();
   const present: AnswersSent[] = [];
+  const records: AnswersSent[] = [];
   let omitted: LegacyOmission | undefined;
   const visible: AnswersSent[] = [];
   for (const [recordIndex, recordedSent] of recorded.entries()) {
@@ -725,19 +820,30 @@ function rebuilt(
     // Compare the read with what was sent, not with this request's sanitized rendering. The
     // removal still appends one new current list, even though no old list may repeat its body.
     present.push(recordedSent);
-    const withoutStop = safeSent(recordedSent, withdrawn, carried);
+    // No take gate means these are the main request's already-safe bytes. A new Stop may
+    // invalidate them, but never rerender a larger cut or restore an item that main held back.
+    const replayInvalidatedByStop =
+      gate === undefined &&
+      isList(recordedSent.blocks[0]) &&
+      withdrawn.size > 0 &&
+      ((recordedSent.snapshot === undefined && recordedSent.words === undefined) ||
+        hasWithdrawnWord(recordedSent, withdrawn));
+    const withoutStop = replayInvalidatedByStop
+      ? undefined
+      : safeSent(recordedSent, withdrawn, carried);
     if (withoutStop === undefined) {
       omitted = "stop";
       continue;
     }
-    const sent = takenSent(withoutStop, gate, carried);
+    const sent = gate === undefined ? withoutStop : takenSent(withoutStop, gate, carried);
     if (sent === undefined) {
       // Stop's cause, once set, stays the cause (`LegacyOmission`).
       omitted ??= "untaken";
       continue;
     }
+    records.push(sent);
     const there = after.get(index);
-    visible.push({ ...sent, words: recordedSent.words });
+    if (gate !== undefined) visible.push({ ...sent, words: recordedSent.words });
     if (there === undefined) after.set(index, [sent]);
     else there.push(sent);
   }
@@ -747,7 +853,7 @@ function rebuilt(
     withSent.push(message);
     for (const sent of after.get(index) ?? []) withSent.push(userTextMessage(...sent.blocks));
   }
-  return { messages: withSent, present, visible, omitted };
+  return { messages: withSent, present, visible, omitted, records };
 }
 
 /**
@@ -793,11 +899,30 @@ function tellFailure(
 function whileCompacting(
   messages: readonly unknown[],
   carried: CarriedAnswers | undefined,
-  request: SessionAnswersRequest
+  request: SessionAnswersRequest,
+  withdrawn: ReadonlySet<string>
 ): unknown[] | undefined {
   const added = addedBlocks([], carried);
   tellFailure(carried, request, added !== undefined);
-  return added === undefined ? undefined : [...messages, userTextMessage(...added)];
+  const output = added === undefined ? undefined : [...messages, userTextMessage(...added)];
+  projections.set(request.session, {
+    id: request.id,
+    records:
+      added === undefined
+        ? []
+        : [
+            {
+              after: messageKey(messages.at(-1)),
+              blocks: added,
+              ...(carried?.words === undefined ? {} : { words: carried.words }),
+              ...(carried?.snapshot === undefined ? {} : { snapshot: carried.snapshot }),
+            },
+          ],
+    withdrawn,
+    input: messages,
+    output: output ?? messages,
+  });
+  return output;
 }
 
 /** The blocks of the answers message `carried` appends after `present`, the answers messages sent
@@ -895,20 +1020,34 @@ function withAnswersSent(
       : undefined;
   const added = delta === null ? undefined : (delta?.blocks ?? full);
   tellFailure(carried, request, added !== undefined);
-  if (added === undefined) return sent?.messages;
   const words = eligible?.words;
-  request.record({
-    after: messageKey(messages.at(-1)),
-    blocks: added,
-    ...(words === undefined ? {} : { words }),
-    ...(delta !== undefined && delta !== null
-      ? { snapshot: delta.snapshot, invalidated: delta.invalidated }
-      : current?.snapshot === undefined
-        ? {}
-        : { snapshot: current.snapshot }),
-    taken_rule: true,
+  const record: AnswersSent | undefined =
+    added === undefined
+      ? undefined
+      : {
+          after: messageKey(messages.at(-1)),
+          blocks: added,
+          ...(words === undefined ? {} : { words }),
+          ...(delta !== undefined && delta !== null
+            ? { snapshot: delta.snapshot, invalidated: delta.invalidated }
+            : current?.snapshot === undefined
+              ? {}
+              : { snapshot: current.snapshot }),
+          taken_rule: true,
+        };
+  if (record !== undefined) request.record(record);
+  const output =
+    record === undefined
+      ? sent?.messages
+      : [...(sent?.messages ?? messages), userTextMessage(...record.blocks)];
+  projections.set(request.session, {
+    id: request.id,
+    records: record === undefined ? (sent?.records ?? []) : [...(sent?.records ?? []), record],
+    withdrawn,
+    input: messages,
+    output: output ?? messages,
   });
-  return [...(sent?.messages ?? messages), userTextMessage(...added)];
+  return output;
 }
 
 /** How older copies of this extension took part in a request: `alongOlder`, one placed answers
@@ -975,7 +1114,7 @@ function decide(
   const gate = takeGate(conversation, carried, branch, request);
   const safe = takenOnly(withoutWithdrawn(current, withdrawn), gate);
   const result = compacting
-    ? whileCompacting(conversation, safe, request)
+    ? whileCompacting(conversation, safe, request, withdrawn)
     : withAnswersSent(conversation, branch, safe, request, withdrawn, gate, omittedLegacy);
   const output = result ?? stripped;
   if (output !== undefined) markDecided(output);
@@ -1111,8 +1250,9 @@ export interface SessionAnswersRequest {
  * - another copy of this extension already decided this request: it added its answers messages
  *   (and passed on the array it returned), or it read and found none to carry, or the request is
  *   one of those below;
- * - a side turn, whose last message must stay its prompt and which must not wait on a read;
- * - the handoff prompt, whose last message must stay that prompt;
+ * - a side turn or the handoff prompt with no observed safe answers message at an anchor it
+ *   holds: such a request reads nothing and records nothing, and its own prompt stays last.
+ *   Otherwise it repeats only the main request's safe messages (`withSentAnswersOnly`);
  * - a conversion of the conversation up to a remote compaction's cut: it ends at a message the
  *   branch holds a later one after (`branchPosition`);
  * - a remote compaction's whole conversion when it keeps no tail: then it converts the same
@@ -1149,6 +1289,41 @@ function holdsOlderRecord(messages: readonly unknown[], entries: readonly unknow
   );
 }
 
+/**
+ * `messages` for a side turn or the handoff, which go out over the conversation the main loop
+ * sent: its observed safe answers messages whose anchors the conversation holds, rebuilt where
+ * they went with their bytes (`rebuilt`), and nothing more. Without them the request would change
+ * bytes from the first of them on, and the provider would write the whole conversation after it
+ * to its cache again. The request reads nothing, appends nothing and records nothing,
+ * so its own messages (a side turn's notice, history and prompt, or the handoff prompt) stay
+ * last. Raw old records alone cannot recover a legacy stand-in or a take decision made with
+ * the main request's read metadata. Without an observed safe main projection, omit those lists.
+ * New Stop records still apply, but the side history and an in-flight assistant never reopen
+ * an item the main request held back. Undefined when the request holds no anchor or placed list.
+ */
+function withSentAnswersOnly(
+  messages: readonly unknown[],
+  request: SessionAnswersRequest
+): unknown[] | undefined {
+  const own = sideTurnStart(messages) ?? messages.length - 1;
+  const original = messages.slice(0, own);
+  const entries = request.branch() ?? [];
+  const stripped = withoutPlacedLists(original, entries, true);
+  const conversation = stripped ?? original;
+  const last = projections.get(request.session);
+  const projection = last?.id === request.id ? last : undefined;
+  const withdrawn = withdrawnMessages(entries);
+  const changed = new Set([...withdrawn].filter((id) => projection?.withdrawn.has(id) !== true));
+  // The main loop's last request is what the provider cached: a compaction that started after it
+  // changed nothing it sent, and one it was made under is in its projection already.
+  const records = projection?.records ?? [];
+  const sent = rebuilt(conversation, entries, changed, undefined, undefined, records);
+  if (sent === undefined && stripped === undefined) return undefined;
+  const output = [...(sent?.messages ?? conversation), ...messages.slice(own)];
+  markDecided(output);
+  return output;
+}
+
 /** The common request path, including an unsafe rendered list removed from an older copy, with
  *  what older copies of this extension did to it (`older`). */
 async function withAnswersContext(
@@ -1156,12 +1331,39 @@ async function withAnswersContext(
   request: SessionAnswersRequest,
   older: OlderCopies
 ): Promise<unknown[] | undefined> {
-  if (decided.has(messages)) return undefined;
-  markDecided(messages);
-  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
-  if (isPrivateContextRequest(messages)) {
+  // An older handler can leave its list after the private prompt. Remove it before classifying
+  // the request: legacy recovery is a main-loop read/record path, never a side turn's.
+  let withoutTrailingAnswers = messages;
+  while (
+    endsWithSessionAnswers(withoutTrailingAnswers) &&
+    isPerRequestMessage(withoutTrailingAnswers.at(-1))
+  ) {
+    withoutTrailingAnswers = withoutTrailingAnswers.slice(0, -1);
+  }
+  if (isPrivateContextRequest(withoutTrailingAnswers)) {
+    if (privateDecided.has(messages)) return undefined;
+    privateDecided.add(messages);
+    markDecided(messages);
+    const sent = withSentAnswersOnly(withoutTrailingAnswers, request);
+    const output =
+      sent ?? (withoutTrailingAnswers === messages ? undefined : [...withoutTrailingAnswers]);
+    if (output !== undefined) {
+      privateDecided.add(output);
+      markDecided(output);
+    }
+    return output;
+  }
+  if (decided.has(messages)) {
+    // Only a main-loop request's decision is one side turns repeat. A remote compaction's
+    // conversion up to its cut, which another copy passed on unchanged, is none, and neither is
+    // a request made while the host compacts, whose answers messages that copy did not place.
+    if (!request.compacting() && branchPosition(messages, request.branch() ?? []).at !== "before") {
+      rememberDecided(messages, request);
+    }
     return undefined;
   }
+  markDecided(messages);
+  if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request, older.unsafeLegacy);
   const entries = request.branch() ?? [];
   const stripped = withoutPlacedLists(messages, entries);
   if (stripped !== undefined) {
