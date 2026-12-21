@@ -84,6 +84,13 @@ type repairRewriteRow struct {
 
 func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
 	t.Helper()
+	return newRepairRewriteRowWith(t, func(url string) *rewriteRig { return newRewriteRig(t, url, false, proxied) })
+}
+
+// newRepairRewriteRowWith is newRepairRewriteRow with the deleting listener B that deleter builds
+// on the server at url.
+func newRepairRewriteRowWith(t *testing.T, deleter func(url string) *rewriteRig) *repairRewriteRow {
+	t.Helper()
 	s := newCauseSession(t, "repair-rewrite", "notifications.team.repair-rewrite")
 	c := newCauseCaseOn(t, testnats.URL(t), causeRigConfig{}, causeInfoSubject(s.consumer))
 	c.keep(t, s)
@@ -95,7 +102,7 @@ func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
 		info, err := c.a.consumers.Info(testwait.Context(t), s.id)
 		return err == nil && info.AckFloor.Stream >= acked
 	})
-	b := newRewriteRig(t, c.url, false, proxied)
+	b := deleter(c.url)
 	fake := clocktest.New(time.Now())
 	b.deps.consumers.clock = fake
 	return &repairRewriteRow{causeCase: c, deleter: b, s: s, store: openSessionStore(t, c.url), clock: fake, oldStart: old}

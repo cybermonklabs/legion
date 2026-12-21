@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,7 +104,11 @@ func stateRead(key string) string {
 // Every bucket call a sweep makes whose reply the drop of its connection lost is answered while the
 // connection is still down, and the sweep after the reconnect carries on what the lost call did
 // not: a lost read of the cursor (readState) or of the index marker (indexFresh) ends the sweep
-// with the loss, and the next sweep completes; a lost write of the index marker (backfillIndex)
+// with the loss, and the next sweep completes; a lost read of the stream by the scan of the
+// records the back-fill of the index makes (backfillIndex, scanOpenRecords) or by the scan of the
+// due index entries (openDue), each kvwatch's drainScan, ends the sweep with the loss, naming that
+// read, and the next sweep, which the sweeper's loop runs at its next timer whatever a sweep
+// answered (Sweeper.run), completes; a lost write of the index marker (backfillIndex)
 // and a lost delete of a stray index entry (dropPending) are logged at WARN, naming the loss, and
 // the next sweep completes; a lost write and a lost delete of the listing's progress
 // (saveProgress) are logged at WARN, naming the loss, the sweep carries on, and the next sweep
@@ -136,6 +141,23 @@ func TestEverySweepBucketCallLostWithItsConnectionIsCarriedOnByTheNextSweep(t *t
 		{"the index marker read", func(t *testing.T, s *heldState) {
 			if _, err := s.losing(t, stateRead("index")); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 				t.Fatalf("the sweep whose index marker read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
+			}
+			completes(t, s)
+		}},
+		{"the back-fill's scan", func(t *testing.T, s *heldState) {
+			// The first sweep finds the index unmarked and back-fills it from a scan of every record.
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+bus.WebhookRedeliveryBucket)
+			if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the redelivery records: webhook redelivery records: read the bucket's stream state") {
+				t.Fatalf("the sweep whose back-fill scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
+			}
+			completes(t, s)
+		}},
+		{"the due index entries' scan", func(t *testing.T, s *heldState) {
+			// A sweep that marks the index back-filled, so the next reads its due entries through it.
+			completes(t, s)
+			_, err := s.losing(t, "$JS.API.STREAM.INFO.KV_"+bus.WebhookRedeliveryBucket)
+			if !errors.Is(err, bus.ErrRequestLostWithConnection) || !strings.Contains(err.Error(), "list the due redelivery index entries: webhook redelivery index: read the bucket's stream state") {
+				t.Fatalf("the sweep whose index scan's read of the stream the drop lost answered %v, want bus.ErrRequestLostWithConnection naming that read", err)
 			}
 			completes(t, s)
 		}},

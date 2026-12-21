@@ -39,10 +39,15 @@ const lostRequestAfterReconnect = 500 * time.Millisecond
 // can answer, and fails the row where call answers first. Such an answer makes fact impossible, so
 // a wait that could not see it would run to the test binary's give-up and fail every row after it
 // in the binary. A session consumers' client (withLossAtOnce), or a call under WithLockHeld, gives
-// that answer with no defect: it answers ErrRequestLostWithConnection with nothing sent when its
-// read of the connection status comes later than ConnLockWait, which a loaded machine makes
-// (request_lost.go's connForRequest). On any other client an early answer is a defect, which the
-// wait names the same way. answered must be buffered: the wait reads that an answer is queued
+// that answer with nothing wrong in the call: it answers ErrRequestLostWithConnection with nothing
+// sent when its read of the connection's status does not answer within ConnLockWait and the
+// status record cannot vouch for the connection, after a status report nats.go may have dropped
+// or before the client has followed the connection (request_lost.go's connForRequest and
+// upWithinLockWait). A loaded machine alone does not make it: a client started in the foreground
+// follows its connection before its constructor returns (install), and the record then answers
+// for that connection until nats.go reports a change. On any other client, and on such a
+// connection with nothing reported before the call, an early answer is a defect, which the wait
+// names the same way. answered must be buffered: the wait reads that an answer is queued
 // (len) without taking it, so the row still reads an answer that came after fact. Where an answer
 // is queued and fact is not seen, read is asked once more, since fact may have come just before
 // the answer; the failure is made here, after the wait, so it names the caller's line.

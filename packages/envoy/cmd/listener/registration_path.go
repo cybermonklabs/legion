@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -44,6 +45,14 @@ func (m *sessionDelivery) bindingHeld() bool {
 // (consumerFor): a lock another call holds for the whole of it refuses the registration as that
 // call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
 // with no end and hold the registration past its budget and its client's attempt.
+//
+// Every call made under the lock is made under a context marked so (bus.WithLockHeld): a call made
+// while the main connection is down sends nothing and answers the loss at once, rather than
+// waiting for the connection with the lock held. An entry write that lost its connection, whether
+// it sent its write or nothing, or that nats.go refused while it reconnected, lets the lock go and
+// takes the full path in the same request, as a read that failed does: the full path waits for the
+// connection holding nothing (registersAgain) and reads the entry again before it writes, within
+// the registration's budget.
 func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
@@ -56,6 +65,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		return registeredSession{}, m.lockRefused(body.SessionID, err), nil
 	}
 	defer unlock()
+	locked := bus.WithLockHeld(ctx)
 	kept, generation := m.registrations.get(body.SessionID)
 	if kept == nil || !m.bindingHeld() || !admission.Holds() || !kept.sameRequest(body) || kept.resumesAnotherStream(body) ||
 		kept.machineID != machineID || kept.principal != principal || !slices.Equal(kept.projects, projects) || m.grantRefused() {
@@ -69,11 +79,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	if !found || revision != kept.registered.rowRevision || row.Stopped || row.MachineID != machineID {
 		return registeredSession{}, nil, nil
 	}
-	plan, err := d.registry.PlanInterest(ctx, body.SessionID, requested)
+	plan, err := d.registry.PlanInterest(locked, body.SessionID, requested)
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
-	plan, dropped, err := hold.holdPlan(ctx, plan)
+	plan, dropped, err := hold.holdPlan(locked, plan)
 	if err != nil {
 		return registeredSession{}, nil, nil
 	}
@@ -98,11 +108,11 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	// reads a session whose token stops changing as absent.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
 	entry.AdmissionToken = id.New()
-	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
+	written, registeredAt, lost, err := d.sessions.PutAt(locked, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
 	if lost || err != nil {
 		m.registrations.mark(body.SessionID)
-		if err != nil {
+		if err != nil && !lostItsConnection(err) {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
 		return registeredSession{}, nil, nil

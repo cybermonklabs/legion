@@ -14,7 +14,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -267,6 +270,219 @@ func TestARegistrationWhoseStoreRequestNATSRefusedWhileReconnectingAnswers200Onc
 	const again = "listener registers the session again: NATS refused a store request while it reconnected"
 	if lines := linesIn(rig.harness.logs.String(), again, map[string]any{"session_id": sessionID}); len(lines) != 1 {
 		t.Errorf("the listener logged %d %q lines for %s, want the one pass made again after the refusal", len(lines), again, sessionID)
+	}
+}
+
+// A registration whose admission read of its session's known-session record lost its request with
+// the listener's main connection reads the record again once the hub is back, and answers 200
+// (admitRegistration). The row's listener reaches the hub through a hold on its main connection,
+// which its known-session store reads the record on, as main opens the store; its session
+// consumers' connection is direct. The store's watcher reads nothing of its own while the row runs
+// (kvwatch.WithStreamProbeInterval), so the only leader read of the bucket the route's admission
+// makes is the one the hold sees. The row registers the session, holds the reply to every leader
+// read of the bucket (testnats.ReplyHold.Hold), and sends the session's next registration; once
+// the hold has withheld the reply to that registration's admission read, the row cuts the hub,
+// refusing every reconnect, and waits until the main connection reads down, which ends the read
+// with the loss. While the hub is still cut the registration has not answered; once the hub is
+// restored it answers 200, and the listener's log names the read it made again. The routes' bounds
+// are held (holdRouteBounds), so no budget ends the wait: the row decides the order, not a time.
+//
+// The control is the route answering the lost read as it came (no read made again after
+// bus.Reconnected): the registration answers 503 `session: the registration's principal is not
+// recorded, and the known-session record may name another: read the known-session record of
+// <session>: ...: bus: the request was lost with its NATS connection`.
+func TestARegistrationWhoseAdmissionReadLostItsConnectionAnswers200OnceTheHubIsBack(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, url)
+	client := setupPublishTestClientOn(t, hold.URL())
+	rig := newKnownSessionRigOn(t, client, url)
+	replaceWatcher(t, rig.known, "watcher", "known session store", unwrappedKV, kvwatch.WithStreamProbeInterval(backgroundReadsHeld))
+	const sessionID = "ses_admission_read_lost"
+	registration := consumerRegistration(sessionID, "epoch-1")
+	rig.subscribe(t, registration)
+
+	admission := hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.KnownSessionBucket)
+	t.Cleanup(hold.Restore)
+	answered := postRegistration(rig.sessionConsumerRig, registration)
+	testwait.Receive(t, "the hold to withhold the reply to the admission read of "+sessionID+"'s registration", admission.Withheld())
+	hold.Cut()
+	testwait.Until(t, "the listener's main connection to read down once the hub was cut (the last read is whether it still read up)", func() (bool, bool) {
+		up := client.Connected()
+		return up, !up
+	})
+	select {
+	case recorder := <-answered:
+		t.Fatalf("the registration answered %d %s while the main connection was still cut, want it waiting for the connection", recorder.Code, recorder.Body.String())
+	default:
+	}
+
+	hold.Restore()
+	recorder := testwait.Receive(t, "the answer of "+sessionID+"'s registration", answered)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the registration whose admission read lost its connection answered %d %s, want 200 once the hub is back", recorder.Code, recorder.Body.String())
+	}
+	if lines := linesIn(rig.harness.logs.String(), admissionReadAgain, map[string]any{"session_id": sessionID}); len(lines) != 1 {
+		t.Errorf("the listener logged %d %q lines for %s, want the one read made again after the loss", len(lines), admissionReadAgain, sessionID)
+	}
+}
+
+// An admission whose read the closing of the listener's main connection lost, where the client
+// replaced that connection with one it dialled, reads the record again on the connection the
+// known-session store moved to, once its move hook has run (admitRegistration, bus.Reconnected).
+// The row withholds the read's reply, closes the client's connection itself, and holds the store's
+// move hook, as main wires it (knownSessionMoveHook), once the client runs it on the replacement:
+// the admission has not answered while the hook is held, and answers nil once it has moved the
+// store.
+//
+// The control is the read on the store's handle unbounded (kv.ReadFromLeader in place of
+// bus.BoundedOn): its loss names no handle, so the wait for the connection ends at the
+// replacement, and the read made again on the old, closed connection answers `nats: connection
+// closed`, which is made again no more.
+func TestAnAdmissionReadLostToAReplacedConnectionIsReadAgainOnceTheStoreMoved(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, url)
+	client := setupPublishTestClientOn(t, hold.URL())
+	known := openKnownSessionsOn(t, client.Conn, time.Now)
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithStreamProbeInterval(backgroundReadsHeld))
+	logger := logging.New("test")
+	move := knownSessionMoveHook(known, logger)
+	var held atomic.Bool
+	reached, release := make(chan struct{}), make(chan struct{})
+	var reachOnce sync.Once
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
+		if held.Load() {
+			reachOnce.Do(func() { close(reached) })
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+		return move(ctx, conn)
+	})
+	deps := &listenerDeps{known: known, checkCounters: newProductionCheckCounters(metrics.New())}
+	const sessionID = "ses_admission_read_replaced"
+	old := client.Connection()
+	withheld := hold.Hold("$JS.API.STREAM.MSG.GET.KV_" + bus.KnownSessionBucket)
+	held.Store(true)
+	admitted := make(chan error, 1)
+	go func() {
+		_, err := deps.admitRegistration(testwait.Context(t), sessionID, "", logger)
+		admitted <- err
+	}()
+	testwait.Receive(t, "the hold to withhold the reply to the admission read of "+sessionID, withheld.Withheld())
+	hold.Release()
+	old.Close()
+	testwait.Receive(t, "the client to run the store's move hook on the connection it dialled in place of the closed one", reached)
+	if client.Connection() == old {
+		t.Fatal("the client ran its reconnect hooks on the closed connection, want them run on its replacement")
+	}
+	select {
+	case err := <-admitted:
+		t.Fatalf("the admission answered %v while the store's move hook was held, want it waiting for the store to move", err)
+	default:
+	}
+	letGo()
+	if err := testwait.Receive(t, "the admission of "+sessionID, admitted); err != nil {
+		t.Fatalf("the admission whose read was lost to a replaced connection answered %v, want nil once the store moved", err)
+	}
+}
+
+// admissionReadAgain is the line the listener logs for each admission read it makes again
+// (admitRegistration).
+const admissionReadAgain = "listener reads the session's known-session record again: the registration's admission read lost its NATS connection, or NATS refused it while it reconnected"
+
+// leaderReadRefusal makes the first leader read of key through the known-session bucket's handle,
+// once armed, cut the hub and answer as refuse says, and sends every other read to the bucket
+// (bus.LeaderReads). It wraps each handle the store opens (session.WithKnownSessionBucketWrap).
+type leaderReadRefusal struct {
+	key    string
+	armed  atomic.Bool
+	refuse func() error
+}
+
+func (r *leaderReadRefusal) wrap(kv bus.KeyValue) bus.KeyValue {
+	return bus.NewKeyValue(refusingLeaderReads{KeyValue: kv.Legacy(), kv: kv, r: r}, kv.WatchHandle(), kv.Streams())
+}
+
+// refusingLeaderReads is one handle leaderReadRefusal wraps: kv is the handle as the store opened
+// it, which answers every read the refusal does not take.
+type refusingLeaderReads struct {
+	natsgo.KeyValue
+	kv bus.KeyValue
+	r  *leaderReadRefusal
+}
+
+func (h refusingLeaderReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == h.r.key && h.r.armed.CompareAndSwap(true, false) {
+		return nil, h.r.refuse()
+	}
+	return h.kv.NewestFromLeader(ctx, key)
+}
+
+// A registration whose admission read nats.go refused while it reconnected the listener's main
+// connection (bus.ErrReconnecting, not the loss) makes the read again, which waits for that
+// connection, and answers 200 once the hub is back (admitRegistration). The row's listener reaches
+// the hub through a hold on its main connection, which its known-session store reads the record
+// on; the store's handle plants the refusal (leaderReadRefusal): the admission read of the
+// session's second registration cuts the hold, waits until nats.go reads the main connection down,
+// and answers the refusal nats.go gives a send made then. The main client's watch, which would end
+// that read at the drop, is held until the route has taken the read's answer
+// (bus.WithLifeEndGateForTest), so the read answers the refusal and not the loss. While the hub is
+// still cut the registration has not answered; once the hub is restored it answers 200, and the
+// listener's log names the one read it made again. The routes' bounds are held (holdRouteBounds),
+// so no budget ends the wait.
+//
+// The control is the loop that makes again only a read lost with its connection (bus.Reconnected
+// alone): the registration answers 503 `… read the known-session record of <session>: bus: NATS
+// is reconnecting …`.
+func TestARegistrationWhoseAdmissionReadNATSRefusedWhileReconnectingAnswers200OnceTheHubIsBack(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	hold := testnats.StartReplyHold(t, url)
+	t.Cleanup(hold.Restore)
+	gate := make(chan struct{})
+	openGate := sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(openGate)
+	client := setupPublishTestClientOn(t, hold.URL(), bus.WithLifeEndGateForTest(func() { <-gate }))
+	const sessionID = "ses_admission_read_refused"
+	refused := make(chan error, 1)
+	refusal := &leaderReadRefusal{key: sessionID, refuse: func() error {
+		hold.Cut()
+		refused <- testwait.InHelper("registration_refused_reconnecting_test", "nats.go to read the listener's main connection down once the hub was cut", func() bool { return !client.Connected() })
+		return reconnectingRefusal()
+	}}
+	rig := newKnownSessionRigOn(t, client, url)
+	rig.deps.known = openKnownSessionsOn(t, client.Conn, time.Now, session.WithKnownSessionBucketWrap(refusal.wrap))
+	registration := consumerRegistration(sessionID, "epoch-1")
+	rig.subscribe(t, registration)
+
+	refusal.armed.Store(true)
+	answered := postRegistration(rig.sessionConsumerRig, registration)
+	if err := testwait.Receive(t, "the admission read of "+sessionID+"'s registration to meet the planted refusal", refused); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the route to take the admission read's refusal: a read made again, or an answer (the last read is how many reads it made again)", func() (int, bool) {
+		again := len(linesIn(rig.harness.logs.String(), admissionReadAgain, map[string]any{"session_id": sessionID}))
+		return again, again > 0 || len(answered) > 0
+	})
+	openGate()
+	select {
+	case recorder := <-answered:
+		t.Fatalf("the registration answered %d %s while the main connection was still cut, want it waiting for the connection", recorder.Code, recorder.Body.String())
+	default:
+	}
+
+	hold.Restore()
+	recorder := testwait.Receive(t, "the answer of "+sessionID+"'s registration", answered)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the registration whose admission read NATS refused while it reconnected answered %d %s, want 200 once the hub is back", recorder.Code, recorder.Body.String())
+	}
+	if lines := linesIn(rig.harness.logs.String(), admissionReadAgain, map[string]any{"session_id": sessionID}); len(lines) != 1 {
+		t.Errorf("the listener logged %d %q lines for %s, want the one read made again after the refusal", len(lines), admissionReadAgain, sessionID)
 	}
 }
 

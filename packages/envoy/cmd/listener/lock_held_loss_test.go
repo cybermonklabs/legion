@@ -135,13 +135,12 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, conn cutConnection, ses
 // answered, so the row cuts the connection from that read's seam, takeoverFaultSet.relayClaimRead).
 // On the session-consumer connection: the same probe's send of its frame (sessionRelays.sendFrame,
 // through bus.SessionConsumers.Publish), its call after that claim read, so the row cuts that
-// connection from the same seam. On the main connection again: the same probe's clear of the
-// repository gap mark its frame carried (repositoryGapSent's ClearRepositoryGap), its call after the
-// send, which the row cuts at the clear's read of its connection (bus.KeyValue.Conn), made before
-// the clear waits for that connection (bus.BoundedOn). The row holds the lock first, starts the
-// path, which waits for it, and hands it over; the path must let it go within lockLetGoBound, and
-// another caller then takes it within bus.ConnLockWait while the connection is still down. The
-// registration answers the loss, which its caller waits for holding nothing (registersAgain), and
+// connection from the same seam. The probe's clear of the repository gap mark its frame carried is
+// a row of TestASessionEntryWriteTheDropLostIsAnsweredAndEachCallerThatActsAgainRecovers. The row
+// holds the lock first, starts the path, which waits for it, and hands it over; the path must let it
+// go within lockLetGoBound, and another caller then takes it within bus.ConnLockWait while the
+// connection is still down. The registration answers the loss, which its caller waits for holding
+// nothing (registersAgain), and
 // the restart answers relayReconnected with the loss, which the relay's loop waits for holding
 // nothing. The filter write waits for the connection holding nothing (relockAfterReconnect) and,
 // once the connection is back, takes the lock again and filters the consumer on a topic a writer
@@ -150,20 +149,16 @@ func sessionLockLetGo(t *testing.T, locks *sessionLocks, conn cutConnection, ses
 // full restart, which waits out the give-back's delay holding nothing (settleProbeBeforeRewind). The
 // probe whose send found its connection down leaves its probe for the full restart, whose first
 // consumer call answers the loss, so the relay's loop waits for the connection holding nothing
-// (relayReconnected) and restarts the session's consumer once it is back. The probe whose clear
-// found the main connection down leaves the mark on the session's entry, so the frame the relay
-// sends the session once the connection is back carries the mark again, and its clear then lands.
+// (relayReconnected) and restarts the session's consumer once it is back.
 //
 // The negative control is request_lost.go and kv.go before the mark (no WithLockHeld wait in
 // connForRequest nor BoundedOn): each path waits for the connection with the lock held until its
 // budget ends, and each subtest fails at its lockLetGoBound check. The filter write's subtest fails
 // there too with its own mark taken out (storedFilterWrite's bus.WithLockHeld); the claim read's
 // probe with probeNATS handing takeOverFrame its unmarked call context, whose claim read waits for
-// the connection until its bound (listenerClaimReadTimeout, 2 s); the send's probe with Publish
+// the connection until its bound (listenerClaimReadTimeout, 2 s); and the send's probe with Publish
 // reading no mark (ensureConnWithContext alone) and the probe sending its frame under its unmarked
-// call context, which waits for the connection until it is back; and the clear's probe with
-// probeNATS handing repositoryGapSent its unmarked context, whose clear waits for the connection
-// until its bound (repositoryGapWriteTimeout), on the relay's clock, which the row does not move.
+// call context, which waits for the connection until it is back.
 func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 	t.Parallel()
 	t.Run("registerPass", func(t *testing.T) {
@@ -290,80 +285,6 @@ func TestASessionLockIsNotHeldWhileWaitingForTheMainConnection(t *testing.T) {
 		testwait.Until(t, "the relay to restart the session's consumer once the session-consumer connection was back", func() (int, bool) {
 			started := len(edgeSessionLogLines(rig.harness.logs.String(), "INFO", "session relay started", sessionID))
 			return started, started >= 2
-		})
-	})
-	t.Run("probeNATS repositoryGapSent", func(t *testing.T) {
-		t.Parallel()
-		url := testnats.URL(t)
-		hold := testnats.StartReplyHold(t, url)
-		client := setupPublishTestClientOn(t, hold.URL())
-		rig := newSessionConsumerRigWithConnections(t, client, url, url, nil, nil)
-		const sessionID, mark = "ses_lock_held_probe_gap", "lock-held-probe-gap"
-		standIn := startSessionStandIn(t, url, sessionID, nil)
-		fake, backoff := pausedOnRoleMessage(t, rig, sessionID, "lock-held-probe-gap")
-		standIn.receive(t, 1)
-		if err := rig.deps.sessions.SetRepositoryGap(testwait.Context(t), sessionID, mark, nil); err != nil {
-			t.Fatalf("mark %s's entry with a repository gap: %v", sessionID, err)
-		}
-		testwait.Until(t, "this listener's copy of the session's entry to carry the gap mark", func() (string, bool) {
-			entry, _ := rig.deps.sessions.Lookup(sessionID)
-			return entry.RepositoryGap, entry.RepositoryGap == mark
-		})
-		directJS, err := testnats.Connect(t, url).JetStream()
-		if err != nil {
-			t.Fatalf("a jetstream context past the hold: %v", err)
-		}
-		bucket, err := directJS.KeyValue(bus.SessionBucket)
-		if err != nil {
-			t.Fatalf("open the session bucket past the hold: %v", err)
-		}
-		var armed atomic.Bool
-		cut := make(chan error, 1)
-		t.Cleanup(hold.Restore)
-		swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, func(old bus.KeyValue) bus.KeyValue {
-			return bus.NewKeyValue(old.Legacy(), old.WatchHandle(), cutOnConnStreams{JetStream: old.Streams(), armed: &armed, cut: func() {
-				hold.Cut()
-				cut <- testwait.InHelper("the probe's clear of the gap mark", "the listener's main connection to read down once the hub was cut", func() bool { return !client.Connected() })
-			}})
-		})
-		// The claim read is the probe's last main-connection call before its frame's send, so the
-		// next read of the session bucket's connection is its clear's.
-		var arm sync.Once
-		setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
-			arm.Do(func() { armed.Store(true) })
-			return nil
-		}})
-		sessionLockLetGo(t, &rig.deps.consumers.locks, client, sessionID, func() { fake.Set(backoff) })
-		if err := testwait.Receive(t, "the probe's clear of the gap mark to cut the main connection", cut); err != nil {
-			t.Fatal(err)
-		}
-		carriesMark := func(what string, frame relayedFrame) {
-			t.Helper()
-			if gap, reason := frame.msg.Header.Get(relayHeaderGap), frame.msg.Header.Get(relayHeaderGapReason); gap != "true" || reason != relayGapRepositoryWithheld {
-				t.Fatalf("%s carries %s %q and %s %q, want true and %s: the repository gap the session is owed", what, relayHeaderGap, gap, relayHeaderGapReason, reason, relayGapRepositoryWithheld)
-			}
-		}
-		probe := standIn.receive(t, 1)[0]
-		carriesMark("the probe's frame", probe)
-		if !slices.ContainsFunc(edgeSessionLogLines(rig.harness.logs.String(), "WARN", "edge listener could not clear the session's repository gap on its entry", sessionID), func(line map[string]any) bool {
-			text, _ := line["error"].(string)
-			return strings.Contains(text, bus.ErrRequestLostWithConnection.Error())
-		}) {
-			t.Fatalf("the probe logged no failed clear of the gap mark naming the loss (%v)", bus.ErrRequestLostWithConnection)
-		}
-		hold.Restore()
-		standIn.reply(probe, relayReplyReceived)
-		carriesMark("the frame the relay sent once the main connection was back", standIn.receive(t, 1)[0])
-		testwait.Until(t, "the session's stored entry to carry no gap mark once a frame on the connection that came back carried it", func() (string, bool) {
-			stored, err := bucket.Get(sessionID)
-			if err != nil {
-				return err.Error(), false
-			}
-			var entry session.SessionEntry
-			if err := json.Unmarshal(stored.Value(), &entry); err != nil {
-				return err.Error(), false
-			}
-			return entry.RepositoryGap, entry.RepositoryGap == ""
 		})
 	})
 }

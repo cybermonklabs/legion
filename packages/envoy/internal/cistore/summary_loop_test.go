@@ -239,7 +239,8 @@ func (p *SummaryPasses) Count() int {
 // made elsewhere fired arms the loop's next instant before the loop reports it ended
 // (StartSummaryLoop), so a row that saw that arm can call this before passes counts that pass, and
 // the first move here would take its end for the end of the pass the move fired. Nothing but the
-// loop's timer is armed on fake meanwhile.
+// loop's timer is armed on fake up to until meanwhile: the expiry sweep the loop starts
+// (keepExpiry) arms its next read an expirySweep on, which no caller's until reaches.
 //
 // It moves fake only while the loop is parked, its timer armed, and only to that timer's instant,
 // which fires the timer. The loop arms each timer at its grid instant in one hold of the fake's
@@ -451,7 +452,9 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 // runs at cmd/listener's debounce and tick on a fake clock, over a record written before it starts.
 // Once the loop has taken the wake attaching it sent, the fake moves in one step from the grid's
 // start to the record's debounce, past the first pass's instant: the first pass runs there, once,
-// publishes the record and arms the next instant, where the loop looks at the record again.
+// publishes the record and arms the next instant, where the loop looks at the record again. The
+// expiry sweep the loop starts (keepExpiry) runs on the same clock: once its first read has
+// answered, its next read is armed an expirySweep after the grid's start, beside the loop's timer.
 func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -475,6 +478,8 @@ func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 	defer cancel()
 	StartSummaryLoop(ctx, store, pub, loopDebounce, loopTick, metrics.New().NewGauge("held", ""), logging.New("test"))
 	fake.AwaitArmedAt(t, "the loop's first pass", loopStart.Add(loopTick))
+	sweep := loopStart.Add(expirySweep)
+	fake.AwaitArmedAt(t, "the expiry sweep's next read of the MaxAge", sweep)
 	// With the fake where the loop started, the wake attaching it sent arms no earlier instant.
 	testwait.Until(t, "the loop to take the wake attaching it sent", func() (int, bool) {
 		waiting := len(store.changedWake)
@@ -486,9 +491,9 @@ func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 		return got, got >= 1
 	})
 	next := dueAt.Add(loopTick)
-	if armed, ended := fake.Armed(), passes.Count(); ended != 1 || len(armed) != 1 || !armed[0].Equal(next) {
-		t.Fatalf("after the pass past its instant %d passes ended and timers are armed at %v; want one pass, and the loop's timer at the next instant, %s",
-			ended, armed, next.Format(time.RFC3339Nano))
+	if armed, ended := fake.Armed(), passes.Count(); ended != 1 || len(armed) != 2 || !armed[0].Equal(next) || !armed[1].Equal(sweep) {
+		t.Fatalf("after the pass past its instant %d passes ended and timers are armed at %v; want one pass, the loop's timer at the next instant, %s, and the expiry sweep's at %s",
+			ended, armed, next.Format(time.RFC3339Nano), sweep.Format(time.RFC3339Nano))
 	}
 	if got := pub.count(); got != 1 {
 		t.Fatalf("the pass at the record's debounce published %d settlements, want 1", got)
@@ -631,7 +636,9 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 // taken the wake attaching it sent, and a pass runs only once a move reaches an instant the loop
 // armed, or overtakes one it was arming on a wake, whose arm then fires at once (clock.Timer's
 // ResetAt): after each move the gauge is read once the loop is parked, its timer armed, and after a
-// move that reached an instant the loop armed, once that pass has set it.
+// move that reached an instant the loop armed, once that pass has set it. The expiry sweep the loop
+// starts (keepExpiry) runs on the same clock, and its next read, an expirySweep on, is armed beside
+// the loop's timer throughout, so the loop is parked once two timers are armed.
 func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -666,6 +673,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 	}
 	// The loop's grid runs from where the fake stands; its first pass is at the grid's first instant.
 	fake.AwaitArmedAt(t, "the loop's first pass", now.Add(tick))
+	fake.AwaitArmedAt(t, "the expiry sweep's next read of the MaxAge", now.Add(expirySweep))
 	// Attaching the loop sent it a wake. A loop that took it only after its first pass, as one does
 	// when its goroutine is held between arming its timer and its first select while the fake
 	// moves, arms the next instant on it: a pass with nothing changed, which quiet would find. Once
@@ -679,7 +687,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 
 	held.Set(noPass)
 	// The first pass ends by arming the loop's timer for the waiting records' debounce.
-	fake.AwaitArmed(t, "the loop's next pass, after its first", 1)
+	fake.AwaitArmed(t, "the loop's next pass, after its first, beside the expiry sweep's", 2)
 	// quiet moves the fake 50 ticks, one at a time, each while the loop is parked, its timer armed,
 	// and reads the gauge after each; then it reads the change feed, where a change the loop had
 	// not armed for by the last move still waits, and the gauge once more, once the loop is parked.
@@ -703,7 +711,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 			}
 			// A pass no move reached leaves the loop's timer unarmed until it ends: the read below
 			// is made once the loop is parked, its timer armed.
-			fake.AwaitArmed(t, fmt.Sprintf("the loop parked, its timer armed, after the move to %v", target.Sub(now)), 1)
+			fake.AwaitArmed(t, fmt.Sprintf("the loop parked, its timer armed, after the move to %v", target.Sub(now)), 2)
 			if got := gaugeReads(t, met, gauge); got != noPass {
 				t.Fatalf("a pass ran (gauge %d) %s", got, what)
 			}
@@ -714,7 +722,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 		if changed != 0 {
 			t.Fatalf("the change feed holds %d records %s, each of which wakes a pass", changed, what)
 		}
-		fake.AwaitArmed(t, "the loop parked, its timer armed, after the change feed was read", 1)
+		fake.AwaitArmed(t, "the loop parked, its timer armed, after the change feed was read", 2)
 		if got := gaugeReads(t, met, gauge); got != noPass {
 			t.Fatalf("a pass ran (gauge %d) %s", got, what)
 		}

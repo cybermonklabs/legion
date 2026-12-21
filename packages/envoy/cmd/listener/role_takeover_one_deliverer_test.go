@@ -63,7 +63,15 @@ type delivererRig struct {
 func newDelivererRig(t *testing.T) *delivererRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	return newDelivererRigDialing(t, url, url)
+}
+
+// newDelivererRigDialing is newDelivererRig whose listener's main client dials clientURL, the
+// server at url or a relay in front of it, on options besides its own; the session consumers and
+// the stand-ins reach url itself.
+func newDelivererRigDialing(t *testing.T, url, clientURL string, options ...bus.ConnectOption) *delivererRig {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{clientURL}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

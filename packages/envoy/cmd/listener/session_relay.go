@@ -1877,8 +1877,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			pause = min(pause*2, m.pauseMax)
 			// A registration heard after the paused frame went out earns the probe at once, not
-			// a restart: the restart would send the session the frames after the probe's again
-			// before it answered any, and create the consumer again at its ack floor.
+			// a restart: the restart would reset the consumer at its ack floor, or create it again
+			// where it stands past the stream's end (bus.SessionConsumers.RestartAtFloor), and send
+			// the session the frames after the probe's again before it answered any.
 			if probeNext = !m.probeAnswered(run); probeNext {
 				probeWoken = woken
 			} else {

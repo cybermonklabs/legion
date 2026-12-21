@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  A registration whose admission read of its known-session record at the bucket's leader is lost
+  with the listener's main NATS connection now makes the read again once the connection is back,
+  within the registration's budget and after the store's handle has moved off a connection the
+  client replaced. A read NATS refused while it reconnected is made again at once, and waits within
+  that budget for the connection before it sends. Before, both answered 503 with `Retry-After: 1`.
+  A registration whose clear of another principal was tried still answers as before.
+
+  A stored forward whose publish went out and that then ended with no answer from the server, at
+  the loss of its connection, at a stopped client's closed connection or at the end of its window,
+  now ends with `bus.ErrUnacknowledged`: the stream may hold it. A kept lane's walk that meets such
+  an end releases its claim of the copy naming it as maybe forwarded, and the walk after the pause
+  forwards it again under the same message id, so the stream keeps one copy. A forward that never
+  left the process is still released as not forwarded.
+
+  A heartbeat on the unchanged registration path, and a consumer delete's rewrite of the session's
+  entry after its repair, no longer wait for the main NATS connection while they hold the session's
+  lock: with the connection down, their calls answer the loss at once. The heartbeat then lets the
+  lock go and takes the full path in the same request, which waits for the connection holding
+  nothing and answers 200 once it is back; before, it answered 503. The delete lets the lock go and
+  hands the rewrite to the pending rewrites, which write the entry back once the connection is back.
+
+  A bucket open (`bus.EnsureKeyValue`) whose stream create finds the name in use, and whose read of
+  that stream the loss of the connection cut off, now sends the whole create step again once the
+  connection is back, instead of looking the bucket up on a connection that is still down.
+
+  The CI store's expiry sweep times its reads on the store's clock instead of the wall clock. In
+  production that clock is the real one, so only a store given a test clock behaves differently.
+time: 2026-12-21T20:23:46Z
+custom:
+    Issue: INFRA-8447

@@ -148,7 +148,9 @@ func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) 
 // the bus refuses the release unsent rather than wait for the connection with the guard held. The
 // handover keeps the release (unsentCursorWrite), lets the guard go, waits for the connection and
 // sends the release again before it takes the guard again: the cursor claims nothing once the
-// connection is back, and the pass after the first pause a failed walk earns
+// connection is back, and names the copy as one whose forward may have reached the holder
+// (bus.KeptRoleCursor.ForwardUnconfirmed), since the forward whose answer was lost went out
+// (bus.ErrUnacknowledged); the pass after the first pause a failed walk earns
 // (roleKeepDrainRetryPause) forwards the copy again, where the walk's own claim would otherwise
 // hold the lane for bus.KeptRoleClaimWindow.
 //
@@ -160,9 +162,10 @@ func (c *heldResolutionClock) WithTimeout(ctx context.Context, d time.Duration) 
 // cursor while the handover waits in its pause on a fake clock nothing else moves; then it moves
 // that clock past the pause and requires the copy forwarded a second time and the cursor past it.
 //
-// The control is role_keep.go's release that logs a write it could not make and leaves the claim:
+// The controls are role_keep.go's release that logs a write it could not make and leaves the claim:
 // the cursor still claims the copy once the connection is back, and the row fails at its read of
-// the cursor.
+// the cursor; and bus.PendingForward.Wait answering the loss without bus.ErrUnacknowledged, which
+// leaves the release naming no forward unconfirmed.
 func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	rig := newUnsentWriteRig(t, "unsent-release", func(client *bus.Client, clk *clocktest.Fake) roleForwardStart {
@@ -176,9 +179,14 @@ func TestAReleaseTheBusRefusedUnsentIsSentAgainOnceTheConnectionIsBack(t *testin
 	rig.hold.Restore()
 
 	awaitHandoverPause(t, rig.clk, roleKeepDrainRetryPause)
-	if cursor := rig.cursor(t); cursor.Claiming != 0 || cursor.Kept >= rig.kept.sequence {
+	released := rig.cursor(t)
+	if released.Claiming != 0 || released.Kept >= rig.kept.sequence {
 		t.Fatalf("role %s's cursor once the connection was back is %+v, want the claim of the copy at %d given up: the release the bus refused unsent was not sent again",
-			rig.role, cursor, rig.kept.sequence)
+			rig.role, released, rig.kept.sequence)
+	}
+	if released.ForwardUnconfirmed != rig.kept.sequence {
+		t.Fatalf("role %s's cursor once the connection was back is %+v, want the release to name the copy at %d as one whose forward may have reached the holder: the forward whose answer was lost went out",
+			rig.role, released, rig.kept.sequence)
 	}
 	if forwarded := rig.forwardsMade(); forwarded != 1 {
 		t.Fatalf("the walks made %d forwards before the handover's pause ended, want the one whose answer was lost", forwarded)

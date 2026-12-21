@@ -30,6 +30,7 @@ go_test(
     srcs = [
         "absence_test.go",
         "bound_test.go",
+        "callers_recovery_drive_test.go",
         "clock_test.go",
         "producer_test.go",
         "review_test.go",
@@ -44,6 +45,7 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",

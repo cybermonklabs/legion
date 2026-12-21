@@ -1,10 +1,11 @@
 package delivery
 
-// held_durable_takeover.go is the held durable's take-over (heldDurable.takeOver): how an intake
-// that holds its durable's hold makes the durable deliver to it, the bounds on the steps that
-// finish it, and the JetStream requests it sends on the client's connection. Where it creates the
-// durable is takeover_start.go's (takeOverStart, createStart); whether it keeps it is decided by
-// takeOver, takeOverStart and keptConfig.
+// held_durable_takeover.go is how an intake comes to deliver from its durable: attempt, which
+// takes the durable's hold and then the durable, and the take-over under that hold
+// (heldDurable.takeOver): how an intake that holds its durable's hold makes the durable deliver to
+// it, the bounds on the steps that finish it, and the JetStream requests it sends on the client's
+// connection. Where it creates the durable is takeover_start.go's (takeOverStart, createStart);
+// whether it keeps it is decided by takeOver, takeOverStart and keptConfig.
 
 import (
 	"context"

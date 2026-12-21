@@ -919,7 +919,6 @@ GROUPS = [
         "TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection",
         "TestARegistryLookupSaysWhetherASendToTheStoppedSessionWouldBeHandedOff",
         "TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsBack",
-        "TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer",
         "TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames",
         "TestARelayRestartKeepsTheTopicStoredBeforeItsReadWhereTheFenceReadsNoFurther",
         "TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce",

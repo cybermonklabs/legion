@@ -449,6 +449,14 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil {
 		return false, err
 	}
+	var down error
+	// Deferred before the rollback, so it runs after it: the lock covers the writes alone.
+	defer func() {
+		if down != nil {
+			r.Logger.Warn("ci reconcile ends its pass: a write of a head met its connection down; the next pass writes the head again",
+				"repository", repo, "pr", number, "sha", sha, "error", down)
+		}
+	}()
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
@@ -460,9 +468,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	if down := write(underHeadLock(ctx)); down != nil {
-		r.Logger.Warn("ci reconcile ends its pass: a write of a head met its connection down; the next pass writes the head again",
-			"repository", repo, "pr", number, "sha", sha, "error", down)
+	if down = write(underHeadLock(ctx)); down != nil {
 		return true, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
 	}
 	return true, nil

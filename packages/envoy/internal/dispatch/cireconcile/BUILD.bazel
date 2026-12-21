@@ -42,6 +42,7 @@ go_library(
 go_test(
     name = "cireconcile_test",
     srcs = [
+        "callers_recovery_drive_test.go",
         "ciresults_test.go",
         "github_test.go",
         "harness_test.go",

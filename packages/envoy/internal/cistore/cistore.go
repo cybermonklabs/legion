@@ -578,9 +578,10 @@ type Store struct {
 	// logger writes the store's JSON lines, which an alarm can count (write).
 	logger *logging.Logger
 
-	// clock times the store's RecordWait contexts, write retry budgets and backoffs, and the
-	// summary loop's grid. It also supplies record and claim timestamps. WithClock and
-	// WithWriterClock replace the production clock.Real() for tests.
+	// clock times the store's RecordWait contexts, write retry budgets and backoffs, the
+	// summary loop's grid and the expiry sweep's waits (keepExpiry). It also supplies record and
+	// claim timestamps. WithClock and WithWriterClock replace the production clock.Real() for
+	// tests.
 	// Bus-owned request limits and legacy JetStream MaxWait remain separate: ReadStreamState
 	// applies its client's bucket-read limit, and leader reads add that limit when their parent
 	// reports no deadline. The server keeps the bucket's expiry on its own wall clock.

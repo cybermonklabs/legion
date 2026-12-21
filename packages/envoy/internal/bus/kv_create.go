@@ -31,7 +31,8 @@ import (
 // another send's refusal of its subject while the call still waited on an earlier request
 // (TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn).
 //
-// It answers the errors CreateKeyValue answers, and no handle: nats.go builds the handle from the
+// It answers the errors CreateKeyValue answers, and the loss of the read of a stream whose name is
+// in use, which CreateKeyValue drops; and no handle: nats.go builds the handle from the
 // stream's info with a function it does not export, so EnsureKeyValue looks the bucket up once the
 // stream is there (awaitBucketApplied). The checks nats.go makes before it sends anything are made
 // first, in its order, and answer its errors, but a connection reporting no server version, where
@@ -45,8 +46,15 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
-		// nats.go drops the read's own error: a stream it cannot read stays "already in use".
-		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
+		// nats.go drops the read's own error: a stream it cannot read stays "already in use". A
+		// read the connection's loss cut off is answered as that loss instead, so the caller sends
+		// the whole step again once the connection is back (openKeyValue's sentAgain), where the
+		// "already in use" would have it look the bucket up on a connection still down.
+		info, readErr := js.StreamInfo(stream.Name)
+		if errors.Is(readErr, ErrRequestLostWithConnection) {
+			return answer.sent, readErr
+		}
+		if info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect
 			if reflect.DeepEqual(&info.Config, stream) {
