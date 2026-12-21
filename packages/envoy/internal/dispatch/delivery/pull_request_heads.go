@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1993,6 +1994,42 @@ func (a HeadAnswers) args() []any {
 		c.source, c.baseCode, c.wholeRead, c.historyRead, c.historyDecided,
 		c.incompleteBy, c.incompleteCause, c.incompleteAt.times, c.incompleteAt.present,
 	}
+}
+
+// Clone is a copy of a that no later Add to either changes, for a reader that reads the answers as
+// they stand while a takes more (the results read's fetches, which run beside its walk). Add writes
+// in place only the read time and the stamp's moment of an answer it holds, and its maps, so those
+// are copied; it only appends past every other column's length, so the copy shares those, clipped
+// to their length so that an Add to the copy appends to arrays of its own.
+func (a HeadAnswers) Clone() HeadAnswers {
+	columns := a.columns.clipped()
+	columns.checkedAt, columns.incompleteAt = a.columns.checkedAt.clone(), a.columns.incompleteAt.clone()
+	return HeadAnswers{
+		columns:   columns,
+		merges:    slices.Clip(a.merges),
+		runs:      maps.Clone(a.runs),
+		headCodes: maps.Clone(a.headCodes),
+		baseCodes: maps.Clone(a.baseCodes),
+	}
+}
+
+// clipped is c with each column Add only appends to clipped to its length (HeadAnswers.Clone).
+func (c answerColumns) clipped() answerColumns {
+	c.repo, c.headSHA, c.baseRef, c.state = slices.Clip(c.repo), slices.Clip(c.headSHA), slices.Clip(c.baseRef), slices.Clip(c.state)
+	c.headRef, c.mergeCommit, c.source = slices.Clip(c.headRef), slices.Clip(c.mergeCommit), slices.Clip(c.source)
+	c.number, c.attributionRule, c.headCode = slices.Clip(c.number), slices.Clip(c.attributionRule), slices.Clip(c.headCode)
+	c.baseCode, c.stateCode = slices.Clip(c.baseCode), slices.Clip(c.stateCode)
+	c.issueKey, c.incompleteBy, c.incompleteCause = slices.Clip(c.issueKey), slices.Clip(c.incompleteBy), slices.Clip(c.incompleteCause)
+	c.complete, c.hasMerge, c.wholeRead = slices.Clip(c.complete), slices.Clip(c.hasMerge), slices.Clip(c.wholeRead)
+	c.historyRead, c.historyDecided = slices.Clip(c.historyRead), slices.Clip(c.historyDecided)
+	c.eventAt = moments{times: slices.Clip(c.eventAt.times), present: slices.Clip(c.eventAt.present)}
+	c.mergedAt = moments{times: slices.Clip(c.mergedAt.times), present: slices.Clip(c.mergedAt.present)}
+	return c
+}
+
+// clone is a copy of m that shares no array with it (HeadAnswers.Clone).
+func (m moments) clone() moments {
+	return moments{times: slices.Clone(m.times), present: slices.Clone(m.present)}
 }
 
 // headsAttributedQuery is HeadsAttributedTo's statement after its WITH list, its two arms

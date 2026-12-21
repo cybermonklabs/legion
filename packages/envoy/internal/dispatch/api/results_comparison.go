@@ -541,12 +541,12 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 		carry = &c.carried
 	}
 	reads := make([]*delivery.BranchComparison, len(keys))
-	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
+	fetchSideBySide(ctx, len(keys), nil, func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub,
 			c.answers, carry, key[0], key[1], key[2], c.server.resultsNow())
-	})
+	}, nil)
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
 	for index, key := range keys {
 		if reads[index] != nil {
@@ -556,20 +556,31 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 }
 
 // fetchSideBySide runs fetch for each index below count, at most resultsReadConcurrency at once,
-// each on a hold mark of its own, and skips an index once ctx has ended.
-func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
+// each on a hold mark of its own. It fetches no index refused answers true for, which it asks at
+// the index's start, before the pool guard; none the pool guard refuses; and none once ctx has
+// ended. Where ended is not nil, it is called for each index once its fetch has returned or the
+// index was passed over, so a caller can use each fetch as it lands.
+func fetchSideBySide(ctx context.Context, count int, refused func(index int) bool, fetch func(ctx context.Context, index int), ended func(index int)) {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(resultsReadConcurrency)
-	for index := range count {
-		if groupCtx.Err() != nil {
-			break
-		}
+	next := 0
+	for ; next < count && groupCtx.Err() == nil; next++ {
+		index := next
 		group.Go(func() error {
+			if ended != nil {
+				defer ended(index)
+			}
+			if refused != nil && refused(index) {
+				return nil
+			}
 			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
 				fetch(fetchCtx, index)
 			}
 			return nil
 		})
+	}
+	for ; ended != nil && next < count; next++ {
+		ended(next)
 	}
 	_ = group.Wait()
 }
@@ -819,6 +830,13 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // Before any read-through it reads again each head and merge of the checks' issues whose credit no
 // whole read proved (resolveUnproven), so the bases it plans and walks by are the corrected ones.
 //
+// It then plans which result commits' pull requests to ask GitHub about and starts those fetches in
+// the background (prefetchCommitPulls), and walks the results while they run: the walk applies a
+// planned commit's answer once that commit's fetch has landed, in the planning order and under the
+// decisions it makes for an answer it asks for itself (readThroughHead), so its stores run while
+// later fetches are still under way. It waits for every fetch before it keeps the answers of a
+// request cut short (keepFetched) and before it returns, so no fetch runs on into the answer phase.
+//
 // Only a `before_merge` check reaches GitHub this way, since a check compared with branches
 // is compared with no head. The memo is readThroughKey's: a result read through once in this read
 // is never read through again, whichever check holds it and whenever it was recorded, while a
@@ -834,11 +852,11 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	}
 	c.learnPartBranches(checks)
 	c.resolveUnproven(ctx, checks)
-	reads := c.prefetchCommitPulls(ctx, checks)
+	fetches := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
 	}
-	if len(reads) > 0 {
+	if len(fetches.reads) > 0 {
 		// Planning read every check's bases before any application. The serial read computes a
 		// comparison only when its walk reaches it, after the applications before it, so the head
 		// memos go back to the state the walk starts from.
@@ -859,7 +877,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 				continue
 			}
 			c.readThroughs[key] = struct{}{}
-			if ctx.Err() == nil && c.readThroughHead(ctx, result, reads) {
+			if ctx.Err() == nil && c.readThroughHead(ctx, result, fetches) {
 				learned = true
 			}
 		}
@@ -867,8 +885,9 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if learned {
 		c.clearHeadComparisons()
 	}
+	fetches.wait()
 	if ctx.Err() != nil {
-		c.keepFetched(ctx, reads)
+		c.keepFetched(ctx, fetches.reads)
 	}
 	c.sweepAnswered(ctx)
 }
@@ -894,20 +913,21 @@ func (c *comparisonReader) sweepAnswered(ctx context.Context) {
 // keeps what it applied before it.
 const keepFetchedBound = 30 * time.Second
 
-// keepFetched keeps, for a writer's read whose request ended under learn, each answer its
-// speculative reads (prefetchCommitPulls) had from GitHub before the request ended and that the
-// walk did not apply. It follows the planning order, discarding an answer at a head an earlier
-// application already stored as the walk does. It applies each remaining answer under a claim of
-// its own (storeClaimed): the answer is stored, the claim completed or settled, and the pair recorded as
-// answered for every process (delivery.RecordCommitPullAnswered), or, for an ask GitHub failed,
-// the claim failed. So the next read, on this process or another, asks GitHub about the rest of
-// the commits alone, and a read that needs longer than its caller waits finishes after a few asks
-// rather than asking GitHub again from the first commit at each. It asks GitHub nothing: a fetch
-// the request's end reached before it returned (commitPullRead.whole) was cut short rather than
-// answered, and nothing is applied for it. It runs on the request's values without its
-// cancellation, bounded by keepFetchedBound, since the request that would have bounded it has
-// ended. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
-func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
+// keepFetched keeps, for a writer's read whose request ended under learn, once every fetch has
+// returned, each answer its speculative reads (prefetchCommitPulls) had from GitHub before the
+// request ended and that the walk did not apply. It follows the planning order, discarding an answer
+// at a head an earlier application already stored as the walk does. It applies each remaining answer
+// under a claim of its own (storeClaimed): the answer is stored, the claim completed or settled, and
+// the pair recorded as answered for every process (delivery.RecordCommitPullAnswered), or, for an
+// ask GitHub failed, the claim failed. So the next read, on this process or another, asks GitHub
+// about the rest of the commits alone, and a read that needs longer than its caller waits finishes
+// after a few asks rather than asking GitHub again from the first commit at each. It asks GitHub
+// nothing: a fetch the request's end reached before it returned (commitPullRead.whole) was cut short
+// rather than answered, and nothing is applied for it, nor for a fetch passed over unfetched. It
+// runs on the request's values without its cancellation, bounded by keepFetchedBound, since the
+// request that would have bounded it has ended. A read-only caller's read keeps nothing, as it
+// stores nothing (plan D32).
+func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]*commitPullRead) {
 	if c.readOnly || len(reads) == 0 {
 		return
 	}
@@ -932,7 +952,7 @@ func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]
 		if !c.server.commitPulls.Claim(pair[0], pair[1], claimed) {
 			continue
 		}
-		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read).cancelled {
+		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, *read).cancelled {
 			return
 		}
 	}
@@ -950,22 +970,56 @@ func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymod
 	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
 }
 
-// commitPullRead is a pure fetch's outcome. Only learn's walk may apply it, and keepFetched where
-// the request ended before the walk reached it. issue is the issue of the result the fetch was
-// planned for, whose read-through the walk would have applied it to first; order is that fetch's
-// place in the plan; and whole is whether the fetch returned while its request stood, so no part
-// of it was cut short by the request's end.
+// commitPullRead is one planned pure fetch and its outcome. Only learn's walk may apply it, and
+// keepFetched where the request ended before the walk reached it. issue is the issue of the result
+// the fetch was planned for, whose read-through the walk would have applied it to first; order is
+// that fetch's place in the plan; and whole is whether the fetch returned while its request stood,
+// so no part of it was cut short by the request's end. landed is closed once the fetch has written
+// pulls, err, fetched and whole, or was passed over unfetched, and none of the four is read before.
 type commitPullRead struct {
 	repo, sha, issue string
 	order            int
+	landed           chan struct{}
 	pulls            delivery.CommitPulls
 	err              error
 	fetched, whole   bool
 }
 
-// prefetchCommitPulls inspects the initial state without claiming. In particular, a head present
-// now can move away at apply time, and an absent one can be learned by an earlier application.
-// The serial walk in learn still owns both decisions.
+// commitPullFetches is what prefetchCommitPulls planned: each planned read by its repository and
+// commit, whose fetch runs in the background, and done, closed once every fetch has returned. Its
+// zero value plans nothing.
+type commitPullFetches struct {
+	reads map[[2]string]*commitPullRead
+	done  chan struct{}
+}
+
+// landed is the read planned for pair once its fetch has landed, or the zero read where pair was not
+// planned, and false where ctx ended first.
+func (f commitPullFetches) landed(ctx context.Context, pair [2]string) (commitPullRead, bool) {
+	read, planned := f.reads[pair]
+	if !planned {
+		return commitPullRead{}, true
+	}
+	select {
+	case <-read.landed:
+		return *read, true
+	case <-ctx.Done():
+		return commitPullRead{}, false
+	}
+}
+
+// wait returns once every fetch has returned.
+func (f commitPullFetches) wait() {
+	if f.done != nil {
+		<-f.done
+	}
+}
+
+// prefetchCommitPulls plans, from the state the read starts from and without claiming, which result
+// commits' pull requests to fetch from GitHub ahead of the walk, and starts those fetches in the
+// background. A head present now can move away by the time an answer is applied, and an absent one
+// can be learned by an earlier application: the walk in learn still owns both decisions, and applies
+// an answer only once its fetch has landed (readThroughHead).
 // A discarded answer costs its whole fetch, including attribution's commit-message reads, which
 // the read's memo shares with the walk (messages). A commit a stored head names is fetched only
 // where that row is unattributed for the result's issue, as the walk reads it through. Nor is a
@@ -973,9 +1027,20 @@ type commitPullRead struct {
 // it reads first, before any base.
 // Two requests planning before either claims can both fetch a pair; only apply takes the claim.
 // A result is planned once, by learn's memo key (readThroughKey).
-func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) map[[2]string]commitPullRead {
+//
+// The fetches run side by side under the read's call slots (fetchSideBySide), which the walk's own
+// asks share. They run on a hold mark of their own, taken from the request's context as
+// deliverBroadcast takes one, so a connection the walk holds on the request's mark while they run
+// never refuses a fetch (poolguard.ForConcurrentRead). A mark of their own is sound because the walk
+// holds no connection while it waits on a fetch, so no fetch waits for a connection the walk keeps
+// from the pool while the walk waits for it. That mark keeps the request's values, so the fetches'
+// statements and GitHub calls still count on the request's line. They read the read's answers as
+// planning left them (delivery.HeadAnswers.Clone), since the walk adds to those while they run. A
+// fetch the pool guard refuses, or that a test refuses at its start (resultsFetchRefused), lands
+// unfetched, and the walk asks GitHub about its commit itself.
+func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) commitPullFetches {
 	if c.server.deps.GitHub == nil {
-		return nil
+		return commitPullFetches{}
 	}
 	c.readAnsweredElsewhere(ctx, checks)
 	var candidates []commitPullRead
@@ -1012,26 +1077,35 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	for _, read := range candidates {
 		heads, answered := stored[[2]string{read.repo, read.issue}]
 		if answered && (len(heads[read.sha]) == 0 || slices.ContainsFunc(heads[read.sha], storedUnattributed)) {
-			read.order = len(reads)
+			read.order, read.landed = len(reads), make(chan struct{})
 			reads = append(reads, read)
 		}
 	}
 	if len(reads) == 0 {
-		return nil
+		return commitPullFetches{}
 	}
-	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
-		read := &reads[index]
-		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, c.answers, read.repo, read.sha, c.server.resultsNow())
-		read.fetched, read.whole = true, fetchCtx.Err() == nil
-	})
-	fetched := make(map[[2]string]commitPullRead, len(reads))
-	for _, read := range reads {
-		if read.fetched {
-			fetched[[2]string{read.repo, read.sha}] = read
-		}
+	fetches := commitPullFetches{reads: make(map[[2]string]*commitPullRead, len(reads)), done: make(chan struct{})}
+	for index := range reads {
+		fetches.reads[[2]string{reads[index].repo, reads[index].sha}] = &reads[index]
 	}
-	return fetched
+	var refused func(index int) bool
+	if hook := c.server.resultsFetchRefused; hook != nil {
+		refused = func(index int) bool { return hook(reads[index].repo, reads[index].sha) }
+	}
+	fetching, answers := poolguard.ForConcurrentWorker(ctx), c.answers.Clone()
+	go func() {
+		defer close(fetches.done)
+		fetchSideBySide(fetching, len(reads), refused, func(fetchCtx context.Context, index int) {
+			read := &reads[index]
+			read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
+				fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, answers, read.repo, read.sha, c.server.resultsNow())
+			read.fetched, read.whole = true, fetchCtx.Err() == nil
+			if c.server.resultsFetched != nil {
+				c.server.resultsFetched(read.repo, read.sha)
+			}
+		}, func(index int) { close(reads[index].landed) })
+	}()
+	return fetches
 }
 
 // plannedHeads is the heads stored at the commits of reads (delivery.HeadsStoredAt), read once
@@ -1367,6 +1441,13 @@ func (c *comparisonReader) onNamedBranch(
 // answer to the rest of its own request (answers). The read error, where there is one, is logged
 // here once.
 //
+// Where planning fetches the commit's pull requests (prefetchCommitPulls), it waits for that fetch
+// to land, or for the request's end, before it reads the stored heads and before it takes the
+// claim, so the stored heads it reads follow the fetch and the claim is held only while the answer
+// is applied. It holds no connection while it waits, which the fetches' own mark relies on. A pair
+// planning did not plan, or whose fetch was passed over unfetched, it asks GitHub about itself,
+// under the same call slots.
+//
 // It asks GitHub only where GitHub's answer can repair the result, since listCheckResults
 // places every result of every check and the Verification tab reads them all again on every
 // result.recorded. Two conditions rule out the commits no answer of GitHub's can repair, and
@@ -1458,7 +1539,7 @@ func (c *comparisonReader) onNamedBranch(
 // repository, a commit only a linked repository holds answers 422 on every read, and a linked
 // pull request whose head reaches that commit after the record would never be learned. The read
 // of the repository is that repository's own.
-func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, reads map[[2]string]commitPullRead) bool {
+func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, fetches commitPullFetches) bool {
 	if c.server.deps.GitHub == nil {
 		return false
 	}
@@ -1474,6 +1555,11 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	if c.server.resultsReadingThrough != nil {
 		c.server.resultsReadingThrough(ctx, repo, sha)
 	}
+	pair := [2]string{repo, sha}
+	planned, landed := fetches.landed(ctx, pair)
+	if !landed {
+		return false
+	}
 	heads, err := c.headStoredAt(ctx, repo, sha, issue)
 	unattributed := unattributedCauses(repo, sha, heads)
 	switch {
@@ -1485,7 +1571,6 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 		// read may have stored it after this read took its bases, so the bases are read again.
 		return true
 	}
-	pair := [2]string{repo, sha}
 	if failed, asked := c.askedPulls[pair]; asked {
 		// Another issue's read-through of the pair applied what came of it already, and the
 		// stored-heads read above reads what it applied.
@@ -1501,7 +1586,7 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	if c.server.resultsClaiming != nil {
 		c.server.resultsClaiming(ctx, repo, sha)
 	}
-	discovered := c.discover(ctx, repo, sha, issue, reads[pair])
+	discovered := c.discover(ctx, repo, sha, issue, planned)
 	if discovered.cancelled {
 		return false
 	}

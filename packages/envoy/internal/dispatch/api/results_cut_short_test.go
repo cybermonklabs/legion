@@ -275,6 +275,8 @@ func TestAFetchTheCutInterruptedIsNotKept(t *testing.T) {
 // Kept answers follow the walk's order and recheck stored heads as the walk does. The first
 // planned answer names the second result's commit as its head; the second answer is an older
 // same-second observation of that pull request and is discarded once the first stores its head.
+// Each fetch is held from the moment it lands until the cut (server.resultsFetched), so the walk
+// applies neither answer and the keep pass has both.
 func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -294,12 +296,12 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 	})
 	holds := newCutShortHolds(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served.resultsPrefetched = func() { holds.hold(r.Context(), "the completed prefetch") }
+		served.resultsFetched = func(_, sha string) { holds.hold(r.Context(), "the landed fetch of "+sha) }
 		first.ServeHTTP(w, r)
 	})
 	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
-	cutShort(t, handler, request, holds.held, standIn.fake, 1)
-	served.resultsPrefetched = nil
+	cutShort(t, handler, request, holds.held, standIn.fake, len(commits))
+	served.resultsFetched = nil
 	holds.releaseAll()
 	var head string
 	if err := database.Pool.QueryRow(t.Context(), `

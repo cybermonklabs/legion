@@ -48,11 +48,21 @@ type serverResultsState struct {
 	// event of its own once the reads it waits for have ended, never on a clock a stopped
 	// scheduler runs past, on that test's server alone.
 	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
-	// resultsPrefetched is called by each results read once its speculative reads of commits' pull
-	// requests have all returned and before its serial walk applies any of them
+	// resultsPrefetched is called by each results read once its planning has ended and its fetches
+	// of commits' pull requests have started, and before its walk applies any of them
 	// (comparisonReader.learn); nil, which every server the deployment builds leaves it, calls
-	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock.
+	// nothing. Only a test sets it, to hold a read between the two while it moves resultsClock or
+	// changes what the walk will find.
 	resultsPrefetched func()
+	// resultsFetchRefused is asked by each fetch of a commit's pull requests a results read planned
+	// (prefetchCommitPulls), at the fetch's start and before the pool guard, with the repository and
+	// the commit: true refuses the fetch as the pool guard refuses one, and the walk asks GitHub
+	// about the commit itself. resultsFetched is called by each such fetch once it holds GitHub's
+	// answer, before the walk can apply it. Each is nil, which refuses nothing and calls nothing, in
+	// every server the deployment builds. Only a test sets them, to refuse a fetch, to see one
+	// start or land, or to hold one that landed.
+	resultsFetchRefused func(repo, sha string) bool
+	resultsFetched      func(repo, sha string)
 	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
 	// three points of its read-through of one commit's pull requests (comparisonReader.readThroughHead),
 	// each given the read's own context, the repository and the commit: before the read asks whether

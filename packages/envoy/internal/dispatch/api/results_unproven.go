@@ -83,7 +83,7 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 	deps := c.server.deps
 	read := make([]delivery.CommitPulls, len(rows))
 	failed := make([]error, len(rows))
-	fetchSideBySide(ctx, len(rows), func(fetchCtx context.Context, index int) {
+	fetchSideBySide(ctx, len(rows), nil, func(fetchCtx context.Context, index int) {
 		row := rows[index]
 		if c.readOnly {
 			read[index], failed[index] = deps.Attributor.ReadPullRequestHead(fetchCtx, deps.Store.Pool, deps.GitHub, &c.messages,
@@ -92,7 +92,7 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 		}
 		failed[index] = deps.Attributor.RefreshPullRequestHead(fetchCtx, deps.Store.Pool, deps.GitHub, deps.Events, &c.messages,
 			row.repo, row.number, now)
-	})
+	}, nil)
 	for index, row := range rows {
 		if c.readOnly {
 			c.answers.Add(read[index])

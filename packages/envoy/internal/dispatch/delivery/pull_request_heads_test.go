@@ -3010,3 +3010,42 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
 	}
 }
+
+// TestAHeadAnswersCloneKeepsItsAnswersAsEitherTakesMore: a clone of a request's answers
+// (HeadAnswers.Clone) answers the parameters it answered when it was taken while the original takes
+// more: a repeat of a held answer with another read time, which Add writes over that answer's read
+// time in place, and a new pull request, which Add appends and adds to its maps. An answer the
+// clone takes leaves the original as it was.
+func TestAHeadAnswersCloneKeepsItsAnswersAsEitherTakesMore(t *testing.T) {
+	t.Parallel()
+	issue := "HEAD-1"
+	at := func(minute int) *time.Time {
+		moment := time.Date(2026, 12, 21, 9, minute, 0, 0, time.UTC)
+		return &moment
+	}
+	head := func(number int, checked *time.Time) CommitPulls {
+		return CommitPulls{Heads: []PullRequestHead{{
+			Repo: deliveryRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", number), HeadRef: "legion/work", BaseRef: "main",
+			State: "open", IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true, EventAt: at(0), CheckedAt: checked,
+		}}}
+	}
+	var answers HeadAnswers
+	answers.Add(head(40, at(1)))
+	answers.Add(head(41, at(1)))
+	answers.Add(head(41, at(2)))
+	clone := answers.Clone()
+	taken := fmt.Sprint(clone.args()...)
+	answers.Add(head(41, at(3)))
+	answers.Add(head(42, at(4)))
+	if got := fmt.Sprint(clone.args()...); got != taken {
+		t.Errorf("the clone's answers changed as the original took more:\nwas %s\nnow %s", taken, got)
+	}
+	if len(clone.runs) != 2 || len(clone.headCodes) != 2 {
+		t.Errorf("the clone holds the runs %v and the head codes %v, want pull requests 40 and 41 alone", clone.runs, clone.headCodes)
+	}
+	original := fmt.Sprint(answers.args()...)
+	clone.Add(head(43, at(5)))
+	if got := fmt.Sprint(answers.args()...); got != original {
+		t.Errorf("the original's answers changed as the clone took more:\nwas %s\nnow %s", original, got)
+	}
+}
