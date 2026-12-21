@@ -13,15 +13,19 @@ ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
 ```
 
-Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, sha256sum and `timeout`.
+Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, awk, diff, sha256sum and `timeout`.
 The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
 A run through `e2e.yaml` builds that image first, in its `head-worker-image` job (`.github/ci-notes/ci-job-worker-image.md`).
 A local run needs the tag published already.
 The script reads that tag's digest and installs the pinned kind binary, unless `LEGION_E2E_KIND` names one.
 
-The daemon runs inside the worker image with the production `run` function in a tagged Go test binary.
+The daemon container runs the production `run` function from a mounted Go test driver.
+That driver supplies fixture GitHub responses and App tokens.
+Only its compile uses the Go overlay that turns off the tmux broker answer gate.
+The worker image and its `legion` executable, including the native sidecar, are unmodified.
+This is a controlled memory and recovery test, not a supported tmux deployment.
+[The answer-loop proof](answer-loop.md) checks that stock Legion leaves brokered tmux answers off.
 A ClusterIP Service on port 13370 selects the daemon pod and does not set `publishNotReadyAddresses`.
-The daemon driver substitutes GitHub's API and App tokens.
 The rig builds Envoy, Dispatch and the secrets broker from the checkout and uses PostgreSQL with pgvector.
 The daemon trades an isolated test identity at that broker to make its Dispatch calls.
 The memory checks deliver questions and read their replies through Envoy; they do not exercise Dispatch answer delegation.
@@ -73,6 +77,7 @@ The script labels each peak by its source.
 The no-sidecar control has neither runner disk path.
 
 `ANSWER_RUNNER_EVIDENCE_DIR` holds the transcript, manifests, pod status, logs, replies and readiness samples, plus `disk-samples.tsv` in the isolation and watch-off arms.
+`answer-broker-overlay.diff` records the test driver's one-line configuration change.
 The isolation arm also keeps `endpoint-watch.jsonl` and `endpoint-watch-errors.log`.
 If unset, the script creates and prints a new evidence directory under `${TMPDIR:-/tmp}`.
 The default run keeps the control evidence under `negative-control/`, `negative-control-watch-off/` and `negative-control-runner-unready/`.

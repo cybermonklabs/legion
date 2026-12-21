@@ -15,7 +15,7 @@ const date = hostTool("date");
 const gnuDate =
   date === null || Bun.spawnSync([date, "-u", "-d", "@0", "+%6N"]).stdout.toString() === "000000\n";
 const host = hostGate({
-  programs: ["bash", "jq", "date", "cat", "sleep"],
+  programs: ["bash", "jq", "date", "cat", "sleep", "awk", "diff"],
   reason: gnuDate
     ? ""
     : "This host's date is not GNU coreutils' date, which runner_ready_at_us runs with -d and %6N.",
@@ -73,6 +73,47 @@ const eventStream = (...events: object[]) =>
 
 const kindFunction = scriptFunctions(join(import.meta.dir, "..", "answer-runner-kind.sh"));
 const readsFunction = scriptFunctions(reads);
+
+host.test("kind compiles only its Go test driver with the guarded tmux broker overlay", () => {
+  const dir = scratch();
+  const repo = join(import.meta.dir, "..", "..", "..");
+  const module = join(repo, "packages", "daemon");
+  const config = join(module, "internal", "config", "answers.go");
+  const result = bash(
+    `
+root=$1 work=$2 evidence=$2 stamp=v1:1,2
+. "$root/scripts/e2e/lib/answer-loop-broker.sh"
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+go() { jq -cn --args '$ARGS.positional' -- "$@"; }
+${kindFunction("build_answer_kind_driver")}
+build_answer_kind_driver`,
+    [repo, dir]
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const args: string[] = JSON.parse(result.stdout);
+  const overlay = join(dir, "answer-broker-overlay", "overlay.json");
+  expect(args).toEqual([
+    "-C",
+    module,
+    "test",
+    "-c",
+    "-tags",
+    "e2e",
+    "-overlay",
+    overlay,
+    "-ldflags",
+    "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:1,2",
+    "-o",
+    join(dir, "driver", "answer-kind.test"),
+    "./internal/daemon/",
+  ]);
+  const spec = JSON.parse(readFileSync(overlay, "utf8"));
+  expect(Object.keys(spec.Replace)).toEqual([config]);
+  expect(readFileSync(join(dir, "answer-broker-overlay.diff"), "utf8")).toContain(
+    '+\tif false && cfg.DispatchTokenBroker && cfg.Runtime.Name == "tmux" {'
+  );
+});
+
 const endpointWatchFunctions = [
   ...["start_endpoint_watch", "endpoint_watch_running", "stop_endpoint_watch"].map(kindFunction),
   ...["watch_service_endpoints", "record_service_endpoint_events"].map(readsFunction),

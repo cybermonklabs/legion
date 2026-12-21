@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # A27: four stopped Oh My Pi sessions answer in a native sidecar, survive its replacement with
-# one fault reply each during an OOM, and answer again afterwards. The image daemon container
-# runs the real daemon's run function in an e2e binary. Only its GitHub URL and App token source
-# are overridden, by fixtures in that process. The model is a held Anthropic Messages fixture.
-# Dispatch, the Envoy listener, JetStream, PostgreSQL and the image's Oh My Pi are real.
+# one fault reply each during an OOM, and answer again afterwards. This controlled fixture starts
+# the real daemon in a Go test driver, with fixture GitHub credentials and a one-line overlay for
+# the tmux broker answer gate. The worker image, including the sidecar's legion, is unmodified.
+# The Anthropic Messages endpoint is a fixture; Dispatch, Envoy, NATS, PostgreSQL and Oh My Pi are real.
 #
 #   gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
 #   bash scripts/e2e/answer-runner-kind.sh
@@ -43,6 +43,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/answer-runner-kind-reads.sh
 . "$root/scripts/e2e/lib/answer-runner-kind-reads.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/answer-loop-broker.sh
+. "$root/scripts/e2e/lib/answer-loop-broker.sh"
 
 started=$SECONDS
 check=setup
@@ -247,7 +249,7 @@ report_service_ready() {
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail 'the proof needs the amd64 kind node and worker image'
 [[ $control == [0123] ]] || fail 'ANSWER_RUNNER_KIND_CONTROL must be 0, 1, 2 or 3'
-for tool in docker go kubectl curl git jq sha256sum timeout; do
+for tool in docker go kubectl curl git jq awk diff sha256sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 docker info --format 'Docker cgroup v{{.CgroupVersion}}, {{.MemTotal}} bytes host memory'
@@ -272,11 +274,23 @@ stamp=$(awk 'BEGIN {printf "v1:"} $1 ~ /^[0-9]+$/ {printf "%s%s", sep, $1; sep="
 note "image API $(sed -n '1p' "$evidence/image-contract.txt")"
 pass
 
+build_answer_kind_driver() {
+  local overlay=$work/answer-broker-overlay source=$root/packages/daemon/internal/config/answers.go
+  local delta_status=0
+  mkdir -m 755 "$work/driver"
+  mkdir "$overlay"
+  answer_broker_overlay "$source" "$overlay" || fail 'could not make the controlled kind daemon overlay'
+  diff -u --label stock/config/answers.go --label controlled-fixture/config/answers.go \
+    "$source" "$overlay/answers-fixture.go" >"$evidence/answer-broker-overlay.diff" || delta_status=$?
+  [ "$delta_status" = 1 ] || fail "expected a stock/fixture source diff, got diff exit $delta_status"
+  CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -overlay "$overlay/overlay.json" \
+    -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+    -o "$work/driver/answer-kind.test" ./internal/daemon/
+}
+
 begin binaries
-mkdir -m 755 "$work/driver"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e \
-  -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
-  -o "$work/driver/answer-kind.test" ./internal/daemon/
+build_answer_kind_driver
+note 'controlled A27 fixture: only the mounted Go test driver enables brokered answers under tmux; the worker image stays stock'
 # The driver leaves flag arguments to TestMain. These tests need no fixture services.
 model_test_log="$evidence/model-fixture-tests.log"
 test_status=0

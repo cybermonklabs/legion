@@ -145,7 +145,7 @@ pass
 begin config-check-scope-line
 # Runtime tmux reads local session files, so this host check needs no conversation database or
 # worker image. Config validation only resolves gh and the leak checker. It runs omp --version.
-mkdir -p "$work/home"
+mkdir -p "$work/home" "$work/state/bin"
 umask 077
 printf '%s\n' 'operator-fixture' >"$work/operator-token"
 cat >"$work/legion.yaml" <<EOF
@@ -166,8 +166,8 @@ printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] && printf "%s\n" 17.2.3-scope-fi
 printf '%s\n' '#!/bin/sh' 'exit 1' >"$work/public-leak-check.sh"
 chmod 700 "$work/omp" "$work/public-leak-check.sh"
 # Start with a clean environment: in particular neither KUBERNETES_SERVICE_HOST nor a live
-# session DB or operator credential can leak into config check.
-env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work" \
+# session DB or operator credential can leak into config check. Tmux requires state/bin first.
+env -i PATH="$work/state/bin:$PATH" HOME="$work/home" TMPDIR="$work" \
   XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
   LEGION_OMP_PATH="$work/omp" PUBLIC_LEAK_CHECK="$work/public-leak-check.sh" \
   "$work/legion" config check --config "$work/legion.yaml" 2>&1 | tee "$evidence/config-check.log" ||

@@ -1341,8 +1341,8 @@ stop_daemon() {
 check_stock_tmux_broker() {
   local file=$1 check_log=$evidence/logs/stock-config-$store.log
   start_daemon "$work/branch/legion" "$file" "$evidence/logs/stock-daemon-$store.log" "$branch_home" "$branch_profile"
-  if read_exec_env &&
-    exec_with_env "${daemon_env[@]}" -- "$daemon_bin" config check --config "$file" >"$check_log" 2>&1 &&
+  if (read_exec_env &&
+    exec_with_env "${daemon_env[@]}" -- "$daemon_bin" config check --config "$file") >"$check_log" 2>&1 &&
     stock_tmux_broker_off "$(cat "$check_log")" "$(boot_listing)"; then
     record_result "stock tmux broker" PASS "stock config check and live boot warned that tmux sessions have no broker pod registration and left answers off"
   else
