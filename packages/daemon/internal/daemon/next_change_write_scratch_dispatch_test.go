@@ -529,7 +529,7 @@ func TestANextChangesTodoHeldUntilPromotionLeavesItsChangeAgainstScratchDispatch
 		t.Fatalf("Dispatch answered the marked write %d, want 200", writes[0].answered)
 	}
 	passed := r.awaitResultFact(r.recordCheck(nextChangeWriteCheck, "pass", r.standIn.commitOnMain(doneByChecksPassCommit)))
-	r.awaitCloseRead(r.child, "the pass", passed, eachPasses(nextChangeWriteCheck))
+	r.awaitCloseReadApplied(r.child, "the pass", passed, eachPasses(nextChangeWriteCheck))
 	r.awaitIssue(r.child, "the pass: its change's end", func(issue api.Issue) error {
 		if issue.Generation != 2 || issue.Phase != phase.Verifying && issue.Phase != phase.Done {
 			return fmt.Errorf("it stands at generation %d in %s, want its change 2 ended, in verifying or closed on its checks", issue.Generation, issue.Phase)
