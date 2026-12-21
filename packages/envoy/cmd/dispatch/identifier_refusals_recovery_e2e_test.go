@@ -5160,7 +5160,13 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 //   - the display tree fill (texttreefill.go:382-388, the same at R and H), once each aligned hour
 //     under its lease, which the exercise holds only in its negative control, reads every stored
 //     text with no tree at its build's display tree version until its pass of that version is done
-//     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's.
+//     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's;
+//   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:64-68 at B
+//     e510ed74 and H, every process, no lease), woken at each commit that marks an ask, counts each
+//     marked ask, expands each pending row and, at its start among other times, fills each ask with
+//     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B; identifierKeptCountsOwed):
+//     owed for every mark, every pending row and every ask with no count, which R's startup would
+//     otherwise write.
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
@@ -5186,6 +5192,9 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{recoveryFillOwedWork[0], fmt.Sprintf(`SELECT count(*) FROM (SELECT 1) one WHERE NOT EXISTS (SELECT FROM text_tree_rebuild WHERE version = %d AND done)`,
 		pmdoc.DisplayTreeVersion)},
 	{recoveryFillOwedWork[1], recoveryFillOwedRows(pmdoc.DisplayTreeVersion)},
+	{"backlink_marks", `SELECT count(*) FROM backlink_marks`},
+	{"backlink_pending", `SELECT count(*) FROM backlink_pending`},
+	{"asks with no backlink_counts row", `SELECT count(*) FROM asks a WHERE NOT EXISTS (SELECT FROM backlink_counts c WHERE c.target_kind = 'ask' AND c.target_id = a.id::text)`},
 }
 
 // recoveryOwedWorkFor is the work recoveryAwaitNothingOwed waits on in a run of fillPass: all of
