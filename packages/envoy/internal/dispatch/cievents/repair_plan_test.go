@@ -48,9 +48,14 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 			held[sha]["ci_check_runs"] += runsPerSuite
 		}
 	}
-	seed(a, 1, 2, 10_000, "pull_request")
+	seed(a, 1, 2, 40_000, "pull_request")
 	seed(b, 4, 10, 20_000, "pull_request")
 	seed(c, 4, 1, 30_000, "merge_group")
+	for s := range 4 {
+		suite := int64(20_000 + s*100)
+		w.attempt(attemptSeed{run: suite + 50, attempt: 2, suite: suite, sha: b, status: "in_progress",
+			startedAt: new(mins(6)), updatedAt: mins(6), firstStored: mins(6), lastDeliv: new(mins(6))})
+	}
 	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_former_heads`)
 	// Sequential and bitmap scans off: the plan is the one the statement's own predicates admit,
 	// not one that tables of a few rows make cheaper.
