@@ -123,7 +123,10 @@ func judgeReread(args []string) (verdict, error) {
 		v.invalid = fmt.Sprintf("self-health took part in the observation: %q", line.msg)
 	}
 	if given == 3 {
-		reason, limited, note := judgeHold(holds, lines, *registry, begin, end, inside > 0, firstEnd)
+		if reason := interruptedRead(lines, *registry, begin, end); reason != "" && v.invalid == "" {
+			v.invalid = reason
+		}
+		reason, limited, note := judgeHold(holds, end.at, inside > 0, firstEnd)
 		if limited || v.invalid == "" {
 			v.invalid = reason
 		}
@@ -148,20 +151,41 @@ func startedInsideRead(o observation, install int64) bool {
 	return o.Status == http.StatusOK && o.Transport == "" && o.Start >= install+int64(time.Millisecond)
 }
 
-// judgeHold judges one phase's lines of the relay's log (holds), and the listener's log between the
-// read's install line (begin) and its completed line (end): the relay held the read's own watch
-// before the read's last message, saw no consumer of it made again, and ended the hold after an
-// answer inside the read, the first of which ended at firstEnd (counted says whether one did), and
-// before the read completed; and the read went on without a lost connection, a second watch or a
-// timed-out scan. It returns the first thing the run missed, "" when it missed nothing; limited
-// when the hold ended at its limit, whose reason replaces any other; and, for a hold that an answer
-// inside the read ended, a note that says how soon the release followed it.
-func judgeHold(holds []holdEntry, lines []logLine, registry string, begin, end logLine, counted bool, firstEnd int64) (reason string, limited bool, note string) {
+// interruptedRead names what the listener logged between the read's install line (begin) and its
+// completed line (end) that makes the read other than one uninterrupted read of the bucket, a held
+// one in particular: a lost NATS connection, a second watch of the bucket or a timed-out scan. It
+// returns "" when it logged none of them. The bus's text lines are timed to the second
+// (parseLogLine), so a line is inside the read by its place in the log, not by its time.
+func interruptedRead(lines []logLine, registry string, begin, end logLine) string {
+	for _, line := range lines {
+		if line.offset <= begin.offset || line.offset >= end.offset {
+			continue
+		}
+		switch {
+		case strings.Contains(line.msg, "envoy nats disconnected"):
+			return fmt.Sprintf("the listener lost its NATS connection during the read: %q", line.msg)
+		case installLine(registry)(line):
+			return "the listener installed a second watch of the bucket during the read"
+		case warmUpLine(registry, "timed out")(line):
+			return "a scan of the bucket timed out during the read"
+		}
+	}
+	return ""
+}
+
+// judgeHold judges one phase's lines of the relay's log (holds) around a read that completed at
+// completed: the relay held the read's own watch before the read's last message, saw no consumer of
+// it made again, and ended the hold after an answer inside the read, the first of which ended at
+// firstEnd (counted says whether one did), and before the read completed. It returns the first
+// thing the run missed, "" when it missed nothing; limited when the hold ended at its limit, whose
+// reason replaces any other; and, for a hold that an answer inside the read ended, a note that says
+// how soon the release followed it.
+func judgeHold(holds []holdEntry, completed int64, counted bool, firstEnd int64) (reason string, limited bool, note string) {
 	var watches, again, held, released []holdEntry
 	for _, h := range holds {
 		switch h.Event {
 		case holdCreate:
-			if h.Time >= end.at {
+			if h.Time >= completed {
 				continue
 			}
 			if h.Kind == createWatch {
@@ -177,21 +201,6 @@ func judgeHold(holds []holdEntry, lines []logLine, registry string, begin, end l
 				return fmt.Sprintf("the relay's hold reached its limit after %s with %d frames held: no answer inside the read released it", msTenths(h.Held), h.Frames), true, ""
 			}
 			released = append(released, h)
-		}
-	}
-	// The bus's text lines are timed to the second (parseLogLine), so a line is inside the read by
-	// its place in the log, not by its time.
-	for _, line := range lines {
-		if line.offset <= begin.offset || line.offset >= end.offset {
-			continue
-		}
-		switch {
-		case strings.Contains(line.msg, "envoy nats disconnected"):
-			return fmt.Sprintf("the listener lost its NATS connection during the read: %q", line.msg), false, ""
-		case installLine(registry)(line):
-			return "the listener installed a second watch of the bucket during the read", false, ""
-		case warmUpLine(registry, "timed out")(line):
-			return "a scan of the bucket timed out during the read", false, ""
 		}
 	}
 	if len(watches) != 1 {
@@ -218,8 +227,8 @@ func judgeHold(holds []holdEntry, lines []logLine, registry string, begin, end l
 	}
 	release := released[0]
 	switch {
-	case release.Time >= end.at:
-		return fmt.Sprintf("the relay released %s after the read completed: its hold did not keep the read under way", msTenths(release.Time-end.at)), false, ""
+	case release.Time >= completed:
+		return fmt.Sprintf("the relay released %s after the read completed: its hold did not keep the read under way", msTenths(release.Time-completed)), false, ""
 	case release.Time <= firstEnd:
 		return fmt.Sprintf("the relay released before any answer inside the read ended (%s before the first ended)", msTenths(firstEnd-release.Time)), false, ""
 	}

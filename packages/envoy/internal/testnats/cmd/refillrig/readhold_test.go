@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -516,6 +518,91 @@ func TestReadholdRefusesABucketItDoesNotKnow(t *testing.T) {
 	rig.requireEachKeyOnce("the watch", readholdRest(t, "the watch's records", watcher), false)
 	if lines := rig.lines(); len(lines) != 0 {
 		t.Fatalf("the relay logged %+v with no phase armed, want nothing", lines)
+	}
+}
+
+// A hold that has run past its limit ends as one that reached it, cause limit, also where the
+// release file is already there when the relay looks, and also where the relay saw the file before
+// the limit and releases after it: the judge makes only a limit release INVALID, so an observed
+// release with a hold past the limit would pass a phase that a pause of the machine decided.
+func TestReadholdReleasesAHoldPastItsLimitAsLimited(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	for _, c := range []struct {
+		name    string
+		release func(*testing.T, *readholdRelay, *heldRead)
+	}{
+		{"the release file there at the look", func(t *testing.T, r *readholdRelay, h *heldRead) { r.awaitRelease(testnats.Context(t), h) }},
+		{"an observed release that comes past the limit", func(_ *testing.T, r *readholdRelay, h *heldRead) { r.release(h, releaseObserved) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			control := t.TempDir()
+			if err := os.WriteFile(filepath.Join(control, "release"), nil, 0o600); err != nil {
+				t.Fatalf("create the release file: %v", err)
+			}
+			var log bytes.Buffer
+			relay := &readholdRelay{cfg: readholdConfig{control: control, log: &log, limit: limit}}
+			phase := &holdPhase{name: "late", stream: "KV_late", conn: 1, sid: "7"}
+			held := &heldRead{phase: phase, link: &holdLink{number: 1, toClient: bufio.NewWriter(io.Discard)}, sid: "7", began: time.Now().Add(-2 * limit)}
+			relay.hold = held
+			c.release(t, relay, held)
+			var release holdEntry
+			if err := json.Unmarshal(log.Bytes(), &release); err != nil {
+				t.Fatalf("read the relay's release line %q: %v", log.String(), err)
+			}
+			if release.Event != holdRelease || release.Cause != releaseLimit || time.Duration(release.Held) < limit {
+				t.Fatalf("release line %+v, want cause %s after a hold of %s or longer", release, releaseLimit, limit)
+			}
+		})
+	}
+}
+
+// Only a record of the bound watch's own subscription begins the hold: a record of another
+// subscription on the same connection, past half its own first pending count, passes. And once
+// nats.go has made the bound watch's consumer again, no record begins a hold in that phase.
+func TestReadholdBeginsAHoldOnlyOnTheBoundWatchBeforeItIsMadeAgain(t *testing.T) {
+	record := func(sid string, seq, pending uint64) ([]string, []byte) {
+		reply := fmt.Sprintf("$JS.ACK.KV_bound.c%s.1.%d.%d.1797000000000000000.%d", sid, seq, seq, pending)
+		frame := fmt.Appendf(nil, "MSG $KV.bound.k%d %s %s 2\r\nv1\r\n", seq, sid, reply)
+		return []string{"MSG", fmt.Sprintf("$KV.bound.k%d", seq), sid, reply, "2"}, frame
+	}
+	relayWith := func(phase *holdPhase) (*readholdRelay, *holdLink) {
+		var log bytes.Buffer
+		relay := &readholdRelay{cfg: readholdConfig{log: &log, limit: time.Hour}, phase: phase}
+		return relay, &holdLink{number: 1, toClient: bufio.NewWriter(io.Discard)}
+	}
+
+	relay, link := relayWith(&holdPhase{name: "bound", stream: "KV_bound", conn: 1, sid: "7", remade: map[string]bool{}})
+	fields, frame := record("7", 1, 10)
+	if held, began := relay.holds(link, fields, frame); held || began != nil {
+		t.Fatalf("the bound watch's first record, 10 pending: held %v, began %v, want it passed", held, began)
+	}
+	fields, frame = record("9", 6, 4)
+	if held, began := relay.holds(link, fields, frame); held || began != nil {
+		t.Fatalf("another subscription's record, 4 pending: held %v, began %v, want it passed", held, began)
+	}
+	fields, frame = record("7", 6, 5)
+	if held, began := relay.holds(link, fields, frame); !held || began == nil {
+		t.Fatalf("the bound watch's record at half its first pending count: held %v, began %v, want the hold begun", held, began)
+	}
+
+	relay, link = relayWith(&holdPhase{name: "remade", stream: "KV_bound", conn: 1, sid: "8", remade: map[string]bool{"_INBOX.again": true}})
+	for _, at := range []struct{ seq, pending uint64 }{{1, 10}, {6, 4}} {
+		fields, frame = record("8", at.seq, at.pending)
+		if held, began := relay.holds(link, fields, frame); held || began != nil {
+			t.Fatalf("a record of the watch made again, %d pending: held %v, began %v, want it passed", at.pending, held, began)
+		}
+	}
+}
+
+// A release file left from before is gone once the relay is armed, so it cannot end the new
+// phase's hold as soon as that hold begins.
+func TestReadholdArmingRemovesAReleaseFileLeftFromBefore(t *testing.T) {
+	rig := startReadhold(t, time.Hour, 1, 16)
+	rig.release()
+	rig.arm("next", "sessions")
+	rig.next("the armed line", isEvent(holdArmed))
+	if _, err := os.Stat(filepath.Join(rig.control, "release")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the release file left from before, after the armed line: %v, want it gone", err)
 	}
 }
 

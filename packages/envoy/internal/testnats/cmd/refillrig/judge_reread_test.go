@@ -119,17 +119,8 @@ func (p rereadPhase) judge(t *testing.T, holds bool) verdict {
 	dir := t.TempDir()
 	logPath, obsPath, holdsPath := filepath.Join(dir, "listener.log"), filepath.Join(dir, "obs.jsonl"), filepath.Join(dir, "readhold.jsonl")
 	writeRereadFile(t, logPath, strings.Join(p.log, "\n")+"\n")
-	var obs strings.Builder
-	for _, o := range p.obs {
-		line, err := json.Marshal(o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		obs.Write(line)
-		obs.WriteByte('\n')
-	}
-	writeRereadFile(t, obsPath, obs.String())
-	earlier, phase := holdLines(t, p.earlier), holdLines(t, p.holds)
+	writeRereadFile(t, obsPath, jsonLines(t, p.obs...))
+	earlier, phase := jsonLines(t, p.earlier...), jsonLines(t, p.holds...)
 	writeRereadFile(t, holdsPath, earlier+phase)
 	args := []string{"-log", logPath, "-offset", "0", "-registry", "session registry", "-obs", obsPath, "-before", "a=2:1,b=2:1", "-after", "a=2:1,b=2:1"}
 	if holds {
@@ -140,20 +131,6 @@ func (p rereadPhase) judge(t *testing.T, holds bool) verdict {
 		t.Fatalf("judge reread: %v", err)
 	}
 	return v
-}
-
-func holdLines(t *testing.T, entries []holdEntry) string {
-	t.Helper()
-	var b strings.Builder
-	for _, h := range entries {
-		line, err := json.Marshal(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		b.Write(line)
-		b.WriteByte('\n')
-	}
-	return b.String()
 }
 
 func writeRereadFile(t *testing.T, path, text string) {
@@ -225,12 +202,44 @@ func TestJudgeRereadPassesAHeldReadThatAPollObserved(t *testing.T) {
 	})
 }
 
-func TestJudgeRereadIsInvalidWithoutAHold(t *testing.T) {
+// The relay holds a phase's read once and releases it once: no hold or two, and no release or two,
+// are each INVALID.
+func TestJudgeRereadIsInvalidWithoutOneHold(t *testing.T) {
 	wantReread(t, heldRereadPhase(t).without(holdHold).judge(t, true), "the relay logged 0 holds of the read's watch")
+	p := heldRereadPhase(t)
+	second := *p.entry(t, holdHold)
+	second.Time, second.Seq = rereadAt(6), 4
+	p.holds = append(p.holds, second)
+	wantReread(t, p.judge(t, true), "the relay logged 2 holds of the read's watch")
 }
 
 func TestJudgeRereadIsInvalidWithoutOneRelease(t *testing.T) {
 	wantReread(t, heldRereadPhase(t).without(holdRelease).judge(t, true), "the relay logged 0 releases")
+	p := heldRereadPhase(t)
+	second := *p.entry(t, holdRelease)
+	second.Time = rereadAt(40)
+	p.holds = append(p.holds, second)
+	wantReread(t, p.judge(t, true), "the relay logged 2 releases")
+}
+
+// The release must follow the end of the earliest-ending answer inside the read, and the gap counts
+// from that end: not the end of a later answer, nor of the answer that began first.
+func TestJudgeRereadTimesTheReleaseFromTheEarliestEndInsideTheRead(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		inside []observation
+	}{
+		{"the earlier of two answers", []observation{rereadAnswer(rereadAt(10), rereadAt(30)), rereadAnswer(rereadAt(40), rereadAt(60))}},
+		{"an answer that began later and ended earlier", []observation{rereadAnswer(rereadAt(10), rereadAt(50)), rereadAnswer(rereadAt(20), rereadAt(30))}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := heldRereadPhase(t)
+			p.obs = append(c.inside, p.obs[1:]...)
+			v := p.judge(t, true)
+			wantReread(t, v, "")
+			wantNote(t, v, "released it 4.0ms after")
+		})
+	}
 }
 
 // A hold that reached its limit gives the limit's reason in place of any other: of a release

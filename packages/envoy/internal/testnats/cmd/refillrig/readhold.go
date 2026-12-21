@@ -663,19 +663,19 @@ func ackRecord(reply, stream string) (seq, pending uint64, record bool) {
 	return seq, pending, seqErr == nil && pendingErr == nil
 }
 
-// awaitRelease releases h once the release file exists, which it looks for every millisecond, or
-// once h has held for the limit, whichever comes first, unless ctx ends first.
+// awaitRelease releases h once h has held for the limit, or once the release file exists, which it
+// looks for every millisecond, whichever comes first, unless ctx ends first.
 func (r *readholdRelay) awaitRelease(ctx context.Context, h *heldRead) {
 	path := filepath.Join(r.cfg.control, "release")
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
-		if _, err := os.Stat(path); err == nil {
-			r.release(h, releaseObserved, time.Now())
+		if time.Since(h.began) >= r.cfg.limit {
+			r.release(h, releaseLimit)
 			return
 		}
-		if now := time.Now(); now.Sub(h.began) >= r.cfg.limit {
-			r.release(h, releaseLimit, now)
+		if _, err := os.Stat(path); err == nil {
+			r.release(h, releaseObserved)
 			return
 		}
 		select {
@@ -686,12 +686,18 @@ func (r *readholdRelay) awaitRelease(ctx context.Context, h *heldRead) {
 	}
 }
 
-// release ends h, which the relay decided at at to release for cause: under the client
-// connection's mutex it ends the hold and writes the held frames to the client in their order, then
-// logs the release and removes the release file. The held records count as passed to the bound
-// watch while it still has the subscription h held.
-func (r *readholdRelay) release(h *heldRead, cause string, at time.Time) {
+// release ends h for cause: under the client connection's mutex it takes the release's time, ends
+// the hold and writes the held frames to the client in their order, then logs the release and
+// removes the release file. A hold that has run for the limit by that time is logged as reaching
+// it, whatever ended it: the judge passes an observed release, and the time between the look for
+// the release file and this one can carry the hold past its limit. The held records count as
+// passed to the bound watch while it still has the subscription h held.
+func (r *readholdRelay) release(h *heldRead, cause string) {
 	h.link.mu.Lock()
+	at := time.Now()
+	if at.Sub(h.began) >= r.cfg.limit {
+		cause = releaseLimit
+	}
 	r.mu.Lock()
 	r.hold = nil
 	if h.phase.sid == h.sid {

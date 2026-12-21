@@ -293,6 +293,7 @@ listener_start_offset=0
 verdicts=()
 verdict_names=()
 phase_result=""
+phase_fatal=0
 
 say() { printf 'e2e-refill: %s\n' "$*" >&2; }
 
@@ -607,6 +608,16 @@ arm_readhold() {
   done
 }
 
+# end_phase ends a reread phase in which the rig could not do what the arguments name: it continues
+# the listener, stops the polls and sets phase_fatal, since what the next phase's buckets hold is
+# then unknown.
+end_phase() {
+  kill -CONT "$listener_pid"
+  poll_stop
+  phase_result="INVALID the rig could not $*"
+  phase_fatal=1
+}
+
 # reread_phase recreates one bucket clear of a self-health tick, polls both lists until the read
 # of the new bucket has completed, and judges it into phase_result. The listener is stopped while
 # the rig deletes, creates and fills the bucket, so the read its watcher begins once it runs again
@@ -624,6 +635,7 @@ reread_phase() {
     registry="interest registry"
     steady_list=sessions
   fi
+  phase_fatal=0
   offset="$(log_offset)"
   holds_offset="$(stat -c %s "$readhold_log")"
   poll_start "$name" "$steady_list" "$universe"
@@ -631,15 +643,11 @@ reread_phase() {
   say "${name}: recreating the ${kind} bucket with ${after} and ${reread_markers} delete markers, the listener stopped"
   kill -STOP "$listener_pid"
   if ! "$rig" recreate -nats "$nats_url" -bucket "$kind" -sets "$after" -markers "$reread_markers" >&2; then
-    kill -CONT "$listener_pid"
-    poll_stop
-    phase_result="INVALID the rig could not recreate the ${kind} bucket"
+    end_phase "recreate the ${kind} bucket"
     return 0
   fi
   if ! arm_readhold "$name" "$kind" "$holds_offset"; then
-    kill -CONT "$listener_pid"
-    poll_stop
-    phase_result="INVALID the rig could not arm the relay for the ${kind} bucket"
+    end_phase "arm the relay for the ${kind} bucket"
     return 0
   fi
   kill -CONT "$listener_pid"
@@ -647,7 +655,7 @@ reread_phase() {
   if begin="$(await_line -offset "$offset" -match "${registry} bucket was recreated;" -timeout 75s)"; then
     if ! "$rig" release -obs "${run_dir}/${name}-${kind}.jsonl" -after-ns "${begin%% *}" \
       -release "${readhold_dir}/release" -timeout 10s >"${run_dir}/${name}-release.txt"; then
-      say "${name}: no answer of the ${kind} list that began inside the read ended within 10 seconds; the relay released at its limit"
+      say "${name}: no answer of the ${kind} list that began inside the read ended within 10 seconds; only the relay's limit ends its hold"
     fi
     completed="$(await_line -offset "$offset" -match "${registry} cache warm-up@completed" \
       -after-ns "${begin%% *}" -timeout 90s)" || completed=""
@@ -702,7 +710,7 @@ run_reread() {
     reread_phase "$name" "$kind" "$before" "$after" "$steady" "$universe"
     phases+=("${label}: ${phase_result}")
     say "${phases[-1]}"
-    [[ "$phase_result" != "INVALID the rig could not recreate"* && "$phase_result" != "INVALID the rig could not arm"* ]] || break
+    ((phase_fatal == 0)) || break
   done
   stop_listener
   stop_readhold

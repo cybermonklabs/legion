@@ -25,7 +25,7 @@ func releaseAt(ms int64) int64 { return releaseInstall + ms*int64(time.Milliseco
 // 200 that began at the install line's time, the refilling 503 that began 5 ms after it, and a 200
 // the poll could not decode.
 func releaseUncounted(t testing.TB) string {
-	return releasePollLines(t,
+	return jsonLines(t,
 		rereadAnswer(releaseAt(0), releaseAt(20)),
 		observation{List: "sessions", Start: releaseAt(5), End: releaseAt(7), Status: http.StatusServiceUnavailable, RetryAfter: refillingRetryAfter, Error: refillingMessage, Code: refillingCode},
 		observation{List: "sessions", Start: releaseAt(3), End: releaseAt(9), Status: http.StatusOK, Transport: "undecodable 200: unexpected end of JSON input"},
@@ -36,11 +36,11 @@ func releaseUncounted(t testing.TB) string {
 // install line.
 var releaseCounted = rereadAnswer(releaseAt(2), releaseAt(31))
 
-// releasePollLines is a poll's file of answers, one line each as runPoll writes them.
-func releasePollLines(t testing.TB, answers ...observation) string {
+// jsonLines is values as JSON lines, one each, as a poll writes its answers and the relay its log.
+func jsonLines[T any](t testing.TB, values ...T) string {
 	t.Helper()
 	var b strings.Builder
-	for _, o := range answers {
+	for _, o := range values {
 		line, err := json.Marshal(o)
 		if err != nil {
 			t.Fatal(err)
@@ -99,7 +99,7 @@ func wantReleased(t testing.TB, path, printed string, began, ended int64) {
 func TestReleaseCreatesTheFileForTheFirstAnswerThatBeganInsideTheRead(t *testing.T) {
 	dir := t.TempDir()
 	poll, release := filepath.Join(dir, "poll.jsonl"), filepath.Join(dir, "release")
-	appendReleasePoll(t, poll, releaseUncounted(t)+releasePollLines(t, releaseCounted))
+	appendReleasePoll(t, poll, releaseUncounted(t)+jsonLines(t, releaseCounted))
 	var out bytes.Buffer
 	began := time.Now().UnixNano()
 	if err := releaseWhenObserved(releaseArgs(poll, release, "1m"), &out); err != nil {
@@ -140,7 +140,7 @@ func TestReleaseFollowsAPollFileWrittenAfterItStarts(t *testing.T) {
 		following("before the poll's file exists")
 		appendReleasePoll(t, poll, releaseUncounted(t))
 		following("with no answer inside the read")
-		counted := releasePollLines(t, releaseCounted)
+		counted := jsonLines(t, releaseCounted)
 		appendReleasePoll(t, poll, counted[:len(counted)/2])
 		following("with the answer inside the read half written")
 
