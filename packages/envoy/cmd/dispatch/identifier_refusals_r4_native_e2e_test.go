@@ -4319,11 +4319,12 @@ func r4NativeMovedRoleOffPath(seen r4NativeNATSSeen) bool {
 // claim read answered since the arm, no read answered after the first claim read and none in flight,
 // each judged without the reads off the send's path (r4NativeMovedRoleOffPathReads). A read
 // answered before the first claim read is none of the send's, which reads nothing before it, and
-// neither is a listener timer's stream read (r4NativeMovedRoleBackgroundRead) answered anywhere:
-// the cut follows the claim reads' answers whatever else the connection carried. The target read
-// starts only once the second answer reaches the listener, so the record is the same whether the
-// try won or missed. The reason names a read by r4NativeNATSSeenLabel, which holds no key.
-func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) string {
+// neither is a listener timer's read (r4NativeMovedRoleBackgroundRead, durable the retention durable
+// the try's stack holds) answered anywhere: the cut follows the claim reads' answers whatever else
+// the connection carried. The target read starts only once the second answer reaches the listener,
+// so the record is the same whether the try won or missed. The reason names a read by
+// r4NativeNATSSeenLabel, which holds no key.
+func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string) string {
 	if !landing.Fired {
 		return "the cut did not fire"
 	}
@@ -4335,7 +4336,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 	claims := 0
 	for _, seen := range landing.Answered {
 		switch {
-		case r4NativeMovedRoleOffPath(seen), r4NativeMovedRoleBackgroundRead(seen):
+		case r4NativeMovedRoleOffPath(seen), r4NativeMovedRoleBackgroundRead(seen, durable):
 		case isClaim(seen.Subject, seen.Body):
 			claims++
 		case claims > 0:
@@ -4383,21 +4384,76 @@ var r4NativeMovedRoleBackgroundStreamInfos = []string{
 // another try within its probe's budget.
 const r4NativeMissBackgroundStreamInfo = "background-stream-info"
 
-// r4NativeMovedRoleBackgroundRead reports whether seen is one of
-// r4NativeMovedRoleBackgroundStreamInfos: its whole subject, with no body.
-func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen) bool {
-	return len(seen.Body) == 0 && slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, seen.Subject)
+// r4NativeMovedRoleBackgroundRead reports whether seen is a read a listener sends on its own timers
+// beside a moved-role send, with no body: one of r4NativeMovedRoleBackgroundStreamInfos, or, where
+// the try's stack holds the notification stream's retention durable (durable, "" where it holds
+// none), that durable's read (r4NativeRetentionDurableRead).
+func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen, durable string) bool {
+	if len(seen.Body) != 0 {
+		return false
+	}
+	return slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, seen.Subject) || durable != "" && seen.Subject == r4NativeRetentionDurableRead(durable)
+}
+
+// r4NativeRetentionDurableRead is the subject of the read of the notification stream's retention
+// durable that B's and H's listener sends with no body. Its start holds the stream's retention
+// (client.HoldRetention, cmd/listener/main.go:2412-2416 at da72fb0f), so each keeper pass every
+// 30 s (internal/bus/keeper.go:149-154) and each start's or reconnect's ensure (:168-174,
+// internal/bus/nats.go:1649-1651) first ensures the durable (createRetentionDurableFirst,
+// internal/bus/retention_durable.go:260-276), which reads it.
+func r4NativeRetentionDurableRead(durable string) string {
+	return "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS." + durable
+}
+
+// r4NativeRetentionDurable is the notification stream's retention durable as s's own NATS holds it,
+// by its name there, and "" where it holds none, as a stack whose listener makes no retention steps
+// does. B's and H's listener names it keep-to-max-age-g and the stream's generation
+// (retentionDurableName, internal/bus/retention_durable.go:22-29 at da72fb0f); NATS holding more
+// than one names none the case can give the listener, and fails the case.
+func r4NativeRetentionDurable(t *testing.T, s *identifierRoleStack) string {
+	t.Helper()
+	var names []string
+	for name := range s.Probes.NATSJetStream.ConsumerNames("ENVOY_NOTIFICATIONS") {
+		if strings.HasPrefix(name, "keep-to-max-age-g") {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 1 {
+		t.Fatalf("%s's NATS holds %d retention durables on ENVOY_NOTIFICATIONS: %v", s.Role, len(names), names)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
+// r4NativeLogRetentionDurableReads logs, on a line prefixed "retention-durable:", the retention
+// durable role's stack holds (durable, "" for none) and how many of its reads landing records
+// answered and in flight, so a run shows each read the cut judgment set aside.
+func r4NativeLogRetentionDurableReads(t *testing.T, role, durable string, landing r4NativeNATSCutLanding) {
+	t.Helper()
+	count := func(seen []r4NativeNATSSeen) int {
+		n := 0
+		for _, s := range seen {
+			if durable != "" && len(s.Body) == 0 && s.Subject == r4NativeRetentionDurableRead(durable) {
+				n++
+			}
+		}
+		return n
+	}
+	t.Logf("retention-durable: role=%s durable=%q answered=%d in_flight=%d", role, durable, count(landing.Answered), count(landing.InFlight))
 }
 
 // r4NativeMovedRoleBackgroundStreamInfo reports whether landing shows the cut just after the role's
 // two claim reads, its answered reads judged as r4NativeMovedRoleCutMisplaced judges them, with
-// exactly one request in flight: a background stream read (r4NativeMovedRoleBackgroundRead).
-func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool) bool {
-	if len(landing.InFlight) != 1 || !r4NativeMovedRoleBackgroundRead(landing.InFlight[0]) {
+// exactly one request in flight: a background read (r4NativeMovedRoleBackgroundRead) of a stack
+// holding durable.
+func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string) bool {
+	if len(landing.InFlight) != 1 || !r4NativeMovedRoleBackgroundRead(landing.InFlight[0], durable) {
 		return false
 	}
 	landing.InFlight = nil
-	return r4NativeMovedRoleCutMisplaced(landing, isClaim) == ""
+	return r4NativeMovedRoleCutMisplaced(landing, isClaim, durable) == ""
 }
 
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
@@ -4584,15 +4640,16 @@ type r4NativeMovedRoleTry struct {
 // listener's answer to the send, its status and its body's error: r4NativeMovedRoleHitClass where
 // the answer is the target read's reconnect wait (r4NativeMovedRoleHit), and the miss
 // r4NativeMovedRoleMiss names otherwise. The record is judged first, since a cut elsewhere stages no
-// race whatever the answer: r4NativeMissBackgroundStreamInfo where it shows a background stream read
-// alone in flight just after the claim reads (r4NativeMovedRoleBackgroundStreamInfo), and "" with
-// why the try fails the case where the cut fell elsewhere than just after the role's two claim reads
-// (r4NativeMovedRoleCutMisplaced). It is "" with why too where the answer names neither.
-func r4NativeMovedRoleTryClass(role, holder, shown string, landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, status int, errText string) (string, string) {
-	if r4NativeMovedRoleBackgroundStreamInfo(landing, isClaim) {
+// race whatever the answer: r4NativeMissBackgroundStreamInfo where it shows a background read
+// alone in flight just after the claim reads (r4NativeMovedRoleBackgroundStreamInfo, durable the
+// retention durable the try's stack holds), and "" with why the try fails the case where the cut
+// fell elsewhere than just after the role's two claim reads (r4NativeMovedRoleCutMisplaced). It is
+// "" with why too where the answer names neither.
+func r4NativeMovedRoleTryClass(role, holder, shown string, landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string, status int, errText string) (string, string) {
+	if r4NativeMovedRoleBackgroundStreamInfo(landing, isClaim, durable) {
 		return r4NativeMissBackgroundStreamInfo, ""
 	}
-	if misplaced := r4NativeMovedRoleCutMisplaced(landing, isClaim); misplaced != "" {
+	if misplaced := r4NativeMovedRoleCutMisplaced(landing, isClaim, durable); misplaced != "" {
 		return "", "the cut fell elsewhere than just after the role's two claim reads: " + misplaced
 	}
 	if r4NativeMovedRoleHit(holder, shown, status, errText) {
@@ -4705,7 +4762,7 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 		{"another bucket's read in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{interests}}, r4NativeNATSSeenLabel(interests) + " was in flight"},
 		{"another key of the selection bucket in flight", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{selection}}, r4NativeNATSSeenLabel(selection) + " was in flight"},
 	} {
-		why := r4NativeMovedRoleCutMisplaced(c.landing, isClaim)
+		why := r4NativeMovedRoleCutMisplaced(c.landing, isClaim, "")
 		if (why == "") != (c.why == "") || !strings.Contains(why, c.why) {
 			t.Errorf("%s: why=%q, want %q", c.name, why, c.why)
 		}
@@ -4716,9 +4773,12 @@ func TestR4NativeMovedRoleCutLandsJustAfterTheTwoClaimReads(t *testing.T) {
 // stream read's class to a record whose cut fired just after the role's two claim reads with one
 // request in flight, a body-less read of the state of the role, session, interest or known-session
 // bucket's stream or of the notification stream: such a try is that miss even where the listener
-// answered the reconnect wait. It fails, naming why, the same record with a read of another
-// stream's state in flight, one asked with a body, one beside the holder's session read or the
-// cutover marker's read, and one whose cut did not fire or holds a third claim read.
+// answered the reconnect wait, and so is the retention durable's body-less read on a stack holding
+// that durable, which is set aside too where it was answered between the claim reads. It fails,
+// naming why, the same record with a read of another stream's state in flight, one asked with a
+// body, one beside the holder's session read or the cutover marker's read, and one whose cut did
+// not fire or holds a third claim read; and with another consumer's read, the durable's read on a
+// stack without it, in flight or answered, and the durable's read asked with a body.
 func TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads(t *testing.T) {
 	t.Parallel()
 	const role, holder = "r4-d06-moved-role", "TRMVDORDAA-TRMVDORDBB"
@@ -4737,9 +4797,18 @@ func TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads(t *
 		return r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: inFlight}
 	}
 	for _, stream := range []string{"KV_envoy_roles", "KV_envoy_sessions", "KV_envoy_interests", "KV_envoy_known_sessions", "ENVOY_NOTIFICATIONS"} {
-		if class, why := r4NativeMovedRoleTryClass(role, holder, holder, after(streamInfo(stream)), isClaim, http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
+		if class, why := r4NativeMovedRoleTryClass(role, holder, holder, after(streamInfo(stream)), isClaim, "", http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
 			t.Errorf("%s's stream info alone in flight: class=%q why=%q, want %q", stream, class, why, r4NativeMissBackgroundStreamInfo)
 		}
+	}
+	const durable = "keep-to-max-age-g6"
+	held := r4NativeNATSSeen{Subject: r4NativeRetentionDurableRead(durable)}
+	if class, why := r4NativeMovedRoleTryClass(role, holder, holder, after(held), isClaim, durable, http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
+		t.Errorf("the retention durable's read alone in flight on a stack holding it: class=%q why=%q, want %q", class, why, r4NativeMissBackgroundStreamInfo)
+	}
+	between := r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, held, claim}}
+	if class, why := r4NativeMovedRoleTryClass(role, holder, holder, between, isClaim, durable, http.StatusServiceUnavailable, wait); class != r4NativeMovedRoleHitClass || why != "" {
+		t.Errorf("the retention durable's read answered between the claim reads on a stack holding it: class=%q why=%q, want %q", class, why, r4NativeMovedRoleHitClass)
 	}
 	const misplaced = "the cut fell elsewhere than just after the role's two claim reads: "
 	roles, other := streamInfo("KV_envoy_roles"), streamInfo("KV_envoy_other")
@@ -4756,7 +4825,25 @@ func TestR4NativeMovedRoleBackgroundStreamInfoIsAMissAloneAfterTheClaimReads(t *
 		{"a named stream's info with no cut", r4NativeNATSCutLanding{Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{roles}}, misplaced + "the cut did not fire"},
 		{"a named stream's info after a third claim read", r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim, claim}, InFlight: []r4NativeNATSSeen{roles}}, misplaced + r4NativeNATSSeenLabel(roles) + " was in flight"},
 	} {
-		class, why := r4NativeMovedRoleTryClass(role, holder, holder, c.landing, isClaim, http.StatusServiceUnavailable, wait)
+		class, why := r4NativeMovedRoleTryClass(role, holder, holder, c.landing, isClaim, "", http.StatusServiceUnavailable, wait)
+		if class != "" || !strings.HasPrefix(why, c.why) {
+			t.Errorf("%s: class=%q why=%q, want no class and %q", c.name, class, why, c.why)
+		}
+	}
+	another := r4NativeNATSSeen{Subject: "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.envoy-listener"}
+	bodied := r4NativeNATSSeen{Subject: held.Subject, Body: []byte(`{}`)}
+	for _, c := range []struct {
+		name, durable string
+		landing       r4NativeNATSCutLanding
+		why           string
+	}{
+		{"another consumer's read in flight", durable, after(another), misplaced + r4NativeNATSSeenLabel(another) + " was in flight"},
+		{"the retention durable's read in flight on a stack without it", "", after(held), misplaced + r4NativeNATSSeenLabel(held) + " was in flight"},
+		{"the retention durable's read answered between the claim reads on a stack without it", "", between,
+			misplaced + r4NativeNATSSeenLabel(held) + " was answered after the first claim read"},
+		{"the retention durable's read asked with a body", durable, after(bodied), misplaced + r4NativeNATSSeenLabel(bodied) + " was in flight"},
+	} {
+		class, why := r4NativeMovedRoleTryClass(role, holder, holder, c.landing, isClaim, c.durable, http.StatusServiceUnavailable, wait)
 		if class != "" || !strings.HasPrefix(why, c.why) {
 			t.Errorf("%s: class=%q why=%q, want no class and %q", c.name, class, why, c.why)
 		}
@@ -4902,7 +4989,7 @@ func TestR4NativeMovedRoleMeasureCountsEachTryByItsClass(t *testing.T) {
 		{"a lost target read", http.StatusServiceUnavailable, target(holder) + lost, r4NativeMissTargetLost},
 		{"a refused target read", http.StatusServiceUnavailable, refused(holder), r4NativeMissTargetRefused},
 	} {
-		class, why := r4NativeMovedRoleTryClass(role, holder, holder, landed, isClaim, c.status, c.text)
+		class, why := r4NativeMovedRoleTryClass(role, holder, holder, landed, isClaim, "", c.status, c.text)
 		if class != c.class || why != "" {
 			t.Errorf("%s: class=%q why=%q, want %q", c.name, class, why, c.class)
 			continue
@@ -4910,7 +4997,7 @@ func TestR4NativeMovedRoleMeasureCountsEachTryByItsClass(t *testing.T) {
 		m.add(t, r4NativeMovedRoleTry{status: c.status, errText: c.text, landing: landed, class: class})
 	}
 	background := r4NativeNATSCutLanding{Fired: true, Answered: []r4NativeNATSSeen{claim, claim}, InFlight: []r4NativeNATSSeen{{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions"}}}
-	if class, why := r4NativeMovedRoleTryClass(role, holder, holder, background, isClaim, http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
+	if class, why := r4NativeMovedRoleTryClass(role, holder, holder, background, isClaim, "", http.StatusServiceUnavailable, wait); class != r4NativeMissBackgroundStreamInfo || why != "" {
 		t.Errorf("the reconnect wait beside a background stream read: class=%q why=%q, want %q", class, why, r4NativeMissBackgroundStreamInfo)
 	} else {
 		m.add(t, r4NativeMovedRoleTry{status: http.StatusServiceUnavailable, errText: wait, landing: background, class: class})
@@ -4935,7 +5022,7 @@ func TestR4NativeMovedRoleMeasureCountsEachTryByItsClass(t *testing.T) {
 		{"another holder's reconnect wait", holder, holder, landed, http.StatusServiceUnavailable, target("r4-d06-disp-clean") + "bus: NATS is reconnecting: context deadline exceeded", neither},
 		{"a refused target read of a lone-CR holder", loneCR, r4NativeLoneCRWords, landed, http.StatusServiceUnavailable, refused(loneCR), neither + ": " + r4NativeTargetRefusedBadKey},
 	} {
-		class, why := r4NativeMovedRoleTryClass(role, c.holder, c.shown, c.landing, isClaim, c.status, c.text)
+		class, why := r4NativeMovedRoleTryClass(role, c.holder, c.shown, c.landing, isClaim, "", c.status, c.text)
 		if class != "" || !strings.HasPrefix(why, c.why) {
 			t.Errorf("%s: class=%q why=%q, want no class and %q", c.name, class, why, c.why)
 		}
@@ -4985,11 +5072,11 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 	// convertedBy reports whether role's answer for roleName, which no class explains with the
 	// holder whole as the rehearsal head shows it, is one the enforcement build's words explain: the
 	// head converted it.
-	convertedBy := func(role, roleName string, landing r4NativeNATSCutLanding, isClaim func(string, []byte) bool, status int, errText string) bool {
+	convertedBy := func(role, roleName string, landing r4NativeNATSCutLanding, isClaim func(string, []byte) bool, durable string, status int, errText string) bool {
 		if !raw || role != "H" || !r4NativeHoldsLoneCR(holderID) {
 			return false
 		}
-		_, why := r4NativeMovedRoleTryClass(roleName, holderID, form.shown(), landing, isClaim, status, errText)
+		_, why := r4NativeMovedRoleTryClass(roleName, holderID, form.shown(), landing, isClaim, durable, status, errText)
 		return why == ""
 	}
 	// unnamed is the text of an answer no miss names, with the form's side tokens written as <L> and
@@ -5055,8 +5142,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			})
 			landing := natsProxy.CutLanding()
 			_, errText := r4NativeJSONErrorField(t, ans.body)
-			class, why := r4NativeMovedRoleTryClass(roleName, holderID, shownBy(role), landing, isClaim, ans.status, errText)
-			if why != "" && convertedBy(role, roleName, landing, isClaim, ans.status, errText) {
+			durable := r4NativeRetentionDurable(t, eph.Stack)
+			r4NativeLogRetentionDurableReads(t, role, durable, landing)
+			class, why := r4NativeMovedRoleTryClass(roleName, holderID, shownBy(role), landing, isClaim, durable, ans.status, errText)
+			if why != "" && convertedBy(role, roleName, landing, isClaim, durable, ans.status, errText) {
 				t.Fatalf("%s target-read/moved-role-send %s %d: kept protection (R4 rule D06): the rehearsal head shows the lone-CR holder by its words (status=%d error_sha=%s text=%s)",
 					role, kind, try, ans.status, sha256HexString(errText)[:12], unnamed(errText))
 			}
@@ -5237,8 +5326,10 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			// Whether the try hit the target read is the listener's own answer to the send:
 			// Dispatch records that answer in its own words, which the case then judges.
 			status, answer, sent := r4NativeSendAnswer(t, eph.ListenerProxy)
-			class, why := r4NativeMovedRoleTryClass(roleName, holderID, shownBy(role), landing, isClaim, status, answer)
-			if why != "" && convertedBy(role, roleName, landing, isClaim, status, answer) {
+			durable := r4NativeRetentionDurable(t, eph.Stack)
+			r4NativeLogRetentionDurableReads(t, role, durable, landing)
+			class, why := r4NativeMovedRoleTryClass(roleName, holderID, shownBy(role), landing, isClaim, durable, status, answer)
+			if why != "" && convertedBy(role, roleName, landing, isClaim, durable, status, answer) {
 				t.Fatalf("%s D06 dispatch message %s %d: kept protection (R4 rule D06): the rehearsal head's listener shows the lone-CR holder by its words (sent=%t status=%d error_sha=%s text=%s)",
 					role, kind, try, sent, status, sha256HexString(answer)[:12], unnamed(answer))
 			}
