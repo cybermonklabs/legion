@@ -92,14 +92,6 @@
 #     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX
 #     (timescale/pg_textsearch#584, fixed in 1.6.0). The command line holds a service to this
 #     setting whichever image digest a job pins.
-#   backtrace_functions = ResourceOwnerEnlarge, log_error_verbosity = verbose. A CI server has
-#     crashed with `PANIC:  ERRORDATA_STACK_SIZE exceeded` after `ResourceOwnerEnlarge called
-#     after release started`, while a backend aborted a cancelled statement, and its log did not
-#     name the fault that raised the crash. With these two, a recurrence logs a backtrace for each
-#     error ResourceOwnerEnlarge raises (the panic itself comes from get_error_stack_entry, which
-#     the setting does not name), and the SQLSTATE and the source file, line and function of each
-#     message. backtrace_functions takes a backtrace only when a function it names raises an
-#     error; any other message costs one comparison of its function's name with that name.
 #
 # The read-back also holds the container's /dev/shm to 1 GiB, the service's `--shm-size=1g`.
 # Docker gives a container 64 MiB, and Postgres keeps its dynamic shared memory there (parallel
@@ -160,7 +152,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off backtrace_functions=ResourceOwnerEnlarge log_error_verbosity=verbose)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 

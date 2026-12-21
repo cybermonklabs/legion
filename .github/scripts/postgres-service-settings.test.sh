@@ -34,8 +34,8 @@
 # `docker` first on PATH, which records every call, and with WORKFLOW_REPOSITORY and WORKFLOW_SHA
 # unset unless the case sets them. The fake docker answers `docker exec <id> psql -U postgres
 # -XAt -v ON_ERROR_STOP=1 -c "show <a>" -c "show <b>" ...` with one line per `show`, the value the
-# command line asks for (and for log_lock_waits, which only B's list asks for, the image's
-# default, `off`) unless FAKE_PG_VALUES names another, and `docker inspect --format
+# command line asks for (and for log_error_verbosity, which only B's list asks for, the image's
+# default, `default`) unless FAKE_PG_VALUES names another, and `docker inspect --format
 # {{.HostConfig.ShmSize}} <id>` with 1073741824 for the container c0ffee (unless FAKE_SHM says
 # otherwise) and with docker's default of 67108864 for any other, so an inspect of the wrong
 # container fails as it would on a runner. `docker inspect --format {{json .HostConfig.Tmpfs}}
@@ -48,7 +48,7 @@
 # GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: it serves any commit
 # reachable from a ref by its sha, and a filtered fetch, as GitHub does. Its main holds commit A,
 # whose .github/scripts/postgres-service-settings.sh is the file beside this one verbatim, and
-# then B, whose copy of the script adds log_lock_waits=on to the settings array; C, an
+# then B, whose copy of the script adds log_error_verbosity=verbose to the settings array; C, an
 # empty commit on A, is on another branch, and each revision whose list the read-back cannot read
 # is a commit on A on a branch of its own, its copy of the script deleted or replaced by one that
 # exits 3 or prints the line its case names. checkout is a `git clone --depth=1` of main, at B
@@ -91,10 +91,8 @@ case $1 in
         max_connections) value=1055 ;;
         max_prepared_transactions) value=10 ;;
         pg_textsearch.compress_segments) value=off ;;
-        backtrace_functions) value=ResourceOwnerEnlarge ;;
-        log_error_verbosity) value=verbose ;;
         shared_memory_size) value=171MB ;;
-        log_lock_waits) value=off ;;
+        log_error_verbosity) value=default ;;
         *) echo "fake docker: no setting $setting" >&2; exit 2 ;;
       esac
       for pair in ${FAKE_PG_VALUES:-}; do
@@ -151,13 +149,13 @@ run_script() {
 # run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
 run() { run_script "$script" "$@"; }
 
-all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off backtrace_functions=ResourceOwnerEnlarge log_error_verbosity=verbose shm_size=1073741824"
+all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off shm_size=1073741824"
 
 echo "case: --command prints the server's command line"
 run -- --command
 check "exits 0" "$(is "$status" 0)"
 check "prints postgres and one -c per setting, in the read-back's order" \
-  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off -c backtrace_functions=ResourceOwnerEnlarge -c log_error_verbosity=verbose")"
+  "$(is "$out" "postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
@@ -170,7 +168,7 @@ check "then prints the service, the container, each value as read and the shared
 check "reads every setting in one docker exec, and the shm size in one docker inspect" \
   "$(is "$(grep -c '' <<<"$calls")" 2)"
 check "asks the named container with show" \
-  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show pg_textsearch.compress_segments -c show backtrace_functions -c show log_error_verbosity -c show shared_memory_size$')"
+  "$(contains "$calls" '^exec c0ffee psql -U postgres -XAt -v ON_ERROR_STOP=1 -c show fsync .* -c show max_prepared_transactions -c show pg_textsearch.compress_segments -c show shared_memory_size$')"
 check "and inspects that container's /dev/shm" \
   "$(contains "$calls" '^inspect --format {{.HostConfig.ShmSize}} c0ffee$')"
 
@@ -207,15 +205,6 @@ run FAKE_PG_VALUES="max_connections=100 max_prepared_transactions=0" -- c0ffee d
 check "exits 1" "$(is "$status" 1)"
 check "names the first" "$(contains "$out" '^::error::the Postgres service db reports max_connections=100, not 1055$')"
 check "names the second" "$(contains "$out" '^::error::the Postgres service db reports max_prepared_transactions=0, not 10$')"
-check "and no value that is as asked" "$(is "$(grep -c '::error::' <<<"$out")" 2)"
-
-echo "case: a server on the image's defaults for the two settings that log an error's call"
-run FAKE_PG_VALUES="backtrace_functions= log_error_verbosity=default" -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
-check "names the first, which the server reports empty" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports backtrace_functions=, not ResourceOwnerEnlarge$')"
-check "names the second" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
 check "and no value that is as asked" "$(is "$(grep -c '::error::' <<<"$out")" 2)"
 
 echo "case: a container with docker's default /dev/shm"
@@ -262,7 +251,7 @@ echo "case: an answer with a line missing"
 run FAKE_PG_LINES=3 -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "says how many lines it read for how many settings" \
-  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 9 settings')"
+  "$(contains "$out" '^::error::postgres: the server in c0ffee answered 3 lines for 7 settings')"
 check "prints no read-back line" "$(is "$(contains "$out" '^postgres: c0ffee:')" false)"
 
 echo "case: a docker inspect that fails"
@@ -325,11 +314,11 @@ cp "$script" "$copy_in_source" && chmod u+w "$copy_in_source" || exit 1
 fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
 fixture_git -C "$source_repo" commit -q -m A
 rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
-sed 's/^settings=(\(.*\))$/settings=(\1 log_lock_waits=on)/' "$script" > "$copy_in_source"
-want="$("$script" --command) -c log_lock_waits=on"
+sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"
+want="$("$script" --command) -c log_error_verbosity=verbose"
 got=$(bash "$copy_in_source" --command)
 [ "$got" = "$want" ] || fixture_broken "B's copy of the script prints '$got' with --command, not" \
-  "'$want': adding log_lock_waits=on to its settings array did not take"
+  "'$want': adding log_error_verbosity=verbose to its settings array did not take"
 fixture_git -C "$source_repo" commit -q -a -m B
 rev_b=$(fixture_git -C "$source_repo" rev-parse HEAD)
 rev_c=$(fixture_git -C "$source_repo" commit-tree -p "$rev_a" -m C "$rev_a^{tree}")
@@ -421,7 +410,7 @@ at() {
 }
 
 read_back_a="postgres: c0ffee: $all (shared_memory_size=171MB)"
-read_back_b="postgres: c0ffee: ${all% shm_size=*} log_lock_waits=on shm_size=1073741824 (shared_memory_size=171MB)"
+read_back_b="postgres: c0ffee: ${all% shm_size=*} log_error_verbosity=verbose shm_size=1073741824 (shared_memory_size=171MB)"
 listed="postgres: the settings list of cybermonklabs/legion"
 defined="the workflow revision that defined the service"
 
@@ -433,10 +422,10 @@ unset GIT_TRACE_BARE
 at checkout "TMPDIR=$scratch_home" "GIT_TRACE=$work/git-trace" WORKFLOW_REPOSITORY=cybermonklabs/legion \
   WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
-check "names A's list, beside B, and reads A's eight settings back" \
+check "names A's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
-check "asks the server nothing of log_lock_waits" \
-  "$(is "$(contains "$calls" log_lock_waits)" false)"
+check "asks the server nothing of log_error_verbosity" \
+  "$(is "$(contains "$calls" log_error_verbosity)" false)"
 check "it reads A through a scratch repository of its own: the checkout still lacks A" \
   "$(is "$(holds checkout "$rev_a")" false)"
 check "and deletes that repository: its TMPDIR is empty" "$(is "$(ls -A "$scratch_home")" "")"
@@ -462,9 +451,9 @@ check "and shallow, one commit deep" \
 check "and its files as they were" "$(is "$(fixture_git -C "$work/checkout" status --porcelain)" "")"
 
 echo "case: the same checkout, with neither WORKFLOW_REPOSITORY nor WORKFLOW_SHA set, as the step of an older workflow file runs it"
-at checkout FAKE_PG_VALUES=log_lock_waits=on -- c0ffee postgres
+at checkout FAKE_PG_VALUES=log_error_verbosity=verbose -- c0ffee postgres
 check "a server on B's list exits 0" "$(is "$status" 0)"
-check "names the checkout's list as no revision's, and reads its nine settings back" \
+check "names the checkout's list as no revision's, and reads its six settings back" \
   "$(is "$out" "postgres: no workflow revision given, so the settings list of the checked-out commit $rev_b"$'\n'"$read_back_b")"
 check "asks docker only for the read-back" "$(is "$(grep -c '' <<<"$calls")" 2)"
 at checkout -- c0ffee postgres
@@ -472,7 +461,7 @@ check "the server started on A's list exits 1" "$(is "$status" 1)"
 check "names the checkout's list" \
   "$(contains "$out" "^postgres: no workflow revision given, so the settings list of the checked-out commit $rev_b\$")"
 check "names the setting B adds, as the image leaves it" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports log_lock_waits=off, not on$')"
+  "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a server off A's list, with A named"
@@ -484,21 +473,21 @@ check "names the setting, what it read and what A's list wants" \
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"
-at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_lock_waits=on \
+at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_error_verbosity=verbose \
   WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_b" -- c0ffee postgres
 check "a server on B's list exits 0" "$(is "$status" 0)"
-check "names B's list as the checkout's own, and reads its nine settings back" \
+check "names B's list as the checkout's own, and reads its six settings back" \
   "$(is "$out" "$listed@$rev_b, $defined, which is the checked-out commit"$'\n'"$read_back_b")"
 at checkout GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_b" -- \
   c0ffee postgres
 check "a server without the setting B adds exits 1" "$(is "$status" 1)"
 check "naming it" \
-  "$(contains "$out" '^::error::the Postgres service postgres reports log_lock_waits=off, not on$')"
+  "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
 
 echo "case: a whole clone, as a developer's is, with a revision it lacks (C, on A's list) named"
 at full "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
-check "names C's list, beside B, and reads A's eight settings back" \
+check "names C's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "it reads C through a scratch repository of its own: the clone still lacks C" \
   "$(is "$(holds full "$rev_c")" false)"
@@ -511,7 +500,7 @@ echo "case: the checkout of a job that reads history, with a revision it holds (
 at history GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- \
   c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
-check "names A's list, beside B, and reads A's eight settings back: it reads A from the checkout, whose own origin serves A's file" \
+check "names A's list, beside B, and reads A's five settings back: it reads A from the checkout, whose own origin serves A's file" \
   "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "and leaves the checkout whole" \
   "$(is "$(fixture_git -C "$work/history" rev-parse --is-shallow-repository)" false)"
@@ -519,7 +508,7 @@ check "and leaves the checkout whole" \
 echo "case: the same checkout, with a revision it lacks (C) named"
 at history "TMPDIR=$scratch_home" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
-check "names C's list, beside B, and reads A's eight settings back" \
+check "names C's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
 check "it reads C through a scratch repository of its own: the checkout still lacks C" \
   "$(is "$(holds history "$rev_c")" false)"
