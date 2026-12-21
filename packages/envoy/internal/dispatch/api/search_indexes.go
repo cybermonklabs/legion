@@ -56,7 +56,7 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 		}
 		// Another process may have built them while this one waited: one read of the catalog then
 		// ends the task, with no key taken and no build tried.
-		ready, err := database.SearchIndexesReady(ctx)
+		ready, err := store.SearchIndexesReady(ctx, database.Pool)
 		switch {
 		case ctx.Err() != nil:
 			return

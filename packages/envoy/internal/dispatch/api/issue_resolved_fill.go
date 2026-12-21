@@ -16,13 +16,15 @@ func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 
 // issueResolvedFilled answers whether a listing that names an `advances` key reads each row's
 // repository, priority and component owner from issue_resolved (listingResolved): whether the fill
-// of issue_resolved has recorded itself done (store.IssueResolvedFillDone) and the read is of the
+// of issue_resolved has recorded itself done (store.IssueResolvedFill.Done) and the read is of the
 // present. A read at a cut keeps the walk, since issue_resolved holds what each issue resolves now
 // and no shadow gives it at a cut (asof). It reads the record as priorityMembersFilled reads
 // priority_members' (fillRecordRead.done): once for a true answer it keeps for the life of the
 // process, and again at most once a fillRecordReread after a false one, so a process started before
 // the fill finished takes the resolved values within a second of the finish.
 func (s *server) issueResolvedFilled(ctx context.Context) bool {
-	return s.issueResolved.done(ctx, s.clock(), s.deps.Store.IssueResolvedFillDone,
+	return s.issueResolved.done(ctx, s.clock(), func(ctx context.Context) (bool, error) {
+		return store.IssueResolvedFill.Done(ctx, s.deps.Store.Pool)
+	},
 		"dispatch: read whether the issue_resolved fill is finished; the listing walks each row's chain until a read answers")
 }

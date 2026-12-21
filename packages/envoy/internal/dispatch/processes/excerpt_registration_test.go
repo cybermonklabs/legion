@@ -98,13 +98,13 @@ func TestUpgradedMainFixturesHaveSearchIndexes(t *testing.T) {
 			if _, err := control.Pool.Exec(t.Context(), "drop index search_items_bm25_issue"); err != nil {
 				t.Fatalf("remove an index from the control: %v", err)
 			}
-			ready, err := control.SearchIndexesReady(t.Context())
+			ready, err := store.SearchIndexesReady(t.Context(), control.Pool)
 			if err != nil || ready {
 				t.Fatalf("the control with a missing index is ready=%t, err=%v; want false and no error", ready, err)
 			}
 
 			database := sc.open(t)
-			ready, err = database.SearchIndexesReady(t.Context())
+			ready, err = store.SearchIndexesReady(t.Context(), database.Pool)
 			if err != nil || !ready {
 				t.Fatalf("the upgraded fixture is ready=%t, err=%v; want true and no error", ready, err)
 			}

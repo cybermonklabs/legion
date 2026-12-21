@@ -80,6 +80,17 @@ const fillDocumentSearchBatchQuery = `
 	select (select count(*) from filled), (select done from moved)
 `
 
+// DocumentSearchFillDone answers, through q, whether the document_search fill has recorded itself
+// finished; a null done reads as not finished, and a missing progress row is an error that wraps
+// pgx.ErrNoRows.
+func DocumentSearchFillDone(ctx context.Context, q Queryer) (bool, error) {
+	var done bool
+	if err := q.QueryRow(ctx, "select coalesce(done, false) from document_search_backfill").Scan(&done); err != nil {
+		return false, fmt.Errorf("read the document_search fill's progress: %w", err)
+	}
+	return done, nil
+}
+
 // FillDocumentSearch fills 20261101182447's document_search for the documents stored before
 // 20261101182454's trigger went live, and answers how many rows it wrote. The boot runs it
 // after the migrations and before the server serves (cmd/dispatch/startup_database.go): search's document
@@ -92,9 +103,9 @@ const fillDocumentSearchBatchQuery = `
 // uncommitted for longer than its own batch and a version write that meets one of its keys
 // waits for that batch alone. 20261101182501's comment holds the measurement that says why.
 func (s *Store) FillDocumentSearch(ctx context.Context) (int64, error) {
-	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from document_search_backfill").Scan(&done); err != nil {
-		return 0, fmt.Errorf("read the document_search fill's progress: %w", err)
+	done, err := DocumentSearchFillDone(ctx, s.Pool)
+	if err != nil {
+		return 0, err
 	}
 	if done {
 		return 0, nil

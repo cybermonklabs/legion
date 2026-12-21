@@ -3,6 +3,7 @@ package bootwork
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -164,24 +165,41 @@ func TestOwedNamesEachBootWorkTheDatabaseStillOwes(t *testing.T) {
 // TestABuildWithoutAWorksTableOwesNoneOfIt: a database older than the migration that made a
 // Work's table owes none of that Work, and reading it is no error, as on the build before it.
 func TestABuildWithoutAWorksTableOwesNoneOfIt(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `drop table text_tree_rebuild; update document_search_backfill set done = false`); err != nil {
-		t.Fatal(err)
-	}
-	tree := workNamed(t, "text_tree_rebuild")
-	if present, err := tree.Present(ctx, database.Pool); err != nil || present {
-		t.Fatalf("a database without text_tree_rebuild reads present = %t (%v)", present, err)
-	}
-	debts, err := Owed(ctx, database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(debts, func(d Debt) bool { return d.Name == "text_tree_rebuild" }) {
-		t.Errorf("a database without text_tree_rebuild owes it: %v", debts)
-	}
-	if !slices.ContainsFunc(debts, func(d Debt) bool { return d.Name == "document_search_backfill" }) {
-		t.Errorf("the other Works were not read beside the absent one: %v", debts)
+	for _, table := range []string{
+		"text_tree_rebuild", "document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := testwait.Context(t)
+			if _, err := database.Pool.Exec(ctx, `drop table `+table); err != nil {
+				t.Fatal(err)
+			}
+			work := workNamed(t, table)
+			if present, err := work.Present(ctx, database.Pool); err != nil || present {
+				t.Fatalf("a database without %s reads present = %t (%v)", table, present, err)
+			}
+			if n, err := work.Owed(ctx, database.Pool); err != nil || n != 0 {
+				t.Fatalf("a database without %s owes %d (%v), want nothing", table, n, err)
+			}
+			if table == "document_search_backfill" {
+				return
+			}
+			if _, err := database.Pool.Exec(ctx, `update document_search_backfill set done = false`); err != nil {
+				t.Fatal(err)
+			}
+			debts, err := Owed(ctx, database.Pool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(debts, func(d Debt) bool { return d.Name == table }) {
+				t.Errorf("a database without %s owes it: %v", table, debts)
+			}
+			if !slices.ContainsFunc(debts, func(d Debt) bool { return d.Name == "document_search_backfill" }) {
+				t.Errorf("the other Works were not read beside the absent one: %v", debts)
+			}
+		})
 	}
 }
 
@@ -203,23 +221,28 @@ func TestOwedAnswersTheErrorOfAReadThatFails(t *testing.T) {
 }
 
 // TestAFillWhoseRecordIsMissingOrNullStillOwes: a fill's progress row that is gone, or whose done
-// is null, owes the fill as an unfinished one does, since the server makes its pass then too.
+// is null, owes the fill as an unfinished one does, through the store's own read of each fill.
 func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
-	for _, state := range []struct{ name, prepare string }{
-		{"missing", `delete from search_items_fill`},
-		{"null", `alter table search_items_fill alter column done drop not null; update search_items_fill set done = null`},
+	for _, table := range []string{
+		"document_search_backfill", "embeddings_project_key_backfill", "search_items_fill",
+		"priority_members_fill", "issue_resolved_fill", "priority_members_fields_fill", "priority_members_order_fill",
 	} {
-		t.Run(state.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			ctx := testwait.Context(t)
-			if _, err := database.Pool.Exec(ctx, state.prepare); err != nil {
-				t.Fatal(err)
-			}
-			if n, err := workNamed(t, "search_items_fill").Owed(ctx, database.Pool); err != nil || n != 1 {
-				t.Fatalf("a %s search_items_fill record owes %d (%v), want 1", state.name, n, err)
-			}
-		})
+		for _, state := range []struct{ name, prepare string }{
+			{"missing", `delete from %s`},
+			{"null", `alter table %[1]s alter column done drop not null; update %[1]s set done = null`},
+		} {
+			t.Run(table+"/"+state.name, func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				ctx := testwait.Context(t)
+				if _, err := database.Pool.Exec(ctx, fmt.Sprintf(state.prepare, table)); err != nil {
+					t.Fatal(err)
+				}
+				if n, err := workNamed(t, table).Owed(ctx, database.Pool); err != nil || n != 1 {
+					t.Fatalf("a %s %s record owes %d (%v), want 1", state.name, table, n, err)
+				}
+			})
+		}
 	}
 }
 

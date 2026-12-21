@@ -3,6 +3,7 @@ package freezetest
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -32,7 +33,7 @@ func TestASeededPartitionGraphBuiltMidRunReadsAsChangedUntilTheBarrierOwesIt(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settled, err := db.MeaningVectorWorkSettled(ctx); err != nil || settled {
+	if settled, err := store.MeaningVectorWorkSettled(ctx, db.Pool); err != nil || settled {
 		t.Fatalf("a partition awaiting its graph read settled = %t (%v), want owed", settled, err)
 	}
 	// What a serving process's next pass does (api.RunMeaningVectorIndexBuild).
@@ -53,7 +54,7 @@ func TestASeededPartitionGraphBuiltMidRunReadsAsChangedUntilTheBarrierOwesIt(t *
 			}
 		}
 	}
-	if settled, err := db.MeaningVectorWorkSettled(ctx); err != nil || !settled {
+	if settled, err := store.MeaningVectorWorkSettled(ctx, db.Pool); err != nil || !settled {
 		t.Fatalf("every graph built read settled = %t (%v), want settled", settled, err)
 	}
 	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 0 {

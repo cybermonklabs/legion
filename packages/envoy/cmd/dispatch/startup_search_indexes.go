@@ -38,7 +38,7 @@ const searchIndexSyncLimit = 64 << 20
 // rather than stop the boot: everything serves without them, and a search of the present reads
 // around the ones that are not built (api's searchIndexesMissing).
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
-	ready, err := database.SearchIndexesReady(ctx)
+	ready, err := store.SearchIndexesReady(ctx, database.Pool)
 	if err != nil {
 		slog.Error("dispatch: reading whether the search indexes are built failed; building them in the background", "error", err)
 		return true

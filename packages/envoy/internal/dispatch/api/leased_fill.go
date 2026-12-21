@@ -203,7 +203,7 @@ const unleasedFillRetry = 30 * time.Second
 func runUnleasedFill(ctx context.Context, c clock.Clock, database *store.Store, pass *store.CursorFill) {
 	fill := fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return pass.Run(ctx, database) },
-		done:           func(ctx context.Context) (bool, error) { return pass.Done(ctx, database) },
+		done:           func(ctx context.Context) (bool, error) { return pass.Done(ctx, database.Pool) },
 		retry:          unleasedFillRetry,
 		gone:           pass.Gone(),
 		table:          pass.Table(),

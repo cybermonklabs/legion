@@ -38,7 +38,7 @@ func TestWriteTheListCorpusForABrowser(t *testing.T) {
 		t.Fatalf("open the written corpus: %v", err)
 	}
 	defer database.Pool.Close()
-	if done, err := database.PriorityMembersFillDone(ctx); err != nil || !done {
+	if done, err := store.PriorityMembersFill.Done(ctx, database.Pool); err != nil || !done {
 		t.Fatalf("the written corpus reads the fill of priority_members done = %t (%v), want done", done, err)
 	}
 	t.Log(corpus.String())

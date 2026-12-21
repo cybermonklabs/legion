@@ -40,20 +40,14 @@ const meaningVectorIndexesPending = `select f.done and not f.paused,
 	case when f.done and not f.paused then (select count(*) from public.meaning_vectors_default) else 0 end
 	from public.meaning_vectors_fill f where f.singleton`
 
-// MeaningVectorWorkSettled reports whether the meaning vectors owe nothing a server does on its
-// own: every project has its partition (EnsureMeaningVectorPartitions makes the rest), and the
-// fill is paused, which only an operator ends, or it is done and every project's partition holds a
-// readable graph, the state in which BuildMeaningVectorIndexes builds nothing. While the fill runs,
+// MeaningVectorWorkSettled reports, through q, whether the meaning vectors owe nothing a server does
+// on its own: every project has its partition (EnsureMeaningVectorPartitions makes the rest), and
+// the fill is paused, which only an operator ends, or it is done and every project's partition holds
+// a readable graph, the state in which BuildMeaningVectorIndexes builds nothing. While the fill runs,
 // a project lacks its partition, or a partition awaits its graph after the fill, it reports false.
 // It reads one statement without the fill's lease or the build lock, so a caller can poll it beside
 // a serving process.
-func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
-	return MeaningVectorWorkSettledIn(ctx, s.Pool)
-}
-
-// MeaningVectorWorkSettledIn is MeaningVectorWorkSettled read through q, a pool, a connection or
-// a transaction.
-func MeaningVectorWorkSettledIn(ctx context.Context, q Queryer) (bool, error) {
+func MeaningVectorWorkSettled(ctx context.Context, q Queryer) (bool, error) {
 	var settled bool
 	if err := q.QueryRow(ctx, `select not exists (select 1 from public.projects p where not `+meaningVectorProjectHasPartition+`)
 		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))

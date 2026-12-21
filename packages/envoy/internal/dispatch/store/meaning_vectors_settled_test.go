@@ -16,7 +16,7 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 	ctx := testwait.Context(t)
 	settled := func(stage string, want bool) {
 		t.Helper()
-		got, err := db.MeaningVectorWorkSettled(ctx)
+		got, err := MeaningVectorWorkSettled(ctx, db.Pool)
 		if err != nil || got != want {
 			t.Fatalf("%s: settled = %t (%v), want %t", stage, got, err, want)
 		}

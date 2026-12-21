@@ -571,12 +571,13 @@ const (
 	searchItemsFillNothingLine  = "dispatch: the search items fill has nothing to do: every searchable item has its row"
 )
 
-// SearchItemsFillDone answers whether the fill has recorded itself finished: the one column of
-// the cursor row a reader outside the pass needs, the loop that keeps trying for the fill's lease
-// among them. It reads one row by its only key and takes no lock.
-func (s *Store) SearchItemsFillDone(ctx context.Context) (bool, error) {
+// SearchItemsFillDone answers, through q, whether the fill has recorded itself finished: the one
+// column of the cursor row a reader outside the pass needs, the loop that keeps trying for the
+// fill's lease among them; a null done reads as not finished. It reads one row by its only key and
+// takes no lock.
+func SearchItemsFillDone(ctx context.Context, q Queryer) (bool, error) {
 	var done bool
-	if err := s.Pool.QueryRow(ctx, "select done from search_items_fill").Scan(&done); err != nil {
+	if err := q.QueryRow(ctx, "select coalesce(done, false) from search_items_fill").Scan(&done); err != nil {
 		return false, fmt.Errorf("read whether the search items fill is finished: %w", progressRowGone(ErrSearchItemsFillGone, err))
 	}
 	return done, nil

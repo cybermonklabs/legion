@@ -55,7 +55,7 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
 	runLeasedFill(ctx, c, leases, embeddingProjectKeyFillLease, fillLoop{
 		fill:           database.FillEmbeddingProjectKeys,
-		done:           database.EmbeddingProjectKeyFillDone,
+		done:           func(ctx context.Context) (bool, error) { return store.EmbeddingProjectKeyFillDone(ctx, database.Pool) },
 		retry:          embeddingProjectKeyFillRetry,
 		gone:           store.ErrEmbeddingProjectKeyProgressGone,
 		table:          "embeddings_project_key_backfill",
