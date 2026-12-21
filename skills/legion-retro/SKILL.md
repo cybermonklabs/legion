@@ -22,7 +22,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    Use each command's `--help`.
    Keep `<head>` as the full 40-character id the last worker step passed, not the merge commit.
    Never refresh it, even from the PR.
-   - A pass must stand at the last step's head for each `before_merge` check whose compared heads in `dispatch results` hold that head.
+   - A pass must stand at the last step's head for each `before_merge` check that lists this pull request in plain `dispatch results`: `#<number>` under the check for the issue's repository, `<owner>/<repo>#<number>` for another. Never add `--at`: it compares every check with the commit you name. A check that counts merged pull requests instead of listing them lists each in its `compared_with` in `dispatch results --json`.
    - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled`, and a job held back without its label are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
 2. **Start the goal check where your task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff. Read its answer with `wait` in step 5.
@@ -34,7 +34,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
 6. **Report each defect** by the route your task gives. Use `report_defect` for an ordinary open issue, including one whose pull request merged. For a closed issue or a merge into another issue's branch, publish findings to the tree's root architect's topic named in the task instead; that architect puts an unmet requirement to the person as one decision. Report:
    - each requirement that step 2 found unmet, except one another open sibling carries, which stays pending
-   - a `before_merge` check whose compared heads hold that head, with no pass there, other than a failed `ci_check`. A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
+   - a `before_merge` check that lists this pull request, as step 1 says, with no pass at that head, other than a failed `ci_check`. A name that no run answers, other than a held-back job's, and a check whose `run` is a whole test suite have wrong words: send each to the architect's topic on your `Legion addressing` line as a finding instead.
    - a defect that you see in the work, such as a bot thread that needs a fix
    - a finding that a review named as a defect of the change and that the work did not fix. A smaller finding is no defect, since a defect holds the close: step 7 records it in the learnings comment.
 
