@@ -59,6 +59,18 @@
       },
       "type": "array"
     },
+    "task_state": {
+      "enum": [
+        "waiting",
+        "running",
+        "held",
+        "passed",
+        "done",
+        "stopped",
+        "left"
+      ],
+      "type": "string"
+    },
     "title": {
       "type": "string"
     },
