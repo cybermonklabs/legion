@@ -255,7 +255,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		recordsOf[m.Name] = m.AppliedChecksum()
 	}
 	fresh := storetest.Empty(t)
-	migrateInOrder(t, fresh, next)
+	migrateInOrder(t, fresh, laneStep{next, "migrate"})
 	conn, err := pgx.Connect(ctx, fresh)
 	if err != nil {
 		t.Fatalf("connect to the database N+1 migrated from empty: %v", err)

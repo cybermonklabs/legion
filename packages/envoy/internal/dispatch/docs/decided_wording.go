@@ -30,9 +30,9 @@ import (
 // would leave an edit written between the withdrawal and it before the decision, and the row would
 // keep that edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite
 // carries the key, which is omitted when false, so every other one is distinct from 'true'. $1
-// names the asks it may restore, through their primary key; null, it reads every decided ask, at
-// boot. Either way it reads events through events_ask_payload_id (migration 0030); the condition
-// on quiet filters the rows that index returns.
+// names the asks it may restore, through their primary key; null, it reads every decided ask.
+// Either way it reads events through events_ask_payload_id (migration 0030); the condition on
+// quiet filters the rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
@@ -72,9 +72,9 @@ const decidedWordingPlan = decidedWordingEdits + `
 // its first edit's previous wording, so it writes it no more.
 //
 // $2 is the answer the plan read for each of $1, in the same order, and a row whose answer is no
-// longer that one is left alone. A second pod on the same build can answer a decided ask while
-// this update waits on its row, and Postgres then re-checks the row it waited for against this
-// statement's conditions alone: without the answer among them the restoration would go on, and
+// longer that one is left alone. If a writer changes the answer without this transaction's
+// owner lock, Postgres re-checks the row this update waited for against this statement's
+// conditions alone: without the answer among them the restoration would go on, and
 // the parts queued behind it would write the answer the plan read, which is no longer the ask's,
 // and clear owed_at over it. A row the guard leaves alone is not returned, so the restoration is
 // refused (errDecidedWordingsMoved) and rolls back.
@@ -88,9 +88,9 @@ const decidedWordingRestore = decidedWordingEdits + `
 
 // errDecidedWordingsMoved refuses a restoration whose update restored other asks than its plan
 // read: a decided ask's row or events changed in between, which only a writer holding no owner
-// lock of the asks can do - a task of an earlier release during a rolling deploy, at boot. The
-// restoration rolls back; the boot logs it and goes on, and each document's next settlement
-// restores its own asks (restoreDocumentDecidedWordings).
+// lock of the asks can do, for example a task of an earlier release during a rolling deploy. The
+// ask's transaction rolls back; the leased runner retries, and the next settlement of the ask's
+// document can restore it too (restoreDocumentDecidedWordings).
 var errDecidedWordingsMoved = errors.New("the decided asks to restore changed between their plan and their restoration")
 
 type restoredWording struct {
@@ -108,30 +108,70 @@ type restoredWording struct {
 	author model.Actor
 }
 
-// decidedWordingRollbackTimeout bounds the rollback of a boot restoration that did not commit,
-// which runs on a context of its own: the boot's may have run out.
+// decidedWordingRollbackTimeout bounds the rollback of a repair that did not commit, on a
+// context of its own because the pass's may have ended.
 const decidedWordingRollbackTimeout = 5 * time.Second
 
-// RestoreDecidedWordings returns a reworded ask to the wording on which its decision was given:
-// the previous wording of the first ask.edited after its latest ask.answered or ask.resolved,
-// without an intervening ask.opened (decidedWordingEdits).
-// It plans from events using events_ask_payload_id rather than running in a migration. It then
-// updates only the rows whose wording differs and refreshes their references and indexed parts.
-//
-// In the same transaction one upsert marks the restored block asks' documents and their
-// copies owed a settlement (owedSettlementsOfRestored). A copy is a block in another latest
-// document version of the same owner without its own ask at that block ID (lockedCopiesOf).
-// After commit it logs "dispatch: restored a decided ask's wording" with the ask, artifact
-// and restored question and schedules the marked documents. Settlement repairs a rewording
-// written after boot too (restoreDocumentDecidedWordings).
-//
-// The restore plans its writes and acquires copy locks before updating ask rows. Its update
-// restores exactly the planned asks or rolls back (errDecidedWordingsMoved).
-// A settlement takes its own document's owner lock before
-// its copy lock and an answer or a resolution its ask's owner lock before SettleCopiesOf, so none
-// of them waits on a lock this holds once it holds the copy lock.
+// RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
+// decided wording back (decidedWordingRestore): the previous wording of the first ask.edited after
+// its latest ask.answered or ask.resolved, without an intervening ask.opened
+// (decidedWordingEdits). It plans from events, through events_ask_payload_id, rather than running
+// in a migration. It marks owed, in the same transaction as each ask, the settlement of its
+// block's own document and of every document showing a copy of it (owedSettlementsOfRestored),
+// which it arms once that commits; a copy is a block in another latest document version of the
+// same owner without its own ask at that block ID (lockedCopiesOf). The own document's
+// block still asks the rewording beside the decision, and its settlement writes the decided
+// wording back into it (reconcileAskBlocks); a copy settled while its source's row held the
+// rewording matched that wording and shows the decision on it, and its next settlement opens the
+// block's own ask, as an answer or a resolution of a copy's source settles it. It logs each ask it
+// restored after its transaction commits ("dispatch: restored a decided ask's wording", with the
+// ask, artifact and restored question) and returns the counts of committed restores and copy
+// marks. The leased job selects only rows still reworded and rechecks each in its transaction.
+// A task of an earlier release can reword one again during a roll; the document's next
+// settlement restores it in that same settlement (restoreDocumentDecidedWordings).
+// Per ask it takes the owner lock before planning references and parts, then takes the copy
+// lock and reads the owed documents, holding no ask's row. That is the same order as settlement
+// and ask transitions. It restores the wording, writes the references and parts and marks the
+// documents owed back to back, then commits. Its update restores exactly the ask it planned or
+// rolls back (errDecidedWordingsMoved).
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
+	rows, err := s.store.Pool.Query(ctx, decidedWordingEdits+`
+		select a.id::text, a.issue_key, a.artifact_id::text from asks a join first_edit f on a.id = f.id
+		where `+decidedWordingDiffers+` order by a.id`, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("list the decided asks still reworded: %w", err)
+	}
+	type candidate struct {
+		id    string
+		owner store.Owner
+	}
+	asks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var id string
+		var issue, artifact *string
+		if err := row.Scan(&id, &issue, &artifact); err != nil {
+			return candidate{}, err
+		}
+		if issue != nil {
+			return candidate{id, store.IssueOwner(*issue)}, nil
+		}
+		return candidate{id, store.ArtifactOwner(*artifact)}, nil
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("list the decided asks still reworded: %w", err)
+	}
+	for _, ask := range asks {
+		n, marked, err := s.restoreDecidedWording(ctx, ask.id, ask.owner)
+		if err != nil {
+			return restored, copies, err
+		}
+		restored += n
+		copies += marked
+	}
+	return restored, copies, nil
+}
+
+func (s *Service) restoreDecidedWording(ctx context.Context, id string, owner store.Owner) (restored, copies int, err error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
@@ -141,12 +181,18 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 		defer cancel()
 		_ = tx.Rollback(rollbackCtx)
 	}()
+	if err := store.LockOwner(ctx, tx, owner); err != nil {
+		return 0, 0, fmt.Errorf("lock the owner of ask %s: %w", id, err)
+	}
 	queued, ledger := queueWrites(ctx, tx)
-	wordings, err := s.restoreWordings(queued, tx, nil)
+	wordings, err := s.restoreWordings(queued, tx, []string{id})
 	if err != nil {
 		return 0, 0, err
 	}
-	owed, copies, err := owedSettlementsOfRestored(queued, tx, wordings)
+	if len(wordings) == 0 {
+		return 0, 0, nil
+	}
+	owed, copies, err := owedSettlementsOfRestored(queued, tx, wordings[0])
 	if err != nil {
 		return 0, 0, err
 	}
@@ -160,39 +206,27 @@ func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies 
 	for _, document := range owed {
 		s.scheduleSettle(document)
 	}
-	return len(wordings), copies, nil
+	return 1, copies, nil
 }
 
-func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restoredWording) ([]string, int, error) {
-	var documents []documentAsks
-	index := map[string]int{}
-	for _, wording := range restored {
-		if wording.document == nil || wording.block == nil {
-			continue
-		}
-		at, found := index[*wording.document]
-		if !found {
-			owner, err := documentOwner(ctx, tx, *wording.document)
-			if err != nil {
-				return nil, 0, err
-			}
-			at = len(documents)
-			index[*wording.document] = at
-			documents = append(documents, documentAsks{artifactID: *wording.document, owner: owner})
-		}
-		documents[at].asks = append(documents[at].asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
+func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, wording restoredWording) ([]string, int, error) {
+	if wording.document == nil || wording.block == nil {
+		return nil, 0, nil
 	}
-	copies, err := lockedCopiesOf(ctx, tx, nil, documents...)
+	owner, err := documentOwner(ctx, tx, *wording.document)
 	if err != nil {
 		return nil, 0, err
 	}
-	owed := slices.Clone(copies)
-	for _, document := range documents {
-		owed = append(owed, document.artifactID)
+	document := documentAsks{
+		artifactID: *wording.document,
+		owner:      owner,
+		asks:       []model.Ask{{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document}},
 	}
-	if len(owed) == 0 {
-		return nil, 0, nil
+	copies, err := lockedCopiesOf(ctx, tx, nil, document)
+	if err != nil {
+		return nil, 0, err
 	}
+	owed := append(copies, document.artifactID)
 	slices.Sort(owed)
 	owed = slices.Compact(owed)
 	if err := markSettlementPending(ctx, tx, owed, nil, false, true, nil, false); err != nil {
