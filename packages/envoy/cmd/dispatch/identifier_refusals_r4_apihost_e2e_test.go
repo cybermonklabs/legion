@@ -952,18 +952,61 @@ func runR4APIHostPass(
 	r4ObserveWindow(&res.obs, "pass", effects)
 	assertR4APIHostSeededClaimsPreserved(t, host.label+" after "+suiteName, pool, seeded)
 
-	res.obs.Tables["issues"] = captureR4TableRows(t, pool, "issues",
-		[]string{"key"}, []string{"key", "claimed_by", "claimed_at", "updated_at", "status"},
+	// The seeded claims' rows, read whole after the window: W's, B's and H's passes run in turn on
+	// one database, so a column an upgrade or a lifecycle request changed outside every window
+	// differs between the sides' reads.
+	res.obs.Tables["issues"] = r4APIHostWholeRows(t, pool, "issues", []string{"key"},
 		"project_key = $1 AND key = ANY($2)", r4APIHostProjectKey, seededKeys)
-	res.obs.Tables["events"] = captureR4TableRows(t, pool, "events",
-		[]string{"id"}, []string{"id", "issue_key", "type", "actor", "payload"},
+	res.obs.Tables["events"] = r4APIHostWholeRows(t, pool, "events", []string{"id"},
 		"issue_key = ANY($1)", seededKeys)
-	res.obs.Tables["request_keys"] = captureR4TableRows(t, pool, "request_keys",
-		[]string{"login", "idempotency_key"},
-		[]string{"login", "idempotency_key", "method", "path", "status", "response", "recovery", "committed_at"},
+	res.obs.Tables["request_keys"] = r4APIHostWholeRows(t, pool, "request_keys", []string{"login", "idempotency_key"},
 		"idempotency_key = ANY($1)", res.mainIdemKeys)
 
 	return res
+}
+
+// r4APIHostWholeRows is every row of table where whereSQL holds, each whole, keyed by its
+// pkColumns' values and in their order.
+func r4APIHostWholeRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns []string, whereSQL string, args ...any) []r4TableRow {
+	t.Helper()
+	identifierInventoryPhase(t, "snapshot")
+	order := make([]string, len(pkColumns))
+	for i, column := range pkColumns {
+		if !isSafeSQLIdent(column) {
+			t.Fatalf("r4APIHostWholeRows(%s): invalid column %q", table, column)
+		}
+		order[i] = `"` + column + `"`
+	}
+	if !isSafeSQLIdent(table) {
+		t.Fatalf("r4APIHostWholeRows: invalid table %q", table)
+	}
+	rows, err := pool.Query(context.Background(),
+		fmt.Sprintf(`SELECT row_to_json(r)::text FROM "%s" r WHERE %s ORDER BY %s`, table, whereSQL, strings.Join(order, ", ")), args...)
+	if err != nil {
+		t.Fatalf("r4APIHostWholeRows(%s): %v", table, err)
+	}
+	defer rows.Close()
+	var out []r4TableRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatalf("r4APIHostWholeRows(%s) scan: %v", table, err)
+		}
+		decoded, err := decodeStrictJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("r4APIHostWholeRows(%s) decode: %v", table, err)
+		}
+		columns, _ := decoded.(map[string]any)
+		key := make([]string, len(pkColumns))
+		for i, column := range pkColumns {
+			key[i] = fmt.Sprintf("%s=%v", column, columns[column])
+		}
+		out = append(out, r4TableRow{Key: strings.Join(key, ","), Columns: columns})
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("r4APIHostWholeRows(%s) rows: %v", table, err)
+	}
+	return out
 }
 
 // verifyR4APIHostKeyLifecycle exercises re-execution after best-effort key release and
