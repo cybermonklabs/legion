@@ -807,6 +807,7 @@ _EVERY_BROWSER_SPEC = glob(["e2e/**/*.e2e.ts"])
 _ON_DEMAND_SPECS = {
     "e2e/ask-card-pictures.e2e.ts": "the ask card's 25 pictures, taken only where a run names the ask-card-pictures project (e2e/configurations.ts)",
     "e2e/issue-page-view-ack.e2e.ts": "the view-switch timings, run only where a run names the chromium-view-ack-timing project (e2e/configurations.ts)",
+    "e2e/rewrite-instructions-pictures.e2e.ts": "the instructed Rewrite pictures, run only with the ask-card-pictures project and the approved preview HTML (e2e/README.md)",
 }
 
 # Every spec the parallel projects run: all but those the step targets below run
