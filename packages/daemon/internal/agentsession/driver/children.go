@@ -76,10 +76,6 @@ func (s *session) SaveNotes(_ context.Context, text string) error {
 	return s.write(event.KindDocRevision, event.DocRevision{Doc: event.DocNotes, Text: text})
 }
 
-func (s *session) Range(ctx context.Context, from, to int64) ([]event.Event, error) {
-	return s.log().Range(ctx, s.id, from, to)
-}
-
 func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]byte, error) {
 	return s.log().Chunks(ctx, s.id, callID, from, to)
 }

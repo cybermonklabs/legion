@@ -8,6 +8,7 @@ go_library(
         "driver.go",
         "effects.go",
         "facts.go",
+        "history.go",
         "incarnation.go",
         "lease.go",
         "model.go",
