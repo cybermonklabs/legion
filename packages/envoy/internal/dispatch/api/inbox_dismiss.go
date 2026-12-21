@@ -500,9 +500,10 @@ func (s *server) dismissInboxThreadsIn(
 // readInboxDismissThreads reads both kinds of row this request changes, each list sorted so the
 // locks and writes that follow are taken in one order. A request that named its rows is read by
 // those ids, through the reads both write routes over these rows share (readInboxReplyRows and
-// readInboxAgentRows, api/inbox_read.go); a filtered request is the mark-all's own read of the
-// state it writes over (readInboxReadThreads), given this plan's two statements and its mark, so
-// that read lives once.
+// readInboxAgentRows, api/inbox_read.go), a reply: row whose thread ctx marks as one its caller
+// does not read (hidesID) read as a row the caller does not hold; a filtered request is the
+// mark-all's own read of the state it writes over (readInboxReadThreads), given this plan's two
+// statements and its mark, so that read lives once.
 //
 // What the writes hold each row to comes from the request where it named its rows: every read
 // answers each row's own version and newest reply, and what the page drew is written over them
@@ -523,9 +524,9 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	if len(rows.threads) > 0 {
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return hidesID(ctx, id) }); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
-			login, rows.threads); err != nil {
+			login, threads); err != nil {
 			return read, err
 		}
 	}
