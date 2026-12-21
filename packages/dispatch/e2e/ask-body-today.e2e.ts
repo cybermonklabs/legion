@@ -990,7 +990,7 @@ test("the reading pane keeps its approval view and the block draws the body with
   await selectRow(page, data.records.block);
   const decision = ask(pane, data.records.block);
   await expect(decision).toHaveAttribute("data-ask-card", data.records.block);
-  const head = decision.locator(`:scope > ${HEAD}`);
+  const head = decision.locator(`:scope > div > ${HEAD}`);
   await expect(head).toHaveCount(1);
   const frame = block(decision);
   const question = frame.getByText(ASK_TODAY.blockQuestion, { exact: true });
@@ -1031,7 +1031,7 @@ test("the reading pane keeps its approval view and the block draws the body with
   const documentHeader = documentBlock.locator(
     ":scope > [data-dispatch-ask-header] > header[data-ask-header]"
   );
-  const documentHead = documentHeader.locator(`:scope > div > ${HEAD}`);
+  const documentHead = documentHeader.locator(`:scope > div > div > ${HEAD}`);
   const documentByline = documentHeader.locator(`:scope > [data-ask-block-byline] > ${BYLINE}`);
   await expect(documentHead.locator("[data-ask-head-urgency]")).toHaveText("High");
   await expect(documentBody).toBeVisible();

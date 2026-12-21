@@ -94,7 +94,7 @@ function headerParts(surface: Surface, readingPaneBoundary: boolean): HeaderPart
   const provenance = block
     ? `${blockHeader} > [data-ask-block-byline] > [data-ask-byline]`
     : "[data-ask-byline]";
-  const head = block ? `${blockHeader} > div > [data-ask-card-head]` : "[data-ask-card-head]";
+  const head = block ? `${blockHeader} > div > div > [data-ask-card-head]` : "[data-ask-card-head]";
   return {
     copyInMenu: true,
     provenance,
