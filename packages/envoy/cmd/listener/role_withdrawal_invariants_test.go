@@ -153,8 +153,17 @@ func runWithdrawalRecoveryInvariants(t *testing.T) {
 				rig.clock.set(time.UnixMilli(item.IssuedAt).Add(roleHoldBound + after))
 				answer := indexMarkedSend(t, rig, holder, role, "bound-key")
 				if after == 0 {
-					if answer.Code != http.StatusOK || len(rig.stored(original.Subject)) != 2 {
-						t.Fatalf("final recovery at the bound was refused: %d %s", answer.Code, answer.Body.String())
+					rig.idle(rig.cfg(), role)
+					frames := rig.stored(original.Subject)
+					if answer.Code != http.StatusOK || len(frames) < 2 || len(frames) > 3 || (len(frames) == 3 && frames[2].item.KeptAt == nil) {
+						t.Fatalf("final recovery at the bound answered %d %s and left %d frames on %s, want 200 with its replacement and at most the kept walk's forward of that replacement's copy", answer.Code, answer.Body.String(), len(frames), original.Subject)
+					}
+					replacement := frames[1]
+					if copies := arbitrationCopies(t, rig, role, replacement.item, replacement.seq); copies != 1 {
+						t.Fatalf("role %s's kept lanes hold %d arbitration copies of the late replacement accepted at the bound at %d, want one", role, copies, replacement.seq)
+					}
+					if accepted := rig.linesOf(lateAcceptedLine, replacement.item.EventID); len(accepted) != 1 {
+						t.Fatalf("recovery logged %d acceptances of the late replacement at the bound, want one", len(accepted))
 					}
 				} else {
 					requireIndexUnavailable(t, answer)
