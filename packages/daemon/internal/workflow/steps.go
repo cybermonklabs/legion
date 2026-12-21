@@ -357,6 +357,18 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 			return err
 		}
 	}
+	place := step.place.TaskPlace()
+	if pull.attestationPulls == nil && place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, place.Position)) > 0 {
+		var linked []record.PullRequest
+		if worksLinks(*s) {
+			pulls, err := e.issuePullRequests(ctx, tx, issue, pull.row)
+			if err != nil {
+				return err
+			}
+			linked = pulls.scoped
+		}
+		pull.attestationPulls = attestationPullsAt(*s, pull.row, linked)
+	}
 	// The moment is the one the run's row keeps, which PostgreSQL holds to the microsecond and the
 	// end reads back, so the start and the end write one moment (endRun).
 	now := e.now().Truncate(time.Microsecond)
@@ -365,7 +377,6 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	var write record.StepRecord
-	place := step.place.TaskPlace()
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now, Entry: entry,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, AttestationPulls: pull.attestationPulls,
 		Record: func(ref record.StepRef) record.StepRecord {

@@ -669,13 +669,20 @@ func (e *Engine) renderPullRequests(ctx context.Context, tx pgx.Tx, s TaskScope,
 	return nil
 }
 
-func snapshotAttestationPulls(own *record.PullRequest, linked []record.PullRequest) []record.AttestationPull {
+func attestationPullsAt(s TaskScope, own *record.PullRequest, linked []record.PullRequest) []record.AttestationPull {
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	// The plan knows what the step reads before the pull request's synchronize fact arrives.
+	ownHead := task.JoinedHead
+	if ownHead == "" {
+		ownHead = task.PassedHead
+	}
 	pulls := []record.AttestationPull{}
-	add := func(pr *record.PullRequest) {
-		if pr == nil || pr.Repo == "" || pr.Number <= 0 || pr.HeadSHA == "" {
+	add := func(pr *record.PullRequest, head string) {
+		repo := strings.ToLower(pr.Repo)
+		pull := record.AttestationPull{Repo: repo, Number: pr.Number, Head: head}
+		if !pull.Named() {
 			return
 		}
-		repo := strings.ToLower(pr.Repo)
 		if slices.ContainsFunc(pulls, func(held record.AttestationPull) bool {
 			return held.Repo == repo && held.Number == pr.Number
 		}) {
@@ -684,12 +691,17 @@ func snapshotAttestationPulls(own *record.PullRequest, linked []record.PullReque
 		if len(pulls) == 0 {
 			pulls = make([]record.AttestationPull, 0, len(linked)+1)
 		}
-		pulls = append(pulls, record.AttestationPull{Repo: repo, Number: pr.Number, Head: pr.HeadSHA})
+		pulls = append(pulls, pull)
 	}
-	add(own)
+	if own != nil {
+		if ownHead == "" {
+			ownHead = own.HeadSHA
+		}
+		add(own, ownHead)
+	}
 	for i := range linked {
 		if mergesInRound(linked[i], false) {
-			add(&linked[i])
+			add(&linked[i], linked[i].HeadSHA)
 		}
 	}
 	return pulls
@@ -700,10 +712,10 @@ func attestationPullLine(pulls []record.AttestationPull) string {
 		return ""
 	}
 	if len(pulls) == 0 {
-		return " No pull request heads are part of this attestation."
+		return " This attestation names no pull request at launch."
 	}
 	var line strings.Builder
-	line.WriteString(" Attest only these pull request heads: ")
+	line.WriteString(" Pull request heads at launch: ")
 	for i, pr := range pulls {
 		if i > 0 {
 			line.WriteString("; ")

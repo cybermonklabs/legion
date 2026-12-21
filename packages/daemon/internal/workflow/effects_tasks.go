@@ -416,18 +416,27 @@ func resumeText(issue record.Issue, at Standing) string {
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact
 // hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
-	return e.resumeTaskFrom(ctx, tx, s, nil)
+	var run record.Run
+	if s.walk.Place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)) > 0 {
+		var err error
+		run, err = e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
+		if err != nil {
+			return "", err
+		}
+	}
+	return e.resumeTaskFrom(ctx, tx, s, nil, run)
 }
 
 // resumeTaskFrom is ResumeTask over rows, the issue's phases rows where the caller read them in
 // this fact (a ready's, claimReady), nil for none, which the step's reports are written from
 // (standingPart), so a ready that composes the resume task reads the rows once.
-func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+// The run supplies the same launch snapshot even when a new generation carries its work.
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, run record.Run) (string, error) {
 	work, err := e.resumeTaskOn(ctx, tx, s, rows, taskPull{})
 	if err != nil {
 		return "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work+attestationPullLine(run.AttestationPulls))
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none

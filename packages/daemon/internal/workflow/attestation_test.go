@@ -38,6 +38,7 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 	const (
 		task       = "c"
 		ownHead    = "1111111111111111111111111111111111111111"
+		oldOwnHead = "5555555555555555555555555555555555555555"
 		linkedHead = "2222222222222222222222222222222222222222"
 		movedHead  = "3333333333333333333333333333333333333333"
 	)
@@ -45,7 +46,7 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 		agents: []claim.Agent{"impl-c", "test-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(1)})
 	key := f.issue.Key
 	own := f.pulls[task]
-	own.HeadSHA = ownHead
+	own.HeadSHA = oldOwnHead
 	seedPR(t, f.pool, own)
 
 	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: own.Number}
@@ -65,10 +66,8 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 	implemented.Commit = ownHead
 	mustTake(t, "complete implementation", apply("implemented", implemented))
 	start := deliverStart(t, f.pool, key, task, claim.RoleTester)
-	line := fmt.Sprintf("Attest only these pull request heads: %s#%d at %s; %s#%d at %s.",
-		own.Repo, own.Number, ownHead, linked.Repo, linked.Number, linkedHead)
-	if !strings.Contains(start.Task, line) || !strings.Contains(start.Task, fmt.Sprintf("%s#%d (linked on the issue; a draft", draft.Repo, draft.Number)) {
-		t.Fatalf("the tester's work = %q, want the launch selection %q and the draft named outside it", start.Task, line)
+	if pr := storedPullRequest(t, f.pool, own.Repo, own.Number); pr == nil || pr.HeadSHA != oldOwnHead {
+		t.Fatalf("recorded own pull request = %+v, want the old head %s with no synchronize", pr, oldOwnHead)
 	}
 	run := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
 	if run.Entry.Entry == 0 || run.Kept.ID == "" {
@@ -79,7 +78,12 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 		{Repo: linked.Repo, Number: linked.Number, Head: linkedHead},
 	}
 	if !slices.Equal(run.AttestationPulls, launchPulls) {
-		t.Fatalf("tester launch snapshot = %+v, want %+v", run.AttestationPulls, launchPulls)
+		t.Errorf("tester launch snapshot = %+v, want %+v", run.AttestationPulls, launchPulls)
+	}
+	for _, pr := range launchPulls {
+		if read := fmt.Sprintf("%s#%d at %s", pr.Repo, pr.Number, pr.Head); !strings.Contains(start.Task, read) {
+			t.Errorf("tester work does not name the launch head %q: %q", read, start.Task)
+		}
 	}
 
 	mustTake(t, "move the linked pull request after launch", apply("linked-synchronized", intake.PullRequestSynchronized{
@@ -97,9 +101,9 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 			return err
 		})
 		next := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
-		if next.Ref != ref || next.Ref == run.Ref || next.Entry.Entry != run.Entry.Entry || !slices.Equal(next.AttestationPulls, launchPulls) {
-			t.Fatalf("tester profile split = run %v, entry %d, snapshot %+v; want new run %v at entry %d with %+v",
-				next.Ref, next.Entry.Entry, next.AttestationPulls, ref, run.Entry.Entry, launchPulls)
+		if next.Ref != ref || next.Ref == run.Ref || next.Entry.Entry != run.Entry.Entry || !slices.Equal(next.AttestationPulls, run.AttestationPulls) {
+			t.Fatalf("tester profile split = run %v, entry %d, snapshot %+v; want new run %v at entry %d keeping %+v",
+				next.Ref, next.Entry.Entry, next.AttestationPulls, ref, run.Entry.Entry, run.AttestationPulls)
 		}
 		run = next
 	}
@@ -128,6 +132,142 @@ func checkAttestationLaunchHeads(t *testing.T, split bool) {
 	if len(got) != len(want) || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
 		t.Fatalf("attestation_record outbox has %d payloads %+v; want two with their launch heads: %+v", len(got), got, want)
 	}
+}
+
+func TestARecordedAttesterStartKeepsThePlannedReadHead(t *testing.T) {
+	t.Parallel()
+	const task, passed = "c", "1111111111111111111111111111111111111111"
+	f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "tester"},
+		agents: []claim.Agent{"impl-c", "test-c"}, state: record.TaskWaiting})
+	ctx, key, gen := t.Context(), f.issue.Key, f.issue.Generation
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, key, gen, task, passed); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, key, gen, task, "", nil); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, gen, task), stepPlace(2), record.TaskRunning)
+	})
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return f.engine.StartStepRecord(ctx, tx, f.issue)
+	})
+	var run record.Run
+	var found bool
+	seedRecord(t, f.pool, func(tx pgx.Tx) (err error) {
+		run, found, err = record.NewStore().LatestRun(ctx, tx, key, stepPlace(2).StepPlace(task))
+		return err
+	})
+	own := f.pulls[task]
+	want := []record.AttestationPull{{Repo: own.Repo, Number: own.Number, Head: passed}}
+	if !found || !slices.Equal(run.AttestationPulls, want) {
+		t.Fatalf("record-only tester start (found %t) snapshot = %+v, want %+v", found, run.AttestationPulls, want)
+	}
+}
+
+func TestAFailedAttestationRevokesThePassForALinkedPullRequestLeftOutAsDraft(t *testing.T) {
+	t.Parallel()
+	const (
+		task       = "c"
+		firstHead  = "1111111111111111111111111111111111111111"
+		linkedHead = "2222222222222222222222222222222222222222"
+	)
+	f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "tester", "reviewer"},
+		agents: []claim.Agent{"impl-c", "test-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	key, own := f.issue.Key, f.pulls[task]
+	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: 42}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	mustTake(t, "link the pull request", apply("link", linkEvent(t, f.pool, key, "", 2, linked)))
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read.HeadSHA, read.UpdatedAt = firstHead, stepClock.Add(-time.Second)
+	mustTake(t, "read the linked pull request", apply("link-read", read))
+	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
+	mustTake(t, "complete implementation", f.complete(task, claim.RoleImplementer, "impl-c", "", "implemented"))
+
+	returnToTesting := func(id string) {
+		t.Helper()
+		start := deliverStart(t, f.pool, key, task, claim.RoleReviewer)
+		mustTake(t, "request another test", apply(id, intake.BackwardMove{
+			Issue: key, Task: task, Requester: claim.RoleReviewer, To: phase.Testing,
+			By: start.Claim, Reason: "Run the tests again.",
+		}))
+	}
+	deliverStart(t, f.pool, key, task, claim.RoleTester)
+	mustTake(t, "pass the first test", f.complete(task, claim.RoleTester, "test-c", "pass", "first-pass"))
+	mustTake(t, "move the linked pull request", apply("linked-synchronized", intake.PullRequestSynchronized{
+		Repo: linked.Repo, Number: linked.Number, Branch: read.Branch,
+		Before: firstHead, HeadSHA: linkedHead, UpdatedAt: stepClock.Add(time.Second),
+	}))
+	returnToTesting("first-return")
+	deliverStart(t, f.pool, key, task, claim.RoleTester)
+	mustTake(t, "pass the second test", f.complete(task, claim.RoleTester, "test-c", "pass", "second-pass"))
+	var sawPass bool
+	for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord)) {
+		var a record.AttestationRecord
+		if err := json.Unmarshal(row.payload, &a); err != nil {
+			t.Fatal(err)
+		}
+		sawPass = sawPass || a.Repo == linked.Repo && a.PullRequest == linked.Number && a.ReadHead == linkedHead && a.Verdict == "pass"
+	}
+	if !sawPass {
+		t.Fatalf("no pass for %s#%d at its latest tested head %s", linked.Repo, linked.Number, linkedHead)
+	}
+
+	draft := intake.PullRequestDraft{Repo: linked.Repo, Number: linked.Number, HeadSHA: linkedHead, Draft: true, UpdatedAt: stepClock.Add(2 * time.Second)}
+	mustTake(t, "mark the linked pull request as draft", apply("draft", draft))
+	returnToTesting("second-return")
+	deliverStart(t, f.pool, key, task, claim.RoleTester)
+	run := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
+	if want := []record.AttestationPull{{Repo: own.Repo, Number: own.Number, Head: own.HeadSHA}}; !slices.Equal(run.AttestationPulls, want) {
+		t.Fatalf("failing tester launch snapshot = %+v, want %+v", run.AttestationPulls, want)
+	}
+	mustTake(t, "fail the third test", f.complete(task, claim.RoleTester, "test-c", "fail", "failed"))
+	draft.Draft, draft.UpdatedAt = false, stepClock.Add(3*time.Second)
+	mustTake(t, "mark the same linked head ready again", apply("ready", draft))
+	if pr := storedPullRequest(t, f.pool, linked.Repo, linked.Number); pr == nil || pr.Draft || pr.HeadSHA != linkedHead {
+		t.Fatalf("linked pull request = %+v, want a ready pull request at %s", pr, linkedHead)
+	}
+
+	want := []record.AttestationPull{
+		{Repo: own.Repo, Number: own.Number, Head: own.HeadSHA},
+		{Repo: linked.Repo, Number: linked.Number, Head: linkedHead},
+	}
+	assertFailures := func(source string, generation uint64) {
+		t.Helper()
+		var failed []record.AttestationPull
+		for _, row := range issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord)) {
+			var a record.AttestationRecord
+			if err := json.Unmarshal(row.payload, &a); err != nil {
+				t.Fatal(err)
+			}
+			if a.Generation == generation && a.Step == run.Kept.ID && a.Entry == run.Entry.Entry && a.Verdict == "fail" {
+				failed = append(failed, record.AttestationPull{Repo: a.Repo, Number: a.PullRequest, Head: a.ReadHead})
+			}
+		}
+		if len(failed) != len(want) || !slices.Contains(failed, want[0]) || !slices.Contains(failed, want[1]) {
+			t.Errorf("%s queued fails for %+v, want one fail for each of %+v", source, failed, want)
+		}
+	}
+	drain := func() {
+		t.Helper()
+		_, err := f.pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, key, string(record.OutboxKindAttestationRecord))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertFailures("completion", f.issue.Generation)
+	drain()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().QueueOpenAttestations(t.Context(), tx, f.issue.Project)
+		return err
+	})
+	assertFailures("boot", f.issue.Generation)
+	drain()
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return record.NewStore().CarryPlan(t.Context(), tx, key, f.issue.Generation, f.issue.Generation+1, true)
+	})
+	assertFailures("carry", f.issue.Generation+1)
 }
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {

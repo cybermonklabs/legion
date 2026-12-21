@@ -2,13 +2,13 @@ package record
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -880,13 +880,27 @@ func plainArchitectWake(value SuperviseRequest) bool {
 		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
 }
 
+var attestationRepoPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,38}/[a-z0-9._-]{1,100}$`)
+
+// Match Dispatch's refs.SplitGitHubRepo on the lowercase form used in an attestation.
+func validAttestationRepo(repo string) bool {
+	if !attestationRepoPattern.MatchString(repo) {
+		return false
+	}
+	_, name, _ := strings.Cut(repo, "/")
+	switch strings.TrimSuffix(name, ".git") {
+	case "", ".", "..":
+		return false
+	}
+	return true
+}
+
 func validateAttestationPullRequest(repo string, number int) error {
 	if repo == "" && number == 0 {
 		return nil
 	}
-	if number < 1 || repo != strings.ToLower(repo) {
-		return fmt.Errorf("an attestation names a pull request by lowercase repository and positive number; it names %q#%d", repo, number)
+	if number < 1 || !validAttestationRepo(repo) {
+		return fmt.Errorf("an attestation names a pull request by a valid lowercase GitHub repository and positive number; it names %q#%d", repo, number)
 	}
-	_, err := ghrepo.Parse("attestation repo", repo)
-	return err
+	return nil
 }

@@ -305,10 +305,16 @@ type PlanAttester struct {
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 
-// AttestationRecord carries a verdict to Dispatch. A change to the verdict and its queued writes
-// commit together. The block IDs scope the verdict to the registered plan blocks. A named pull
-// request further scopes it; a legacy verdict with no recorded read omits both pull request
-// fields. A verdict without an identifiable step record cannot be published.
+// AttestationRecord carries a verdict to Dispatch. A verdict and its publication batch commit
+// together. The block IDs scope the verdict to the registered plan blocks. A named pull request
+// further scopes it. When no pull request is known, the write omits both pull request fields.
+// Step identifies the run that gave the verdict. A verdict with no identifiable step cannot
+// be published. The outbox orders writes for the same pull request so a later verdict replaces
+// the earlier one.
+//
+// The older daemon cannot decode pending records with pull request fields. Follow the way back in
+// store/migrations/20261221103934_attestation_pulls.up.sql: drain them before rollback, rather than
+// stripping their pull request fields, which could credit a verdict to the wrong pull request.
 type AttestationRecord struct {
 	Generation      uint64 `json:"generation"`
 	Task            string `json:"task"`

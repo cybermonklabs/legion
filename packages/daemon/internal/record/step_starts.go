@@ -144,6 +144,11 @@ type AttestationPull struct {
 	Head   string `json:"head"`
 }
 
+// Named reports whether Dispatch can accept the pull request and the snapshot has a head.
+func (p AttestationPull) Named() bool {
+	return p.Number > 0 && p.Head != "" && validAttestationRepo(p.Repo)
+}
+
 // PullRequestSnapshot keeps the selection made when saved task text was composed.
 // Known distinguishes a selected row, or a known absence (empty Repo and zero Number),
 // from legacy text whose selection was not recorded. It is not a run's mutable identity.

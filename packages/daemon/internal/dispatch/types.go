@@ -351,8 +351,11 @@ type PlanAttester struct {
 	Place int    `json:"place"`
 }
 
-// AttestationWrite carries the attesting run's verdict. The actor and route parameters are
-// separate; the plan block IDs and any named pull request further scope the verdict.
+// AttestationWrite mirrors record.AttestationRecord without the actor and route parameters.
+// Step, Entry and Attempt identify the run that gave the verdict and its join attempt. SourceHead
+// is the attested task's head. ReadHead is the read of the named pull request, or the attester's
+// verified head if the write names no pull request. Block IDs and any named pull request further
+// scope the verdict. Report is omitted when the completion named no handoff.
 type AttestationWrite struct {
 	Step            string `json:"step"`
 	TaskBlockID     string `json:"task_block_id,omitempty"`
@@ -367,7 +370,8 @@ type AttestationWrite struct {
 	Report          string `json:"report,omitempty"`
 }
 
-// AttestationKey is the portion of the key encoded in the Dispatch route.
+// AttestationKey is the part of the Dispatch key in the route: the plan generation, the attested
+// task, and the attester's task and step position. The body holds any further scope.
 type AttestationKey struct {
 	Generation     uint64
 	Task, Attester string

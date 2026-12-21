@@ -449,7 +449,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// The resume task writes the reports of the steps before from the ready's read of the rows
 	// (standingPart), so the composition reads them no second time. It is composed for the role's
 	// own step, a later step of a join among them (TaskScope.of).
-	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), rows)
+	resume, err := e.resumeTaskFrom(ctx, tx, scope.of(role), rows, entry)
 	if err != nil {
 		return err
 	}
