@@ -316,6 +316,7 @@ go_test(
         "handoff_head_repository_test.go",
         "handoff_kept_review_test.go",
         "handoff_keyed_step_role_test.go",
+        "handoff_left_pull_request_test.go",
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
         "handoff_own_step_return_test.go",

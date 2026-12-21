@@ -353,11 +353,17 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer.
+// issue's linked pull requests beside it, and the claim of its implementer. A run that began
+// before a correction moved the issue can name a pull request of the repository the issue left,
+// which is none of the issue's (workflow.Engine.LeftBehind): its close or merge, written on its row
+// alone, told nobody and moves no task, so the core reads the task as naming none.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
+	}
+	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+		pr = nil
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
