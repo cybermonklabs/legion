@@ -98,6 +98,23 @@ CONTAINER_PARTS = {
         "TestALiveDispatchEventOutranksItsHistoryCopy",
         "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
         "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
+        "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
+        "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
+        "TestIssueCIWaitTracksQueuedStatus",
+    ],
+    "telemetry_containers_9_test": [
+        "TestIssueCIWaitMarksStaleOpenUnknown",
+        "TestIssueCIWaitTreatsLaterMarkerAsUnknown",
+        "TestIssueCIWaitUnionsManyJobs",
+        "TestIssueCIWaitPublicTotalHidesPrivateJobs",
+    ],
+    "telemetry_containers_10_test": [
+        "TestIssueCIWaitUnsplitOverlap",
+        "TestIssueCIWaitClassifiesOpenParentAttempt",
+        "TestIssueCIWaitClassifiesNonRunningAndInvalid",
+    ],
+    "telemetry_containers_ci_wait_volume_test": [
+        "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
     ],
     "telemetry_containers_9_test": [
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
@@ -107,6 +124,7 @@ CONTAINER_PARTS = {
 # The parts whose timeout is not long (900 s): the volume case's, eternal (3,600 s).
 # keep
 CONTAINER_PART_TIMEOUTS = {
+    "telemetry_containers_ci_wait_volume_test": "eternal",
     "telemetry_containers_timeline_volume_test": "eternal",
 }
 
@@ -115,6 +133,8 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "telemetry_test",
     srcs = [
+        "ci_wait_test.go",
+        "ci_wait_volume_test.go",
         "export_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",

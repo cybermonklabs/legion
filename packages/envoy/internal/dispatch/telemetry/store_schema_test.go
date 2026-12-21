@@ -260,12 +260,13 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows"}, timelineViews)
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows",
+	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_summary"}, timelineViews)
 
-// timelineViews are the views of the timeline migration, 20261221105839_issue_timeline; each has
-// a public view, <name>_public, that legion_reader reads.
+// timelineViews have a public view, <name>_public, that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
-	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries"}
+	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries",
+	"pull_request_heads", "issue_ci_jobs", "issue_ci_runs", "issue_ci_waits", "issue_ci_totals"}
 
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE.
