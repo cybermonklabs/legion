@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 // Each place the bot refuses a journal row records the refusal's kind, one of mergebot's refusal
@@ -36,12 +37,12 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 		}
 	})
 	// The merge's commit id is GitHub's text, the pull request's merge_commit_sha as GitHub answers
-	// it, so the refusal that names it is stored with a lone carriage return in it a line feed. A
-	// release before this conversion can have recorded the same refusal raw, with its kind or before
-	// the kind, and stopped before its failure post. The landing then refuses the row again through
-	// RefuseMerge's guard, which takes the raw refusal as the same one: the row holds the refusal
-	// converted, its kind and the time that release recorded, null where it recorded none, and a
-	// later step writes it no more.
+	// it to the bot's App client, so the refusal that names it is stored with a lone carriage return
+	// in it a line feed. A release before this conversion can have recorded the same refusal raw,
+	// with its kind or before the kind, and stopped before its failure post. The landing then
+	// refuses the row again through RefuseMerge's guard, which takes the raw refusal as the same
+	// one: the row holds the refusal converted, its kind and the time that release recorded, null
+	// where it recorded none, and a later step writes it no more.
 	for _, merge := range []struct {
 		name, commit, stored string
 		seeded               bool
@@ -54,6 +55,8 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 	} {
 		t.Run("merged outside the landing"+merge.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
+			_, client := newStandInGitHub(t, g)
+			r.b.StagingGitHub = pullReads{landingGitHub: g, reads: mergebotgithub.New(client)}
 			g.lose[1] = true
 			r.step(t)
 			g.mu.Lock()

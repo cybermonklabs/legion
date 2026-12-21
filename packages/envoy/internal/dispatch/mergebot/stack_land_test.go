@@ -38,6 +38,18 @@ func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, h
 	return w.g.SquashMerge(ctx, repo, number, head, workflows)
 }
 
+// pullReads are the landing's reads with each read of a pull request sent as the bot's App client
+// sends it (mergebotgithub.Reads, through delivery.FetchPullRequestEnd), to stackGitHub, which
+// answers from the stand-in's pull requests; every other read goes to the stand-in directly.
+type pullReads struct {
+	*landingGitHub
+	reads mergebotgithub.Reads
+}
+
+func (p pullReads) PullRequest(ctx context.Context, repo string, number int) (mergebot.PullRequestState, error) {
+	return p.reads.PullRequest(ctx, repo, number)
+}
+
 // stackGrants is the broker's session as the stack's merge sees it: each profile's grant carries a
 // placeholder of its own, which the stand-in GitHub takes as it takes any token.
 type stackGrants struct{}
@@ -46,14 +58,15 @@ func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant,
 	return brokertokens.Grant{Profile: profile, Placeholder: "stack-placeholder-" + profile}, nil
 }
 
-// stackGitHub is GitHub's REST API for a stack's merge in front of the stand-in GitHub: PUT
-// /pulls/{top}/merge-async and the read of its request. Every request but a read and the App's
-// token mint is a write and is recorded with its body, so a call GitHub would take that the landing
-// must not make, an unstack among them, shows. As GitHub does, it runs a stack merge only on the top
-// layer of an open stack at that layer's head (landingGitHub.MergeStack), fails the merge_queue
-// action for an App (stack-merge-async-probe: "Enqueuer is not authorized to merge"), and, under
-// rules that take squash merges alone, a call with no merge_method squash. It answers an unstack as
-// GitHub does: the stack's layers then stand alone.
+// stackGitHub is GitHub's REST API in front of the stand-in GitHub for a stack's merge, PUT
+// /pulls/{top}/merge-async and the read of its request, and for the read of a pull request, GET
+// /pulls/{number}. Every request but a read and the App's token mint is a write and is recorded
+// with its body, so a call GitHub would take that the landing must not make, an unstack among them,
+// shows. As GitHub does, it runs a stack merge only on the top layer of an open stack at that
+// layer's head (landingGitHub.MergeStack), fails the merge_queue action for an App
+// (stack-merge-async-probe: "Enqueuer is not authorized to merge"), and, under rules that take
+// squash merges alone, a call with no merge_method squash. It answers an unstack as GitHub does:
+// the stack's layers then stand alone.
 type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
@@ -144,6 +157,12 @@ func (h *stackGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		answer(http.StatusOK, map[string]any{"status": state.Status, "details": map[string]any{"message": state.Message, "sha": state.Commit}})
+	case r.Method == http.MethodGet && len(parts) == 1:
+		if pull := h.g.pullAnswer(number); pull != nil {
+			answer(http.StatusOK, pull)
+		} else {
+			answer(http.StatusNotFound, map[string]any{"message": "Not Found"})
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(path, repo+"/stacks/") && strings.HasSuffix(path, "/unstack"):
 		stack, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, repo+"/stacks/"), "/unstack"))
 		h.g.unstack(stack)
@@ -163,6 +182,31 @@ func (g *landingGitHub) layerChecks(top int) map[string]string {
 		checks[head] = g.checks[head]
 	}
 	return checks
+}
+
+// pullAnswer is GitHub's answer to a read of pull request number, from the stand-in's state of it,
+// or nil where the stand-in holds no such pull request. A merge commit id is GitHub's text, sent as
+// GitHub sends it in JSON.
+func (g *landingGitHub) pullAnswer(number int) map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	p, ok := g.pulls[number]
+	if !ok {
+		return nil
+	}
+	state := "open"
+	if p.closed {
+		state = "closed"
+	}
+	pull := map[string]any{"number": number, "state": state, "merged": p.merged, "merged_at": nil, "merge_commit_sha": nil,
+		"head": map[string]any{"sha": p.head}, "base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": stagingRepo}}}
+	if !p.mergedAt.IsZero() {
+		pull["merged_at"] = p.mergedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if p.mergeCommit != "" {
+		pull["merge_commit_sha"] = p.mergeCommit
+	}
+	return pull
 }
 
 // failRequest makes stack merge request id read failed with reason, GitHub's message, and merge
@@ -190,12 +234,10 @@ func (h *stackGitHub) record() (writes []string, bodies []map[string]any, atCall
 	return slices.Clone(h.writes), slices.Clone(h.bodies), slices.Clone(h.atCall)
 }
 
-// newStackLandRig is a landing rig whose group of four, #1 and #4 alone and #2 under #3 as one
-// GitHub stack, has passed its staging, with the stack's merge sent over HTTP to stackGitHub
-// through the App client and adapter cmd/dispatch builds the bot's writes with.
-func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
+// newStandInGitHub is stackGitHub in front of g, over HTTP, and the App client cmd/dispatch builds
+// the bot's reads and writes with, sending to it.
+func newStandInGitHub(t *testing.T, g *landingGitHub) (*stackGitHub, *githubapp.Client) {
 	t.Helper()
-	r, g := newLandingRig(t, 2, 3)
 	h := &stackGitHub{t: t, g: g}
 	h.base = githubtest.Server(t, githubtest.Spec{Handle: h.serve})
 	_, pem := githubtest.Key(t)
@@ -203,6 +245,16 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
+	return h, client
+}
+
+// newStackLandRig is a landing rig whose group of four, #1 and #4 alone and #2 under #3 as one
+// GitHub stack, has passed its staging, with the stack's merge sent over HTTP to stackGitHub
+// through the App client and adapter cmd/dispatch builds the bot's writes with.
+func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
+	t.Helper()
+	r, g := newLandingRig(t, 2, 3)
+	h, client := newStandInGitHub(t, g)
 	r.b.Writes = stackWrites{LandWrites: mergebotgithub.NewLandWrites(client, r.p, stackGrants{}), g: g}
 	return r, g, h
 }
