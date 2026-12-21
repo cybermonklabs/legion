@@ -92,6 +92,8 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "bun_test_record.py",
+        "bun_test_reports.py",
         "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
@@ -137,5 +139,14 @@ exports_files(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This BUILD file and the family files it loads, which the Bun report reader reads to tell a
+# bun_test from a harness of a bun_test name: the proof reader's Bun profile tests read them as
+# they are.
+filegroup(
+    name = "build_files",
+    srcs = ["BUILD.bazel"] + glob(["families/*.bzl"]),
     visibility = ["//visibility:public"],
 )
