@@ -5800,10 +5800,9 @@ func TestIdentifierR4OutputsSetupCommentsHoldBToTheirSetup(t *testing.T) {
 
 // TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns holds the role routes the outbox-holder
 // case gives its W-to-B fixture (r4OutputsHolderRoleRoutes) to WB-1's kept-role and pending-role
-// patterns: B's route PATCH answer, which keeps its issue.updated copy for the role, and B's comment
-// answer, pending on the seeded holder, pass under those routes. The route PATCH fails under none or
-// under the comment's claim, and the comment's recorded value is no pattern WB-1 admits under none
-// or under the route's claim.
+// patterns: B's route PATCH answer, which keeps its issue.updated copy for the role as the case
+// predicts, and B's comment answer, pending on the seeded holder, pass under those routes. Under no
+// route, or under the other answer's claim, neither value is a pattern WB-1 admits.
 func TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns(t *testing.T) {
 	t.Parallel()
 	const (
@@ -5825,7 +5824,9 @@ func TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns(t *testing.T) {
 			"id": json.Number("3"), "type": "issue.updated", "issue_key": "K-1", "notify": true, "payload": map[string]any{"key": "K-1"},
 			"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
 		}}}}}, map[string][]map[string]any{"listener": {wtobTestRead(wtobTestSubjectKey), wtobTestRead(wtobTestSubjectProject)}})
-		c := wtobTestCase(route, w, b, identifierWToBFixture{RoleRoutes: fixtureRoutes})
+		c := wtobTestCase(route, w, b, identifierWToBFixture{RoleRoutes: fixtureRoutes, Predicted: map[string]identifierWToBPrediction{
+			"setup:route": wtobPredictEvents(wtobPredictedEventOf("issue.updated")).RoleKept(role),
+		}})
 		c.Answer = "setup:route"
 		return c
 	}
@@ -5845,8 +5846,8 @@ func TestIdentifierR4OutputsHolderRoleRoutesGiveWB1ItsPatterns(t *testing.T) {
 	}
 	wtobTestRunAnswers(t, []wtobTestAnswerCase{
 		{"the-route-patch-keeps-its-copy-for-the-role", routeCase(routes), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
-		{"the-route-patch-with-no-role-route", routeCase(nil), wtobShapeObject, wtobWB1Answer, wtobTestFails},
-		{"the-route-patch-under-the-comment's-claim", routeCase(swapped), wtobShapeObject, wtobWB1Answer, wtobTestFails},
+		{"the-route-patch-with-no-role-route", routeCase(nil), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"the-route-patch-under-the-comment's-claim", routeCase(swapped), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"the-comment-pends-on-the-seeded-holder", commentCase(routes), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
 		{"the-comment-with-no-role-route", commentCase(nil), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"the-comment-under-the-route's-claim", commentCase(swapped), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
