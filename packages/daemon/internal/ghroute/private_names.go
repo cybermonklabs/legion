@@ -10,61 +10,62 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
-func privateNamesWrite(cmd *ghCommand, parsed ghArgs, named []ghNamed) (protected, encodedHistory bool, err error) {
+func privateNamesWrite(cmd *ghCommand, parsed ghArgs, named []ghNamed) (protected bool, content leakguard.GhAPIContent, err error) {
 	if cmd.isAPI() {
-		protected, encodedHistory := privateNamesRESTWrite(parsed, named)
+		protected, content := privateNamesRESTWrite(parsed, named)
 		if !protected {
-			return false, false, nil
+			return false, "", nil
 		}
 		for _, field := range parsed.values["field"] {
 			_, text, _ := strings.Cut(field, "=")
 			if !strings.HasPrefix(text, "@") && (readsBaseRepository(text) || ghBranchPlaceholder.MatchString(text)) {
-				return false, false, errors.New("a typed field can expand text that the private-name check cannot read. Supply the complete text with --raw-field")
+				return false, "", errors.New("a typed field can expand text that the private-name check cannot read. Supply the complete text with --raw-field")
 			}
 		}
-		return true, encodedHistory, nil
+		return true, content, nil
 	}
 	command := cmd.path
 	if len(command) != 2 {
-		return false, false, nil
+		return false, "", nil
 	}
 	pr := command[0] == "pr"
 	if !pr && command[0] != "issue" {
-		return false, false, nil
+		return false, "", nil
 	}
 	switch command[1] {
 	case "create", "edit", "comment":
 	case "close", "reopen":
 		if lastOption(parsed, "comment") == "" {
-			return false, false, nil
+			return false, "", nil
 		}
 	case "merge":
 		if !pr || (len(parsed.values["subject"]) == 0 && len(parsed.values["body"]) == 0 && lastOption(parsed, "body-file") == "") {
-			return false, false, nil
+			return false, "", nil
 		}
 	case "review", "revert":
 		if !pr {
-			return false, false, nil
+			return false, "", nil
 		}
 	default:
-		return false, false, nil
+		return false, "", nil
 	}
 	if !privateNamesTarget(pr, parsed, named) {
-		return false, false, nil
+		return false, "", nil
 	}
 	explicitBody := len(parsed.values["body"]) != 0 || lastOption(parsed, "body-file") != ""
 	if command[1] == "revert" && (lastOption(parsed, "title") == "" || !explicitBody) {
-		return false, false, errors.New("a pull request revert can generate text that the private-name check cannot read. Supply --title and --body or --body-file")
+		return false, "", errors.New("a pull request revert can generate text that the private-name check cannot read. Supply --title and --body or --body-file")
 	}
 	// gh overrides autofill with explicit flags.
 	if pr && command[1] == "create" && (parsed.booleans["fill"] || parsed.booleans["fill-first"] || parsed.booleans["fill-verbose"]) {
 		if len(parsed.values["title"]) == 0 || !explicitBody || parsed.booleans["web"] {
-			return false, false, errors.New("pull request autofill can send text that the private-name check cannot read. Supply --title and --body or --body-file without opening the browser")
+			return false, "", errors.New("pull request autofill can send text that the private-name check cannot read. Supply --title and --body or --body-file without opening the browser")
 		}
 	}
-	return true, false, nil
+	return true, "", nil
 }
 
 func privateNamesTarget(pr bool, parsed ghArgs, named []ghNamed) bool {
@@ -110,41 +111,41 @@ var privateNamesRESTPaths = map[string]*regexp.Regexp{
 	http.MethodDelete: regexp.MustCompile(`^contents/.+$`),
 }
 
-func privateNamesRESTWrite(parsed ghArgs, named []ghNamed) (protected, encodedHistory bool) {
+func privateNamesRESTWrite(parsed ghArgs, named []ghNamed) (protected bool, content leakguard.GhAPIContent) {
 	if len(parsed.positionals) != 1 {
-		return false, false
+		return false, ""
 	}
 	method := privateNamesAPIMethod(parsed)
 	endpoint := privateNamesRESTPaths[method]
 	if endpoint == nil {
-		return false, false
+		return false, ""
 	}
-	u, err := url.Parse(parsed.positionals[0])
-	if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "api.github.com")) {
-		return false, false
-	}
-	match := func(pathText string) (protected, encodedHistory bool) {
-		parts := strings.SplitN(strings.TrimPrefix(path.Clean("/"+pathText), "/"), "/", 4)
-		if len(parts) == 4 && strings.EqualFold(parts[0], "repos") && isLegionRepository(parts[1], parts[2]) {
-			resource := strings.ToLower(parts[3])
-			if endpoint.MatchString(resource) {
-				return true, (method == http.MethodPost && resource == "git/blobs") ||
-					(method == http.MethodPut && strings.HasPrefix(resource, "contents/"))
-			}
+	match := func(rawEndpoint string) (bool, leakguard.GhAPIContent) {
+		resource := privateNamesRESTResource(rawEndpoint)
+		if !endpoint.MatchString(resource) {
+			return false, ""
 		}
-		return false, false
+		switch {
+		case method == http.MethodPost && resource == "git/blobs":
+			return true, leakguard.GhAPIBlob
+		case method == http.MethodPut && strings.HasPrefix(resource, "contents/"):
+			return true, leakguard.GhAPIContents
+		default:
+			return true, ""
+		}
 	}
-	if protected, encoded := match(u.Path); protected {
-		return true, encoded
+	raw := parsed.positionals[0]
+	if protected, content := match(raw); protected {
+		return true, content
 	}
-	if !readsBaseRepository(u.Path) {
-		return false, false
+	if !readsBaseRepository(raw) {
+		return false, ""
 	}
 	for _, base := range named {
 		if base.name == "" {
 			continue
 		}
-		resolved := ghPlaceholder.ReplaceAllStringFunc(u.Path, func(token string) string {
+		resolved := ghPlaceholder.ReplaceAllStringFunc(raw, func(token string) string {
 			switch token {
 			case "{owner}", ":owner":
 				return base.owner
@@ -154,11 +155,46 @@ func privateNamesRESTWrite(parsed ghArgs, named []ghNamed) (protected, encodedHi
 				return token
 			}
 		})
-		if protected, encoded := match(resolved); protected {
-			return true, encoded
+		if protected, content := match(resolved); protected {
+			return true, content
 		}
 	}
-	return false, false
+	return false, ""
+}
+
+func privateNamesRESTResource(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || (u.Host != "" && !strings.EqualFold(u.Host, "api.github.com")) {
+		return ""
+	}
+	// An escaped slash belongs to its ID segment. Split before decoding, and
+	// leave literal slashes and dot segments as the caller sent them.
+	parts := strings.SplitN(strings.TrimPrefix(u.EscapedPath(), "/"), "/", 4)
+	if len(parts) != 4 {
+		return ""
+	}
+	prefix, _ := url.PathUnescape(parts[0])
+	owner, _ := url.PathUnescape(parts[1])
+	repo, _ := url.PathUnescape(parts[2])
+	if !strings.EqualFold(prefix, "repos") || !isLegionRepository(owner, repo) {
+		return ""
+	}
+	if !strings.Contains(parts[3], "%") {
+		return strings.ToLower(parts[3])
+	}
+	var resource strings.Builder
+	resource.Grow(len(parts[3]))
+	var separator string
+	for segment := range strings.SplitSeq(parts[3], "/") {
+		resource.WriteString(separator)
+		decoded, _ := url.PathUnescape(segment)
+		if !strings.Contains(decoded, "/") {
+			segment = decoded
+		}
+		resource.WriteString(segment)
+		separator = "/"
+	}
+	return strings.ToLower(resource.String())
 }
 
 func privateNamesAPIMethod(parsed ghArgs) string {

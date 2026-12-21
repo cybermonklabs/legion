@@ -2,7 +2,6 @@ package leakguard
 
 import (
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 )
@@ -12,22 +11,12 @@ const ghCreateCommitOnBranch = "createCommitOnBranch"
 // privateNamesHistoryContent adds the decoded bytes of a scoped contents or blob write.
 // Other records, including blobs sent as plain text, are already collected by GhCall.
 func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[string]string) ([]Record, error) {
-	if api == nil {
-		return nil, unreadablePrivateHistoryContent()
-	}
+	blob := api.Content == GhAPIBlob
 	endpoint, err := url.Parse(api.Endpoint)
 	if err != nil || ghAPIPlaceholder.MatchString(endpoint.RawQuery) {
 		return nil, unreadablePrivateHistoryContent()
 	}
-	parts := strings.SplitN(strings.TrimPrefix(path.Clean("/"+endpoint.Path), "/"), "/", 4)
-	if len(parts) != 4 {
-		return nil, unreadablePrivateHistoryContent()
-	}
-	blob := strings.EqualFold(parts[3], "git/blobs")
-	resource, filePath, _ := strings.Cut(parts[3], "/")
-	if !blob && (!strings.EqualFold(resource, "contents") || filePath == "") {
-		return nil, unreadablePrivateHistoryContent()
-	}
+	rawQuery := endpoint.RawQuery
 
 	type parameter struct {
 		text string
@@ -60,7 +49,7 @@ func privateNamesHistoryContent(api *GhAPIRequest, stdin *string, files map[stri
 		return nil, true
 	}
 
-	for pair := range strings.SplitSeq(endpoint.RawQuery, "&") {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
 		key, raw, _ := strings.Cut(pair, "=")
 		key, err := url.QueryUnescape(key)
 		if err != nil {

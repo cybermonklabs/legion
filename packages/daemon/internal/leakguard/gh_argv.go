@@ -614,9 +614,18 @@ type GhAPIRequest struct {
 	Endpoint    string
 	Input       string
 	Method      string
+	Content     GhAPIContent
 	RawFields   []string
 	TypedFields []string
 }
+
+// GhAPIContent identifies which guarded REST request may contain base64 file data.
+type GhAPIContent string
+
+const (
+	GhAPIContents GhAPIContent = "contents"
+	GhAPIBlob     GhAPIContent = "blob"
+)
 
 // gh applies raw fields before typed fields, independent of their order in argv.
 func (api *GhAPIRequest) fields(yield func(string, bool) bool) {

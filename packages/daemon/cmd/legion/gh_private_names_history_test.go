@@ -40,6 +40,10 @@ func TestLegionGhChecksPrivateNamesBeforeWritingHistory(t *testing.T) {
 			fields: []string{"-f", "message=Add a file", "-F", "content={base64}"},
 		},
 		{
+			name: "contents base64 with encoded separators", method: "PUT", endpoint: "contents/docs%2F..%2F..%2Fexample.md",
+			fields: []string{"-f", "message=Add a file", "-f", "content={base64}"},
+		},
+		{
 			name: "contents commit message", method: "PUT", endpoint: "contents/docs/example.md",
 			fields: []string{"-f", "message=Add {name}", "-f", "content=cHVibGlj"},
 		},
