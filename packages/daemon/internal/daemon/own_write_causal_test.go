@@ -133,9 +133,11 @@ func TestALaterPersonEditKeepsTheEarlierCommittedStatusRequest(t *testing.T) {
 					map[string]string{"body": "Work is still needed."}, nil, asPerson)
 			}
 
+			// Dispatch refuses an edit of a closed issue's other fields, so the reopen is a status
+			// write alone.
 			fields := map[string]any{"title": "Revised child scope"}
 			if !tc.committed {
-				fields["status"] = "todo"
+				fields = map[string]any{"status": "todo"}
 			}
 			var edited createdIssue
 			dispatchCallAs(t, d.server.base, http.MethodPatch, "/api/v1/issues/"+mnwChild, fields, &edited, asPerson)
