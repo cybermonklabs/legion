@@ -43,7 +43,7 @@ stage() {
   local shape=$1 temp=$2 run=$3 edit=${4:-.}
   local testlogs="$temp/bazel-out/k8-fastbuild/testlogs"
   mkdir -p "$testlogs" "$temp/leg/$run"
-  cp -R "$shapes/$shape/testlogs/." "$testlogs/"
+  cp -R "$shapes/$shape/testlogs/." "$testlogs/" && chmod -R u+w "$testlogs" || return 1
   local uri root data
   uri=$(jq -r -n 'first(inputs | select(.id.testResult) | .testResult.testActionOutput[] | select(.name == "test.log") | .uri)' "$shapes/$shape/bep.json")
   root=${uri%%/testlogs/*}/testlogs/
