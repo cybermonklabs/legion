@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -630,4 +631,110 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 		t.Errorf("the second delivery changed the rows of %q, want no table changed", changed)
 	}
 	assertProcessedEvent(t, w.h, id)
+}
+
+// A later version taken on a closed child starts the task it adds, and the end of the child's
+// retro stops nothing of the issue, since the version takes it back into its work.
+func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
+	const key, tree = "LEGION-209", "LEGION-208"
+	for _, tc := range []struct {
+		name     string
+		hasRetro bool
+	}{
+		{"no open retro", false},
+		{"an open retro", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.taken(t, w.root, 1, "the first plan")
+			ctx := context.Background()
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				issue.Status = "done"
+				_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Done)
+				return err
+			}); err != nil {
+				t.Fatalf("close the child on its first plan: %v", err)
+			}
+			if tc.hasRetro {
+				worker := newLiveClaimIn(t, w.h, tree, key, claim.RoleImplementer)
+				at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+				if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					records := record.NewStore()
+					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
+						return err
+					}
+					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
+						return err
+					}
+					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+						return err
+					}
+					_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+						record.RunStart{Claim: worker.token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &at}
+						}})
+					return err
+				}); err != nil {
+					t.Fatalf("open the closed child's retro: %v", err)
+				}
+			}
+			if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
+				t.Fatalf("the child before its new plan = %+v, want it closed", issue)
+			}
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+			answer := registerPlan(w.h, w.root.grant(t), key, childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("the closed child's plan version = %d %s, want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
+			}
+			var state string
+			if err := w.h.store.Pool().QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state); err != nil {
+				t.Fatalf("read the new task after the plan: %v", err)
+			}
+			if state != string(record.TaskRunning) {
+				t.Fatalf("task b = %s, want running", state)
+			}
+			issue := recordedChild(t, w.h, key)
+			if issue.Phase != phase.Implementing {
+				t.Fatalf("issue phase = %s, want implementing", issue.Phase)
+			}
+			var stops int
+			if err := w.h.store.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and
+				(kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'issue_close')`, key).Scan(&stops); err != nil {
+				t.Fatalf("read the child's queued stops: %v", err)
+			}
+			if stops != 0 {
+				t.Fatalf("queued stops = %d, want 0", stops)
+			}
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				retro, err := record.NewStore().RunRetro(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
+				if tc.hasRetro {
+					if retro == nil {
+						t.Fatal("the retro row is missing")
+					} else {
+						if retro.Open() {
+							t.Fatal("the retro is still open, want ended")
+						}
+						if retro.EndedBy != record.RetroEndMergeMoved {
+							t.Fatalf("the retro ended by %s, want merge_moved", retro.EndedBy)
+						}
+					}
+				} else {
+					if retro != nil && retro.EndedBy != "" {
+						t.Fatalf("no retro was open, but a retro end was written: ended by %s", retro.EndedBy)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("read the retro: %v", err)
+			}
+		})
+	}
 }
