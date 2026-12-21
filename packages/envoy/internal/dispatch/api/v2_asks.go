@@ -708,7 +708,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(askOwnerProject + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
@@ -754,7 +754,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		read.where(askVisible(read.argument(access.VisibilityArgument(viewer))))
+		read.where(askProjectVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
 			// Count the state shown by each row, as the question map does below.

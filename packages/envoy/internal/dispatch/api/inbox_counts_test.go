@@ -366,6 +366,8 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	}
 }
 
+// TestTheInboxKeepsConversationAsksWithoutASessionOwner covers a stored conversation ask
+// when a private project exists but no session ownership or project index has been recorded.
 func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})

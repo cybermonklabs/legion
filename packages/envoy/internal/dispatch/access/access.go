@@ -28,7 +28,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,6 +45,8 @@ var ErrUnresolvedActor = errors.New("access: the actor carries no credential to 
 const Marker = "/* project access: "
 
 func fragment(name, sql string) string { return Marker + name + " */ " + sql }
+
+const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a restricted member, whether any project is private, and whether
@@ -69,46 +70,44 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 // present projects. Resolve's other access tables have no shadows. It is a variable, not a
 // function, so the keyed-write guard (api's keyed_write_guard_test.go) reads its text where
 // Resolve sends it.
-var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
+var VisibleProjectsSQL = visibleProjectsMarker + `
+		select resolved.*
+		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
+			as credential(person, broker, agent, listed)
+		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
+
+// Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
+var visibleProjectsForCredential = `
 		with deployment as (
 			select exists (select 1 from public.projects where visibility = 'private') as private
 		), person as (
-			select $1::text as person,
-				case when $1::text is null then null
+			select credential.person,
+				case when credential.person is null then null
 					else coalesce(
-						(select member_kind from people where email = $1::text),
-						case when $2::boolean then 'full' end)
+						(select member_kind from people where email = credential.person),
+						case when credential.broker then 'full' end)
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
 				coalesce(person.member_kind = 'restricted', false) as restricted,
-				coalesce(cardinality($4::text[]), 0) > 0 as listed,
+				coalesce(cardinality(credential.listed), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
 		)
 		select
 			coalesce(jsonb_agg(p.key order by p.key collate "C") filter (where
 				(viewer.person is null or ` + accessrule.PersonSeesProjectSQL("viewer.person", "viewer.member_kind", "p") + `)
-				and ((viewer.person is not null and not $3::boolean)
+				and ((viewer.person is not null and not credential.agent)
 					or case when viewer.restricted and viewer.listed
-						then p.key = any($4::text[])
-						else p.visibility = 'public' or coalesce(p.key = any($4::text[]), false)
+						then p.key = any(credential.listed)
+						else p.visibility = 'public' or coalesce(p.key = any(credential.listed), false)
 					end)), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
-			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted)
+			viewer.listed and (not credential.broker or viewer.private or viewer.restricted)
 		from viewer
 		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.private`
-
-// The lateral read uses fields of the request credential instead of four separate SQL parameters.
-// Keep the standalone read's statement directly readable by the keyed-write analyzer.
-var visibleProjectsFromCredential = strings.NewReplacer(
-	"$1", "credential.person",
-	"$2", "credential.broker",
-	"$3", "credential.agent",
-	"$4", "credential.listed",
-).Replace(VisibleProjectsSQL)
 
 // ResolveArgumentSQL computes the visibility argument in the row read's own database snapshot.
 // Bind the authenticated credential with CredentialArgument, not a recorded writer.
@@ -119,7 +118,7 @@ func ResolveArgumentSQL(parameter string) string {
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
 		from jsonb_to_record(` + parameter + `::jsonb)
 			as credential(person text, session text, broker boolean, agent boolean, listed text[])
-		cross join lateral (` + visibleProjectsFromCredential + `)
+		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
 			as resolved(sees, restricted, private, keep_list))`
 }
 

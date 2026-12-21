@@ -981,9 +981,9 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
-			where `+askVisible(inboxViewer)+`
+			where `+askProjectVisible(inboxViewer)+`
 				and (($1 <> '' and a.author->>'kind' = 'session' and a.author->>'id' = $1)
-				or ($3 <> '' and coalesce(i.project_key, ar.project_key) = $3))
+				or ($3 <> '' and `+askOwnerProject+` = $3))
 		), subjects as (
 			-- The issues of the scope's asks that are open as the listing below tests it, by their
 			-- row and their node (askOpenOf), which the priority walk climbs from once for the

@@ -103,9 +103,9 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 
 const askOwnerProject = "coalesce(i.project_key, ar.project_key)"
 
-// A stored ask on a conversation file has no project. Keep it in the same lists
-// without depending on session ownership records that the read cannot require.
-func askVisible(viewer string) string {
+// askProjectVisible checks the project of ask a, joined to its issue i and artifact ar.
+// A stored conversation-file ask keeps its visibility without a session ownership record.
+func askProjectVisible(viewer string) string {
 	return `(case when ` + askOwnerProject + ` is null then ar.session_id is not null
 		else ` + access.ProjectClause(askOwnerProject, viewer) + ` end)`
 }

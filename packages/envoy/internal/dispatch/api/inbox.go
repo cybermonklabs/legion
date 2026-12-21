@@ -106,7 +106,7 @@ var inboxOpenAsk = askOpenOf("a") + `
 func inboxListedAsks(viewer string) string {
 	return inboxOpenAsk + `
 		  and ($1 = '' or ` + askOwnerProject + ` = $1)
-		  and ` + askVisible(viewer)
+		  and ` + askProjectVisible(viewer)
 }
 
 const inboxViewer = "(select arg from ask_visibility)"

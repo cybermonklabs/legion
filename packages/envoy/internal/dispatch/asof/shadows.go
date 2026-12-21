@@ -399,8 +399,8 @@ var CutReadTables = map[string]string{
 	"graph_nodes": "Only a node's visibility, through the predicate refs.VisibleKind and refs.VisibleEnd bind: " +
 		"which nodes the acting person may see is read as it stands now, so an answer at a cut gives no node " +
 		"that person may not see today. The node and tuple store keeps no history of a node's visibility.",
-	"people":         "Only current membership status, for project or conversation-file authorization at the cut.",
-	"project_access": "Only current project grants, including grants used to check access to a conversation file.",
+	"people":         "Only current membership status, for project authorization at the cut.",
+	"project_access": "Only current project grants, for project authorization at the cut.",
 	"post_body_history": "Only the body that the first comment.edited, comment.deleted, message.edited or message.deleted event " +
 		"of the post after the cut replaced, for an event at or after the time schema_migrations records for 20261110224508: " +
 		"the row of the post, in edited_at and id order, after as many rows as the post has such events at the cut at or after that time. " +
@@ -412,7 +412,4 @@ var CutReadTables = map[string]string{
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
-	"session_owners":            "Only current session ownership, to decide whether a reader can see a conversation file at the cut.",
-	"session_projects":          "Only current session project associations, which constrain who can read a conversation file.",
-	"session_reached_projects":  "Only the current record of projects a session reached, which can restrict access to its conversation file.",
 }
