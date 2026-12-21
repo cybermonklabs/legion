@@ -516,9 +516,13 @@ theorem Lw.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' lw_step
 
-theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' lw_step
+
+/-- The settle of the attestations, its pass repeated until a pass changes nothing, writes no point, as each pass. -/
+theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
+  SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by
@@ -587,7 +591,7 @@ theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (report s t r) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact lwKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -610,6 +614,8 @@ theorem report_lwKept (s : State) (t : Core.Time) (r : Report) : LwKept s (repor
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact lwKept_refuse (lw_ite (lw_ite (lw_emit h0) (Lw.owe h0)) h0)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]; exact lwKept_refuse h0
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact lwKept_refuse (Lw.spend h0)
     · rw [hw]; exact lwKept_refuse h0
