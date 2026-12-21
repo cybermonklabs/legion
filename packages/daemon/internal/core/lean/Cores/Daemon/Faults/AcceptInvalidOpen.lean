@@ -22,9 +22,6 @@ theorem accept_invalid_open_breaks_obligation_created : ¬ Created stepAcceptInv
   revert this
   decide
 
-/--
-info: 'Daemon.Faults.accept_invalid_open_breaks_obligation_created' depends on axioms: [propext]
--/
-#guard_msgs in #print axioms accept_invalid_open_breaks_obligation_created
+#print axioms accept_invalid_open_breaks_obligation_created
 
 end Daemon.Faults

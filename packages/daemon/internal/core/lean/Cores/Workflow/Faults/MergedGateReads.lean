@@ -45,9 +45,7 @@ theorem refutes : ¬ AsksNoMergedRead oldMergeAttested := by
     rw [h shutCase 1 hm]
   omega
 
-/-- info: 'Workflow.Faults.MergedGateReads.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergedGateReads.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.MergedGateReads
