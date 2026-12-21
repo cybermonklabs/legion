@@ -2,20 +2,29 @@ package api
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -790,4 +799,205 @@ func termStatisticsCount(t *testing.T, database *store.Store, project, word stri
 		t.Fatalf("read the term statistics of %s: %v", project, err)
 	}
 	return counted
+}
+
+// searchProductionRoundTrip is about the round trip between Dispatch and its Postgres in
+// production, 57 ms; searchColdDescription is about what a cold Postgres took to describe a search
+// statement on the recipe's fixture: 160 to 235 ms passed between a transaction's
+// transaction_timeout and its statement's own timer at a round trip of 0.1 ms, nearly all of it
+// the parse of pgx's description of a statement that connection had not described.
+const (
+	searchProductionRoundTrip = 60 * time.Millisecond
+	searchColdDescription     = 200 * time.Millisecond
+)
+
+// A search whose exact pass its bound ends answers its capped pass's hits, marked, at a cut and of
+// the present, while each round trip to Postgres takes production's (searchProductionRoundTrip)
+// and each description of a statement a connection has not described takes a cold parse more
+// (searchColdDescription, delayedConns). The exact pass's bound, 1 s here, must end its statement
+// with SQLSTATE 57014 on a connection that stays whole, so the search runs its capped pass, and
+// never let the transaction's transaction_timeout, searchTransactionMargin past that bound, end the
+// session first with 25P04, whatever the round trips before the statement and its description
+// took. The test holds the table both passes read, waits until the capped pass waits on it in a
+// transaction begun after the exact pass's bound could end, and releases it. The search answers
+// its issue with a total marked as a lower bound, and no statement on the server's store ended in
+// 25P04.
+func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, held string
+		atCut      bool
+	}{
+		{"at a cut", "search_text_versions", true},
+		{"of the present", "search_items", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			raw := storetest.Open(t)
+			delayed, ends := &delayedConns{}, &statementEnds{}
+			slow := storetest.Reopened(t, raw, func(config *pgxpool.Config) {
+				config.ConnConfig.DialFunc = delayed.dial
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, ends)
+			})
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Logf("the statements Postgres ended with an error on the server's store: %s", ends)
+				}
+			})
+			w := newSearchAtCutWorldWith(t, testServerOptions{store: slow}, "TRIPS", "Orrery calibration", "The orrery's gears and the orrery's case.")
+			target := "/api/v1/search/results?" + url.Values{"q": {"orrery"}, "project": {"TRIPS"}, "keywords_only": {"true"}}.Encode()
+			if row.atCut {
+				cut := w.cut(t)
+				w.fill(t, cut)
+				target = withAsOf(t, target, cut)
+			} else {
+				w.settle(t)
+				drainSearchItems(t, t.Context(), raw)
+			}
+			w.served.searchExactRead = time.Second
+			release := holdLock(t, raw, "lock table "+row.held+" in access exclusive mode")
+			var began time.Time
+			if err := raw.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&began); err != nil {
+				t.Fatalf("read the database's clock: %v", err)
+			}
+			delayed.arm(searchProductionRoundTrip, searchColdDescription)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			request := searchAs(target, "alice", "")
+			go func() { answered <- serveSearch(w.handler, request) }()
+			exact := awaitWaitingSearchAfter(t, raw, answered, began, "the exact pass")
+			awaitWaitingSearchAfter(t, raw, answered, exact.Add(w.served.searchExactRead), "the capped pass")
+			release()
+			response := awaitResponse(t, answered)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the search whose exact pass ran out answered %d %s, want 200 with its capped pass's hits", response.Code, response.Body.String())
+			}
+			if answer := decodeBody[displaymodel.SearchResponse](t, response); !answer.TotalCapped || !answerHas(answer, "issue", w.issue) {
+				t.Errorf("the search whose exact pass ran out answered %+v, want the issue %s counted as a lower bound, marked", answer, w.issue)
+			}
+			if ends.has("25P04") {
+				t.Errorf("a statement on the server's store ended in 25P04, its transaction's transaction_timeout ending the session: %s", ends)
+			}
+		})
+	}
+}
+
+// delayedConns dials the database through connections that, once armed, hold each write the
+// round trip's time before it leaves: pgx sends each round trip's request, a pipeline's whole
+// batch included, in one write. The answer to a write that asks Postgres to parse and describe
+// statements and to run none, pgx's description of a statement its connection has not described,
+// is held the parse's time more as it arrives, as a cold server answers late, after the
+// description's own timer began. testwait.Pause holds each, the latency of a stand-in that answers
+// late on purpose.
+type delayedConns struct{ trip, description atomic.Int64 }
+
+// arm sets the time each later write and description is held, on the connections open now as on
+// those opened later.
+func (d *delayedConns) arm(trip, description time.Duration) {
+	d.trip.Store(int64(trip))
+	d.description.Store(int64(description))
+}
+
+func (d *delayedConns) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &delayedConn{Conn: conn, delayed: d}, nil
+}
+
+// delayedConn is one connection of delayedConns. described is set by a write that only describes
+// and taken by the read that brings its answer: pgx waits for that answer before it writes again,
+// and a read can run on pgx's background reader beside a write still in flight.
+type delayedConn struct {
+	net.Conn
+	delayed   *delayedConns
+	described atomic.Bool
+}
+
+func (c *delayedConn) Write(p []byte) (int, error) {
+	if trip := time.Duration(c.delayed.trip.Load()); trip > 0 {
+		c.described.Store(describesOnly(p))
+		testwait.Pause(trip)
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *delayedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.described.CompareAndSwap(true, false) {
+		testwait.Pause(time.Duration(c.delayed.description.Load()))
+	}
+	return n, err
+}
+
+// describesOnly is whether p, one write's messages (each a type byte and a four-byte length after
+// the start-up), parses and describes a statement and executes none.
+func describesOnly(p []byte) bool {
+	var parses, describes bool
+	for len(p) >= 5 {
+		size := 1 + int(binary.BigEndian.Uint32(p[1:5]))
+		if size < 5 || size > len(p) {
+			break
+		}
+		switch p[0] {
+		case 'P':
+			parses = true
+		case 'D':
+			describes = true
+		case 'E':
+			return false
+		}
+		p = p[size:]
+	}
+	return parses && describes
+}
+
+// statementEnds is a pgx tracer that keeps the SQLSTATE of each statement Postgres ended with an
+// error, sent alone or in a batch, on the store it traces.
+type statementEnds struct {
+	mu    sync.Mutex
+	codes []string
+}
+
+func (e *statementEnds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (e *statementEnds) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	e.note(data.Err)
+}
+
+func (e *statementEnds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (e *statementEnds) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	e.note(data.Err)
+}
+
+func (e *statementEnds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (e *statementEnds) note(err error) {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.codes = append(e.codes, fmt.Sprintf("%s (%s)", pgErr.Code, pgErr.Message))
+}
+
+func (e *statementEnds) has(code string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.ContainsFunc(e.codes, func(ended string) bool { return strings.HasPrefix(ended, code+" ") })
+}
+
+func (e *statementEnds) String() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.codes) == 0 {
+		return "none"
+	}
+	return strings.Join(e.codes, "; ")
 }
