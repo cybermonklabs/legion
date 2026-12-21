@@ -86,7 +86,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 			return row.Number == number && strings.EqualFold(row.Repo, repo)
 		})
 		if index < 0 {
-			return mergebot.IssueResults{}, fmt.Errorf("read the stored head of %s#%d: no pull request attributed to %s", repo, number, issueKey)
+			return mergebot.IssueResults{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
 		}
 		row := heads[index]
 		known = row.Open && strings.EqualFold(row.HeadSHA, head)
