@@ -4892,6 +4892,8 @@ def passRecorded (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
@@ -4934,6 +4936,8 @@ def recordThen {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool → α)
     let mut head := row.commit
     if step.phase == Reviewing && row.decision.state == DecisionApproved then
       head := row.decision.head
+    if step.phase == Testing && row.serialKnown && row.testedHead != "" then
+      head := row.testedHead
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
@@ -4947,7 +4951,7 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   unfold recordThen passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 theorem passAttested_eq (st : Stepping) (ti : Nat) :
@@ -4960,7 +4964,7 @@ theorem passRecorded_at (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 -- The gate's result stays named: unfolding it would reduce its ancestry read on free tasks.
@@ -4985,7 +4989,7 @@ theorem passRecorded_id (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs
@@ -5528,7 +5532,7 @@ theorem passRecorded_line (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> split <;> split <;> split <;> rfl
   · rfl
 
 /-- doc.go "To record a pass" (lines 562-566): the stepping `st` with the pass of the task at `ti` recorded, its
@@ -6343,7 +6347,7 @@ theorem passRecorded_unchanged (st : Stepping) (ti : Nat) (h : (passRecorded st 
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> split <;> split <;> split <;> intro h <;> simp at h
   · intro h
     refine ⟨rfl, ?_⟩
     simpa using h
