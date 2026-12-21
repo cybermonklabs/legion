@@ -23,7 +23,7 @@ theorem extra_join_breaks_effects_emitted : ¬ EffectsEmitted stepExtraJoin := b
   have h := hjust defaultLimits Table.empty (restartWord 1000) extraJoinEffect (by decide)
   unfold EffectJustified at h
   rcases h with ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ |
-      ⟨h, -⟩ | ⟨h, -⟩ <;>
+      ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ <;>
     exact absurd h (by decide)
 
 /-- The control: at the same event the copy answers nothing, where the fault answers the join. -/

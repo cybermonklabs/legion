@@ -291,17 +291,18 @@ def pick (xs : List Judged) : Judged :=
       | none => (.roundApproved, .stuckNone, 0)
 
 /-- doc.go lines 708-713, the round of `T` at time `t` on the reviewer's row `row`: open unless `T`'s round stands,
-else picked from the rounds of its pull requests, with the cause and pull request it takes it from. Since S3 the round
-stands at the review step, or at its rerun while the task waits at its merge (LEGION, 2026-12-17 23:31Z, point 2:
-"a rerun with no deciding review is stuck, told once"). -/
+else picked from the rounds of its pull requests, with the cause and pull request it takes it from.
+The active review place cannot lead a joined group. -/
 def RoundStands (T : Task) : Prop :=
-  standing T = Reviewing ∨ standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer)
+  let rerun := standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer)
+  let next := stepAt T ((if rerun then T.reruns.headD 0 else T.«at») + 1)
+  (rerun ∨ standing T = Reviewing) ∧ (next.2 = false ∨ next.1.together = false)
 
 instance (T : Task) : Decidable (RoundStands T) := by unfold RoundStands; infer_instance
 
 theorem roundStands_iff (T : Task) : roundStands T = true ↔ RoundStands T := by
   unfold roundStands reviewRerun RoundStands
-  simp [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
+  simp [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true]
 
 def roundRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
   if ¬ RoundStands T then (.roundOpen, .stuckNone, 0) else pick (pullRounds s T row t)

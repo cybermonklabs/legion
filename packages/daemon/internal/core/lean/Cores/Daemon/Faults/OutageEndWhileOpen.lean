@@ -40,7 +40,7 @@ theorem outage_end_while_open_breaks_effects_emitted : ¬ EffectsEmitted stepOut
     earlyEnd (by decide)
   unfold EffectJustified at h
   rcases h with ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, -, -, -, hall⟩ | ⟨h, -⟩ |
-      ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩
+      ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩
   all_goals first
     | exact absurd h (by decide)
     | (revert hall; decide)

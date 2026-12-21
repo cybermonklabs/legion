@@ -15,7 +15,7 @@ theorem drop_point_requests_breaks_obligation_created : ¬ Created stepDropPoint
   rintro ⟨hmade, -⟩
   obtain ⟨x, -, -, -, -, -, -, -, -, -, -, -, -, -, heff⟩ :=
     hmade defaultLimits Table.empty (openEvent 1000 (deliver task)) rfl (by decide)
-      (by simp only [OpenValid]; decide)
+      (by simp only [OpenValid]; decide) (by decide)
   have hnone : (stepDropPointRequests defaultLimits Table.empty
       (openEvent 1000 (deliver task))).2 = [] := by decide
   rw [hnone] at heff

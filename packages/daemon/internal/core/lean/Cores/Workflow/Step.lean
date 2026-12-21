@@ -1010,7 +1010,6 @@ def roundOnly (cause : String) : Bool :=
 engine's `answerSkew`), in runner milliseconds. -/
 def answerSkew : Int64 := 10000
 
-def HeadChecksConcluded : String := "concluded"
 
 /-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
 `place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at

@@ -17,7 +17,7 @@ theorem drop_owner_notice_breaks_effects_emitted : ¬ EffectsEmitted stepDropOwn
   have := howner defaultLimits (stateAt stepDropOwnerNotice defaultLimits dueRun 2)
     (ownerCheckEvent 121000 task)
     { newEntry defaultLimits 1000 121000 (deliver task) with workDue := true }
-    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
   revert this
   decide
 

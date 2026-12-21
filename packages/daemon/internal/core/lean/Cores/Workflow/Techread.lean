@@ -6,6 +6,8 @@ import Cores.Workflow.Review
 
 namespace Workflow
 
+def HeadChecksConcluded : String := "concluded"
+
 def technicalReadOwedFor (s : State) (t : Task) (row : Row) (pr : PullRequest) : Bool :=
   !s.outOfWorkflow && standing t == Reviewing && reviewedConflictingHead row pr &&
     !owedMergeForward s pr Reviewing
