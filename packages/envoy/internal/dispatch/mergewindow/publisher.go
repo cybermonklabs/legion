@@ -214,7 +214,8 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 			pass.cost.kept++
 		}
 	}
-	// Full-bound writes must not sit behind the first ordinary create refused at the half bound.
+	// Live groups have already entered the queue. Ordinary updates may use the full limit,
+	// so send a group's new run before both the update and first-create backlogs.
 	slices.SortStableFunc(pass.creates, func(a, b change) int {
 		if order := falseFirst(!a.group, !b.group); order != 0 {
 			return order
@@ -223,7 +224,11 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	})
 	slices.SortStableFunc(pass.patches, failureFirst)
 	pass.left = len(pass.patches) + len(pass.creates)
-	for _, writes := range [][]change{pass.patches, pass.creates} {
+	ordinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
+	if ordinary < 0 {
+		ordinary = len(pass.creates)
+	}
+	for _, writes := range [][]change{pass.creates[:ordinary], pass.patches, pass.creates[ordinary:]} {
 		for _, change := range writes {
 			if pass.stopped {
 				break

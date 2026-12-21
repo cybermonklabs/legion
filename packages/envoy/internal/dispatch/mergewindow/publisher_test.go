@@ -284,10 +284,16 @@ func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
 
 func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
 	f := newPublisher(t)
-	post := f.post("failure")
-	f.group(post.Head)
-	f.attempts("merge_window_post_attempts", 59)
-	if out := f.publish(post); !out.Complete || out.Created != 1 {
-		t.Fatalf("live group blocked below the full budget: %+v", out)
+	patch := f.post("failure")
+	f.publish(patch)
+	patch.Title = "Updated output"
+	group := f.post("failure")
+	group.Head = "2222222222222222222222222222222222222222"
+	f.group(group.Head)
+	f.attempts("merge_window_post_attempts", 58)
+	out := f.publish(patch, group)
+	writes := f.Posted()
+	if out.Created != 1 || out.Patched != 0 || out.RetryAt.IsZero() || len(writes) != 2 || writes[1].Head != group.Head {
+		t.Fatalf("live group blocked below the full budget: %+v, writes=%+v", out, writes)
 	}
 }
