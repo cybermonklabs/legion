@@ -22,8 +22,8 @@
 #   baseRelease (previous_build_answer_test.go) reads it.
 # --tool puts <runfile>, an executable the target holds, first on the inner's PATH under its own
 #   name: the Bun the rows run each build's `dispatch` command with.
-# --tagged runs the tests of <package>'s files constrained by //go:build <tag>, alone or in a
-#   disjunction of bare tags, the names <tagged-tests> prints (wrapper.sh --tagged).
+# --tagged runs the tests of <package>'s files constrained by //go:build <tag> alone, the names
+#   <tagged-tests> prints (wrapper.sh --tagged).
 # --test runs the one top-level test <Test> (-test.run ^<Test>$), and wrapper.sh runs <check>
 #   over the inner's output once the inner passed: Bazel passes a target whose test skipped or
 #   whose filter matched no test, so the check fails the target unless <Test> passed alone

@@ -75,13 +75,13 @@ func Require(t testing.TB, dir string) {
 // and can still hold one build's files to the rule. It selects those files as the tagged-tests
 // wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) does, so that it reads
 // exactly the files whose tests that tag's Bazel target runs: each _test.go file directly in dir whose
-// `//go:build` line, in the comments before the package clause, reads the tag alone or a
-// disjunction of bare tags one of whose terms is the tag (`twobuild || e2e`), whitespace aside,
-// whatever the file's name. It fails t, naming the file, for each file whose constraint names the
-// tag in any other shape (a conjunction, a negation, a parenthesised form, or a disjunction with
-// such a term), since that filter refuses such a file; it reads none of that file's tests. A file
-// with no constraint, or one whose constraint does not name the tag, it passes over. Over the files
-// it selects it reports as Require does, and it fails t when they hold no test.
+// `//go:build` line, in the comments before the package clause, reads the tag alone, whitespace
+// aside, whatever the file's name. It fails t, naming the file, for each file whose constraint
+// names the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form,
+// which parses to the bare tag but is not its text), since that filter refuses such a file; it
+// reads none of that file's tests. A file with no constraint, or one whose constraint does not name
+// the tag, it passes over. Over the files it selects it reports as Require does, and it fails t
+// when they hold no test.
 func RequireTag(t testing.TB, dir, tag string) {
 	t.Helper()
 	if abs, err := filepath.Abs(dir); err == nil {
@@ -98,12 +98,12 @@ func RequireTag(t testing.TB, dir, tag string) {
 		return
 	}
 	if len(misshapen) > 0 {
-		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone or in a disjunction of bare tags:\n\t%s\n"+
-			"the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build %s` alone or in a disjunction of bare tags",
+		t.Errorf("each of these test files of %s names the tag %s in a constraint other than `//go:build %s` alone:\n\t%s\n"+
+			"the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests) refuses such a file, which fails the tag's Bazel target before any of its tests runs: put the tag's tests in a file constrained by `//go:build %s` alone",
 			dir, tag, tag, strings.Join(misshapen, "\n\t"), tag)
 	}
 	read, broken, marked, err := serialTestsIn(selected)
-	report(t, "the files of the tag "+tag+" in "+dir, read, broken, marked, err)
+	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
 }
 
 // report is the verdict of Require and RequireTag on the tests read in where, which serialTests
@@ -164,10 +164,9 @@ func testFiles(dir string) ([]string, error) {
 
 // filesOfTag answers which of the test files at paths the tag's Bazel target runs the tests of, by
 // the tagged-tests wrapper's tag filter's reading. selected are those whose `//go:build` line reads
-// the tag alone or a disjunction of bare tags that holds it (inDisjunction). misshapen are the
-// names of those whose constraint names the tag in any other shape, each with its `//go:build`
-// line. It parses each file's package clause and the comments before it alone, since a constraint
-// binds only there.
+// the tag alone, whitespace aside. misshapen are the names of those whose constraint names the tag
+// in any other shape, each with its `//go:build` line. It parses each file's package clause and
+// the comments before it alone, since a constraint binds only there.
 func filesOfTag(paths []string, tag string) (selected, misshapen []string, err error) {
 	fset := token.NewFileSet()
 	for _, path := range paths {
@@ -179,7 +178,7 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 		if line == "" {
 			continue
 		}
-		if inDisjunction(strings.TrimPrefix(line, "//go:build"), tag) {
+		if strings.TrimSpace(strings.TrimPrefix(line, "//go:build")) == tag {
 			selected = append(selected, path)
 			continue
 		}
@@ -199,27 +198,6 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 		}
 	}
 	return selected, misshapen, nil
-}
-
-// notTagWord matches a character no build-tag word holds, as the tagged-tests wrapper's filter
-// reads one (notTagChar in tools/bazelci/cmd/tagged-tests).
-var notTagWord = regexp.MustCompile(`[^[:alnum:]_.]`)
-
-// inDisjunction reports whether expr is a disjunction of bare tags one of whose terms is tag, as
-// the tagged-tests wrapper's filter reads it (inDisjunction in tools/bazelci/cmd/tagged-tests):
-// every term between the `||`s is a build-tag word, whitespace aside, and one of them is exactly
-// tag. The bare tag is the disjunction of one term. A term holding `!`, `&&` or a parenthesis is
-// no tag word, and neither is an empty term.
-func inDisjunction(expr, tag string) bool {
-	named := false
-	for _, term := range strings.Split(expr, "||") {
-		term = strings.TrimSpace(term)
-		if term == "" || notTagWord.MatchString(term) {
-			return false
-		}
-		named = named || term == tag
-	}
-	return named
 }
 
 // goBuildLine is file's first `//go:build` line among the comments before its package clause, the

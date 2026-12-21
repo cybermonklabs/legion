@@ -1,8 +1,7 @@
 // Command tagged-tests prints the -test.run pattern of the tests of one Go package that a build
-// tag selects: the tests of its files constrained by `//go:build <tag>`, alone or in a disjunction
-// of bare tags such as `<tag> || other`, as TaggedFilter (tagged.go) reads them, with its
-// refusals: a file whose constraint names the tag in another shape, and a package with no test so
-// constrained. The public test of a tagged Go
+// tag selects: the tests of its files constrained by `//go:build <tag>` alone, as TaggedFilter
+// (tagged.go) reads them, with its refusals: a file whose constraint names the tag
+// in another shape, and a package with no test so constrained. The public test of a tagged Go
 // wrapper (bazel/go/defs.bzl, go_tagged_test) runs it over the package's test files when the test
 // runs, so no list of the tag's tests is written into a BUILD file.
 //

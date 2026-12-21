@@ -391,15 +391,14 @@ func TestRequireFailsOnATestThatBreaksTheRuleAndOnWhatItCannotRead(t *testing.T)
 // keptTagged is a test file behind the twobuild tag alone whose one test keeps the rule.
 const keptTagged = "//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n"
 
-// RequireTag reads the test files whose constraint is the tag alone or a disjunction of bare tags
-// that holds it, whatever their names and whatever comment comes before the constraint, and no
-// other file: it names each test of those files that breaks the rule, and none of an untagged
-// file, of a file of another tag or of a file of a tag that holds the tag's name in a longer one.
-// It fails a package with a file that names the tag in any other shape (a conjunction, a negation,
-// a parenthesised form, a disjunction with such a term), naming that file and reading none of its
-// tests; it fails a package whose files of the tag hold no test, and a directory that is not
-// there; and it passes a package whose every test of the tag keeps the rule, whatever the tests of
-// its other files do.
+// RequireTag reads the test files whose constraint is the tag alone, whatever their names and
+// whatever comment comes before the constraint, and no other file: it names each test of those
+// files that breaks the rule, and none of an untagged file, of a file of another tag or of a file
+// of a tag that holds the tag's name in a longer one. It fails a package with a file that names
+// the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form),
+// naming that file and reading none of its tests; it fails a package whose files of the tag hold
+// no test, and a directory that is not there; and it passes a package whose every test of the tag
+// keeps the rule, whatever the tests of its other files do.
 func TestRequireTagReadsTheFilesOfItsTagAlone(t *testing.T) {
 	t.Parallel()
 	broken := &failures{TB: t}
@@ -424,7 +423,7 @@ func TestRequireTagReadsTheFilesOfItsTagAlone(t *testing.T) {
 		}
 	}
 
-	for _, shape := range []string{"twobuild && linux", "!twobuild", "(twobuild)", "twobuild || !e2e", "(twobuild || e2e) && linux"} {
+	for _, shape := range []string{"twobuild && linux", "twobuild || e2e", "!twobuild", "(twobuild)"} {
 		misshapen := &failures{TB: t}
 		RequireTag(misshapen, plant(t, map[string]string{
 			"twobuild_test.go": keptTagged,
@@ -432,17 +431,6 @@ func TestRequireTagReadsTheFilesOfItsTagAlone(t *testing.T) {
 		}), "twobuild")
 		if len(misshapen.reported) != 1 || !strings.Contains(misshapen.reported[0], "shaped_test.go") || strings.Contains(misshapen.reported[0], "TestShapedSerial") {
 			t.Errorf("RequireTag on a package with a file under //go:build %s reported %q, want one failure naming shaped_test.go and none of its tests", shape, misshapen.reported)
-		}
-	}
-
-	for _, shape := range []string{"twobuild || e2e", "e2e||twobuild"} {
-		shared := &failures{TB: t}
-		RequireTag(shared, plant(t, map[string]string{
-			"twobuild_test.go": keptTagged,
-			"shared_test.go":   "//go:build " + shape + "\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestSharedSerial(t *testing.T) {}\n",
-		}), "twobuild")
-		if len(shared.reported) != 1 || !strings.Contains(shared.reported[0], "shared_test.go:7 TestSharedSerial") || strings.Contains(shared.reported[0], "constraint other than") {
-			t.Errorf("RequireTag on a package with a serial test under //go:build %s reported %q, want one failure naming TestSharedSerial, read as a test of the tag", shape, shared.reported)
 		}
 	}
 
