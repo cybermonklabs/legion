@@ -459,6 +459,12 @@ theorem Rf.tellRequestOnMain {st : Stepping} {t : Task} {row : Row} {at' : Core.
   · exact Rf.tellReviewerOnce h
   · exact h
 
+/-- The core's record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone. -/
+theorem Rf.recordReport {st : Stepping} {t : Task} {row : Row} {entry : Run} {r : Report} (h : Rf X G st) :
+    Rf X G (recordReport st t row entry r) := by
+  ok_unfold [Workflow.recordReport]
+  repeat' rf_step
+
 theorem Rf.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Rf X G st) :
     Rf X G (approveAttestation st t row).2 := by
   show RfP X G _

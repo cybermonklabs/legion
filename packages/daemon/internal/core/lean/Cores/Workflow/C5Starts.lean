@@ -875,6 +875,12 @@ theorem KeepsStarts.tellRequestOnMain {a x : Stepping} {t : Task} {row : Row} {a
   · exact KeepsStarts.tellReviewerOnce h
   · exact h
 
+/-- The core's record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone. -/
+theorem KeepsStarts.recordReport {a x : Stepping} {t : Task} {row : Row} {entry : Run} {r : Report}
+    (h : KeepsStarts a x) : KeepsStarts a (recordReport x t row entry r) := by
+  ok_unfold [Workflow.recordReport]
+  repeat' keeps_step
+
 theorem KeepsStarts.approveAttestation {a x : Stepping} {t : Task} {row : Row} (h : KeepsStarts a x) :
     KeepsP a (approveAttestation x t row) := by
   show KeepsP a _

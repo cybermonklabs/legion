@@ -1024,6 +1024,12 @@ theorem KeepsMerged.tellRequestOnMain {a x : Stepping} {t : Task} {row : Row} {a
   · exact KeepsMerged.tellOnce h
   · exact h
 
+/-- The core's record of a report-decided review (`recordReport`, Go ab3771a5) writes the rows alone. -/
+theorem KeepsMerged.recordReport {a x : Stepping} {t : Task} {row : Row} {entry : Run} {r : Report}
+    (h : KeepsMerged a x) : KeepsMerged a (Workflow.recordReport x t row entry r) := by
+  ok_unfold [Workflow.recordReport]
+  repeat' km_step
+
 /-- The defects of a failure of work on main, the mark of its row and the tell of its agent: effects, a row and a told
 record, no task. -/
 theorem KeepsMerged.recordMergedDefects {a x : Stepping} {t : Task} {row : Row} {r : Report} (h : KeepsMerged a x) :
