@@ -421,6 +421,7 @@ interface ShortRowProps {
   phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
+  showPriority: boolean;
 }
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
@@ -449,10 +450,7 @@ function RowWriteNote({
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
 }
 
-
-/** An open question on the Inbox page: its first line, how long it has waited, and the issue or
- *  document it belongs to. On a phone, line one is who asked, and the question's first two lines
- *  follow the issue or document. */
+/** An open ask and the state of any write the reader started in its opened item. */
 function AskShortRow({
   ask,
   group: groupKey,
@@ -465,6 +463,7 @@ function AskShortRow({
   row,
   section,
   selected,
+  showPriority,
   viewer,
 }: InboxRowProps &
   ShortRowProps & {
@@ -514,6 +513,7 @@ function AskShortRow({
       row={row}
       section={section}
       selected={selected}
+      showPriority={showPriority}
       title={owner?.issue?.title}
     >
       {/* The column's head draws the Snooze and the Assign to me of the question the column
@@ -592,6 +592,7 @@ function ThreadShortRow({
   row,
   section,
   selected,
+  showPriority,
   thread,
 }: InboxRowProps & ShortRowProps & { thread: MyReplyRow }): ReactNode {
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
@@ -604,6 +605,12 @@ function ThreadShortRow({
   const replies = useInboxWrites(AskReplyWritesContext);
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
+  const owner = threadOwner(thread);
+  const ownerHref = owner?.issue !== undefined
+    ? buildIssuePath({ kind: "issue", key: owner.issue.key })
+    : owner?.document === undefined
+      ? undefined
+      : buildProjectPath({ kind: "document", project: owner.document.project, slug: owner.document.slug });
   return (
     <CompactInboxRow
       actions={thread.dismissed_at ? <DismissControl shown thread={thread} /> : null}
@@ -613,12 +620,13 @@ function ThreadShortRow({
       group={groupKey}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={threadOwner(thread)}
-      ownerHref={phone ? thread.ref : undefined}
+      owner={owner}
+      ownerHref={ownerHref}
       phone={phone}
       row={row}
       section={section}
       selected={selected}
+      showPriority={showPriority}
       title={<ThreadTitle className="block min-w-0 truncate" compact href={thread.ref} thread={thread} />}
     >
       {selected || thread.kind !== "ask" ? null : (
@@ -644,6 +652,7 @@ function AnsweredShortRow({
   row,
   section,
   selected,
+  showPriority,
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
   const { owner } = newest;
@@ -675,6 +684,7 @@ function AnsweredShortRow({
       phone={phone}
       row={row}
       section={section}
+      showPriority={showPriority}
       selected={selected}
       title={owner.issue?.title}
     >
@@ -2865,23 +2875,16 @@ function InboxBody({
           loadWholePage(row.answered.entries[0].ref);
           return;
         }
-        // In the phone layout with no row open, a thread row's title opens the row in place on a plain
-        // click (`ThreadTitle`'s `onOpen`), and a script's click is one. `o` is the way to the
-        // thread's own page, as it is beside the column, so it follows the link itself.
-        if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) {
-          loadWholePage(owner.href);
+        if (row?.kind === "thread" && mode !== "cards") {
+          loadWholePage(new URL(row.thread.ref, window.location.href).href);
           return;
         }
         owner?.click();
       },
-      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
+      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered" || handRow()?.kind === "thread",
     },
     {
-      // Copies the reference and moves nobody. In the phone layout with no row open, an ask's short
-      // row draws no copy control, and on it the key opens the row's reading view in the list's
-      // place at the view's own control (`openFocused`), which moves the reader; a thread row
-      // there still copies from its own control. The effect is read at the press, so each press
-      // declares what it does.
+      // A short row has no copy button. On a phone, open its own control before pressing it.
       get effect(): ShortcutEffect {
         return mode === "list" && inHand(COPY_REF_SELECTOR) === null
           ? "moves the reader"
@@ -2900,8 +2903,11 @@ function InboxBody({
         const copy = inHand(COPY_REF_SELECTOR);
         if (copy !== null) reach(copy, (control) => control.click());
       },
-      when: () =>
-        inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
+      when: () => {
+        if (inHand(COPY_REF_SELECTOR) !== null) return true;
+        const row = handRow();
+        return mode === "list" && (row?.kind === "ask" || (row?.kind === "thread" && row.thread.kind !== "agent"));
+      },
     },
     {
       // A message to one or more agents, from the page and from the drawer alike. In a text field
@@ -4546,6 +4552,7 @@ function InboxBody({
       ordinal: row.kind === "ask" ? ordinals.get(row.ask.id) : undefined,
       row,
       section,
+      showPriority: done || groupBy !== "priority" || bandKey === LATER_GROUP_KEY,
     };
     if (mode !== "cards") {
       // The Inbox's question controls announce a held refusal through the shared row context.
@@ -4706,7 +4713,7 @@ function InboxBody({
               rows={drawn[0]?.rows ?? []}
             />
           ) : (
-            <ul className={mode === "cards" ? "space-y-3" : marked.size > 0 ? "inbox-marks-active" : undefined}>{lines}</ul>
+            <ul className={mode === "cards" ? "space-y-3" : undefined}>{lines}</ul>
           )}
           {doneShowMore}
         </>

@@ -5,7 +5,8 @@ import { InboxRowShell } from "../../components/list/InboxRowFrame";
 import { unreadDotBg } from "../../theme/classes";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
-import { type InboxListRow, rowApprovalGate, rowId, rowLastActivityAt, rowUrgency } from "./list-row";
+import { TYPE_LABELS } from "./grouping";
+import { type InboxListRow, rowApprovalGate, rowId, rowLastActivityAt, rowType, rowUrgency } from "./list-row";
 import { RowApprovalMark } from "./RowMarks";
 import { PriorityAndUrgency, RowAvatar, RowKey, RowText, RowWriter, rowWriter } from "./RowParts";
 
@@ -23,6 +24,7 @@ export function CompactInboxRow({
   row,
   section,
   selected,
+  showPriority,
   title,
 }: {
   actions?: ReactNode;
@@ -38,9 +40,11 @@ export function CompactInboxRow({
   row: InboxListRow;
   section: string;
   selected: boolean;
+  showPriority: boolean;
   title?: ReactNode;
 }): ReactNode {
   const id = rowId(row);
+  const kind = rowType(row);
   const actor = rowWriter(row);
   const pointer = useRef("");
   function openLinkedRow(event: MouseEvent<HTMLDivElement>) {
@@ -57,6 +61,7 @@ export function CompactInboxRow({
   return <InboxRowShell group={group} id={id} name={owner?.document?.name} onRelease={onRelease} onSelect={onSelect} section={section} selected={selected}>
     <div className="inbox-compact-row" data-inbox-compact-row={phone ? undefined : ""} data-inbox-phone-row={phone ? "" : undefined}
       onClickCapture={openLinkedRow} onPointerDownCapture={(event) => { pointer.current = event.pointerType; }}>
+      {phone ? <span aria-label={TYPE_LABELS[kind]} className="sr-only" data-inbox-kind={kind} role="img" /> : null}
       {phone ? null : <div className="inbox-compact-lead" data-inbox-row-lead="">
         <span data-inbox-row-face=""><RowAvatar actor={actor} row={row} /></span>
         <span data-inbox-row-check="">{check}</span>
@@ -67,7 +72,7 @@ export function CompactInboxRow({
           {row.kind === "thread" && row.thread.unread ? <span aria-label="Unread" className={`${phone ? "sr-only" : "size-2 shrink-0 rounded-full"} ${unreadDotBg}`} data-inbox-row-unread="" role="img" /> : null}
           <RowKey owner={owner} to={ownerHref} />
           {phone ? null : <span className="inbox-compact-clip" data-inbox-shortens="one"><span className="min-w-0 grow basis-10 truncate" data-inbox-row-title="">{title}</span></span>}
-          <PriorityAndUrgency row={row} urgency={rowUrgency(row)} />
+          <PriorityAndUrgency row={row} showPriority={showPriority} urgency={rowUrgency(row)} />
         </div>
         <div className={`flex h-4 min-w-0 items-center gap-2 text-xs ${textMutedOnSurfaceMuted} ${phone ? "pl-6" : ""}`} data-inbox-row-line="two">
           {handled ?? <RowApprovalMark gate={rowApprovalGate(row)} wordsOnly />}

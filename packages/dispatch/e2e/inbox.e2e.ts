@@ -4,6 +4,7 @@ import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
@@ -31,6 +32,7 @@ import { setPendingCredentialRequests } from "./fake-broker-helpers";
 import { controlRow, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { handTo } from "./hand-on";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -51,14 +53,15 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
-import { expectInboxCount } from "./inbox-threads";
+import { expectInboxCount, replyRowId, seedAskThread } from "./inbox-threads";
+import { pendingWrites } from "./keyed-writes";
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -1897,7 +1900,7 @@ for (const refusal of [
   });
 }
 
-// SLOW(>=2s): one ask on the real stack, a held snooze, then its refusal and retry.
+// SLOW(>=2s): real Inbox, two held attempts with distinct refusals, then successful Retry.
 test("phone row keeps a refused snooze and Retry below its compact lines @phone @phone-only", async ({
   browser,
 }) => {
@@ -1907,21 +1910,32 @@ test("phone row keeps a refused snooze and Retry below its compact lines @phone 
   const alice = await asUser(browser, "alice");
   const requested = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  const retryRequested = Promise.withResolvers<void>();
+  const retryRelease = Promise.withResolvers<void>();
   const reason = "snoozed_until must be in the future";
+  const retryReason = "This snooze attempt was refused again.";
+  const path = `/api/v1/me/asks/${ask.id}/snooze`;
   try {
     const page = await alice.newPage();
-    await page.route(
-      `**/api/v1/me/asks/${ask.id}/snooze`,
-      async (route) => {
+    let attempts = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      attempts += 1;
+      if (attempts === 1) {
         requested.resolve();
         await release.promise;
-        await route.fulfill({
-          json: { code: "INVALID_SNOOZE", error: reason },
+        return route.fulfill({ json: { code: "INVALID_SNOOZE", error: reason }, status: 400 });
+      }
+      if (attempts === 2) {
+        retryRequested.resolve();
+        await retryRelease.promise;
+        return route.fulfill({
+          json: { code: "INVALID_SNOOZE", error: retryReason },
           status: 400,
         });
-      },
-      { times: 1 }
-    );
+      }
+      return route.fallback();
+    });
     await page.goto("/");
     const controls = await askControls(page, ask.id);
     await pickFromList(listTrigger(controls, new RegExp(`^Snooze ${issue.key}\\b`)), "Tomorrow");
@@ -1932,6 +1946,7 @@ test("phone row keeps a refused snooze and Retry below its compact lines @phone 
     const lines = row.locator("[data-inbox-phone-row]");
     await expect(lines).toBeVisible();
     const pending = row.getByText("Snoozing…", { exact: true });
+    await expect(row.getByRole("alert")).toHaveCount(0);
     await expect(pending).toBeVisible();
     release.resolve();
 
@@ -1946,15 +1961,202 @@ test("phone row keeps a refused snooze and Retry below its compact lines @phone 
     );
 
     const retry = row.getByRole("button", { name: "Retry" });
+    await retry.click();
+    await retryRequested.promise;
+    await expect(alert).toHaveCount(0);
+    await expect(pending).toBeVisible();
+    retryRelease.resolve();
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(retryReason);
+    await expect(pending).toHaveCount(0);
     const saved = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze` && response.ok()
+      (response) => new URL(response.url()).pathname === path && response.ok()
     );
     await retry.click();
     await saved;
     await expect(alert).toHaveCount(0);
+    expect(attempts).toBe(3);
   } finally {
     release.resolve();
+    retryRelease.resolve();
+    await alice.close();
+  }
+});
+
+const rowWriteCases = [
+  {
+    kind: "answer",
+    out: "Answering…",
+    method: "POST",
+    send: async (card: Locator) => {
+      await card.locator("[data-ask-answer]").fill("Proceed with the mirror.");
+      await card.getByRole("button", { exact: true, name: "Answer" }).click();
+    },
+    path: (id: string) => `/api/v1/asks/${id}/answer`,
+  },
+  {
+    kind: "decline",
+    out: "Declining…",
+    method: "POST",
+    send: async (card: Locator, page: Page) => {
+      await pressMenuItem(card, "decline");
+      await page.getByRole("dialog", { name: "Decline to answer" })
+        .getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    },
+    path: (id: string) => `/api/v1/asks/${id}/decline`,
+  },
+  {
+    kind: "question back",
+    out: "Asking back…",
+    method: "POST",
+    send: (card: Locator) => askBack(card, "Is the ledger ready?"),
+    path: (_id: string, key: string) => `/api/v1/issues/${key}/comments`,
+  },
+  {
+    kind: "hand-on",
+    out: "Handing on…",
+    method: "PUT",
+    send: (card: Locator) => handTo(card, "bob"),
+    path: (id: string) => `/api/v1/asks/${id}/asked-of`,
+  },
+  {
+    kind: "reply",
+    out: "Replying…",
+    method: "POST",
+    send: async (card: Locator) => {
+      await card.getByRole("textbox", { name: "Reply" }).fill("Keep the old ledger.");
+      await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    },
+    path: (_id: string, key: string) => `/api/v1/issues/${key}/comments`,
+  },
+] as const;
+
+async function expectRowNoteBelow(block: Locator, note: Locator, label: string) {
+  await expect(note, label).toBeVisible();
+  await expect.poll(async () => {
+    const [compact, write] = await Promise.all([block.boundingBox(), note.boundingBox()]);
+    return compact !== null && write !== null && compact.height === 56 &&
+      write.y >= compact.y + compact.height;
+  }, { message: `${label}: the note is below the fixed 56 px block` }).toBe(true);
+}
+
+for (const write of rowWriteCases) {
+  // SLOW(>=2s): seed two asks, then drive a held Dispatch write in each Inbox layout.
+  test(`phone row and wide row keep a refused ${write.kind} below the compact lines @phone @phone-only`, async ({ browser }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: `Inbox ${write.kind} notes` });
+    const other = await createAsk(issue.key, { question: "Which mirror is ready?" }, session);
+    const id = write.kind === "reply"
+      ? await seedAskThread(issue.key, "Do we rebuild?", "The mirror is ready.")
+      : (await createAsk(issue.key, { question: "Should we rebuild?" }, session)).id;
+    const rowId = write.kind === "reply" ? replyRowId(id) : id;
+    const path = write.path(id, issue.key);
+    const alice = await asUser(browser, "alice");
+    try {
+      for (const width of [1440, 390]) {
+        const page = await alice.newPage();
+        const sent = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        try {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+          const reason = `The ${write.kind} could not be saved.`;
+          await page.route(`**${path}`, async (route) => {
+            if (route.request().method() !== write.method) return route.fallback();
+            sent.resolve();
+            await release.promise;
+            return route.fulfill({ json: { code: "INVALID_REQUEST", error: reason }, status: 400 });
+          });
+          await page.goto("/");
+          await selectRow(page, rowId);
+          const pane = inboxPane(page);
+          await write.send(write.kind === "reply" ? pane : pane.getByTestId(`ask-${id}`), page);
+          await sent.promise;
+          if (width === 390) await backToList(page);
+          else await selectRow(page, other.id);
+
+          const selector = width === 390 ? "[data-inbox-phone-row]" : "[data-inbox-compact-row]";
+          const row = inboxRow(page, rowId);
+          const block = row.locator(selector);
+          const out = row.getByText(write.out, { exact: true });
+          const alert = row.getByRole("alert");
+          await expectRowNoteBelow(block, out, `${width}px ${write.kind} out`);
+          await expect(alert).toHaveCount(0);
+          release.resolve();
+          await expect(alert).toHaveCount(1);
+          await expect(alert).toContainText(reason);
+          await expectRowNoteBelow(block, alert, `${width}px ${write.kind} refused`);
+          await expect(out).toHaveCount(0);
+          const quiet = inboxRow(page, other.id);
+          await expect(quiet).toHaveRole("listitem");
+          await expect(quiet.getByRole("button")).toHaveCount(0);
+          await expect.poll(async () => (await quiet.locator(selector).boundingBox())?.height).toBe(56);
+        } finally {
+          release.resolve();
+          await page.close();
+        }
+      }
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the browser stops an out write and retries the kept request from the opened item.
+test("phone row keeps one alert when Dispatch refuses an opened item's kept Retry @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep the answer until Retry" });
+  const ask = await createAsk(issue.key, { question: "Can we proceed?" }, session);
+  const alice = await asUser(browser, "alice");
+  const first = Promise.withResolvers<void>();
+  const retry = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const releaseRetry = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const path = `/api/v1/asks/${ask.id}/answer`;
+    const reason = "Dispatch refused the retried answer.";
+    let attempts = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      attempts += 1;
+      if (attempts === 1) {
+        first.resolve();
+        await releaseFirst.promise;
+        return route.abort();
+      }
+      retry.resolve();
+      await releaseRetry.promise;
+      return route.fulfill({ json: { code: "INVALID_REQUEST", error: reason }, status: 400 });
+    });
+    await page.clock.install();
+    await page.goto("/");
+    const card = await askCard(page, ask.id);
+    await rowWriteCases[0].send(card);
+    await first.promise;
+    await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+    await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
+    releaseFirst.resolve();
+    await card.getByRole("button", { exact: true, name: "Retry" }).click();
+    await retry.promise;
+    await backToList(page);
+    const row = inboxRow(page, ask.id);
+    const block = row.locator("[data-inbox-phone-row]");
+    const out = row.getByText("Answering…", { exact: true });
+    const alert = row.getByRole("alert");
+    await expectRowNoteBelow(block, out, "the kept answer is out again");
+    await expect(alert).toHaveCount(0);
+    releaseRetry.resolve();
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(reason);
+    await expectRowNoteBelow(block, alert, "Dispatch refused the kept Retry");
+    await expect(out).toHaveCount(0);
+    expect(attempts).toBe(2);
+  } finally {
+    releaseFirst.resolve();
+    releaseRetry.resolve();
     await alice.close();
   }
 });

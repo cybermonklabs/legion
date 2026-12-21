@@ -42,6 +42,7 @@ import {
 } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
+import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
@@ -1195,6 +1196,51 @@ const compact = stubbed(() => seedCompactRows("short"));
 const longDocument = stubbed(() => seedCompactRows("long"));
 const picture = stubbed(() => seedCompactRows("picture"));
 const row31 = stubbed(() => seedCompactRows("baseline"));
+
+// SLOW(>=2s): record and render a real Reply row under the instrumented web build.
+row31("the Inbox renders the reply's first line without a browser Markdown parse @phone @phone-only @pr", async ({
+  context,
+  page,
+  scene,
+}) => {
+  const reply = scene.rows.find((item) => item.kind === "reply");
+  if (reply === undefined) throw new Error("the fixture needs a reply thread");
+  await countParses(context);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${LIST_URL}&type=comment`);
+  const line = inboxRow(page, reply.id).locator(`${PHONE_BLOCK} [data-inbox-row-text]`);
+  await expect(line).toHaveText(reply.text);
+  await expect(line).not.toContainText("This second line");
+  await nextFrames(page);
+  expect(rewrittenParseCallSites(context), "the browser received instrumented parse call sites").toBeGreaterThan(0);
+  expect(await readParseCounts(page), "the reply's first line uses the server's display tree").toEqual({
+    display: 0,
+    editor: 0,
+    workerRequests: 0,
+  });
+});
+
+// SLOW(>=2s): the same seeded priority is drawn with and without priority bands at two widths.
+row31("an Inbox priority band names the priority instead of repeating it in the row @pr", async ({
+  page,
+  scene,
+}) => {
+  const item = scene.rows.find((row) => row.kind === "question" && row.priority === "P0");
+  if (item === undefined) throw new Error("the fixture needs a P0 question");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const row = inboxRow(page, item.id);
+    await page.goto(LIST_URL);
+    await expect(row.locator("[data-inbox-priority]"), `${width}px: ungrouped row priority`)
+      .toHaveText("P0");
+    await page.goto("/?group=priority");
+    await expect(row, `${width}px: the P0 row is in the grouped list`).toBeVisible();
+    await expect(page.getByTestId("inbox-list").getByText(/^P0(?:\s|$)/).first()).toBeVisible();
+    await expect(row.locator("[data-inbox-priority]"), `${width}px: the band names the priority once`)
+      .toHaveCount(0);
+  }
+});
+
 const PHONE_ROW_SIZES = [
   { width: 390, height: 844 },
   { width: 768, height: 1024 },
@@ -1541,27 +1587,31 @@ row31("row 31: each Inbox kind is no taller than at the merge base @pr", async (
 });
 
 // SLOW(>=2s): every visible row goes through the design audits at two widths.
-compact("wide compact rows pass the design audits @pr", async ({ page, scene }) => {
+compact("wide compact rows pass the design audits @pr", async ({ page, scene }, info) => {
   for (const width of [1440, SPLIT_WIDTH]) {
     await compactList(page, { width, height: 900 }, scene.rows.length);
     await expect(page.locator(WIDE_BLOCK)).toHaveCount(scene.rows.length);
     await expectDesignAudits(page, WIDE_BLOCK, "compact Inbox list rows");
+    await page.screenshot({ path: info.outputPath(`rows-${width}.png`) });
     if (scene.done === undefined || scene.answered === undefined) throw new Error("the fixture needs two kinds of Done rows");
     await page.goto(`${LIST_URL}&show=done`);
     for (const id of [scene.done, scene.answered]) await expect(inboxRow(page, id).locator(WIDE_BLOCK)).toBeVisible();
     await nextFrames(page);
     await expectDesignAudits(page, WIDE_BLOCK, "compact Done list rows");
+    await page.screenshot({ path: info.outputPath(`done-rows-${width}.png`) });
   }
 });
 
 // SLOW(>=2s): the full mixed Inbox goes through the design audits with touch.
-compact("phone compact rows pass the design audits @phone @phone-only @pr", async ({ page, scene }) => {
+compact("phone compact rows pass the design audits @phone @phone-only @pr", async ({ page, scene }, info) => {
   await compactList(page, PHONE_ROW_SIZES[0], scene.rows.length);
   await expect(page.locator(PHONE_BLOCK)).toHaveCount(scene.rows.length);
   await expectDesignAudits(page, PHONE_BLOCK, "compact Inbox phone rows");
+  await page.screenshot({ path: info.outputPath("rows-390.png") });
   if (scene.done === undefined || scene.answered === undefined) throw new Error("the fixture needs two kinds of Done rows");
   await page.goto(`${LIST_URL}&show=done`);
   for (const id of [scene.done, scene.answered]) await expect(inboxRow(page, id).locator(PHONE_BLOCK)).toBeVisible();
   await nextFrames(page);
   await expectDesignAudits(page, PHONE_BLOCK, "compact Done phone rows");
+  await page.screenshot({ path: info.outputPath("done-rows-390.png") });
 });

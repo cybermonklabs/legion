@@ -22,16 +22,17 @@ answered. One list, one bar over it, one place to look.
 
 From a window 1024 px wide or wider, the Inbox page is two columns under one row of controls:
 the search box, **Done**, the section switch, **Filter**, **View** and **New message**. The left
-column lists everything waiting for you, each as a short row: what kind of row it is, what it is
-about, when it was last written in, and the issue or document it belongs to. The right column
-holds the row you selected, whole.
+column lists your questions and threads. Each row has two lines. The writer's avatar carries the
+item's kind, and the first line shows the issue status, key, title and any urgency. If the list is
+not grouped by priority, it also shows the item's priority. The second line shows any approval
+state, the question or latest reply, and its age. A question on a project document shows the
+document's name instead of an issue key. The right column holds the item you selected.
 
-An issue's row shows its approval state.
 If the issue has approval steps, the row shows the first step that does not have current approval.
 If all steps have current approval, it shows the last step.
 The reading column shows all the steps, and a row with no issue has no approval mark.
 
-![The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.](/legion/media/dispatch/inbox.png)
+![The Dispatch Inbox in two columns: compact questions and threads on the left, grouped by priority, and the selected question open in its document on the right.](/legion/media/dispatch/inbox.png)
 
 Drag the line between the two columns to change how wide the list is; the right column takes the
 rest. The list starts 520 px wide, and wherever you drag the line the list keeps at least 320 px
@@ -71,6 +72,11 @@ In a window narrower than 1024 px - a phone, or a narrow window on a desktop - t
 draws its phone layout ([On a phone](#on-a-phone)): one bar over the same short rows, and it opens
 nothing by itself. Click a row, or focus it and press `Enter`, and the row takes the place of the
 list, full width, under one strip.
+
+The checkbox stays in view on a phone. The first line shows who wrote the item, its issue or
+document, its priority if the band does not already show it, and its urgency. The second line shows
+the approval state if there is one, the question or latest reply, and its age. A write that is still
+saving or that Dispatch refuses shows its note below those two lines when you return to the list.
 
 The strip's **←** goes back to the list, at the row you opened, and so do the browser's **Back**
 and `Escape`; a screen reader names it "Back to the Inbox list". On a touch screen, swipe left on

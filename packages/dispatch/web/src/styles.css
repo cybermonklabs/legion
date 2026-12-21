@@ -1187,12 +1187,12 @@ html[data-issue-page-drawn] {
   }
 
   [data-inbox-row]:is(:hover, :focus-within) [data-inbox-compact-row] [data-inbox-row-face],
-  .inbox-marks-active [data-inbox-compact-row] [data-inbox-row-face] {
+  [data-inbox-marked] [data-inbox-compact-row] [data-inbox-row-face] {
     visibility: hidden;
   }
 
   [data-inbox-row]:is(:hover, :focus-within) [data-inbox-compact-row] [data-inbox-row-check],
-  .inbox-marks-active [data-inbox-compact-row] [data-inbox-row-check] {
+  [data-inbox-marked] [data-inbox-compact-row] [data-inbox-row-check] {
     opacity: 1;
     pointer-events: auto;
   }

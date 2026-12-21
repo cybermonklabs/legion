@@ -17,6 +17,28 @@ function validator(base: RouteSchema, components = base.components) {
   return ajv.compile({ ...root, components });
 }
 
+
+function withoutStatus(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(withoutStatus);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, fields]) =>
+      key === "issue" && fields !== null && typeof fields === "object" && "status" in fields
+        ? [key, Object.fromEntries(Object.entries(fields).filter(([name]) => name !== "status"))]
+        : [key, withoutStatus(fields)]
+    )
+  );
+}
+
+function responseShape(value: unknown): unknown {
+  if (value === null) return null;
+  if (Array.isArray(value)) return value.map(responseShape);
+  if (typeof value !== "object") return typeof value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, fields]) => [key, responseShape(fields)])
+  );
+}
+
 const cases = [
   { component: "InboxIssue", name: "inbox", route: "GET /api/v1/inbox" },
   { component: "OpenAskIssue", name: "replies", route: "GET /api/v1/me/replies" },
@@ -31,6 +53,10 @@ for (const { component, name, route } of cases) {
         const answer = fixture<unknown>(`${name}-read-v1-head${trees ? "-trees" : ""}`);
         const validate = validator(base);
         expect(validate(answer), JSON.stringify(validate.errors)).toBe(true);
+        if (!trees) {
+          const oldAnswer = fixture<unknown>(`${name}-read-v1-base`);
+          expect(responseShape(withoutStatus(answer))).toEqual(responseShape(oldAnswer));
+        }
         // Closing just the issue component must see the new field. This would not fail if the
         // recorded answer had no issue or if the validator never reached that component.
         const issues = base.components.schemas[component];
