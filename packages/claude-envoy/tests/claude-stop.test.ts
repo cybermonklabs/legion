@@ -615,6 +615,40 @@ test("a second Stop of a Send a first Stop withdrew while its answer is owed rec
   }
 })
 
+// A pane whose bridge took receipts answered attempt 1 of a message cannot-tell, transcript_unread,
+// and watched it for the bridge's later line, which never came; the reply confirmed its receipt. The
+// pane comes back beside a bridge that takes no receipts, whose session keeps records and no
+// watches, and a Stop whose bridge answer withdrew a line of that message finds no candidate of it:
+// the restore made the confirmed attempt no Stop's to withdraw, and dropped the watch, so the Stop
+// names nothing, and attempt 1, which may have run, never reads Not run. Control: the restore at
+// 51329c49, which kept the watch, so the Stop took it as the message's one candidate
+// (`record-session-keeps-watches`).
+test("a Stop of a message whose attempt a restored file of receipt states watched with neither row nor take, in a session that keeps records, names nothing", async () => {
+  const id = messageId(1)
+  const key = `${id}#1`
+  const rig = await bridge(undefined, undefined, {
+    receipts: true,
+    restored: {
+      handled: [key],
+      commands: [],
+      rows: [],
+      receipt_states: [[key, "confirmed"]],
+      late_writes: [
+        { key, uuid: inboxAttemptUUID({ messageId: id, attempt: 1 }), row: false, take: false },
+      ],
+    },
+  })
+  try {
+    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+    ;(await rig.next(0)).answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+    expect((await readUserTurnState(rig.stateFile)).withdrawn ?? []).toEqual([])
+    expect(rig.state.withdrawal(key)).toBeUndefined()
+  } finally {
+    rig.close()
+  }
+})
+
 // The Stop names a Send only once the session's record of its withdrawal is on disk, since Dispatch
 // marks Not run every message the answer names. A Send whose record could not be written is left
 // out of the answer, and its frame, which has read the withdrawal already, never writes it: the

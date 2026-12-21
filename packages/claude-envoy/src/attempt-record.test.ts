@@ -14,6 +14,7 @@ import {
   NOT_LIVE,
 } from "./attempt-record"
 import type { NativeRowSync } from "./claude-transcript"
+import type { InboxDrop } from "./legion-inbox"
 import {
   type RecordTurnState,
   readUserTurnState,
@@ -28,17 +29,22 @@ const READ_PENDING: Live = { ...NOT_LIVE, restoreReadPending: true }
 const QUEUED: CommandInput = { state: "queued", replyPending: false }
 const STARTED: CommandInput = { state: "started", replyPending: false }
 
-/** The decision `decide` gives one attempt: every caller's column. */
+/** The decision `decide` gives one attempt: every caller's column, as the table spells it. */
 const cell = (
   frame: Decision["frame"],
   pass: Decision["pass"],
-  more: Partial<Omit<Decision, "frame" | "pass">> = {},
-): Decision => ({ canWithdraw: false, answerGivenUp: false, ...more, frame, pass })
+  more: {
+    readonly canWithdraw?: boolean
+    readonly answerGivenUp?: boolean
+    readonly cannotTell?: CannotTellCause
+    readonly drop?: InboxDrop
+  } = {},
+): Decision => ({ canWithdraw: false, answerGivenUp: false, ...more, frame, pass }) as Decision
 
 /** The cannot-tell answer for `cause`. */
 const untold = (
   cause: CannotTellCause,
-  more: Partial<Omit<Decision, "frame" | "pass">> = {},
+  more: { readonly canWithdraw?: boolean; readonly answerGivenUp?: boolean } = {},
 ): Decision => cell("cannot-tell", "cannot-tell", { cannotTell: cause, ...more })
 
 /** The answer of a cause whose frame waits for a pass that posts the cannot-tell reply. */
@@ -431,6 +437,49 @@ async function whileUnwritable(file: string, act: () => Promise<unknown>): Promi
   }
 }
 
+// A post's record step saves the error reply posted from the record standing when the post comes
+// back: an owed answer of the posted state is posted on its row and cause; a record a row of the
+// attempt's own landing during the post moved off its owed answer becomes the posted answer on that
+// row, which a sync of the row then supersedes; and a record the sync of its own row already moved
+// to written or confirmed stays as it is, its receipt to post or posted. Control: the record step
+// at 51329c49, which saved whatever record stood as answered (`posted-record-confirms-standing`).
+const POSTED: readonly (readonly [
+  string,
+  (state: RecordTurnState) => Promise<void>,
+  AttemptRecord,
+])[] = [
+  [
+    "an owed cannot-tell answer",
+    (state) => state.oweCannotTell(KEY, "missing"),
+    { state: "cannot-tell", posted: true, cause: "missing" },
+  ],
+  [
+    "a record resting on the attempt's own row",
+    (state) => state.delivered(ROW, "message", "identity", KEY),
+    { state: "cannot-tell", posted: true, cause: "missing", row: ROW, named: "attempt" },
+  ],
+  [
+    "a record the sync of its own row moved to written",
+    async (state) => {
+      await state.delivered(ROW, "message", "identity", KEY)
+      await state.recordNativeWrite(KEY)
+    },
+    { state: "written", row: ROW, named: "attempt" },
+  ],
+  ["a confirmed record", (state) => state.confirmReceipt(KEY), { state: "confirmed" }],
+]
+
+test.each(POSTED)(
+  "the record step of a posted cannot-tell reply over %s",
+  async (_name, setup, saved) => {
+    const { file, state } = await reservedState(setup)
+    await state.answerPosted(KEY, { state: "cannot-tell", cause: "missing" })
+    expect(state.record(KEY)).toEqual(saved)
+    const restored = userTurnState(file, await readUserTurnState(file))
+    expect(restored.record(KEY)).toEqual(saved)
+  },
+)
+
 // Each state is saved before the act it permits, so where its save fails the act does not run, and
 // the record is what a later frame or pass reads, which each row's last column gives.
 const SAVES: readonly (readonly [
@@ -476,6 +525,13 @@ const SAVES: readonly (readonly [
     { frame: "take", pass: "take" },
   ],
   [
+    "written, after a sync found its row durable: the record stays as it was, so no receipt posts on a written the file does not hold",
+    (state) => state.delivered(ROW, "message", "identity", KEY),
+    (state) => state.recordNativeWrite(KEY),
+    (state) => expect(state.record(KEY)).toMatchObject({ state: "row-by-identity", row: ROW }),
+    { frame: "take", pass: "take" },
+  ],
+  [
     "refused owed, before its reply: the record goes back to handed",
     (state) => state.handOver(KEY),
     (state) => state.oweRefusal(KEY),
@@ -492,7 +548,7 @@ const SAVES: readonly (readonly [
   [
     "a cannot-tell reply posted: the answer stays owed, so the next pass posts it again",
     (state) => state.oweCannotTell(KEY, "link"),
-    (state) => state.confirmReceipt(KEY),
+    (state) => state.answerPosted(KEY, { state: "cannot-tell", cause: "link" }),
     (state) => expect(state.record(KEY)).toMatchObject({ state: "cannot-tell", posted: false }),
     { frame: "cannot-tell", pass: "cannot-tell" },
   ],

@@ -1515,9 +1515,9 @@ test("a confirmed row's unanswered withdrawal outlives the withdrawal bound unti
 // A Stop's withdrawal of a reserved attempt is on disk. The withdrawal is made again, and the
 // attempt's native write is recorded before that save runs; then the save fails, and the write's
 // own save with it. The failure puts back only the withdrawal's earlier reason, so the duty the
-// write gave it stands, as the write's evidence stays in memory: the Stop's answer is still owed
-// apart from the receipt. Once the file can be written, the next save keeps that duty across a
-// restart.
+// write gave it stands: the Stop's answer is still owed apart from the receipt. The write itself
+// is not recorded while the file does not hold it, and the next settle records it again. Once the
+// file can be written, that save keeps the duty across a restart.
 test("a replayed withdrawal whose save fails keeps the duty a native write recorded meanwhile gave it", async () => {
   const key = "replayed#1"
   const file = userTurnStateFile(commandState(), "withdrawn-replay-written")
@@ -1533,7 +1533,7 @@ test("a replayed withdrawal whose save fails keeps the duty a native write recor
     const results = await Promise.allSettled([replayed, recorded])
     expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
     expect(state.withdrawal(key)).toBe("")
-    expect(state.nativeWritten(key)).toBe(true)
+    expect(state.nativeWritten(key)).toBe(false)
     expect(state.stopAnswerDue(key)).toEqual({ owed: "after-window", recordedAt })
   })
   await state.settleNativeWrite(key, async () => undefined)
@@ -2007,22 +2007,33 @@ test("a turn file written beside a bridge that takes no receipts and restored be
 })
 
 /** What a session whose Legion bridge takes receipts does with the attempt `key` of a turn file
- *  it restored, read from the state's own answers as its router reads them: a withdrawal refuses
- *  the frame, a confirmed receipt answers it, a write counted takes it, an unknown write is
- *  answered cannot-tell by a pass with nothing handed over, an owed give-up posts its reply with
- *  nothing handed over, and any other reservation is handed over. */
-const receiptAnswer = (state: UserTurnState, key: string): string => {
-  if (state.withdrawal(key) !== undefined) return "withdrawn"
+ *  it restored, read from the state's own answers as its router reads them once it has left the
+ *  row syncs to the bridge (`leaveRowSyncToBridge`): a withdrawal refuses the frame, its Stop's
+ *  answer owed or answered; a confirmed receipt answers it; a write counted takes it; an unknown
+ *  write is answered cannot-tell by a pass with nothing handed over; an owed give-up posts its
+ *  reply, naming its drop, with nothing handed over; and any other reservation is handed over. A
+ *  write counted whose receipt waits for the bridge's take is taken only where the transcript
+ *  holds its row under the attempt's own id (`ownRowRead`): the bridge takes the line handed to it
+ *  again (`handSeenAgain`) on such a row alone, and owes it for good otherwise. */
+const receiptAnswer = (state: ReceiptTurnState, key: string, ownRowRead: boolean): string => {
+  state.leaveRowSyncToBridge()
+  const take = state.takePending(key) && !ownRowRead ? "the bridge's take, owed for good" : "take"
+  if (state.withdrawal(key) !== undefined) {
+    const owed = state.stopAnswerDue(key) === undefined ? "answered" : "owed"
+    return `withdrawn, ${owed}${state.nativeWritten(key) ? `, ${take}` : ""}`
+  }
   if (state.receiptConfirmed(key)) return "answered"
-  if (state.nativeWritten(key)) return "take"
+  if (state.nativeWritten(key)) return take
   if (state.nativeUnknown(key)) return "cannot-tell"
-  if (state.givenUpReply(key) !== undefined) return "not-run-reply"
+  const drop = state.givenUpReply(key)
+  if (drop !== undefined) return `not-run-reply, ${drop}`
   return state.receiptAttempts().includes(key) ? "hand-over" : "nothing"
 }
 
 /** The same words for what a record session's restore of that file does with `key`, in a pane
- *  whose released bridge names lines by their message, the upgrade path (`decide`). Its refusal
- *  and its give-up each post a reply that the Send did not run. */
+ *  whose released bridge names lines by their message, the upgrade path (`decide`). Its refusal's
+ *  reply says what the give-up reply of `prompt_check` says, that the session refused the Send
+ *  before it ran, so the projection saves an owed refusal as that give-up. */
 const recordAnswer = (state: RecordTurnState, key: string): string => {
   const decision = decide({
     ...state.attemptFacts(key),
@@ -2033,10 +2044,11 @@ const recordAnswer = (state: RecordTurnState, key: string): string => {
   })
   if (decision.frame === "wait") return decision.pass
   if (decision.frame !== "refuse") return decision.frame === "taken" ? "answered" : decision.frame
-  if (decision.pass === "refusal-reply" || decision.pass === "give-up-reply") {
-    return "not-run-reply"
-  }
-  return state.record(key)?.state === "withdrawn" ? "withdrawn" : "answered"
+  if (decision.pass === "give-up-reply") return `not-run-reply, ${decision.drop}`
+  if (decision.pass === "refusal-reply") return "not-run-reply, prompt_check"
+  if (state.withdrawal(key) === undefined) return "answered"
+  const owed = state.stopAnswerDue(key) === undefined ? "answered" : "owed"
+  return `withdrawn, ${owed}${state.nativeWritten(key) ? ", take" : ""}`
 }
 
 const PROJECTED = "55555555-5555-4555-8555-555555555555#1"
@@ -2049,13 +2061,18 @@ const PROJECTED_OWN_ROW = inboxAttemptUUID({
 // them, so a pane that restarts beside such a bridge, the upgrade, answers each Send as its record
 // does. Each record below goes through the record session's own save and the receipt session's
 // own restore, and the restore must do what the record would: hand over only what the record hands
-// over, take only what it takes, answer cannot-tell what it cannot tell, and post a reply that the
-// Send did not run where the record owes a refusal or a give-up. A record before its answer is also
-// saved while a sync of its write still reads for the row, which the save writes as the record was
-// before the write. The record answers as in a pane on a released bridge, where a Send handed over
-// before the restart cannot be told (361); a pane on a bridge that writes under the attempt's own
-// id saves the same (decision B). Control: the save of this release before the projection read
-// each record's saved receipt (`projection-by-lifecycle`).
+// over, take only what it takes, answer cannot-tell what it cannot tell, post a reply that the
+// Send did not run, naming the same drop, where the record owes a refusal or a give-up, and owe or
+// answer a Stop's withdrawal as the record does. A record before its answer is also saved while a
+// sync of its write still reads for the row, which the save writes as the record was before the
+// write. The take of each record saved with its receipt `written` is confirmed beside it, and no
+// other's: this plugin's own sync made that row durable, and the bridge holds no row under the
+// attempt's own id of a Send its released bridge wrote, so a take it was asked for would be owed
+// for good. The record answers as in a pane on a released bridge, where a Send handed over before
+// the restart cannot be told (361); a pane on a bridge that writes under the attempt's own id
+// saves the same (decision B). Controls: the save of this release before the projection read each
+// record's saved receipt (`projection-by-lifecycle`); the save at 51329c49, which confirmed no take
+// (`written-take-unconfirmed`).
 /** A saved record of the attempt `PROJECTED`, as `attempts` holds it. */
 type SavedAttempt = Readonly<Record<string, unknown>> & { readonly row?: string }
 const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
@@ -2077,6 +2094,7 @@ const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
     "syncing",
   ],
   ["written", { state: "written", row: PROJECTED_OWN_ROW, named: "attempt" }],
+  ["written on a row of its words", { state: "written", row: "words-row", named: "words" }],
   ["confirmed", { state: "confirmed" }],
   ...(
     [
@@ -2095,6 +2113,16 @@ const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
     { state: "cannot-tell", posted: false, cause },
   ]),
   ["cannot-tell posted", { state: "cannot-tell", posted: true, cause: "missing" }],
+  [
+    "cannot-tell posted on its own row, that row in the transcript",
+    {
+      state: "cannot-tell",
+      posted: true,
+      cause: "missing",
+      row: PROJECTED_OWN_ROW,
+      named: "attempt",
+    },
+  ],
   ["refused owed", { state: "refused", posted: false }],
   ["refused posted", { state: "refused", posted: true }],
   ["withdrawn, its reply owed", { state: "withdrawn", withdrawal: { reason: "", recorded_at: 1 } }],
@@ -2102,7 +2130,20 @@ const PROJECTIONS: readonly (readonly [string, SavedAttempt, "syncing"?])[] = [
     "withdrawn, its reply posted",
     { state: "withdrawn", withdrawal: { reason: "" }, receipt: "confirmed", posted: true },
   ],
+  [
+    "withdrawn with its receipt written",
+    {
+      state: "withdrawn",
+      withdrawal: { reason: "", recorded_at: 1, after_write: true },
+      receipt: "written",
+      posted: false,
+    },
+  ],
   ["given-up owed", { state: "given-up", posted: false, drop: "hook" }],
+  [
+    "given-up owed, its drop the prompt check",
+    { state: "given-up", posted: false, drop: "prompt_check" },
+  ],
   ["given-up posted", { state: "given-up", posted: true, drop: "hook" }],
 ]
 // Each case has three members, so bun hands the test no `done` callback in place of a third.
@@ -2141,9 +2182,16 @@ test.each(
     if (during === "syncing") void saving.recordNativeWrite(PROJECTED).catch(() => undefined)
     await saving.handleWithoutReservation("other#1")
     const saved = await readUserTurnState(file)
+    expect(saved.take_confirmed ?? []).toEqual(
+      (saved.receipt_states ?? [])
+        .filter(([, receipt]) => receipt === "written")
+        .map(([key]) => key),
+    )
     const records = userTurnState(file, saved, undefined, transcript)
     const receipts = receiptState(file, saved, undefined, transcript)
-    expect(receiptAnswer(receipts, PROJECTED)).toBe(recordAnswer(records, PROJECTED))
+    expect(receiptAnswer(receipts, PROJECTED, transcript.has(PROJECTED_OWN_ROW))).toBe(
+      recordAnswer(records, PROJECTED),
+    )
   },
 )
 

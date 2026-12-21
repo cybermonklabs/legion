@@ -2877,8 +2877,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * spent under the new one. A record that cannot be read leaves the session with none, and
    * every frame then arrives as the card it renders as: taking a person's message as their own
    * turn needs the record of which attempts this session has already spent, and without it an
-   * attempt could be accepted twice. Where the record holds a restored plain reservation, or a
-   * watched Send whose own row has not come (`lateRowsUnread`), the host's transcript is read first
+   * attempt could be accepted twice. Where the record holds a restored plain reservation, or,
+   * beside a bridge that takes receipts, a watched Send whose own row has not come
+   * (`lateRowsUnread`), the host's transcript is read first
    * (`nativeUserRows`), so no Stop withdraws a Send Claude Code already has, and a row written
    * while no process of this plugin watched still counts. A read that fails proves neither way:
    * the router is built all the same, only those restored Sends and watched rows wait
@@ -2921,7 +2922,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const { nativeUserRows } = options
     if (
       nativeUserRows !== undefined &&
-      (restoredNativeCandidates(restored).length > 0 || lateRowsUnread(restored))
+      (restoredNativeCandidates(restored).length > 0 ||
+        (options.receiptBridge === true && lateRowsUnread(restored)))
     ) {
       // Every read is for the session id this record was restored for, and none is made once a
       // `/clear` moved this session to another id, whose transcript proves nothing of this

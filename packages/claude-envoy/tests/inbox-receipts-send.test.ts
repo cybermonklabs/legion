@@ -3889,6 +3889,44 @@ test("a Send whose write's sync was still reading when its pane's file was saved
   }
 })
 
+// The same upgrade, where the earlier session's sync found the row of a Send's words durable and
+// saved the Send written, and the post of its receipt did not land before the process ended. The
+// released bridge wrote that row under an id of its own, so the bridge that takes receipts holds
+// no row under the attempt's own id, and a line of it handed to that bridge again would stay owed
+// for good (the bridge answers it undecided). The file confirms the take beside the written record
+// (`take_confirmed`), since this plugin's own sync made the row durable, so the restored session
+// posts the write receipt once and hands the bridge nothing. Control: the save at 51329c49, which
+// confirmed no take (`written-take-unconfirmed`).
+test("a Send saved written on a row of its words, whose receipt had not posted when its pane's process ended, gets its write receipt once after an upgrade to a bridge that takes receipts", async () => {
+  const directory = scratch()
+  const synced: NativeRowSync = {
+    sync: async () => "synced",
+    held: async () => false,
+    close: async () => undefined,
+  }
+  await recordSessionFile(
+    directory,
+    async (state) => {
+      await state.handle(KEY)
+      await state.handOver(KEY)
+      await state.delivered("words-row", MESSAGE, "words", KEY)
+      await state.recordNativeWrite(KEY)
+    },
+    synced,
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const session = await pane(directory, new Set(["words-row"]))
+  try {
+    await session.router().recover()
+    await session.deliver(1)
+    await session.router().recover()
+    expect(session.posts).toEqual([["written", MESSAGE, 1]])
+    expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
 // The same upgrade, where the earlier session owed a Send its refusal reply: the composer refused
 // the write, and the reply's post did not land before the process ended. The restored session
 // keeps no refusal reply of its own, so the Send comes back as an owed give-up, whose reply says

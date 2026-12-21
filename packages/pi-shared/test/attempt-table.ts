@@ -1807,10 +1807,11 @@ export interface RetryModel extends AttemptModel {
  * (`AttemptModel`); the retry's are `retry`'s.
  *
  * The reference has no rule for Claude Code's pane whose released bridge names lines by their
- * message (the unguarded pane), for a group of Sends of the same words, or for a second Stop's
- * withdrawal of a Send whose first withdrawal's reply is owed (R19 of the record design). So the
- * orders test none of rulings 357, 360-363, 369 and 370: the attempt table's cells and the
- * router's and the pane's rows hold them.
+ * message (the unguarded pane), for a group of Sends of the same words, for the bound of a lone
+ * Send's wait for its row, which it keeps no clock for, or for a second Stop's withdrawal of a Send
+ * whose first withdrawal's reply is owed (R19 of the record design). So the orders test none of
+ * rulings 357, 360-363, 369, 370 and 376 (a): the attempt table's cells and the router's and the
+ * pane's rows hold them.
  */
 export interface OrderModelState extends AttemptModel {
   generation: OrderGeneration;
@@ -3591,6 +3592,11 @@ export const RECOVERY_ATTEMPT_CELLS = [
         title: `restore reads native rows before routing and fails closed only for candidates (\${mode})`,
       },
       {
+        file: claudeRestoreTests,
+        title:
+          "a restored Send of a file with no records whose own row the bridge writes after the restore's cannot-tell reply gets one written receipt and one take, and nothing is handed over again",
+      },
+      {
         file: claudeStateTests,
         title:
           "a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone",
@@ -4486,9 +4492,11 @@ function settledSample(
     (stored === "none" || stored === "answered" || stored === "cannot-tell");
   attempt.receipt = attempt.written && !attempt.cannotTell;
 }
-/** What an outcome row reads of a settled attempt: a write that cannot be told, of which no row
- *  was ever written, is what Dispatch stores of it, a stop error with nothing written, so the
- *  row of a cannot-tell with a write is never that of one without. */
+/** What an outcome row reads of a settled attempt. The model keeps no reply reason, so it cannot
+ *  tell a cannot-tell reply, which Dispatch holds open with reason `transcript_unread`, from a
+ *  Stop's error, which fails the attempt: a cannot-tell of which no row was ever written is read in
+ *  the stop-error rows, whose cells for Claude Code's mod-prompt variant hold the cannot-tell cells
+ *  too, and a cannot-tell with a write keeps its own row. */
 function settledOutcome(attempt: Pick<AttemptModel, "stored" | "written" | "cannotTell">): {
   readonly stored: StoredOutcome;
   readonly cannotTell: boolean;

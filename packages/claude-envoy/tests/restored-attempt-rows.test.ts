@@ -784,6 +784,50 @@ test("in a pane whose bridge takes no receipts, a Send handed over before a rest
   }
 })
 
+// The same Send, whose record the row of its words then rests on, and whose row Claude Code's live
+// append reports: the live path asks whether that row supersedes a cannot-tell answer
+// (`RecordTurnState.cannotTellRow`), and a row its words alone tie to the Send never does, so no
+// sync runs, no receipt posts, and the answer stays final. Control: a supersession by any row the
+// answer rests on, its words' too (`words-row-supersedes`).
+test("in a pane whose bridge takes no receipts, a live row of the words of a Send answered cannot-tell after a restart supersedes nothing", async () => {
+  const fake = dispatchFake({ accepted: [[Z, 1]] })
+  const pane = await restoredPane({
+    restored: {
+      handled: [Z1],
+      receipt_states: [[Z1, "reserved"]],
+      attempts: [{ key: Z1, state: "handed" }],
+    },
+    rows: [],
+    fake,
+    inboxRows: "message",
+    bridge: (transcript) => bridgeStandIn(transcript, false),
+    rowSync: (path) => claudeTranscriptRowSync(async () => path, failingFsyncs(0)),
+  })
+  try {
+    const { state, router } = pane.routing()
+    await router.recover()
+    expect(state.record(Z1)).toMatchObject({ state: "cannot-tell", cause: "unguarded" })
+    appendFileSync(pane.transcript, bridgeRow("row-words"))
+    await state.delivered("row-words", Z, "words", Z1)
+    router.observe(liveRow("row-words", `stored ${Z}`))
+    await router.idle()
+    expect(state.cannotTellRow("row-words")).toBeUndefined()
+    await router.recover()
+    await router.recover()
+    expect(state.record(Z1)).toMatchObject({
+      state: "cannot-tell",
+      cause: "unguarded",
+      row: "row-words",
+      named: "words",
+    })
+    expect(fake.writes()).toEqual([])
+    expect(fake.replies).toHaveLength(1)
+    expect(pane.bridge?.lines).toEqual([])
+  } finally {
+    await pane.close()
+  }
+})
+
 /** A pane whose released bridge takes no receipts and writes each line's row under an id of its
  *  own (rows `message`), over a new `directory` whose transcript Claude Code has begun and that
  *  holds no row yet, with the sync of a Send's row its server makes and, where given, the clock
@@ -1142,6 +1186,38 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
   } finally {
     await pane.pane.close()
     pane.bridge.close()
+  }
+})
+
+// Two Sends of the same words: Y/1 answered taken, and Z/1, whose line the bridge still holds
+// unwritten, still writing. A Stop withdraws Z/1 while it writes, as the server records a line the
+// bridge's answer names: the bridge never wrote that line, so no row of it comes, and Y/1 is the
+// one Send of their words in flight. The row of those words that comes then goes to Y/1 at once,
+// and its receipt posts, with no wait for Z/1's line to end. Control: the count of writers at
+// 51329c49, which counted the withdrawn Send, so the row stayed held until its write ended
+// (`withdrawn-writer-holds`).
+test("in a pane whose released bridge writes each row under an id of its own, a row of a Send's words that comes after a Stop withdrew the other Send of those words while it wrote goes to the Send at once", async () => {
+  const fake = dispatchFake({ body: "ship it" })
+  const { bridge, pane } = await releasedPane(fake)
+  bridge.answer = (line) => (line.message === Y ? "early" : "queue")
+  try {
+    const taken = pane.channel.enqueue(personSend(Y, 1), openDelivery)
+    await waitFor(async () => pane.takes.length === 1, "the take of Y/1's taken answer")
+    void pane.channel.enqueue(personSend(Z, 1), openDelivery).catch(() => undefined)
+    await waitFor(async () => bridge.lines.length === 2, "Z/1's line")
+    const { state, router } = pane.routing()
+    await state.withdraw(Z1, "")
+    bridge.release((line) => line.message === Y)
+    const [row] = bridge.written
+    if (row === undefined) throw new Error("the bridge wrote no row of Y/1")
+    router.observe(liveRow(row, "ship it"))
+    expect(await taken).toBe(true)
+    expect(fake.writes()).toEqual([`written ${Y}#1`])
+    expect(pane.messageOf(row)).toBe(Y)
+  } finally {
+    bridge.refuseQueued()
+    await pane.close()
+    bridge.close()
   }
 })
 
