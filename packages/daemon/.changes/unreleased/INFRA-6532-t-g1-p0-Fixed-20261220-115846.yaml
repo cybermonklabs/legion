@@ -6,11 +6,15 @@ body: >-
   task's merger run without a place, and a completion of it now completes its own task's row, or is
   refused where its claim names another task's run. The read this corrects is latent: no completion
   the daemon builds is taken on another task's row, since where the role's newest run is another
-  task's the worker check refuses it, its claim being another. A
-  numbered agent's late report of a step a later plan version removed is refused
-  HANDOFF_NOT_CURRENT_PHASE, as the released daemon refuses it, and a deployment role's late report of
-  such a step, of the phase its task stands in, is refused HANDOFF_NOT_CURRENT_STEP; neither records
-  anything.
+  task's the worker check refuses it, its claim being another. A late report of a step a later plan
+  version removed, of a phase other than the one its task stands in, now gets one of three answers.
+  Where the role has a newer run of another task, the entry the report serves is behind it, and the
+  role runs no step at the task's phase, it is refused HANDOFF_NOT_CURRENT_PHASE, as the released
+  daemon refuses it. Where the role's newest run is another task's under another claim otherwise (a
+  joined worker's run among them, or a report that serves entry 0), it is refused
+  HANDOFF_NOT_THE_STEPS_WORKER. Where the role has no newer run, it is accepted on its own task's row.
+  Neither refusal records anything or writes a handoff record. A deployment role's late report of such
+  a step, of the phase its task stands in, is refused HANDOFF_NOT_CURRENT_STEP.
 time: 2026-12-20T11:58:46Z
 custom:
     Issue: INFRA-6532
