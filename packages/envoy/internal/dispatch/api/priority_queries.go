@@ -455,7 +455,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
 	), member_counts as materialized (
 		select m.priority, m.status,
-		       count(*) filter (where m.closed_at is null) as open,
+		       count(*) filter (where m.closed_at is null and m.own) as open,
 		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
 		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
 		       count(*) filter (where m.closed_at >= now() - interval '` + priorityClosedWindow + `') as closed,
