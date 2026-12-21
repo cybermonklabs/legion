@@ -572,7 +572,7 @@ func attestSequences() []sequence {
 			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
 				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
 				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Summary: "reviewed", Body: reviewBody},
-				ReviewHead: "c1", ReviewBody: "fix a"}},
+				ReviewHead: "c1", ReviewBody: "fix a", ReworkPass: 1, ReworkPlace: 1}},
 				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
 		},
 		{
@@ -665,5 +665,52 @@ func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) 
 	work.wait = false
 	if work.words() == held.words() {
 		t.Errorf("the refusal tells waiting for the merge and working at once in the same words: %q", held.words())
+	}
+}
+
+func TestFailureSharesOnlyTheJoinedHeadUnderRework(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, joined, verdict, refusal string
+		failed                         []string
+	}{
+		{name: "failure_of_rework_head", joined: "a1", verdict: VerdictFail, failed: []string{"a"}},
+		{name: "failure_of_another_head", joined: "a0", verdict: VerdictFail, failed: []string{"a"}, refusal: "ATTESTATION_INPUT_RUNNING"},
+		{name: "pass_of_rework_head", joined: "a1", verdict: VerdictPass, refusal: "ATTESTATION_INPUT_RUNNING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := attesting()
+			s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
+			s.Runs = putRun(s.Runs, Run{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true})
+			s.Tasks[2].JoinedHead = "c1"
+			s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: tc.joined}, {Key: "b", Head: "b1"}}
+			r := cReport(func(r *Report) {
+				r.Verdict, r.FailedTasks = tc.verdict, tc.failed
+				r.Read.Inputs = s.Tasks[2].JoinedInputs
+			})
+			next, effects := Step(s, NewReport(200, r))
+			if tc.refusal != "" {
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != tc.refusal {
+					t.Fatalf("effects = %+v, want only a refusal %s", effects, tc.refusal)
+				}
+				return
+			}
+			if next.Tasks[0].Pass != 1 || next.Tasks[0].At != 1 || next.Tasks[2].Wait != WaitAttestation {
+				t.Fatalf("the failure did not keep the existing return: %+v", next.Tasks)
+			}
+			var reports []LateReview
+			for _, effect := range effects {
+				if effect.Kind == EffectLateReview {
+					reports = append(reports, effect.Late)
+				}
+				if effect.Kind == EffectOweTask && effect.Owe.Task == "a" {
+					t.Fatalf("the failure starts rework again: %+v", effect)
+				}
+			}
+			if len(reports) != 1 || reports[0].Claim != cImplA || reports[0].Report.Body != r.Body ||
+				reports[0].ReworkPass != 1 || reports[0].ReworkPlace != 1 {
+				t.Fatalf("shared report = %+v, want the original report sent to A's rework claim", reports)
+			}
+		})
 	}
 }

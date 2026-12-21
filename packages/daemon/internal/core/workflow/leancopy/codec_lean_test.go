@@ -274,7 +274,7 @@ func (g *codecGen) tell() workflow.Tell {
 
 func (g *codecGen) lateReview() workflow.LateReview {
 	return workflow.LateReview{Claim: g.text(), Role: g.text(), Task: g.text(), Reviewed: g.text(),
-		Report: g.handoff(), ReviewHead: g.text(), ReviewBody: g.text()}
+		Report: g.handoff(), ReviewHead: g.text(), ReviewBody: g.text(), ReworkPass: g.num(), ReworkPlace: g.num()}
 }
 
 func (g *codecGen) readInputs() workflow.ReadInputs {

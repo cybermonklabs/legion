@@ -114,18 +114,19 @@ type Tell struct {
 	Why   string
 }
 
-// LateReview is the report of a review whose request for changes returned its inputs before the
-// reviewer completed, sent to the worker of each input it failed: the Claim and Role of that
-// input's implementation step, the input Task, the Reviewed task, the Report, and the review's
-// head and body.
+// LateReview carries a report that shares work already sent back. ReworkPass and ReworkPlace
+// identify the rework whose task text also carries the report. Zero leaves the task text alone,
+// for a late review whose input is no longer reworking what the review read.
 type LateReview struct {
-	Claim      string
-	Role       string
-	Task       string
-	Reviewed   string
-	Report     Handoff
-	ReviewHead string
-	ReviewBody string
+	Claim       string
+	Role        string
+	Task        string
+	Reviewed    string
+	Report      Handoff
+	ReviewHead  string
+	ReviewBody  string
+	ReworkPass  int64
+	ReworkPlace int64
 }
 
 // FailedInput is why an attesting step's failure returns an input's work to it: the attesting
@@ -341,18 +342,32 @@ func lastImplementation(t Task) int64 {
 // heads and the joined work of a direct need beyond its pass, and whether each has passed at a
 // recorded head.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
+	return joinInputsForReport(tasks, t, nil)
+}
+
+func joinInputsForReport(tasks []Task, t Task, failed []string) ([]Input, bool) {
 	var inputs []Input
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
 		need, ok := taskOf(tasks, id)
-		if !ok || !stepsPassed(need) || need.PassedHead == "" {
+		if !ok || need.PassedHead == "" || !stepsPassed(need) && !failedRework(t, need, failed) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: need.PassedHead})
-		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
+		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead &&
+			(stepsPassed(need) || headOf(t.JoinedInputs, "work:"+id) == need.JoinedHead) {
 			inputs = putInput(inputs, Input{Key: "work:" + id, Head: need.JoinedHead})
 		}
 	}
 	return inputs, true
+}
+
+func reworksHead(t Task, head string) bool {
+	return t.State == TaskRunning && t.Pass > 0 && t.At > 0 && t.At <= lastImplementation(t) &&
+		head != "" && t.PassedHead == head
+}
+
+func failedRework(attester, input Task, failed []string) bool {
+	return slices.Contains(failed, input.ID) && reworksHead(input, headOf(attester.JoinedInputs, input.ID))
 }
 
 // completionInputs is the heads a completion of the step at place of t must have read: for a task
@@ -362,7 +377,7 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 // record.StoredPlan.CompletionInputs leaves them out (cybermonklabs/legion#9982, 22fa0ba1,
 // record/attestations.go:121) and the completion route's proof does (api/attestation.go); for one
 // that only attests, the inputs' latest passes; and each attested input's passed head.
-func completionInputs(s State, t Task, place int64) ([]Input, bool) {
+func completionInputs(s State, t Task, place int64, failed []string) ([]Input, bool) {
 	var inputs []Input
 	if implements(t) {
 		for _, in := range t.JoinedInputs {
@@ -373,18 +388,29 @@ func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 		}
 	} else {
 		var ready bool
-		if inputs, ready = joinInputs(s.Tasks, t); !ready {
+		if inputs, ready = joinInputsForReport(s.Tasks, t, failed); !ready {
 			return nil, false
 		}
 	}
 	for _, id := range attestedInputs(s, t, place) {
 		input, _ := taskOf(s.Tasks, id)
-		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) {
+		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) && !failedRework(t, input, failed) {
 			return nil, false
 		}
 		inputs = putInput(inputs, Input{Key: id, Head: input.PassedHead})
 	}
 	return inputs, true
+}
+
+// CompletionReadInputs supplies the source heads for a route's ancestry read. Step judges the
+// report against the current state, which can change after that read.
+func CompletionReadInputs(s State, t Task, place int64, row Row, r Report) ([]Input, bool) {
+	inputs := attestedInputs(s, t, place)
+	failed, code, _ := attestationReport(t.ID, inputs, r.FailedTasks, reportFails(r, row))
+	if code != "" {
+		failed = nil
+	}
+	return completionInputs(s, t, place, failed)
 }
 
 func headOf(inputs []Input, key string) string {
@@ -605,7 +631,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, "", ""
 	}
 	inputs := attestedInputs(s, t, t.At)
-	fails := r.Verdict == VerdictFail || r.Role == Reviewer && (len(r.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
+	fails := reportFails(r, row)
 	failed, code, words := attestationReport(t.ID, inputs, r.FailedTasks, fails)
 	switch {
 	case code != "":
@@ -619,7 +645,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 	case t.Wait != "":
 		return nil, "ATTESTATION_WAITING", attestationWaitingWords
 	}
-	expected, ready := completionInputs(s, t, t.At)
+	expected, ready := completionInputs(s, t, t.At, failed)
 	if !ready {
 		return nil, "ATTESTATION_INPUT_RUNNING", inputRunningWords
 	}
@@ -647,6 +673,10 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 			SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+func reportFails(r Report, row Row) bool {
+	return r.Verdict == VerdictFail || r.Role == Reviewer && (len(r.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
 }
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails
@@ -713,6 +743,11 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	t := st.s.Tasks[ti]
 	for _, id := range failedInputs(st.s, t, t.At, entry) {
 		input, _ := taskOf(st.s.Tasks, id)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		if !onMain(input) && reworksHead(input, a.SourceHead) {
+			st.tellSharedReturn(input, t, row, carried)
+			continue
+		}
 		place := lastImplementation(input)
 		if place == 0 || onMain(input) {
 			continue
@@ -725,6 +760,25 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 		st.emit(Effect{Kind: EffectLateReview, Late: LateReview{Claim: run.Claim, Role: role, Task: id, Reviewed: t.ID, Report: carried,
 			ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}})
 	}
+}
+
+func (st *stepping) tellSharedReturn(input, attester Task, row Row, carried Handoff) {
+	if carried.Version == 0 {
+		return
+	}
+	step := input.Line[input.At-1]
+	claim := claimOf(st.s, input, input.At)
+	for _, run := range st.s.OpenRuns {
+		if run.Generation == st.s.Generation && run.Task == input.ID && run.Place == input.At && run.Role == step.Role {
+			claim = run.Claim
+			break
+		}
+	}
+	st.emit(Effect{Kind: EffectLateReview, Late: LateReview{
+		Claim: claim, Role: step.Role, Task: input.ID, Reviewed: attester.ID,
+		Report: carried, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body,
+		ReworkPass: input.Pass, ReworkPlace: input.At,
+	}})
 }
 
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
@@ -878,6 +932,11 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	for _, id := range failed {
 		ii, _ := taskIndex(st.s.Tasks, id)
 		input := st.s.Tasks[ii]
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
+		if !onMain(input) && reworksHead(input, a.SourceHead) {
+			st.tellSharedReturn(input, t, row, carried)
+			continue
+		}
 		place := lastImplementation(input)
 		if !revocable(input) || place == 0 {
 			continue
