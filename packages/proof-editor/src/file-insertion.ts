@@ -1,4 +1,7 @@
-import { isPendingPictureAddress, pendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
+import {
+  isPendingPictureAddress,
+  pendingPictureAddress,
+} from "@legion/contracts/dispatch-text-rules";
 import { Fragment, type Node, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import { dropPoint } from "@milkdown/kit/prose/transform";
