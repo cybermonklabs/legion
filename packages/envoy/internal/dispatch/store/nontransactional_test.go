@@ -840,17 +840,8 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 	started := time.Now()
 	t.Cleanup(func() { t.Logf("%d boot races took %s", bootRaces, time.Since(started).Round(time.Millisecond)) })
 	const ownerMigration = 20261102233630
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the boot migrations: %v", err)
-	}
-	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	for attempt := 1; attempt <= bootRaces; attempt++ {
 		t.Run(fmt.Sprintf("boot-race-%d", attempt), func(t *testing.T) {
-			through := ownerMigration
-			if attempt == 1 {
-				through = latestVersion
-			}
 			ctx := context.Background()
 			first := openMigratedTestStore(t, 20261102233625)
 			leftover := leaveInvalidWindowOwner(t, first)
@@ -893,7 +884,11 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				boots = append(boots, keyRunner{name: boot.name, returned: booted})
 				go func() {
 					<-release
-					booted <- boot.booting.migrateSet(running, load, through)
+					if attempt == 1 {
+						booted <- boot.booting.Migrate(running)
+					} else {
+						booted <- boot.booting.MigrateThrough(running, ownerMigration)
+					}
 				}()
 			}
 			close(release)

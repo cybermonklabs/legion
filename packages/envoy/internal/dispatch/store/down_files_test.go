@@ -26,6 +26,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	admin := adminDatabaseURL(t)
+	// Both passes apply the same immutable set.
 	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	var store *Store
 	for i, migration := range migrations {
