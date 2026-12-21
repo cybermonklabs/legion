@@ -211,6 +211,7 @@ go_test(
         "first_message_order_test.go",
         "gate_basis_test.go",
         "gate_publish_test.go",
+        "gate_state_change_test.go",
         "gateway_class_test.go",
         "hash_gate_test.go",
         "held_before_test.go",
