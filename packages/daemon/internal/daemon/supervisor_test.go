@@ -526,6 +526,42 @@ func TestHelloResolverAnswersAReplacedTokenOfAnUnsupervisedClaimAsUnknown(t *tes
 	}
 }
 
+// The hello of a replaced generation of a retired claim, whose machine the supervisor evicted, is
+// still stale where this project's store holds the claim, so the worker stream tells that shim to
+// stop, and the answer builds no machine. A replaced generation of a claim no stored row of this
+// project holds stays unknown.
+func TestHelloResolverAnswersAReplacedTokenOfAnEvictedRetiredClaimAsStale(t *testing.T) {
+	t.Parallel()
+	db := newObservedRig(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = db.claims, db.claims
+	close(r.sup.restored)
+	ctx := context.Background()
+	token, err := claim.NewToken(r.project, "LEGION-883", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-883", Issue: "LEGION-883", Role: claim.RoleTester, State: supervise.StateRetired, Generation: 2}
+	if err := db.claims.PutClaim(ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+
+	resolve := r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: retired, generation: 1}), time.Second)
+	launched, generation, stale, known, err := resolve("an-older-boot-token")
+	if err != nil || !known || !stale || launched != token || generation != 1 {
+		t.Fatalf("the hello of the evicted retired claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want (%s, 1, stale, known, nil)", launched, generation, stale, known, err, token)
+	}
+	if got := r.sup.count(); got != 0 {
+		t.Errorf("the stale hello left %d machines in the supervisor, want none", got)
+	}
+
+	unstored := supervise.Claim{Token: claim.Token("legion-legion-legion-884-tester"), Generation: 2}
+	resolve = r.sup.helloResolver(api.NewBootTokens(priorTokenStore{claim: unstored, generation: 1}), time.Second)
+	if launched, generation, stale, known, err := resolve("an-older-boot-token"); err != nil || known || stale || launched != "" || generation != 0 {
+		t.Fatalf("the hello of an unstored claim's replaced generation = (%q, %d, stale=%t, known=%t, %v), want unknown", launched, generation, stale, known, err)
+	}
+}
+
 // A registration in flight when the daemon's stop cuts its launch short — the process the launch
 // started registered while the launch still waited on the runtime — is refused, and the claim is
 // stored as the launch left it: launching at that generation with no process, no session and no
@@ -764,7 +800,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 	if err != nil {
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
 		Issue: issue, Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
@@ -1099,7 +1135,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
@@ -1131,7 +1167,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)
