@@ -687,6 +687,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 		{"failure_comment", "failed", true, false},
 		{"other_members_restage", "failed", true, false},
 		{"checks_before_first_merge", "failed", true, false},
+		{"atomic_failure", "failed", true, false},
 		{"group_only_not_due_at_head", "passed", true, true},
 		{"wrong_staging_commit", "wrong_commit", true, false},
 	} {
@@ -695,14 +696,21 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			st := r.first(t)
 			push := st.Pushes[len(st.Pushes)-1]
 			requireLegionVerification(r)
+			const noticeIssue = "TEST-1"
+			issueKey := "ACME-2"
+			if row.name == "failure_comment" {
+				attachIssueTeller(t, r)
+				r.b.Teller = nil // Planted fault: the departure persists but no notice is sent.
+				issueKey = noticeIssue
+			}
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
-				if pr.Number == 2 {
-					pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-2"
+				if pr.Number == 2 || row.name == "atomic_failure" && pr.Number == 3 {
+					pr.Rank.HasIssue, pr.Rank.IssueKey = true, issueKey
 				}
 			}
 			r.b.Results = func(_ context.Context, issue, head, _, _ string, number int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
-				if issue != "ACME-2" || number != 2 || head != "head-2" {
+				if issue != issueKey || (number != 2 && !(row.name == "atomic_failure" && number == 3)) || head != fmt.Sprintf("head-%d", number) {
 					return mergebot.IssueResults{}, fmt.Errorf("wrong issue read: %s #%d at %s", issue, number, head)
 				}
 				if row.name == "agent_recorded_not_group" {
@@ -753,6 +761,21 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				}
 			}
 			holdNewStagings(r)
+			if row.name == "atomic_failure" {
+				if _, err := r.p.Exec(t.Context(), `alter table merge_bot_staging_left add constraint planted_departure_failure check (number <> 3)`); err != nil {
+					t.Fatal(err)
+				}
+				r.step(t)
+				after := r.first(t)
+				if departures := recoveryLeft(t, r); len(departures) != 0 || landingFailure(t, r) != "" || !after.EndedAt.IsZero() ||
+					after.Verdict != st.Verdict || len(g.posts()) != 0 || len(g.merges()) != 0 {
+					t.Fatalf("partially committed failed landing: departures=%+v, staging=%+v, failure=%q, calls=%v",
+						departures, after, landingFailure(t, r), g.calls)
+				}
+				if _, err := r.p.Exec(t.Context(), `alter table merge_bot_staging_left drop constraint planted_departure_failure`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			r.step(t)
 			if row.wantMerge {
 				if len(g.merges()) != 4 || g.check("head-2") != "success" || !landed(t, r) {
@@ -771,6 +794,20 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				heads, err := r.s.ExcludedHeads(t.Context(), stagingRepo, r.group.Members)
 				if err != nil || len(heads) != 1 || !slices.Contains(heads[2], "head-2") {
 					t.Fatalf("excluded heads = %v (%v), want #2 at head-2 alone", heads, err)
+				}
+			}
+			if row.name == "failure_comment" {
+				bodies := issueCommentBodies(t, r)
+				if len(bodies) != 1 || !strings.Contains(bodies[0], "Unproved check:\n```\n"+block+"\n```") ||
+					!strings.Contains(bodies[0], fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d", stagingRepo, push.Run)) {
+					t.Fatalf("failed check notice = %q; want exactly one comment for %s and run %d", bodies, block, push.Run)
+				}
+			}
+			if row.name == "atomic_failure" {
+				left := recoveryLeft(t, r)
+				if len(left) != 2 || left[0].Number != 2 || left[1].Number != 3 || !slices.Equal([]string{left[0].Reason, left[1].Reason},
+					[]string{mergebot.LeftGroupCheckFailed, mergebot.LeftGroupCheckFailed}) || landingFailure(t, r) == "" || r.first(t).EndedAt.IsZero() {
+					t.Fatalf("retry did not commit both departures and end the landing: departures=%+v, failure=%q", left, landingFailure(t, r))
 				}
 			}
 			if row.name == "other_members_restage" {
