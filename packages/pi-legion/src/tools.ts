@@ -1539,7 +1539,9 @@ export function createLegionTool(deps: {
               );
             }
             const claim =
-              parameters.claim === undefined ? undefined : requiredString(parameters, operation, "claim");
+              parameters.claim === undefined
+                ? undefined
+                : requiredString(parameters, operation, "claim");
             const { grantId } = await controllerGrant(active.sessionID);
             return await agentAction(client, operation, {
               grantId,

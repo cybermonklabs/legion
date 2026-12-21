@@ -268,7 +268,7 @@ func (r *podUpdateRig) launchKeptBecause(role claim.Role) []string {
 // launch (launchKeptBecause): a project's pause owes the owed role a launch (roundPodEnds).
 func (r *podUpdateRig) wantLaunchKeptForOwed(role, owed claim.Role) {
 	r.t.Helper()
-	if reasons := r.launchKeptBecause(role); len(reasons) != 1 || !strings.Contains(reasons[0], fmt.Sprintf("owes the %s a launch", owed)) {
+	if reasons := r.launchKeptBecause(role); len(reasons) != 1 || !strings.Contains(reasons[0], fmt.Sprintf("owes the %s a launch", holdName(r.t, owed))) {
 		r.t.Fatalf("the launch of the %s kept the pod because %q, want once because the pause owes the %s a launch", role, reasons, owed)
 	}
 }
@@ -584,7 +584,7 @@ func TestPodUpdateReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testin
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times, want none: the pause owes the %s a launch", len(calls), woken)
 	}
-	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", woken))
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", holdName(t, woken)))
 	rig.wantPodKept(fmt.Sprintf("the answer of the %s", woken))
 }
 
@@ -616,7 +616,7 @@ func TestTheByIssueReplacementReadsThePauseHoldsAgainUnderTheLaunchTurn(t *testi
 	if calls := rig.issueReplacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced by issue %d times, want none: the pause owes the %s a launch", len(calls), woken)
 	}
-	rig.wantRefusedUnderTurn(byIssueNotDueLine, fmt.Sprintf("owes the %s a launch", woken))
+	rig.wantRefusedUnderTurn(byIssueNotDueLine, fmt.Sprintf("owes the %s a launch", holdName(t, woken)))
 	rig.tick()
 	rig.tick()
 	rig.settleAll()
