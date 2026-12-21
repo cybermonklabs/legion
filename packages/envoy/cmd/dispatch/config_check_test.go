@@ -33,7 +33,7 @@ func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.C
 		"DISPATCH_WEB_DIST": home,
 	}
 	maps.Copy(values, env)
-	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch"), args...)
+	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), args...)
 	cmd.Dir = home
 	for name, value := range values {
 		cmd.Env = append(cmd.Env, name+"="+value)
@@ -177,6 +177,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_OIDC_ISSUER":                       {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                     {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":        {"invalid-secret=other", nil},
+	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
@@ -285,7 +286,7 @@ func groupWithout(group map[string]string, name string) map[string]string {
 // reader only tests equality; others are paths the caller reads at use time, or
 // a secret taken as written. The browser RUM rows turn RUM
 // off with a warning when their set is incomplete. DISPATCH_SIGNIN_WORKSPACE_DOMAINS
-// has no reader.
+// and DISPATCH_NATIVE_REMOVAL_STEP have no reader.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
@@ -293,7 +294,7 @@ DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_N
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
-DISPATCH_SIGNIN_WORKSPACE_DOMAINS
+DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP
 `)
 
 func TestEverySettingRowHasAConfigCheckCase(t *testing.T) {

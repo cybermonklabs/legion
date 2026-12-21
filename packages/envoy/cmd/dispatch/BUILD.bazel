@@ -323,6 +323,7 @@ go_binary(
 go_binary(
     name = "dispatch_test_decisions_b",
     embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
 )
