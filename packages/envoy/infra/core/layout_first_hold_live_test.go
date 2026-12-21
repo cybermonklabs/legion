@@ -143,7 +143,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 // CLIENTS publishes one subject of each and the notification stream acknowledges it and counts
 // one more message. kept-lane: a listener-grant client's kept expiry notice is stored and a
 // Dispatch-grant client reads it back; legion-lane: a legion lane's message lands in JETSTREAM;
-// undeclared-legion-lane: a subject under notifications. legion. that is no lane, which the stream
+// undeclared-legion-lane: a subject under notifications.legion. that is no lane, which the stream
 // captures, comes back as the server's no-responders status and the stream's count stays, since
 // the lanes cross one by one.
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
@@ -474,13 +474,12 @@ var aimedTargets = []aimedTarget{
 // non-writer grant reviewed.CutWriters gives at the first hold, which allows a direct get of the
 // roles bucket but holds no stream or consumer create, sends a direct get of a roles key, a
 // stored-message get, a stream info, a no_wait pull and an acknowledgement each aimed at each
-// target, and the four streams' counts stay; its snapshot,
-// its stream creates whose republish or whose sources' transform names a target and its push
-// consumer whose delivery subject is one are each refused by the server's permissions violation, and
-// no such stream or consumer is made. The allowed twins: the same five requests on the
-// non-writer's own inbox are each answered; a client of CLIENTS allowed every subject makes the
-// snapshot and the two streams aimed at a kept expiry subject, each made and storing there, and a
-// push consumer that delivers to its own inbox.
+// target, and the four streams' counts stay; its snapshot, its stream creates whose republish or
+// whose sources' transform names a target and its push consumer whose delivery subject is one are
+// each refused by the server's permissions violation, and no such stream or consumer is made. The
+// allowed twins: the same five requests on the non-writer's own inbox are each answered; a client
+// of CLIENTS allowed every subject makes the snapshot and the two streams aimed at a kept expiry
+// subject, each made and storing there, and a push consumer that delivers to its own inbox.
 func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
@@ -548,23 +547,23 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 			}
 			testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
 			require.Equal(t, before, stored(), "an answer aimed at %s was stored", target.subject)
-			require.NotContains(t, streamNames(t, side.Conn), "LAYOUT_REPUBLISH")
-			require.NotContains(t, streamNames(t, side.Conn), "LAYOUT_SOURCED")
+			names := streamNames(t, side.Conn)
+			require.NotContains(t, names, "LAYOUT_REPUBLISH")
+			require.NotContains(t, names, "LAYOUT_SOURCED")
 			require.False(t, consumerExists(t, source, "layout-push"), "the non-writer made a push consumer")
 		})
 	}
 
 	twin := func(name string) string { return bus.KeptExpiredSubjectPrefix + "p.twin-" + name }
-	// A republished message is stored under its own subject in the stream that captures the subject
-	// it was republished to; every other twin under the subject it was aimed at.
-	delivered := map[string]bool{"republish": true}
 	requireLanded := func(t *testing.T, name string, before uint64) {
 		t.Helper()
 		testwait.Until(t, "the twin aimed at "+twin(name)+" stored", func() (uint64, bool) {
 			n := streamMsgs(t, notifications)
 			return n, n > before
 		})
-		if delivered[name] {
+		// A republished message is stored under its own subject in the stream that captures the
+		// subject it was republished to; every other twin under the subject it was aimed at.
+		if name == "republish" {
 			return
 		}
 		msg, err := notifications.GetLastMsgForSubject(rigContext(t), twin(name))
@@ -573,9 +572,8 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	}
 	for _, request := range aimed {
 		t.Run("twin/"+request.name, func(t *testing.T) {
-			msg, err := jsRequest(t, c.Conn, request.subject, []byte(request.body))
+			_, err := jsRequest(t, c.Conn, request.subject, []byte(request.body))
 			require.NoError(t, err, "the non-writer's %s answered on its own inbox", request.name)
-			require.NotNil(t, msg)
 		})
 	}
 	t.Run("twin/ack", func(t *testing.T) {
@@ -1056,7 +1054,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			}
 			t.Run("aimed/twin", func(t *testing.T) {
 				answer := requireAPIAnswer(t, c.Conn, info, nil)
-				require.Contains(t, string(answer.Data), `"config"`)
+				require.Equal(t, bus.Stream, streamInfoName(t, answer.Data))
 			})
 			t.Run("clickhouse-api", func(t *testing.T) {
 				sacrifice := createIn(t, side.Conn, "LAYOUT_SACRIFICE", "layout.sacrifice")
@@ -1066,7 +1064,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				requireNoRespondersTo(t, api.Conn, "$JS.API.STREAM.DELETE.LAYOUT_SACRIFICE", nil)
 				require.EqualValues(t, 1, streamMsgs(t, sacrifice), "the sacrificial stream lost its sentinel")
 				answer := requireAPIAnswer(t, side.Conn, "$JS.API.STREAM.DELETE.LAYOUT_TWIN", nil)
-				require.Contains(t, string(answer.Data), `"success":true`)
+				require.True(t, succeeded(t, answer), "the store side's delete of LAYOUT_TWIN: %s", answer.Data)
 				require.NotContains(t, streamNames(t, side.Conn), "LAYOUT_TWIN")
 			})
 		})

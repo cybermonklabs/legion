@@ -73,12 +73,6 @@ func ackPending(t *testing.T, consumer jetstream.Consumer) int {
 	return info.NumAckPending
 }
 
-// hasConsumer reports whether the stream holds a consumer named name.
-func (s *heldStore) hasConsumer(t *testing.T, name string) bool {
-	t.Helper()
-	return consumerExists(t, s.stream, name)
-}
-
 // consumerCreate is the body of a request that creates the durable pull consumer durable of the
 // notification stream.
 func consumerCreate(durable string) []byte {
@@ -125,7 +119,7 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		t.Parallel()
 		daemon := static(t, s.url, rigDaemon, h.seeds[rigDaemon])
 		refusedRequest(t, daemon, heldDaemonCreate, consumerCreate("held-daemon-created"))
-		require.False(t, held.hasConsumer(t, "held-daemon-created"), "the held daemon made a consumer")
+		require.False(t, consumerExists(t, held.stream, "held-daemon-created"), "the held daemon made a consumer")
 		refusedAck(t, daemon, "held-daemon")
 	})
 	t.Run("session", func(t *testing.T) {
@@ -145,7 +139,7 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 		held.pending(t, explicitDaemonDurable)
 		daemon := static(t, s.url, rigExplicitDaemon, h.seeds[rigExplicitDaemon])
 		refusedRequest(t, daemon, heldDelete, nil)
-		require.True(t, held.hasConsumer(t, explicitDaemonDurable), "the held explicit daemon deleted a consumer")
+		require.True(t, consumerExists(t, held.stream, explicitDaemonDurable), "the held explicit daemon deleted a consumer")
 		refusedAck(t, daemon, "held-explicit-daemon")
 	})
 	t.Run("wildcard-allow", func(t *testing.T) {
@@ -194,7 +188,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 		t.Parallel()
 		daemon := static(t, s.url, rigDaemon, h.seeds[rigDaemon])
 		require.NotEmpty(t, answers(t, daemon.Conn, heldDaemonCreate, consumerCreate("held-daemon-created")), "the release render did not answer the daemon")
-		require.True(t, released.hasConsumer(t, "held-daemon-created"), "the daemon's consumer create made no consumer")
+		require.True(t, consumerExists(t, released.stream, "held-daemon-created"), "the daemon's consumer create made no consumer")
 		acked(t, daemon, "held-daemon")
 	})
 	t.Run("session", func(t *testing.T) {
@@ -213,7 +207,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 		released.pending(t, explicitDaemonDurable)
 		daemon := static(t, s.url, rigExplicitDaemon, h.seeds[rigExplicitDaemon])
 		require.NotEmpty(t, answers(t, daemon.Conn, heldDelete, nil), "the release render did not answer the explicit daemon's delete")
-		require.False(t, released.hasConsumer(t, explicitDaemonDurable), "the explicit daemon's delete left its consumer")
+		require.False(t, consumerExists(t, released.stream, explicitDaemonDurable), "the explicit daemon's delete left its consumer")
 		acked(t, daemon, "held-explicit-daemon")
 	})
 	t.Run("wildcard-allow", func(t *testing.T) {

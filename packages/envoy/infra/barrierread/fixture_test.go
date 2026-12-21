@@ -481,8 +481,8 @@ func operator(deny ...string) core.User {
 }
 
 // The four subjects every static user must be refused, the two stream barriers and the two
-// flow-control forms of the context records, and the three role-lease keys, as the spec names
-// them: the tests' expectations, never read from the code they judge.
+// flow-control forms of the context records, written here so that a change to core's list fails a
+// test.
 const (
 	holdBarrier    = "notifications.envoy.hold.barrier"
 	mailboxBarrier = "notifications.envoy.mailbox.hold.barrier"

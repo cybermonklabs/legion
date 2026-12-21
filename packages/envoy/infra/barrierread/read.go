@@ -13,8 +13,8 @@
 //
 // A pass proves rendered rules and their roll only, never the permissions a running server
 // enforces: a pod of a reused revision can rest on reloads, which nats-server can refuse. Each read
-// writes no Kubernetes object, and returns PrerequisitesOnly, or no result and a Refusal naming
-// its rule and what it refuses.
+// writes no Kubernetes object, and returns a Result of PrerequisitesOnly authority, or the zero
+// Result and a Refusal naming its rule and what it refuses.
 package barrierread
 
 import (

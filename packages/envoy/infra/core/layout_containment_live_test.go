@@ -237,8 +237,7 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 	t.Run("kick-outside-hold", func(t *testing.T) {
 		ldm := strings.Replace(natsgrant.HoldCensusKick, ".KICK", ".LDM", 1)
 		ldm = strings.Replace(ldm, "*", c.servers[0].srv.ID(), 1)
-		require.NoError(t, census.Publish(ldm, nil))
-		census.errs.requireViolation(t, "Publish", ldm)
+		requireRefusedPublish(t, census, ldm, "", nil)
 		callout.stop(t)
 		released := h.startCallout(t, c.urls(), "released")
 		defer released.stop(t)

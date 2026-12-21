@@ -3,7 +3,7 @@
 # must fail: TestTheRenderCheckRefusesEachDeliveryFault/alias-under-another-import
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
-@@ -479,7 +479,7 @@
+@@ -493,7 +493,7 @@
  	if !a.jetStream {
  		return
  	}
@@ -12,7 +12,7 @@
  		if i.From == a.name || !strings.HasPrefix(i.Subject, jsAPIPrefix) || slices.ContainsFunc(serverDropped, func(d string) bool { return server.SubjectMatchesFilter(i.Subject, d) }) {
  			continue
  		}
-@@ -507,11 +507,6 @@
+@@ -521,11 +521,6 @@
  		if !literal(alias) {
  			refuse(clauseAliasLiteral, "its alias %s is no literal subject", alias)
  		}
@@ -22,5 +22,5 @@
 -			}
 -		}
  		for _, s := range a.streams {
- 			if local, err := verify.EffectiveImportSubject(s); err == nil && server.SubjectMatchesFilter(alias, local) {
- 				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, local)
+ 			if s.err == nil && server.SubjectMatchesFilter(alias, s.arrives) {
+ 				refuse(clauseAliasUnderStream, "its alias %s lies under the stream import %s", alias, s.arrives)

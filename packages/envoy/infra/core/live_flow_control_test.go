@@ -172,10 +172,10 @@ func otherForm(subject string) string {
 // it, read from its error, with consumer's floors still at before.
 func requireRefusedReply(t *testing.T, c *rigClient, msg *natsgo.Msg, consumer jetstream.PushConsumer, before natsgo.SequencePair) {
 	t.Helper()
+	lastErr := c.LastError()
 	require.NoError(t, c.PublishMsg(msg))
-	require.NoError(t, c.Flush())
+	requireNewViolation(t, c, lastErr, "Publish", msg.Subject)
 	require.Equal(t, before, floors(t, consumer), "a client's flow-control reply on %s moved the epoch consumer's floors", msg.Subject)
-	c.errs.requireViolation(t, "Publish", msg.Subject)
 }
 
 // requireOnlyTheTwinMovesTheFloors holds back the epoch consumer's flow control and requires that

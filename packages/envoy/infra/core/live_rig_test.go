@@ -323,9 +323,8 @@ func (c *rigCallout) stop(t *testing.T) {
 	c.process.WaitExit(t, "SIGTERM")
 }
 
-// rigErrors keeps every asynchronous error the server sends a connection, and the connection.
+// rigErrors keeps every asynchronous error the server sends a connection.
 type rigErrors struct {
-	conn  *natsgo.Conn
 	mu    sync.Mutex
 	lines []string
 }
@@ -340,18 +339,6 @@ func (e *rigErrors) String() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return strings.Join(e.lines, "\n")
-}
-
-// requireViolation requires the server's permissions violation of kind (Publish or Subscription)
-// on subject to be the connection's last error once a flush returns: the server sends a violation
-// before its answer to the flush, so a refusal is read at once and a missing one fails at once.
-func (e *rigErrors) requireViolation(t *testing.T, kind, subject string) {
-	t.Helper()
-	require.NoError(t, e.conn.Flush())
-	last := e.conn.LastError()
-	v, ok := violationOf(last)
-	require.True(t, ok && v == violation{operation: kind, subject: subject},
-		"the server sent no permissions violation of %s on %s; the connection's last error: %v", kind, subject, last)
 }
 
 // rigClient is one test connection with the errors the server sent it.
@@ -370,7 +357,6 @@ func rigConnect(t *testing.T, url, name string, opts ...natsgo.Option) (*rigClie
 		return nil, err
 	}
 	t.Cleanup(conn.Close)
-	errs.conn = conn
 	return &rigClient{Conn: conn, errs: errs}, nil
 }
 

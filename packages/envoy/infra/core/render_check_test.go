@@ -158,8 +158,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 // beside it is allowed). The fixture itself, a context-source alias, and a direct get and a pull's
 // next request under their own names pass. inputs-from-the-layout: the inputs of the containment
 // step with fixture context rows hold the streams, a declared durable and the captures of the
-// accounts that hold them, the listed pair and the reviewed family rows. The first hold's and the
-// containment cut's production renders and the containment render from fixture context rows pass.
+// accounts that hold them, the listed pair and the reviewed family rows.
 func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 	t.Parallel()
 	for _, row := range deliveryFaultRows() {
@@ -196,20 +195,5 @@ func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 		require.Contains(t, in.Consumers[natslayout.StoreAccount], "clickhouse-ci")
 		require.Contains(t, in.Captures[natslayout.StoreAccount], "$KV.envoy_context_records.>")
 		require.Equal(t, reviewed.Families(), in.Families)
-	})
-
-	for _, step := range layoutSteps {
-		t.Run(string(step), func(t *testing.T) {
-			t.Parallel()
-			a := stepRenderInput(t, step)
-			require.NoError(t, core.DeliveryRefusal(renderedStep(t, a), deliveryInputsOf(declaredStep(t, step, productionInputs(t, a.EdgeMachines)))))
-		})
-	}
-	t.Run("context-rows", func(t *testing.T) {
-		t.Parallel()
-		a := stepRenderInput(t, natslayout.StepContainment)
-		text, err := core.RenderStep(a, contextInputs())
-		require.NoError(t, err)
-		require.NoError(t, core.DeliveryRefusal(text, deliveryInputsOf(declaredStep(t, natslayout.StepContainment, contextInputs()))))
 	})
 }

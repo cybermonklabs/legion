@@ -88,10 +88,9 @@ func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*n
 	before := conn.LastError()
 	require.NoError(t, conn.PublishRequest(subject, inbox, body))
 	require.NoError(t, conn.Flush())
-	if after := conn.LastError(); after != nil {
-		if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
-			return nil, after
-		}
+	after := conn.LastError()
+	if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
+		return nil, after
 	}
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
 	if errors.Is(err, natsgo.ErrNoResponders) {
@@ -147,14 +146,12 @@ func requireAPIAnswer(t *testing.T, conn *natsgo.Conn, subject string, body []by
 	return msg
 }
 
-// pubAck is JetStream's acknowledgement of a stored publish: the stream that stored it and the
-// sequence it took there.
+// pubAck is JetStream's acknowledgement of a stored publish: the stream that stored it.
 type pubAck struct {
 	Stream string `json:"stream"`
-	Seq    uint64 `json:"seq"`
 }
 
-// requireStored publishes body on subject from conn as a JetStream publish, and requires its
+// requireStored publishes on subject from conn as a JetStream publish, and requires its
 // PubAck from s's stream and s's message count risen by one.
 func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {
 	t.Helper()
@@ -166,7 +163,7 @@ func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject 
 	require.Equal(t, before+1, streamMsgs(t, s), "%s's PubAck left %s's message count", subject, ack.Stream)
 }
 
-// requireNotStored publishes body on subject from conn as a JetStream publish, and requires the
+// requireNotStored publishes on subject from conn as a JetStream publish, and requires the
 // server's no-responders status and s's message count unchanged.
 func requireNotStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {
 	t.Helper()
