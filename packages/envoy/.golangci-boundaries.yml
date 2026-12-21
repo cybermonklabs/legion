@@ -1619,6 +1619,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
             - github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
+            - github.com/sjawhar/envoy/dispatchwire$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
@@ -1808,6 +1809,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelrun$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords$
+            - pkg: github.com/sjawhar/envoy/dispatchwire$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/genviews$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
