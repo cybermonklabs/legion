@@ -135,7 +135,7 @@ function* buildBlockInSlices(
 
 /** Attach a small subtree whole, and a text holder whole however large, in a task of its own with
  *  the shells it leads (`leadsWithWholeHolder`). Attach a larger block container's shell first,
- *  then its children (`opensForAttach`), the first in the shell's own task. */
+ *  then its children (`opensForAttach`). */
 function* attachNode(
   parent: Node,
   node: Node,
