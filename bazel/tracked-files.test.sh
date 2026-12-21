@@ -25,7 +25,7 @@ export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 # run <argument>...: the tool, its status in $status, its stdout in $out and its stderr in $err.
 run() {
   status=0
-  bash "$tool" "$@" > "$work/stdout" 2> "$work/stderr" || status=$?
+  TRACKED_FILES_WATCH_PATHS="$work/watch-paths" bash "$tool" "$@" > "$work/stdout" 2> "$work/stderr" || status=$?
   out=$(cat "$work/stdout")
   err=$(cat "$work/stderr")
 }
@@ -67,14 +67,15 @@ expected=$(printf '%s\0%s\0%s\0' \
 check "lists each tracked path once with its mode and link target, in the index's order" "$(is "$(fields "$work/listing")" "$expected")"
 check "holds no object id" "$(is "$(grep -c "$(git -C "$repo" rev-parse HEAD:top.txt)" "$work/listing" || true)" 0)"
 check "leaves the untracked file out" "$(is "$(grep -c untracked "$work/listing" || true)" 0)"
-check "prints the directory of each listed path" "$(is "$(printf '%s\n' "$out" | tail -n +2)" "$(printf '%s\n' "$repo" "$repo/dir" "$repo/logs")")"
+git -C "$repo" ls-files -z > "$work/expected-watch-paths"
+check "emits every indexed path to watch, including names with newlines" "$(is "$(cmp -s "$work/watch-paths" "$work/expected-watch-paths" && echo yes || echo no)" yes)"
 
 echo "Case 1b: a removal the index does not hold"
 rm "$repo/run.sh"
 run "$repo" "$work/removed-listing"
 check "exits 0" "$(is "$status" 0)"
 check "leaves the removed path out" "$(is "$(fields "$work/removed-listing" | grep -cx run.sh || true)" 0)"
-check "still prints the directory that held it" "$(is "$(printf '%s\n' "$out" | tail -n +2)" "$(printf '%s\n' "$repo" "$repo/dir" "$repo/logs")")"
+check "still watches the removed path for restoration" "$(is "$(cmp -s "$work/watch-paths" "$work/expected-watch-paths" && echo yes || echo no)" yes)"
 git -C "$repo" checkout -q -- run.sh
 
 echo "Case 2: an unmerged path is listed once"
