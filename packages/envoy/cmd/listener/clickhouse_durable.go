@@ -20,20 +20,20 @@ type clickHouseDurableCreator interface {
 // comes from the probe that answer makes once per refusal episode anyway, and a host's listener
 // asks nothing. A grant read that got no answer returns its error: the durable is not created, and
 // the error is logged at WARN, since nothing asks again until the next start; it is never read as
-// a refusal. It reports whether it asked for the durable; the create logs its own failure and ends
-// no start.
-func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) bool {
+// a refusal. It reports whether it asked for the durable, and whether a listener that owns the
+// stream could not read its grant (unread); the create logs its own failure and ends no start.
+func ensureClickHouseDurable(ctx context.Context, logger *slog.Logger, edge *edgeGrant, host bool, holds func(context.Context) (bool, error), client clickHouseDurableCreator) (asked, unread bool) {
 	if edge != nil || host {
-		return false
+		return false, false
 	}
 	held, err := holds(ctx)
 	if err != nil {
 		logger.Warn("ClickHouse's durable was not created: the session consumers' grant could not be read at start; the next start tries again", "error", err)
-		return false
+		return false, true
 	}
 	if !held {
-		return false
+		return false, false
 	}
 	_ = client.EnsureClickHouseDurable(ctx)
-	return true
+	return true, false
 }
