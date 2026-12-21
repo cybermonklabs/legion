@@ -209,6 +209,27 @@ test("the Delivery sidebar nav entry opens the delivery timeline", async ({ brow
   await context.close();
 });
 
+test("Delivery fetches the table only after opening List @pr", async ({ browser }) => {
+  await seedDeliveryFixture();
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const tableChunk = /\/assets\/DataTable-[\w-]+\.js$/;
+  const tableRequests: string[] = [];
+  page.on("request", (request) => {
+    if (tableChunk.test(new URL(request.url()).pathname)) tableRequests.push(request.url());
+  });
+  try {
+    await openTimeline(page);
+    expect(tableRequests, "Timeline requests for the table chunk").toEqual([]);
+
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+    expect(tableRequests, "List requests for the same table chunk").toHaveLength(1);
+  } finally {
+    await context.close();
+  }
+});
+
 test("a facet lists each value with its count and narrows the PRs, kept in the URL", async ({
   browser,
 }) => {
