@@ -37,8 +37,8 @@ const (
 	lastSeqSecondHolder = "replica-b"
 )
 
-// lastSeqPartition is the partition rows C1 to C4 contend for; row C5's authority writer is
-// partition 0's.
+// lastSeqPartition is the partition rows C1 to C4 contend for; row C5's control fence and row
+// B9a's authority writer are partition 0's.
 const lastSeqPartition uint32 = 1
 
 // lastSeqStateStream is envoy_fanout's stream, which holds the owner keys and the nonce keys.
@@ -54,10 +54,10 @@ func lastSeqStateSubject(key string) string { return "$KV." + topology.FanoutSta
 // copies, through the applier production's provisioning makes every store with (internal/topology's
 // Apply): ENVOY_NOTIFICATIONS as fanouttest's rig declares it, with the subjects of the provisioning
 // table's row (nativeaccounts.NotificationsSubjects), deletes denied and no per-message TTL, and
-// ENVOY_MAILBOXES, envoy_fanout and its liveness bucket as their fixed settings declare them, each
-// stream with an identity of its own, which an acquisition reads. fanouttest.Stores places the same
-// rows in the store accounts of fanouttest's own rig, which the harness's servers, with every client
-// in one account, lack.
+// ENVOY_CONTROL, ENVOY_MAILBOXES, envoy_fanout and its liveness bucket as their fixed settings
+// declare them, each stream with an identity of its own, which an acquisition reads.
+// fanouttest.Stores places the same rows in the store accounts of fanouttest's own rig, which the
+// harness's servers, with every client in one account, lack.
 func provisionLastSeqStores(t *testing.T, rig *lastseqfault.Rig) {
 	t.Helper()
 	conn := testnats.Connect(t, rig.Cluster.URL())
@@ -78,13 +78,15 @@ func provisionLastSeqStores(t *testing.T, rig *lastseqfault.Rig) {
 		Owner:  "test fixture",
 		Source: "internal/bus's stream with the native control families the provisioning table's row of ENVOY_NOTIFICATIONS adds",
 	}
+	control := topology.ControlFixedSettings()
+	control.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	mailboxes := topology.MailboxFixedSettings()
 	mailboxes.Stream.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	state := topology.FanoutStateFixedSettings()
 	stateConfig := state.Config()
 	stateConfig.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 	state.Stream, state.Bucket = &stateConfig, nil
-	stores := []topology.Store{notifications, mailboxes, state, topology.FanoutLivenessFixedSettings()}
+	stores := []topology.Store{notifications, control, mailboxes, state, topology.FanoutLivenessFixedSettings()}
 	if _, err := reconcile.Apply(testwait.Context(t), conn, stores, reconcile.FixedNames); err != nil {
 		t.Fatalf("make fan-out's stores through the applier: %v", err)
 	}
@@ -105,7 +107,7 @@ func provisionLastSeqStores(t *testing.T, rig *lastseqfault.Rig) {
 func lastSeqSettled(t *testing.T, rig *lastseqfault.Rig) {
 	t.Helper()
 	js := rig.Cluster.JetStream(t)
-	for _, stream := range []string{bus.Stream, native.MailboxStream, lastSeqStateStream, "KV_" + topology.FanoutLivenessBucket} {
+	for _, stream := range []string{bus.Stream, topology.ControlStream, native.MailboxStream, lastSeqStateStream, "KV_" + topology.FanoutLivenessBucket} {
 		testnats.AwaitSettledStream(t, js, stream)
 	}
 }

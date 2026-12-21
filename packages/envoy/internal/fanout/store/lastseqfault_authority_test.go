@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
@@ -26,7 +27,7 @@ import (
 )
 
 // The project partition 0's authority writers read, and the one repository Cipher's stand-in
-// answers for it, whose key's authority subject is row C5's.
+// answers for it, whose key's authority subject is row B9a's.
 const (
 	lastSeqProject   = "LSF"
 	lastSeqRepoOwner = "acme"
@@ -38,12 +39,15 @@ type lastSeqBearer string
 
 func (b lastSeqBearer) Read() (string, error) { return string(b), nil }
 
-// errLastSeqValidated ends the second writer's pass once its validation record on the case's
-// subject is stored and proved (store.AuthorityConfig.AfterValidation): the write the case races is
-// that record, and the pass's next record there is the step the Gate weighs.
-var errLastSeqValidated = errors.New("the validation record is stored, and the case ends the pass before the record after it")
+// lastSeqPrivate is Dispatch's stand-in for the authority writers' visibility reads: every project
+// reads as private. Only the pass record names a visibility, and the case weighs the key's subject.
+type lastSeqPrivate struct{}
 
-// lastSeqAuthorityOwner is one owner of partition 0 in row C5, with its authority writer.
+func (lastSeqPrivate) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
+	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
+}
+
+// lastSeqAuthorityOwner is one owner of partition 0 in row B9a, with its authority writer.
 type lastSeqAuthorityOwner struct {
 	name, holder string
 	conn         *natsgo.Conn
@@ -51,13 +55,12 @@ type lastSeqAuthorityOwner struct {
 	writer       *store.AuthorityWriter
 }
 
-func newLastSeqAuthorityOwner(t *testing.T, rig *lastseqfault.Rig, n int, name, holder, cipherURL string, afterValidation func(context.Context, string, uint64) error) *lastSeqAuthorityOwner {
+func newLastSeqAuthorityOwner(t *testing.T, rig *lastseqfault.Rig, n int, name, holder, cipherURL string) *lastSeqAuthorityOwner {
 	t.Helper()
 	conn := lastSeqConn(t, rig, n, name)
 	owner := lastSeqAcquire(t, conn, 0, holder)
 	writer, err := owner.AuthorityWriter(store.AuthorityConfig{
-		Projects: []string{lastSeqProject}, CipherURL: cipherURL, CipherAccount: lastSeqBearer("fanout"), PassEvery: time.Hour,
-		AfterValidation: afterValidation,
+		Projects: []string{lastSeqProject}, CipherURL: cipherURL, CipherAccount: lastSeqBearer("fanout"), Visibility: lastSeqPrivate{}, PassEvery: time.Hour,
 	})
 	if err != nil {
 		t.Fatalf("%s's authority writer: %v", holder, err)
@@ -130,7 +133,7 @@ func lastSeqPlantedValidation(ctx context.Context, conn *natsgo.Conn, subject st
 	return fmt.Errorf("the validation record on %s was refused %d times: %w", subject, lastSeqPlantedAttempts, refused)
 }
 
-// Row C5: a validation record on a repository key's authority subject, which partition 0's
+// Row B9a: a validation record on a repository key's authority subject, which partition 0's
 // authority writer stores before its term's first record there (store.AuthorityWriter's validate
 // and storeValidation, authority.go): no body, and the expectation of the last message its tip read
 // found there, Q, 0 where it found none. The tip read follows the guard's reader rule, so a subject
@@ -142,9 +145,12 @@ func lastSeqPlantedValidation(ctx context.Context, conn *natsgo.Conn, subject st
 // record carries no fence, so a deposed owner's writer, not yet told, still lands one, and that
 // writer is the second: the first writer is the owner at term 2, which took partition 0 from the
 // second at term 1, and whose pass stores the key's validation record, its record, the index naming
-// that record and the pass record. In the after-landing shape the second's proof of its standing
-// reads the subject once the first's pass stored it; in the before-landing shape the second's pass
-// read the subject empty before the first wrote.
+// that record and the pass record. The second's write is its validation record alone
+// (store.AuthorityWriter.Validate): a pass reads ENVOY_NOTIFICATIONS' newest message and its pass
+// subject before the key's subject, and the stream's one block holds them all, so a fault in place
+// before the reads would end the pass before the write the case races. In the after-landing shape
+// the second reads the subject once the first's pass stored it; in the before-landing shape it read
+// the subject empty before the first wrote.
 //
 // Skipped is judged as the next term's proof of its standing decides it: the walk back from the
 // subject's newest message to the key's record (store.Owner.ProvedKeyRecord). Where that walk
@@ -167,7 +173,7 @@ func TestLastSeqFaultTheAuthorityValidationRecordBeforeLanding(t *testing.T) {
 	lastseqfault.Run(t, authorityValidationCase(t, lastseqfault.BeforeLanding))
 }
 
-// authorityValidationCase is row C5's case in shape.
+// authorityValidationCase is row B9a's case in shape.
 func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfault.Case {
 	t.Helper()
 	subject, err := native.RepositoryAuthoritySubject(lastSeqRepoOwner, lastSeqRepoName)
@@ -176,7 +182,7 @@ func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfaul
 	}
 	var first *lastSeqAuthorityOwner
 	return lastseqfault.Case{
-		Row:       "C5",
+		Row:       "B9a",
 		Writer:    asks.WriterFanOut,
 		Record:    fmt.Sprintf("a validation record on a repository key's authority subject (store.AuthorityWriter's validate, internal/fanout/store/authority.go), %s", shape),
 		Owner:     "INFRA-8633",
@@ -187,19 +193,9 @@ func authorityValidationCase(t *testing.T, shape lastseqfault.Shape) lastseqfaul
 		Provision: provisionLastSeqStores,
 		Contenders: func(t *testing.T, rig *lastseqfault.Rig, trial lastseqfault.Trial) (*lastseqfault.Contender, *lastseqfault.Contender) {
 			cipher := lastSeqCipher(t)
-			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher, func(_ context.Context, validated string, _ uint64) error {
-				if validated == subject {
-					return errLastSeqValidated
-				}
-				return nil
-			})
-			first = newLastSeqAuthorityOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder, cipher, nil)
-			write := func(ctx context.Context) error {
-				if err := second.writer.Pass(ctx); !errors.Is(err, errLastSeqValidated) {
-					return err
-				}
-				return nil
-			}
+			second := newLastSeqAuthorityOwner(t, rig, 2, lastSeqSecond, lastSeqSecondHolder, cipher)
+			first = newLastSeqAuthorityOwner(t, rig, 1, lastSeqFirst, lastSeqFirstHolder, cipher)
+			write := func(ctx context.Context) error { return second.writer.Validate(ctx, subject) }
 			if lastSeqPlanted(trial) {
 				write = func(ctx context.Context) error { return lastSeqPlantedValidation(ctx, second.conn, subject) }
 			}

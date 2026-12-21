@@ -34,7 +34,19 @@ func (c *Contender) AwaitStateRead(ctx context.Context) error {
 	return c.stateRead.err
 }
 
-// ProvedKeyRecord is, for row C5 of the LoadLastSeq fault cases (lastseqfault_authority_test.go),
+// Validate is, for row B9a of the LoadLastSeq fault cases (lastseqfault_authority_test.go), the
+// validation record a's term stores on subject before its first record there (validate), made
+// alone: a pass reads ENVOY_NOTIFICATIONS' newest message and its pass subject first, which share
+// the block the case's fault makes unreadable, so a pass under a fault in place before its reads
+// never reaches that record.
+func (a *AuthorityWriter) Validate(ctx context.Context, subject string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, err := a.validate(ctx, subject)
+	return err
+}
+
+// ProvedKeyRecord is, for row B9a of the LoadLastSeq fault cases (lastseqfault_authority_test.go),
 // the sequence of the record of key's chain that partition 0's proof of its standing takes as the
 // key's (AuthorityWriter.prove), 0 where it reaches none: the walk back from the subject's last
 // message at ENVOY_NOTIFICATIONS' leader (readLast) past every validation record, and from a race
