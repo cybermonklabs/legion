@@ -26,6 +26,11 @@ function refuse(message: string): never {
 interface PageLike {
   goto(url: string): Promise<unknown>;
   reload(): Promise<unknown>;
+  addStyleTag(options: { content: string }): Promise<unknown>;
+  waitForResponse(
+    accept: (response: CommentResponse) => boolean,
+    options: { timeout: number }
+  ): Promise<CommentResponse>;
   url(): string;
   screenshot(options: { path: string; fullPage?: boolean }): Promise<unknown>;
   getByRole(role: string, options: { name: string }): LocatorLike;
@@ -33,13 +38,22 @@ interface PageLike {
   waitForTimeout(ms: number): Promise<void>;
   evaluate<T, A>(fn: (arg: A) => T | Promise<T>, arg: A): Promise<T>;
 }
+interface CommentResponse {
+  url(): string;
+  request(): { method(): string };
+  ok(): boolean;
+  json(): Promise<unknown>;
+}
+
 interface LocatorLike {
   locator(selector: string): LocatorLike;
   getByRole(role: string, options: { name: string }): LocatorLike;
-  waitFor(options?: { timeout?: number }): Promise<void>;
+  waitFor(options?: { timeout?: number; state?: "visible" | "hidden" }): Promise<void>;
   inputValue(): Promise<string>;
   fill(value: string): Promise<void>;
   click(): Promise<void>;
+  press(key: string): Promise<void>;
+  pressSequentially(text: string): Promise<void>;
   allTextContents(): Promise<string[]>;
   evaluate<T>(fn: (element: HTMLSelectElement) => T): Promise<T>;
 }
@@ -247,6 +261,55 @@ async function collaborator(): Promise<void> {
   process.stdout.write(`${JSON.stringify(seen)}\n`);
 }
 
-if (command !== "collaborator")
-  refuse(`unknown command ${command ?? "(none)"}: expected collaborator`);
-await collaborator();
+async function a21Mention(): Promise<void> {
+  const [base, login, issue, token, body, omit] = args;
+  if (!base || !login || !issue || !token || !body || !/^[a-z\d-]+$/u.test(token)) {
+    refuse("usage: a21-mention <dispatch-url> <login> <issue> <role-token> <body> [omit-role]");
+  }
+  const issuePath = `/issues/${encodeURIComponent(issue)}`;
+  await withSignedInPage(login, async (page) => {
+    await page.goto(`${base}${issuePath}/conversation`);
+    const form = page.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Comment" });
+    await field.fill("@");
+    const list = page.getByRole("listbox", { name: "References" });
+    await list.waitFor({ timeout: 30_000 });
+    const role = list.getByRole("option", { name: token });
+    await role.waitFor({ timeout: 30_000 });
+    if (omit === "omit-role") {
+      await page.addStyleTag({ content: `#ref-picker-role-${token} { display: none !important; }` });
+      await role.waitFor({ state: "hidden", timeout: 3_000 });
+      process.stdout.write('{"missing":true}\n');
+      return;
+    }
+    await role.click();
+    const picked = `[@${token}](dispatch://role/${token})`;
+    if ((await field.inputValue()) !== picked) {
+      throw new Error("the picker did not insert the implementer's role reference");
+    }
+    await field.press("End");
+    await field.pressSequentially(` ${body}`);
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (result) =>
+          new URL(result.url()).pathname === `/api/v1${issuePath}/comments` &&
+          result.request().method() === "POST",
+        { timeout: 30_000 }
+      ),
+      form.getByRole("button", { name: "Send" }).click(),
+    ]);
+    if (!response.ok()) throw new Error("Dispatch did not accept the browser comment");
+    process.stdout.write(`${JSON.stringify(await response.json())}\n`);
+  });
+}
+
+switch (command) {
+  case "collaborator":
+    await collaborator();
+    break;
+  case "a21-mention":
+    await a21Mention();
+    break;
+  default:
+    refuse(`unknown command ${command ?? "(none)"}: expected collaborator or a21-mention`);
+}

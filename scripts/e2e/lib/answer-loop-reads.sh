@@ -683,6 +683,63 @@ conversation_holds_after() {
     | ([range($e | length) | select($e[.] | tojson | contains($a))] | first) as $at
     | $at != null and any($e[$at + 1:][]; tojson | contains($n)))' <<<"$text" >/dev/null 2>&1
 }
+# A15 follows the marked turn's saved gh call to its own result and to the
+# daemon's successful read log, and rejects any fact already in upstream history.
+a15_saved_trace() {
+  local previous=$1 conversation=$2 question=$3 endpoint=$4 fact=$5
+  jq -Rse --arg before "$previous" --arg q "$question" --arg endpoint "$endpoint" \
+    --arg fact "$fact" --arg app "$7" --arg owner "$8" --argjson logs "$6" '
+    def entries: [split("\n")[] | fromjson?];
+    def messages: entries | map(select(.type == "message") | .message);
+    def result_has_fact:
+      any(.content[]? | .text | strings;
+        contains($fact) or (try (fromjson | .content | gsub("[\r\n]"; "") | @base64d | contains($fact)) catch false)
+        or (try (@base64d | contains($fact)) catch false));
+    ($before | entries | length > 0) and ($before | contains($fact) | not) and
+    ($q != "" and $fact != "" and $app != "") and
+    (messages as $rows |
+      ([range($rows | length) | select($rows[.].role == "user" and
+        any($rows[.].content[]?; (.text // "") | startswith("[Legion question " + ($q | tojson) + "]\n")))]
+        | last) as $begin |
+      if $begin == null then false else
+      ($rows[$begin+1:] |
+        (map(.role) | index("user") // length) as $next | .[:$next]) as $turn |
+      any(range($turn | length); . as $i |
+        any($turn[$i].content[]?; . as $call |
+          $call.type == "toolCall" and $call.name == "gh" and ($call.id | strings | length > 0) and
+          ($call.arguments.args | any(.[]; ltrimstr("/") == $endpoint)) and
+          any($logs[]; .question == $q and .app == "review" and .appID == $app and .owner == $owner
+            and .ran == true and .write == false and .exit == 0 and .args == $call.arguments.args) and
+          any($turn[$i+1:][]; .role == "toolResult" and .toolName == "gh" and
+            .toolCallId == $call.id and .isError != true and result_has_fact))) end)
+  ' <<<"$conversation" >/dev/null
+}
+
+# The running agent's own conversation must contain the delivered notice, not merely a
+# daemon transition or the stopped answer's saved call. Match one notice and its result.
+a18_forwarded_notice_is() {
+  jq -Rse --arg question "$2" --arg marker "$3" --arg id "$4" '
+    [split("\n")[] | fromjson?
+      | if .type == "custom_message" and .customType == "envoy-message" then .content
+        elif .type == "message" and (.message.role | IN("user", "custom")) then .message.content
+        else empty end | .. | strings
+      | select(contains("A question reached you while you were stopped, from "))
+      | split("\n") | map(sub("^[ \t]+"; ""))
+      | select(index($question) != null and any(startswith("1. gh ") and contains($marker))
+          and any(endswith("#issuecomment-" + $id)))] | length == 1
+  ' <<<"$1" >/dev/null
+}
+
+a18_accepted_comment() {
+  jq -er 'select(type == "array" and length == 1) | .[0].id | tostring | select(test("^[1-9][0-9]*$"))' \
+    <<<"${1:-null}"
+}
+
+a18_same_comment() {
+  local id
+  id=$(a18_accepted_comment "$1") && [ "$id" = "$2" ]
+}
+
 # Oh My Pi resumes its own compaction entries. Count actual summaries, not format markers.
 text_compactions() {
   conversation_text "$1" | jq -R -s '[split("\n")[] | fromjson? | select(.type == "compaction")
@@ -1445,6 +1502,14 @@ loop_answer_holds() {
   }
   answer_holds "$1" "$2"
 }
+a16_search() {
+  local status=0
+  git -C "$1" grep -nIiE '\b(no tools|without tools|tool-?less|never give)\b' -- \
+    packages/daemon/internal/{answer,answerloop,ghtool,dispatchtool,websearch,omprpc,prompts} \
+    skills docs ':(glob)**/AGENTS.md' ':(exclude)docs/plans' ':(exclude)docs/solutions' || status=$?
+  [ "$status" -le 1 ]
+}
+
 # recorded_hit FILE TEXT: the questions file records FILE's line TEXT as a hit of A16's search that
 # is not about the answer loop (a16.unrelated_hits, by its whole text or the start of it).
 recorded_hit() {
@@ -1688,6 +1753,14 @@ pr_comments_holding() {
   jq -c --arg m "$2" '(if type == "array" then . else [] end) | [.[] | select((.body // "") | contains($m)) | {id, user: .user.login, body}]' \
     <<<"${1:-null}" 2>/dev/null || printf '[]\n'
 }
+# Compare the destination on GitHub's returned comment, not the URL the proof queried.
+a17_comment_destination() {
+  jq -e --argjson id "$2" --arg issue "https://api.github.com/repos/$3/issues/$4" '
+    type == "array" and ([.[] | select(.id == $id)] | length == 1) and
+    any(.[]; .id == $id and .issue_url == $issue)
+  ' <<<"${1:-null}" >/dev/null
+}
+
 # comment_ids_holding LISTING MARKER prints, as one JSON array, the ids of the comments
 # pr_comments_holding finds in LISTING, and `[]` for a listing that is none: A17's comments by the
 # run's refusal marker, which its reads say and record_leak_comments records for the cleanup.
@@ -1914,6 +1987,27 @@ a17_inventory() {
      else false end)' <<<"$inventory" >/dev/null
 }
 
+# Retained installation inventories may name only the claim and the selected private read sibling.
+# The wide count is the full inventory count, not the number of names retained.
+a17_retained_inventory_is() {
+  jq -en --arg claim "${1,,}" --arg sibling "${2,,}" --argjson scoped "$3" --argjson wide "$4" '
+    $sibling != "" and $sibling != $claim and
+    ($scoped | keys == ["count", "repositories"] and .count == 1 and
+      (.repositories | map(ascii_downcase)) == [$claim]) and
+    ($wide | keys == ["count", "repositories"] and (.count | type == "number" and floor == . and . >= 2) and
+      (.repositories | map(ascii_downcase) | sort) == ([$claim, $sibling] | sort))'
+}
+
+a17_public_hosted_check() {
+  [[ $1 =~ ^[1-9][0-9]*$ && $2 =~ ^[a-f0-9]{40}$ ]] || return 1
+  printf 'Hosted answer-loop proof: run %s, tested SHA %s.\n' "$1" "$2"
+}
+
+a17_public_hosted_check_is() {
+  local expected
+  expected=$(a17_public_hosted_check "$1" "$2") && [ "$3" = "$expected" ]
+}
+
 # Compare the two separately observed inventories. The full count must be one even
 # when the artifact omits unrelated repository names.
 a17_role_scopes() {
@@ -2071,10 +2165,10 @@ review_record() {
 review_round_undecided() {
   jq -e '.phase == "reviewing" and .decision == null and ((.review_seen // 0) | tostring) == "0"' <<<"${1:-null}" >/dev/null 2>&1
 }
-# review_round_ended RECORD ID: the round is no longer open and the review the daemon ended it on
-# is ID (a bigint, compared as a string). No record at all ended nothing.
+# review_round_ended RECORD ID: the round ended approved on review ID
+# (a bigint, compared as a string). A different decision does not count.
 review_round_ended() {
-  jq -e --arg id "$2" 'type == "object" and .phase != "reviewing" and ((.review_seen // 0) | tostring) == $id' <<<"${1:-null}" >/dev/null 2>&1
+  jq -e --arg id "$2" 'type == "object" and .phase != "reviewing" and .decision == "approved" and ((.review_seen // 0) | tostring) == $id' <<<"${1:-null}" >/dev/null 2>&1
 }
 # live_root defines live_root(ROOT) for the reads below: the daemon's own state says ROOT's tree
 # is live and does not linger — admission.trees is record.LiveRoots, the very set admission's

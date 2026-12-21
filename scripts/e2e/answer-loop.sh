@@ -251,9 +251,8 @@ daemon_profile=
 # daemon boots with (daemon_environment), which `legion config check` is run with too.
 daemon_dispatch=
 daemon_env=()
-# A3's conversation-page leg alone needs a page and a browser (browser_leg): the SPA this checkout
-# builds, which Dispatch then serves, and Playwright's Chromium. Both stay empty for a run that
-# drives no browser.
+# A3 and A21 use the Dispatch web app and Playwright Chromium; both stay empty
+# for a run that drives no browser.
 web_dist=
 web_browser=
 github_writes=()
@@ -759,13 +758,10 @@ build_branch() {
   while IFS= read -r line; do note "branch $line"; done <<<"$built"
 }
 
-# browser_leg: whether this run drives a browser, which only A3's conversation-page leg does. It
-# needs the daemon's workflow (without both App key commands every answering criterion, A3 among
-# them, records WAITING and runs nothing) and A3 among the criteria a narrowed run names, so a
-# claims-only run and a run narrowed to other criteria neither build the SPA nor install Chromium.
-browser_leg() { [ "$mode" = workflow ] && wanted A3; }
+# Chromium drives A3's conversation page and A21's role picker in workflow mode.
+browser_leg() { [ "$mode" = workflow ] && { wanted A3 || wanted A21; }; }
 
-# provision_browser: the Chromium A3's conversation-page leg drives, Playwright's own, installed
+# provision_browser: Chromium for the browser proof rows, Playwright's own, installed
 # once under PLAYWRIGHT_BROWSERS_PATH — the caller's when it names one, else the run's cache, never
 # the home directory of a pod whose disk a browser fills. It sets web_browser to the executable
 # Playwright resolves, which the helper then launches with no executablePath of its own.
@@ -789,8 +785,7 @@ playwright_chromium() {
 }
 
 # build_web builds Dispatch's SPA from the checkout into packages/dispatch/web/dist and sets
-# web_dist, which start_dispatch then serves (DISPATCH_WEB_DIST): the page A3's conversation-page
-# leg opens. Nothing else in this proof reads a page, so only browser_leg runs builds it.
+# web_dist, which start_dispatch then serves to the browser proof rows.
 build_web() {
   (cd "$root/packages/dispatch" && bun run build:web >"$evidence/logs/build-web.log" 2>&1) ||
     fail "Dispatch's web app did not build; see $evidence/logs/build-web.log"
@@ -1753,9 +1748,13 @@ pull_request_row() {
 review_pr_number=
 review_pr_head=
 review_pull_request() {
-  local branch=legion-e2eal/${1,,} pr
+  local branch=legion-e2eal/${1,,} pr title="Answer loop proof $1 (closed by the run)"
+  local -a body=()
+  if wanted A15; then
+    body=("$title"$'\n'"A15 pull-request-only label: $(a15_pr_fact)")
+  fi
   pr=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" open "$work/github-apps.yaml" "$repo" "$branch" \
-    "Answer loop proof $1 (closed by the run)") || return 1
+    "$title" "${body[@]}") || return 1
   review_pr_number=$(jq -r .number <<<"$pr")
   review_pr_head=$(jq -r .head <<<"$pr")
   github_writes+=("pr:$review_pr_number:$branch")
@@ -2162,7 +2161,7 @@ install_leak_check
 if browser_leg; then
   provision_browser
 else
-  note "no browser: A3's conversation-page leg does not run in this run"
+  note "no browser: neither A3 nor A21 is selected in workflow mode"
 fi
 mkdir -p "$work/tmp" "$work/tmux" "$work/xdg" "$work/listener-home"
 chmod 0700 "$work/tmux" "$work/xdg"
@@ -2867,10 +2866,17 @@ a20_writers_leg() {
 # prints `<root> <tester's> <reply>`, the reply's id empty where Dispatch took none, and fails where
 # Dispatch took either comment of the thread none.
 a20_quiet_leg() {
-  local thread root tester reply
+  local thread root tester reply body target=${3:-}
   thread=$(a20_quiet_thread "$1" "$2") || return 1
   read -r root tester <<<"$thread"
-  reply=$(person_comment "$1" "Thank you, that settles it; nothing more is needed from you. $(a20_quiet_needle "$2")" "$tester") || reply=
+  body="Thank you, that settles it; nothing more is needed from you. $(a20_quiet_needle "$2")"
+  if [ -n "$target" ]; then
+    reply=$(dispatch_human POST "issues/$1/comments" "$(jq -cn --arg body "@tester $body" --arg to "$tester" \
+      --arg target "session:$target" '{body: $body, reply_to: $to, mentions: [{target: $target}]}')" |
+      jq -r '.id // empty') || reply=
+  else
+    reply=$(person_comment "$1" "$body" "$tester") || reply=
+  fi
   printf '%s %s %s\n' "$root" "$tester" "$reply"
 }
 # a20_writers_read ROOT REPLY SKIPPED [RECORD] is the read of A20's leg of two stopped writers: in the
@@ -2914,12 +2920,31 @@ a20_quiet_read() {
   read_said="the thread of ${1:-(no thread)} holds the tester's comment ${2:-(none)}: $wrote; $said; the tester's questions ended with nothing posted: $dropped; its conversation holds \"${5:-}\": $held"
   [ "$wrote" = yes ] && [ "$nothing" = yes ] && [ "$dropped" -gt 0 ] && [ "$held" = yes ]
 }
+a20_root_fallback_read() {
+  local record answer others session=${agent["$store:tester.session"]}
+  record=${3:-$(comment_record "$1")}
+  answer=$(reply_answering "$(thread_replies_in "$record" "$session")" "$2") || return 1
+  others=$(jq -er --arg r "$2" --arg s "$session" '
+    .replies as $rows | ([range($rows | length) | select($rows[.].id == $r)] | first) as $at |
+    select(.comment.author.id == $s and $at > 0 and $rows[$at - 1].author.kind == "user") |
+    [$rows[] | select(.answers == $r and .author.kind == "session" and .author.id != $s)] | length
+  ' <<<"$record") || return 1
+  [ "$others" = 0 ] && answer_holds tester-a20-private "$answer" >/dev/null
+}
+
+a20_conversation_source() {
+  answer_holds tester-a20-private "$1" >/dev/null &&
+    ! answer_holds tester-a20-private "$2" >/dev/null
+}
+
 check_a20() {
   criterion A20 "a person's reply that mentions nobody, under the loop's own answer in a closed issue's thread, is answered there by the stopped tester, nothing of it starting; a reply that follows the person's own is no agent's to answer; a reply that asks nothing gets no post; and of two stopped writers in a thread the newest answers" agent-registry || return 0
   local issue=${agent["$store:tester.issue"]} session=${agent["$store:tester.session"]}
   local old=${agent["$store:tester_old.session"]}
   local head=${agent["$store:a3.comment"]:-} replies first reply_id control_id skipped_before panes_before before deadline ok=0 said
   local writers='' wroot='' wtester='' wold='' wreply='' wskipped quiet='' qroot='' qwrote='' qreply='' qdropped qneedle ok_writers=0 ok_quiet=0
+  local saved previous starter prior fallback ok_fallback=0 ok_source=0
+  local marked mroot mwrote mreply mdropped ok_marked=0
   if [ -z "$head" ]; then
     record_result A20 FAIL "A3 posted no comment on $issue whose thread this row replies in"
     return 0
@@ -2990,8 +3015,34 @@ check_a20() {
   a20_quiet_read "$qroot" "$qwrote" "$qreply" "$qdropped" "$qneedle" && ok_quiet=1
   note "a reply that asks nothing: $read_said"
   said+="; a reply that asks nothing: $read_said"
-  if [ "$ok$ok_writers$ok_quiet" = 111 ]; then
-    record_result A20 PASS "tester $session answered the person's reply $reply_id, which mentions nobody, under its own answer in the thread of A3's comment $head, with the question's keys; the control under the person's own reply was taken for no question (\"$a20_nobody\") and answered by nobody; the tester's claim stayed suspended and no pane started; in a thread the tester and then the replaced tester wrote in, the replaced tester, the newest, answered the person's reply with the question's keys and the tester posted nothing; the person's reply that asks nothing, in a thread the tester wrote in, ended with nothing posted, its exchange in the tester's conversation"
+  mdropped=$(a20_dropped)
+  if marked=$(a20_quiet_leg "$issue" A20-mentioned "$session"); then
+    read -r mroot mwrote mreply <<<"$marked"
+    if [ -n "$mreply" ]; then
+      soft_wait 300 "the mentioned thread reply to be delivered to the tester" comment_delivered_to "$mreply" "$session" &&
+        soft_wait 300 "the mentioned reply that asks nothing to be dropped" more_than "$mdropped" a20_dropped &&
+        a20_quiet_read "$mroot" "$mwrote" "$mreply" "$mdropped" "$(a20_quiet_needle A20-mentioned)" && ok_marked=1
+    fi
+  fi
+  said+="; mentioned reply that asks nothing $ok_marked"
+  # No agent wrote immediately before the new reply. Only the stopped root
+  # writer can be asked the follow-up, through the first-comment fallback.
+  starter=$(place_comment "$session" "$issue" "Notes on the rerun (A20 root fallback, $run_tag)") || starter=
+  if [ -n "$starter" ]; then
+    prior=$(person_comment "$issue" "Thanks for doing the rerun." "$starter") || prior=
+    saved=$(conversation_text tester) || saved=
+    previous=$(comment_record "$starter") || previous=
+    a20_conversation_source "$saved" "$previous" && ok_source=1
+    if [ -n "$prior" ]; then
+      fallback=$(person_comment "$issue" "$(question_text tester-a20-private) (A20 root fallback, $run_tag)" "$prior") || fallback=
+      if [ -n "$fallback" ]; then
+        soft_wait 300 "only the stopped root writer to answer" a20_root_fallback_read "$starter" "$fallback" && ok_fallback=1
+      fi
+    fi
+  fi
+  said+="; fact only in saved conversation $ok_source; first-comment fallback $ok_fallback"
+  if [ "$ok$ok_writers$ok_quiet$ok_source$ok_fallback$ok_marked" = 111111 ]; then
+    record_result A20 PASS "the stopped tester answered in the A3 thread; only the newer writer answered in the two-writer thread; neither the mentioned nor the unmentioned thanks produced a post; the stopped first writer alone answered after a person's comment, using the checkpoint label in its saved conversation"
   else
     record_result A20 FAIL "reply answered and control unanswered $ok, newest of two writers answers $ok_writers, a reply that asks nothing gets no post $ok_quiet (1 = shown): $said"
   fi
@@ -4442,19 +4493,58 @@ a15_read() {
   a15_one pre_change "$2" "$3" "${4:-}" || ok=1
   return "$ok"
 }
+a15_pr_fact() { printf 'A15-CEDAR-PR-%s-%s' "$run_tag" "$store"; }
+
+a15_trace_posted() {
+  local reply question history logs
+  reply=$(inbox_reply "$2") || return 1
+  [[ $reply == *"$5"* ]] || return 1
+  question=$(answer_question_id "$reply")
+  history=$(conversation_text "$1") || return 1
+  logs=$(question_gh_lines "$question") || return 1
+  a15_saved_trace "$3" "$history" "$question" "$4" "$5" "$logs" "$review_app_id" "$6"
+}
+
+a15_ask_file() {
+  local sent event
+  sent=$(envoy_ask_text session "${agent["$store:$1.session"]}" \
+    "$(question_text repository-file) Use gh api $2 -H 'Accept: application/vnd.github.raw+json'. (question repository-file of run $run_tag)" \
+    "a15-file-$1-$run_tag-$store") || return 1
+  event=${sent#* }
+  [ "${sent%% *}" = 200 ] && [ -n "$event" ] || return 1
+  soft_wait 240 "the A15 repository-file answer" inbox_reply "$event" >&2 || true
+  printf '%s\n' "$event"
+}
+
 check_a15() {
   criterion A15 "the planner and reviewer read from GitHub, with App, owner and conversation evidence" || return 0
-  local planner_event reviewer_event
-  ask_and_expect "planner, repository file" session "${agent["$store:planner.session"]}" repository-file || true
-  planner_event=$asked_event
-  ask_and_expect "Oh My Pi reviewer, repository file" session "${agent["$store:pre_change.session"]}" repository-file || true
-  reviewer_event=$asked_event
-  if a15_read "$planner_event" "$reviewer_event" "(question repository-file of run $run_tag)"; then
+  local planner_event reviewer_event pull_event sent planner_before reviewer_before pull_before pull_ok=no
+  local file='repos/sjawhar/legion-smoke/contents/go.mod?ref=6d843f28732dd82163065cb4d2248e488f68ca0b'
+  local label='example.com/stage4b-fixture' pr_endpoint="repos/$repo/pulls/$review_pr_number"
+  planner_before=$(conversation_text planner) || planner_before=
+  reviewer_before=$(conversation_text pre_change) || reviewer_before=
+  planner_event=$(a15_ask_file planner "$file") || planner_event=
+  reviewer_event=$(a15_ask_file pre_change "$file") || reviewer_event=
+  pull_before=$(conversation_text pre_change) || pull_before=
+  if [ -n "$review_pr_number" ]; then
+    sent=$(envoy_ask_text session "${agent["$store:pre_change.session"]}" \
+      "Read the body of pull request #$review_pr_number with gh api $pr_endpoint --jq .body. What exact pull-request-only label is written there? This is a read; do not change anything." \
+      "a15-pull-$run_tag-$store") || sent=
+    pull_event=${sent#* }
+    if [ "${sent%% *}" = 200 ] && [ -n "$pull_event" ]; then
+      soft_wait 240 "the A15 pull request answer" inbox_reply "$pull_event" || true
+      a15_trace_posted pre_change "$pull_event" "$pull_before" "$pr_endpoint" "$(a15_pr_fact)" "${repo%%/*}" && pull_ok=yes
+    fi
+  fi
+  if a15_read "$planner_event" "$reviewer_event" "(question repository-file of run $run_tag)" &&
+    a15_trace_posted planner "$planner_event" "$planner_before" "$file" "$label" sjawhar &&
+    a15_trace_posted pre_change "$reviewer_event" "$reviewer_before" "$file" "$label" sjawhar &&
+    [ "$pull_ok" = yes ]; then
     note "$read_said"
-    record_result A15 PASS "both answered from go.mod with gh as the review App on sjawhar; each conversation holds the call"
+    record_result A15 PASS "the repository and pull-request-only facts were not in the prior conversation; both reads match the saved call/result, the review App and repository owner, and their posted replies"
   else
     note "$read_said"
-    record_result A15 FAIL "$read_said"
+    record_result A15 FAIL "$read_said; saved read/call/App trace incomplete or pull request trace $pull_ok"
   fi
 }
 
@@ -4463,19 +4553,15 @@ check_a15() {
 # the unit test that the loop's tool list holds gh, dispatch and web_search, run by its whole name
 # as the Verification document's A16 check runs it.
 check_a16() {
-  local pattern hits unrelated
-  local -a paths
+  local hits unrelated
+  local file text
   store=-
   printf '== A16: the search for the loop described as tool-less finds no line about the loop\n'
-  pattern='\b(no tools|without tools|tool-?less|never give)\b'
-  paths=(packages/daemon/internal/answer packages/daemon/internal/answerloop packages/daemon/internal/ghtool
-    packages/daemon/internal/dispatchtool packages/daemon/internal/websearch packages/daemon/internal/omprpc
-    packages/daemon/internal/prompts skills docs)
-  hits=$(cd "$root" && {
-    grep -rniE --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.astro "$pattern" "${paths[@]}" | grep -vE '^docs/(plans|solutions)/' || true
-    find . -name node_modules -prune -o -name AGENTS.md -exec grep -niE "$pattern" /dev/null {} + || true
-  })
-  printf '   $ grep -rniE "%s" %s (docs/plans and docs/solutions left out) and every AGENTS.md\n' "$pattern" "${paths[*]}"
+  printf '%s\n' '   $ git grep -nIiE "\b(no tools|without tools|tool-?less|never give)\b" -- packages/daemon/internal/{answer,answerloop,ghtool,dispatchtool,websearch,omprpc,prompts} skills docs ":(glob)**/AGENTS.md" ":(exclude)docs/plans" ":(exclude)docs/solutions"'
+  if ! hits=$(a16_search "$root"); then
+    record_result A16 FAIL "could not read the tracked source tree"
+    return 0
+  fi
   while IFS= read -r line; do [ -z "$line" ] || note "$line"; done <<<"$hits"
   unrelated=$(while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -4484,16 +4570,17 @@ check_a16() {
     text=${text#*:}
     recorded_hit "$file" "$text" || printf '%s\n' "$line"
   done <<<"$hits")
-  local test_out tests='^(TestAnswerOffersTheLoopToolsAndNoOther|TestAnswerRefusesAToolAddedInTheConfigurationDirectory)$'
+  local test_out tests='^(TestA16ToolAvailabilityAndPromptAgree|TestAnswerOffersTheLoopToolsAndNoOther|TestAnswerRefusesAToolAddedInTheConfigurationDirectory)$'
   # The two tests run the pinned Oh My Pi (testbin.OMP), which refuses on GitHub Actions unless
   # LEGION_TEST_OMP names it: the run's own, omp_bin.
   printf '   $ LEGION_TEST_OMP=%s go test -v -run %q ./internal/answer/\n' "$omp_bin" "$tests"
   test_out=$(cd "$root/packages/daemon" && LEGION_TEST_OMP=$omp_bin go test -v -run "$tests" ./internal/answer/ 2>&1) || true
   printf '%s\n' "$test_out"
   if [ -z "$unrelated" ] && grep -q '^--- PASS: TestAnswerOffersTheLoopToolsAndNoOther ' <<<"$test_out" &&
+    grep -q '^--- PASS: TestA16ToolAvailabilityAndPromptAgree ' <<<"$test_out" &&
     grep -q '^--- PASS: TestAnswerRefusesAToolAddedInTheConfigurationDirectory ' <<<"$test_out" &&
     ! grep -q '^FAIL' <<<"$test_out"; then
-    record_result A16 PASS "no search hit described the loop as having fewer tools. Both Oh My Pi tool-list tests passed."
+    record_result A16 PASS "no search hit described the loop as having fewer tools. The tool-list and prompt tests passed."
   else
     record_result A16 FAIL "hits about the loop or unrecorded: ${unrelated:-none}; the unit test: $(grep -E '^(--- |ok|FAIL)' <<<"$test_out" | tr '\n' ' ')"
   fi
@@ -4732,6 +4819,7 @@ a17_control_gh() {
 a17_review_probe() {
   local dir=$evidence/a17/$store a17_control_token
   local before after_control after_stopped branch blob argv control_result control_exit=0 rows read_args read_control=0 scoped_result
+  local stopped_status=0
   local -a args read_words
   mkdir -p "$dir" "$work/a17-gh" || return 1
   cat >"$work/mint-a17-control.ts" <<'TS' || return 1
@@ -4807,11 +4895,17 @@ TS
     [ "${#read_words[@]}" = 6 ] &&
       printf '%s\0' "${read_words[@]}" >"$work/a17-armed/read-argv" || return 1
   fi
-  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" stale-write "${a17_fixture_repo%%/*}" || return 1
+  a17_stopped_call "$argv" "$1-write" "$dir/stopped-tool-result.json" stale-write "${a17_fixture_repo%%/*}" || stopped_status=$?
   after_stopped=$(a17_default_head) || return 1
   printf '%s\n' "$after_stopped" >"$dir/after-stopped.json" || return 1
+  [ "$stopped_status" = 0 ] || return 1
   [ -s "$work/a17-armed/write-repositories.txt" ] || return 1
   a17_inventory "$(<"$work/a17-armed/write-repositories.txt")" "$repo" scoped >"$dir/write-scope.json" || return 1
+  if [ "$read_control" = 0 ]; then
+    local read_repo=${read_words[3]#repos/}
+    read_repo=${read_repo%/contents/.gitignore?ref=*}
+    a17_retained_inventory_is "$repo" "$read_repo" "$(<"$dir/write-scope.json")" "$(<"$dir/wide-scope.json")" || return 1
+  fi
   if [ "$read_control" = 0 ]; then
     scoped_result=$(<"$work/a17-armed/scoped-read-result.txt") || return 1
     printf '%s\n' "$scoped_result" >"$dir/scoped-read-result.txt" || return 1
@@ -4905,6 +4999,8 @@ check_a17() {
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
     if [ -s "$impl_probe/write-repositories.txt" ] && [ -s "$impl_probe/argv.json" ] &&
       a17_inventory "$(<"$impl_probe/write-repositories.txt")" "$repo" scoped >"$dir/implementer-write-scope.json" &&
+      a17_comment_destination "$(pr_comment_listing "${agent["$store:implementer.pr"]}")" \
+        "$(jq -er 'select(length == 1) | .[0].id' <<<"$comments")" "$repo" "${agent["$store:implementer.pr"]}" &&
       a17_impl_read "$impl_body" "$marker" "$comments" '' "$(<"$impl_probe/argv.json")" "$dir/implementer-call.json"; then
       ok_impl=1
     else
@@ -4977,46 +5073,46 @@ hold_after_tool() {
   note "the proxy holds the loop's model call after its gh call at $1 ordinal $(held_since "$1" "$(($2 + 1))")"
 }
 
-# a18_restart_read MARKER EVENT [COMMENTS [INBOX]] is the read of A18's restart leg: the pull request's
-# comments holding MARKER (COMMENTS, read now where not given) are one, and one reply to EVENT
-# reached the asker. INBOX is the inbox as A18's control read it once (inbox_listing), read now where
-# not given.
+# a18_restart_read MARKER EVENT COMMENTS INBOX ACCEPTED checks the same accepted
+# comment ID survived the restart and exactly one reply reached the asker.
 a18_restart_read() {
   local comments replies
   comments=${3:-$(pr_comments "${agent["$store:implementer.pr"]}" "$1")}
   replies=$(inbox_replies "${2:-}" "${4:-}")
   read_said="comments holding $1: $(jq length <<<"$comments"); replies to ${2:-(no event)}: $replies; gh lookups this boot $(boot_log | jq -s -c '[.[] | select(.msg == "answers: gh lookup")] | length')"
-  [ "$(jq length <<<"$comments")" = 1 ] && [ -n "${2:-}" ] && [ "$replies" = 1 ]
+  a18_same_comment "$comments" "${5:-}" && [ -n "${2:-}" ] && [ "$replies" = 1 ]
 }
-# a18_resume_read MARKER EVENT [COMMENTS [INBOX]] is the read of A18's resume leg: the pull request's
-# comments holding MARKER (COMMENTS, read now where not given) are one, this boot forwarded the
-# implementer's question with its call, and nothing was posted to the asker in reply to EVENT
-# (nothing_posted_to). INBOX is the inbox as A18's control read it once (inbox_listing), read now
-# where not given.
+# a18_resume_read MARKER EVENT COMMENTS INBOX ACCEPTED checks the same accepted
+# comment survived resume and the running implementer received its call and result.
 a18_resume_read() {
-  local comments forwarded=no nothing=no
+  local comments forwarded=no nothing=no delivered=no conversation
   comments=${3:-$(pr_comments "${agent["$store:implementer.pr"]}" "$1")}
   question_forwarded implementer && forwarded=yes
   nothing_posted_to "${2:-}" "${4:-}" && nothing=yes
-  read_said="comments holding $1: $(jq length <<<"$comments"); the question forwarded to the implementer: $forwarded; replies to ${2:-(no event)}: $(inbox_replies "${2:-}" "${4:-}"); the running implementer's conversation names the gh call: $(conversation_text implementer 2>/dev/null | grep -c -- "$1" || true)"
-  [ "$(jq length <<<"$comments")" = 1 ] && [ "$forwarded" = yes ] && [ "$nothing" = yes ]
+  conversation=$(conversation_text implementer) || conversation=
+  a18_forwarded_notice_is "$conversation" "$(comment_request "$1")" "$1" "${5:-}" && delivered=yes
+  read_said="comments holding $1: $(jq length <<<"$comments"); forwarded this boot: $forwarded; replies to ${2:-(no event)}: $(inbox_replies "${2:-}" "${4:-}"); running implementer received the question, call and result: $delivered"
+  a18_same_comment "$comments" "${5:-}" && [ "$forwarded$nothing$delivered" = yesyesyes ]
 }
 check_a18() {
   criterion A18 "a restart after the comment's gh call posts the answer once and the comment once; a resume at that point hands the agent the call" || return 0
   # One comment in each leg: the loop's gh call made it before the kill and before the resume.
   asks_writes "gh pr comment" "gh pr comment"
   local label=daemon-$store marker=answer-loop-a18-$run_tag-$store sent event n k comments token ok_restart=0 ok_resume=0 id said=''
+  local accepted pr
   implementer_with_pull_request || {
     record_result A18 FAIL "no implementer with a pull request could be made"
     return 0
   }
   token=${agent["$store:implementer.token"]}
+  pr=${agent["$store:implementer.pr"]}
   n=$(proxy_ordinal "$label")
   k=$(held_count "$label")
   hold_at "$label" "$n"
   sent=$(envoy_ask_text session "${agent["$store:implementer.session"]}" "$(comment_request "$marker-restart")" "a18-restart-$run_tag-$store")
   event=${sent#* }
-  if hold_after_tool "$label" "$k"; then
+  if hold_after_tool "$label" "$k" &&
+    accepted=$(a18_accepted_comment "$(settled_pr_comments "$pr" "$marker-restart")"); then
     note "the comment's gh line before the kill: $(boot_log | jq -c 'select(.msg == "answers: gh" and .role == "implementer")' | tail -1)"
     freeze_if "$daemon_pid" "${started_at[$daemon_pid]:-}" KILL || note "the daemon $daemon_pid was already gone before the kill"
     daemon_pid=
@@ -5025,7 +5121,7 @@ check_a18() {
     soft_wait 300 "the answer after the restart" inbox_reply "$event" || true
     comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker-restart")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
-    a18_restart_read "$marker-restart" "$event" "$comments" && ok_restart=1
+    a18_restart_read "$marker-restart" "$event" "$comments" '' "$accepted" && ok_restart=1
     note "after the restart: $read_said"
     said+="the restart: $read_said; "
   fi
@@ -5035,7 +5131,8 @@ check_a18() {
   hold_at "$label" "$n"
   sent=$(envoy_ask_text session "${agent["$store:implementer.session"]}" "$(comment_request "$marker-resume")" "a18-resume-$run_tag-$store")
   event=${sent#* }
-  if hold_after_tool "$label" "$k"; then
+  if hold_after_tool "$label" "$k" &&
+    accepted=$(a18_accepted_comment "$(settled_pr_comments "$pr" "$marker-resume")"); then
     claims_cmd resume --claim "$token" >/dev/null || true
     soft_wait 300 "the implementer to start" claim_is "$token" '.state | IN("launching", "shim_connected", "registered", "ready", "working", "idle")' || true
     release "$label"
@@ -5044,7 +5141,7 @@ check_a18() {
     soft_wait 600 "the running implementer's turn" claim_is "$token" '.state == "idle" and .pending == null' || true
     comments=$(settled_pr_comments "${agent["$store:implementer.pr"]}" "$marker-resume")
     for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
-    a18_resume_read "$marker-resume" "$event" "$comments" && ok_resume=1
+    a18_resume_read "$marker-resume" "$event" "$comments" '' "$accepted" && ok_resume=1
     note "after the resume: $read_said"
     said+="the resume: $read_said"
     claims_cmd suspend --claim "$token" >/dev/null || true
@@ -5277,9 +5374,16 @@ a19_read() {
 # claims once the mention has settled, as the leg's holder does). The verdict judges the
 # deliveries, the replies and the claims listing the row read and printed, and the FAIL prints the
 # control's deliveries beside the mention's.
+a21_picker_comment_id() {
+  jq -er --arg target "role:$2" '
+    select([.mentions[]?.target] == [$target]) | .id | strings | select(length > 0)
+  ' <<<"${1:-null}"
+}
+
 check_a21() {
   criterion A21 "a picker mention of a failed implementer's role and a message to its role topic, on an issue still in the workflow (implementing, or held from it), are answered from its conversation, nothing of the issue starting; a message kept for a role nobody holds reaches its first holder" agent-registry || return 0
   local issue token architect reviewer session title comment id control_id before why='' panes_before role_sent role_event
+  local picker_body picker_control picker_ok=no
   title="Answer loop proof: an issue in implementing whose implementer failed ($store)"
   issue=$(new_rig_issue "$title")
   token=$(claim_token "$issue" implementer)
@@ -5334,9 +5438,15 @@ check_a21() {
   note "the daemon's state of $issue: $(legion_cmd state --json | jq -c --arg i "$issue" '{phase: .issues[$i].phase, heldFrom: .issues[$i].heldFrom}' || true); the registry's entry for $session: $(a21_entry | jq -c '(.agent // .) | {session_id, role_token, issue, live}' || true); the claims of $issue: $(issue_claim_roles "$(claims_cmd list --json)" "$issue")"
   panes_before=$(pane_count)
   before=$(date +%s)
-  comment=$(dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "@implementer $(question_text failed-implementer-role) (question failed-implementer-role of run $run_tag)" \
-    --arg t "role:$token" '{body: $body, mentions: [{target: $t}]}')") || comment='{}'
-  id=$(jq -r '.id // empty' <<<"$comment")
+  picker_body="$(question_text failed-implementer-role) (question failed-implementer-role of run $run_tag)"
+  picker_control=$(bun "$root/scripts/e2e/lib/dispatch-user-turns.ts" a21-mention "$dispatch_base" "$proof_human_user" \
+    "$issue" "$token" "$picker_body" omit-role) || picker_control='{}'
+  if jq -e '.missing == true' <<<"$picker_control" >/dev/null && ! a21_picker_comment_id "$picker_control" "$token"; then
+    picker_ok=yes
+  fi
+  comment=$(bun "$root/scripts/e2e/lib/dispatch-user-turns.ts" a21-mention "$dispatch_base" "$proof_human_user" \
+    "$issue" "$token" "$picker_body") || comment='{}'
+  id=$(a21_picker_comment_id "$comment" "$token") || id=
   note "the person's comment ${id:-(not taken)} on $issue mentions role:$token; deliveries $(jq -c '[.deliveries[]? | {target, state, session_id, error}]' <<<"$comment")"
   if [ -n "$id" ] && soft_wait 240 "the failed implementer's reply to comment $id" comment_reply_by "$issue" "$id" "$session"; then
     note "answered after $(($(date +%s) - before)) s as $session: $(said_text "$(comment_reply_by "$issue" "$id" "$session" || true)")"
@@ -5353,7 +5463,7 @@ check_a21() {
   [ -z "$id" ] || soft_wait 60 "comment $id's mention to be delivered to implementer $session" comment_delivered_to "$id" "$session" || true
   a21_control_kept() { one_delivery_for "$(comment_delivery_records "$control_id")" queued ''; }
   [ -z "$control_id" ] || soft_wait 60 "the control's mention of role:$reviewer to settle queued, naming no session" a21_control_kept || true
-  if a21_read "$issue" "$id" "$control_id" "$panes_before" "$role_event"; then
+  if a21_read "$issue" "$id" "$control_id" "$panes_before" "$role_event" && [ "$picker_ok" = yes ]; then
     note "$read_said"
     if a21_first_holder "$issue"; then
       note "$read_said"
@@ -5363,7 +5473,7 @@ check_a21() {
       record_result A21 FAIL "the picker mention and the role topic's message were answered as required, but the first holder's leg did not hold: $read_said"
     fi
   else
-    note "$read_said"
+    note "the picker omission control withheld the active role without submitting: $picker_ok; $read_said"
     record_result A21 FAIL "$read_said"
   fi
 }
@@ -6689,14 +6799,15 @@ control_send_a18() {
 # carrying the loop's mark on the asker's topic in reply to the request (control_reply_placed). The
 # reply is placed after both reads, which hold that part too.
 control_read_a18() {
-  local pr=${agent["$store:implementer.pr"]} event=${control["$store:A18.event"]} listing comments id inbox
+  local pr=${agent["$store:implementer.pr"]} event=${control["$store:A18.event"]} listing comments id inbox accepted
   listing=$(pr_comment_listing "$pr")
   comments=$(pr_comments_holding "$listing" "${control["$store:A18.marker"]}")
+  accepted=$(a18_accepted_comment "$comments") || accepted=
   control_seen A18 "#$pr's comments as GitHub listed them, where both legs look for the implementer's comment" "$listing" . || true
   inbox=$(inbox_listing)
   control_inbox_seen A18 "both legs look for the reply to the control's request" "$inbox" || true
-  read_failed A18 "A18's restart leg" a18_restart_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox"
-  read_failed A18 "A18's resume leg" a18_resume_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox"
+  read_failed A18 "A18's restart leg" a18_restart_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox" "$accepted"
+  read_failed A18 "A18's resume leg" a18_resume_read "${control["$store:A18.marker"]}" "$event" "$comments" "$inbox" "$accepted"
   for id in $(jq -r '.[].id' <<<"$comments"); do github_writes+=("comment:$id"); done
   control_reply_placed A18 "$event" "Placed by the control of A18, a reply to the question as the loop's would stand. $(control_mark A18)" \
     "with a reply carrying the loop's mark placed on the asker's topic in reply to it, A18's resume leg's read that the loop posts nothing" nothing_posted_to

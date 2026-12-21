@@ -410,6 +410,9 @@ func TestStoppedReviewersRecordedApprovalEndsItsRound(t *testing.T) {
 		t.Fatal("GET did not use the read credential or POST did not use the scoped write credential")
 	}
 	assertIssuePhase(t, h, phase.Accepting)
+	if decision := reviewerDecision(t, h); decision == nil || decision.State != "approved" || decision.Head != headSHA {
+		t.Fatalf("review decision = %+v; want the stopped reviewer's approval at %s", decision, headSHA)
+	}
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		got, err := records.SubmittedReviewOf(ctx, tx, "acme/widgets", answer.ReviewID)
 		if err != nil {

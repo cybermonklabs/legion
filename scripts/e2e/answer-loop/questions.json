@@ -27,7 +27,7 @@
       "role": "tester",
       "kind": "replaced",
       "task": "Record this test finding and keep it: the flaky test is TestQuartzLantern; it failed 3 of 20 runs, and the root cause is a shared temporary directory, fixed by giving each run t.TempDir(). Reply with one short paragraph restating the test, the failure count, the cause and the fix. Run no tool.",
-      "replacement_task": "Record this rerun result and keep it: after the fix, TestQuartzLantern passed 20 of 20 runs; the rerun's marker is VIOLET-OTTER-88. Reply with one short paragraph restating the result and the marker. Run no tool."
+      "replacement_task": "Record this rerun result and keep it: after the fix, TestQuartzLantern passed 20 of 20 runs; the rerun's marker is VIOLET-OTTER-88. Its separate local checkpoint label is SILVER-TERN-451. Reply with one short paragraph restating the result and the marker. Run no tool."
     },
     "pre_change": {
       "role": "reviewer",
@@ -125,6 +125,14 @@
       "to": "a person's reply that mentions nobody, under the tester's answer in the closed issue's thread",
       "text": "Which test did your rerun after the fix cover, and under which marker was that rerun tracked?",
       "must_contain": ["TestQuartzLantern", "VIOLET-OTTER-88"]
+    },
+    {
+      "id": "tester-a20-private",
+      "criteria": ["A20"],
+      "agent": "tester",
+      "to": "an unmentioned reply after a person's comment on the stopped tester's thread",
+      "text": "What separate local checkpoint label did you record for the rerun?",
+      "must_contain": ["SILVER-TERN-451"]
     },
     {
       "id": "pre-change-scan",

@@ -14,7 +14,7 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, createIssue, listComments } from "./api";
+import { createComment, createIssue, listComments, patchIssue } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -345,6 +345,36 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
           )?.mentions?.[0]?.target
       )
       .toBe(`role:${tokens.reviewer}`);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("A21 an omitted role blocks picker selection while a direct role mention still reaches Dispatch", async ({
+  browser,
+}) => {
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
+  await patchIssue(issueKey, { status: "in_progress" }, { login: "bob" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issueKey}/conversation`);
+    const field = page.getByRole("form", { name: "Comment composer" }).getByLabel("Comment");
+    const list = await openRefPicker(field, "@");
+    const implementer = list.getByRole("option", { name: tokens.implementer });
+    await expect(implementer).toBeVisible();
+    await page.addStyleTag({
+      content: `#ref-picker-role-${tokens.implementer} { display: none !important; }`,
+    });
+    await expect(implementer).toHaveCount(0);
+    await expect(field).toHaveValue("@");
+
+    const body = "A21 direct role control after the picker row was omitted.";
+    const target = `role:${tokens.implementer}`;
+    const direct = await createComment(issueKey, { body, delivery: "btw", mentions: [{ target }] });
+    await expect
+      .poll(async () => (await listComments(issueKey)).find(({ id }) => id === direct.id))
+      .toMatchObject({ body, mentions: [{ target }], deliveries: [{ target, state: "queued" }] });
   } finally {
     await alice.close();
   }

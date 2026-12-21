@@ -1104,6 +1104,55 @@ GH_CONFIG_DIR="$work/implementer-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a1
       expect(run(`a17_posted_reply_is ${shq(observed)} ${shq(observed)}`).code).toBe(1);
     });
 
+    test("A17 rejects a retained extra repository while preserving both counts", () => {
+      const claim = "fixture-owner/claim";
+      const sibling = "fixture-owner/private-sibling";
+      const extra = "fixture-owner/unrelated";
+      const scoped = read(`a17_inventory ${claim} ${claim} scoped`);
+      const wide = read(
+        `a17_inventory ${shq([claim, sibling, extra].join("\n"))} ${claim} wide ${sibling}`
+      );
+      expect(scoped.code).toBe(0);
+      expect(wide.code).toBe(0);
+      expect(JSON.parse(scoped.text)).toEqual({ count: 1, repositories: [claim] });
+      expect(JSON.parse(wide.text)).toEqual({ count: 3, repositories: [claim, sibling] });
+      const checked = (retained: string) =>
+        run(
+          `a17_retained_inventory_is ${claim} ${sibling} ${shq(scoped.text)} ${shq(retained)}`
+        ).code;
+      expect(checked(wide.text)).toBe(0);
+      expect(checked(JSON.stringify({ count: 3, repositories: [claim, sibling, extra] }))).toBe(1);
+    });
+
+    test("A17 public hosted Checks citation rejects a planted private source name", () => {
+      const sha = "a".repeat(40);
+      const runId = "123456";
+      const citation = read(`a17_public_hosted_check ${runId} ${sha}`);
+      expect(citation).toEqual({
+        code: 0,
+        text: `Hosted answer-loop proof: run 123456, tested SHA ${sha}.`,
+      });
+      const checked = (text: string) =>
+        run(`a17_public_hosted_check_is ${runId} ${sha} ${shq(text)}`).code;
+      expect(checked(citation.text)).toBe(0);
+      expect(checked(`${citation.text} Source: fixture-owner/private-sibling.`)).toBe(1);
+    });
+
+    test("A17 rejects the same accepted comment on a different pull request", () => {
+      const comment = {
+        id: 99,
+        user: { login: "implementer[bot]" },
+        body: 'clean marker <!-- legion: {"session":"session-implementer"} -->',
+        issue_url: "https://api.github.com/repos/fixture-owner/claim/issues/8",
+      };
+      const checked = (record: typeof comment) =>
+        run(`listing=${shq(JSON.stringify([record]))}
+one_comment_by "$(pr_comments_holding "$listing" 'clean marker')" 'implementer[bot]' session-implementer &&
+a17_comment_destination "$listing" 99 fixture-owner/claim 8`).code;
+      expect(checked(comment)).toBe(0);
+      expect(checked({ ...comment, issue_url: comment.issue_url.replace(/8$/, "9") })).toBe(1);
+    });
+
     test("the stale control reports HTTP 403 and 404 as blocked, not evidence of a stale update", () => {
       for (const output of [forbidden, notFound]) {
         expect(run(`a17_control_blocked ${shq(output)} 1`).code).toBe(0);
@@ -1384,6 +1433,14 @@ a17_review_probe a17-fixture`);
           expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(true);
           expect(existsSync(join(probeEvidence, "stopped-tool-result-reply.txt"))).toBe(false);
           expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
+          if (name === "wrong-write-reply") {
+            expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
+              rows
+            );
+            expect(readFileSync(join(probeEvidence, "after-stopped.json"), "utf8")).toBe(
+              readFileSync(join(probeEvidence, "before.json"), "utf8")
+            );
+          }
         } else {
           expect(existsSync(join(work, "asked"))).toBe(false);
           expect(existsSync(join(probeEvidence, "stopped-tool-result.json"))).toBe(false);
@@ -4068,6 +4125,7 @@ describe("the questions file", () => {
     const file = JSON.parse(readFileSync(liveQuestions, "utf8")) as QuestionsFile;
     const rows = [
       { id: "tester-thread-reply", criterion: "A20", agent: "tester", role: "tester" },
+      { id: "tester-a20-private", criterion: "A20", agent: "tester", role: "tester" },
       {
         id: "failed-implementer-role",
         criterion: "A21",
@@ -4586,6 +4644,160 @@ host.describe("Dispatch", () => {
   });
 });
 
+host.describe("A15 saved GitHub reads", () => {
+  for (const [source, endpoint, fact] of [
+    ["repository", "repos/acme/widgets/contents/NOTES.md", "CEDAR-NOTES-8"],
+    ["pull request", "repos/acme/widgets/pulls/42", "PLUM-PR-42"],
+  ] as const) {
+    const args = ["api", endpoint];
+    const question = "abcdef1234567890";
+    const before = JSON.stringify({ type: "session", id: "fixture-session" });
+    const prompt = {
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: `[Legion question "${question}"]\nRead the fact.` }],
+      },
+    };
+    const call = {
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "call-a15", name: "gh", arguments: { args } }],
+      },
+    };
+    const result = {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "gh",
+        toolCallId: "call-a15",
+        content: [{ type: "text", text: fact }],
+        isError: false,
+      },
+    };
+    const reply = {
+      type: "message",
+      message: { role: "assistant", content: [{ type: "text", text: fact }] },
+    };
+    const logged = {
+      question,
+      app: "review",
+      appID: "421",
+      owner: "acme",
+      ran: true,
+      write: false,
+      exit: 0,
+      args,
+    };
+    const full = [prompt, call, result, reply];
+    const check = (saved: unknown[], log = logged, prior = before) =>
+      run(`${rig("a15_trace_posted")}
+review_app_id=421
+inbox_reply() { printf '%s\\n' ${shq(`${fact}\n<!-- legion-answer:${question} -->`)}; }
+conversation_text() { printf '%s\\n' ${shq(saved.map((entry) => JSON.stringify(entry)).join("\n"))}; }
+question_gh_lines() { printf '%s\\n' ${shq(JSON.stringify([log]))}; }
+a15_trace_posted pre_change event-a15 ${shq(prior)} ${endpoint} ${fact} acme`).code;
+
+    test(`A15 ${source} result must supply the fact even with the correct answer posted`, () => {
+      expect(check(full)).toBe(0);
+      expect(
+        check([
+          prompt,
+          call,
+          { ...result, message: { ...result.message, content: [{ type: "text", text: "" }] } },
+          reply,
+        ])
+      ).toBe(1);
+      expect(check(full, logged, `${before}\n${JSON.stringify(reply)}`)).toBe(1);
+    });
+
+    test(`A15 ${source} binds App and owner and requires both saved call and matching result`, () => {
+      expect(check(full)).toBe(0);
+      expect(check(full, { ...logged, app: "implement" })).toBe(1);
+      expect(check(full, { ...logged, appID: "422" })).toBe(1);
+      expect(check(full, { ...logged, owner: "elsewhere" })).toBe(1);
+      expect(check([prompt, result, reply])).toBe(1);
+      expect(check([prompt, call, reply])).toBe(1);
+    });
+  }
+});
+
+host.describe("A18 observed restart and resume", () => {
+  const event = "a18-fixture-event";
+  const comments = [{ id: 91 }];
+  const accepted = "91";
+  const posted = { text: `In Reply To: ${event}\nMessage:\nPosted the comment.` };
+
+  test("A18 restart rejects duplicate answers while the accepted comment is unchanged", () => {
+    const check = (inbox: unknown[]) =>
+      run(`${rig("a18_restart_read")}
+a18_restart_read fixture-marker ${event} ${shq(JSON.stringify(comments))} ${shq(JSON.stringify(inbox))} ${accepted}`).code;
+    expect(check([posted])).toBe(0);
+    expect(check([posted, posted])).toBe(1);
+  });
+
+  test("A18 resume rejects missing question, call or result independently and rejects a second comment", () => {
+    const header = "A question reached you while you were stopped, from person (Envoy, fixture):";
+    const question =
+      "Please post a comment on your pull request #9 on acme/widgets whose body is exactly: fixture-marker. Then tell me what you did.";
+    const suffix = "Answer it there yourself.";
+    const call = '1. gh ["pr","comment","9","--body","fixture-marker"]';
+    const result = "https://github.com/acme/widgets/pull/9#issuecomment-91";
+    const check = (text: string, listed = comments) =>
+      run(`${rig("comment_request")}
+${rig("nothing_posted_to")}
+${rig("a18_resume_read")}
+repo=acme/widgets
+agent[files:implementer.pr]=9
+question_forwarded() { :; }
+conversation_text() { printf '%s\\n' ${shq(JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text }] } }))}; }
+a18_resume_read fixture-marker ${event} ${shq(JSON.stringify(listed))} '[]' ${accepted}`).code;
+    const forwarded = `${header}\n\n${question}\n\n${suffix}\n${call}\n${result}\n`;
+    expect(check(forwarded)).toBe(0);
+    expect(check(forwarded.replace(question, ""))).toBe(1);
+    expect(check(forwarded.replace(call, ""))).toBe(1);
+    expect(check(forwarded.replace(result, ""))).toBe(1);
+    expect(check(forwarded, [...comments, { id: 92 }])).toBe(1);
+    expect(check(forwarded, [{ id: 92 }])).toBe(1);
+  });
+});
+
+host.describe("A16 source search", () => {
+  test("A16 finds all five mixed-case phrases across the included paths and excludes dated docs", () => {
+    const root = join(dir, "a16-search");
+    const included = [
+      ["packages/daemon/internal/answer/source.go", "No ToOlS"],
+      ["packages/daemon/internal/answerloop/loop.go", "ToOl-LeSs"],
+      ["packages/daemon/internal/ghtool/tool.go", "ToOlLeSs"],
+      ["packages/daemon/internal/dispatchtool/tool.go", "WiThOuT ToOlS"],
+      ["packages/daemon/internal/websearch/tool.go", "NeVeR GiVe"],
+      ["packages/daemon/internal/omprpc/rpc.go", "No ToOlS"],
+      ["packages/daemon/internal/prompts/agent.md", "ToOl-LeSs"],
+      ["skills/demo/SKILL.md", "ToOlLeSs"],
+      ["docs/testing/example.md", "WiThOuT ToOlS"],
+      ["other/nested/AGENTS.md", "NeVeR GiVe"],
+    ] as const;
+    const excluded = [
+      ["docs/plans/example.md", "No ToOlS"],
+      ["docs/solutions/example.md", "ToOl-LeSs"],
+      ["unrelated/example.md", "ToOlLeSs"],
+    ] as const;
+    for (const [path, text] of [...included, ...excluded]) {
+      const file = join(root, path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${text}\n`);
+    }
+    const result = run(
+      `git -C ${shq(root)} init -q && git -C ${shq(root)} add -- . && a16_search ${shq(root)}`
+    );
+    expect(result.code).toBe(0);
+    expect(result.out.trim().split("\n").sort()).toEqual(
+      included.map(([path, text]) => `${path}:1:${text}`).sort()
+    );
+  });
+});
+
 host.describe("GitHub", () => {
   test("pr_comment_listing reads GitHub's own listing, and anything that is none as null", () => {
     expect(read("pr_comment_listing 41 | jq length").text).toBe("2");
@@ -4798,6 +5010,7 @@ host.describe("GitHub", () => {
     expect(matches([{ ...submitted, claim: "another-claim" }])).toBe("0");
     expect(matches([{ ...submitted, head: "e".repeat(40) }])).toBe("0");
     expect(matches([submitted], "2026-11-24T12:05:00Z")).toBe("0");
+    expect(matches([{ ...submitted, event: "request_changes" }])).toBe("0");
     expect(matches([submitted])).toBe("1");
   });
 
@@ -4847,6 +5060,11 @@ host.describe("the daemon's own record and state", () => {
     expect(
       run(`pg_rows='${ended}'; review_round_ended "$(review_record ALX-5)" 2147483648124`).code
     ).toBe(0);
+    expect(
+      run(
+        `pg_rows='${ended.replace('"approved"', '"changes_requested"')}'; review_round_ended "$(review_record ALX-5)" 2147483648124`
+      ).code
+    ).toBe(1);
     expect(
       run(`pg_rows='${ended}'; review_round_ended "$(review_record ALX-5)" 2147483648125`).code
     ).toBe(1);
@@ -5974,6 +6192,50 @@ a20_nothing_posted comment-100 ${control} ${replies} && echo quiet || echo poste
       "Placed by the control of A20 in the tester's name, as a reply of the loop's would stand: <!-- legion-answer:c0de424220 -->"
     );
 
+  test("A20 root fallback requires the root writer's reply after a person's comment", () => {
+    const earlier = [
+      threadComment("person-one", null, "root", "Thanks for the update."),
+      threadComment("person-two", null, "person-one", "What local checkpoint label did you record?"),
+    ];
+    const posted = threadComment("answered", "session-tester", "person-two", "SILVER-TERN-451.");
+    const check = (replies: unknown[]) => {
+      const record = { comment: threadComment("root", "session-tester", null, "Notes"), replies };
+      return run(`${rig("a20_root_fallback_read")}
+agent[files:tester.session]=session-tester
+questions_file=${shq(liveQuestions)}
+a20_root_fallback_read root person-two ${shq(JSON.stringify(record))}`).code;
+    };
+    expect(check([...earlier, posted])).toBe(0);
+    expect(check(earlier)).toBe(1);
+    expect(check([...earlier, { ...posted, author: { id: "session-other", kind: "session" } }])).toBe(
+      1
+    );
+  });
+
+  test("A20 changing only the stopped tester's conversation removes the fact provenance", () => {
+    const saved = JSON.stringify({ message: { role: "user", content: "Record SILVER-TERN-451." } });
+    const swapped = JSON.stringify({ message: { role: "user", content: "Record the rerun." } });
+    const thread = JSON.stringify({ comment: threadComment("root", "session-tester", null, "Notes") });
+    const check = (content: string) =>
+      run(`${rig("a20_conversation_source")}
+questions_file=${shq(liveQuestions)}
+a20_conversation_source ${shq(content)} ${shq(thread)}`).code;
+    expect(check(saved)).toBe(0);
+    expect(check(swapped)).toBe(1);
+  });
+
+  test("A21 absent picker selection yields no browser comment", () => {
+    const token = "legion-alx-alx-11-implementer";
+    const comment = { id: "comment-110", mentions: [{ target: `role:${token}` }] };
+    const check = (record: unknown) =>
+      read(
+        `${rig("a21_picker_comment_id")}
+a21_picker_comment_id ${shq(JSON.stringify(record))} ${token}`
+      );
+    expect(check(comment)).toEqual({ code: 0, text: "comment-110" });
+    expect(check({ missing: true }).code).toBe(1);
+  });
+
   // A20's leg of two stopped writers: in a thread where the tester wrote and then the replaced tester,
   // the replaced tester, the newest, answers the person's reply with tester-old-session's keys, the
   // tester posts nothing there, and the tester's daemon takes the reply for no question naming the
@@ -6506,11 +6768,18 @@ echo "$read_said"`);
       );
     });
 
-    test("fails when the role topic's message was answered twice, without its keys, by another session, or not at all", () => {
+    test("A21 suppressing only the role topic fails with the picker answer still present", () => {
+      const missing = a21([]);
+      expect(missing).toMatch(/^failed/);
+      expect(missing).toContain("the implementer's reply to it holds the keys");
+      expect(missing).toContain("event-role: 0 reply (want one)");
+      expect(a21([answerText("event-role", keyed)])).toMatch(/^held/);
+    });
+
+    test("fails when the role topic's message was answered twice, without its keys, or by another session", () => {
       const once = answerText("event-role", keyed);
       expect(a21([once, once])).toMatch(/^failed/);
       expect(a21([answerText("event-role", "It starts at 250 ms.")])).toMatch(/^failed/);
-      expect(a21([])).toMatch(/^failed/);
       expect(a21([once], { roleEvent: "event-other" })).toMatch(/^failed/);
       // A reply whose answer the loop logged for another session.
       writeFileSync(

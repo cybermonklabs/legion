@@ -178,6 +178,60 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 	}
 }
 
+func TestA16ToolAvailabilityAndPromptAgree(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		dispatch  Dispatch
+		webSearch WebSearch
+		want      []string
+	}{
+		{"all tools", fakeDispatch{}, fakeSearch{}, []string{"reply", "gh", "dispatch", "web_search"}},
+		{"without dispatch", nil, fakeSearch{}, []string{"reply", "gh", "web_search"}},
+		{"without web search", fakeDispatch{}, nil, []string{"reply", "gh", "dispatch"}},
+		{"required tools only", nil, nil, []string{"reply", "gh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := Request{Dispatch: tc.dispatch, WebSearch: tc.webSearch}
+			prompt := systemPrompt(req, config.AnswerBounds{})
+			listed := hostTools(req)
+			names := make([]string, 0, len(listed))
+			for _, tool := range listed {
+				names = append(names, tool.Name)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Fatalf("host tools = %v; want %v", names, tc.want)
+			}
+			if !a16PromptNamesTools(prompt, tc.want) {
+				t.Fatalf("prompt does not list exactly %v", tc.want)
+			}
+			for _, name := range tc.want {
+				t.Run("prompt omits "+name, func(t *testing.T) {
+					// Replace the name in the advertised list alone: the host
+					// tools and the other prompt mentions are unchanged.
+					prefix, list, _ := strings.Cut(prompt, "Your tools now: ")
+					list = strings.Replace(list, "`"+name+"`", "", 1)
+					if a16PromptNamesTools(prefix+"Your tools now: "+list, tc.want) {
+						t.Fatalf("reader accepted prompt omitting %s", name)
+					}
+				})
+			}
+		})
+	}
+}
+
+func a16PromptNamesTools(prompt string, want []string) bool {
+	_, tools, found := strings.Cut(prompt, "Your tools now: ")
+	list, _, ended := strings.Cut(tools, ".")
+	if !found || !ended {
+		return false
+	}
+	names := strings.Split(list, ", ")
+	for i := range names {
+		names[i] = strings.Trim(names[i], "`")
+	}
+	return slices.Equal(names, want)
+}
+
 // TestAnswerRefusesAToolAddedInTheConfigurationDirectory places, in the engine's configuration
 // directory, a custom tool module and an MCP server, each of which adds a tool that --no-tools and
 // --no-extensions do not keep out. The engine reads the added tool in get_state's list, which holds
