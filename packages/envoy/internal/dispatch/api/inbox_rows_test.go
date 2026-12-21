@@ -41,7 +41,6 @@ func agentThread(t *testing.T, handler http.Handler, delivery, body, reply strin
 		t.Fatalf("send %s %q: status=%d body=%s", delivery, body, created.Code, created.Body.String())
 	}
 	root = decodeBody[model.Message](t, created)
-	awaitAttemptSettled(t, databaseServing(t, handler), root.ID, "", 1)
 	replied := replyTo(t, handler, root.ID, reply)
 	if replied.Code != http.StatusCreated {
 		t.Fatalf("reply to %q: status=%d body=%s", body, replied.Code, replied.Body.String())

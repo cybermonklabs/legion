@@ -814,9 +814,8 @@ func (s *server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 // of dispatch://INFRA-4071/spec R8 has found the body is a change. The attempt already accepted as
 // the same session answers the attempt and writes nothing (putChangesNothing).
 //
-// The no-op rule identifies the accepter by the session the attempt names, as the accept does
-// (attemptIsFor). An unpinned attempt has no matching accepter: its route alone does not
-// authorize a replay. The relay pins a resolved session before sending the attempt.
+// The no-op rule checks the session recorded by the first accept. The route alone
+// does not authorize an accepted attempt's replay.
 func (s *server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) ||
 		!requireBearerCaller(w, r, apicode.AcceptForbidden, "accept requires an agent bearer token") {

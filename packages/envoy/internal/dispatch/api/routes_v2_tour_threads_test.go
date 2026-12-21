@@ -349,8 +349,7 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// targetedMessage posts alice's message on issue to tourRecipient, answering its id; the post
-// answers once the first attempt has settled.
+// targetedMessage posts alice's message on issue to tourRecipient and answers its id.
 func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -360,7 +359,6 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
 	}
 	id := decodeBody[model.Message](t, created).ID
-	awaitAttemptSettled(t, tour.database, id, "", 1)
 	return id
 }
 
@@ -377,9 +375,8 @@ func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// directMessage sends alice's Aside to tourRecipient, answering its id; the send answers once its
-// first attempt has settled. It is a person's direct message, the one kind of message its
-// session takes as its own turn.
+// directMessage sends alice's Aside to tourRecipient and answers its id. It is a person's
+// direct message, the one kind of message its session takes as its own turn.
 func (tour *routeTour) directMessage(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages", map[string]any{
@@ -389,7 +386,6 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 		t.Fatalf("send direct message: %d %s", created.Code, created.Body.String())
 	}
 	id := decodeBody[model.Message](t, created).ID
-	awaitAttemptSettled(t, tour.database, id, "", 1)
 	return id
 }
 

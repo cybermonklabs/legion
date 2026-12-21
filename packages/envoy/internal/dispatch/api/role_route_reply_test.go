@@ -849,9 +849,9 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 	}
 }
 
-// A pending attempt is not the session route's delivery until the attempt names the session.
-// Once pinned, that session can reply to a mention or message, and accept its direct message as
-// a turn. Another session cannot answer or accept it.
+// A pending attempt's committed session intent permits its recipient to reply to a mention
+// or message, or accept a direct message as its turn, before the relay runs. Another session
+// cannot answer or accept it.
 func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_pending_a", "ses_pending_b"
@@ -859,13 +859,6 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 
 	t.Run("the mentioned session replies, and no other session does", func(t *testing.T) {
 		mine := rig.pendingMention(t, "session:"+addressed, "Please re-run the broadcast spec.")
-		replyRefused(t, "the mentioned session's reply before its attempt names it",
-			rig.replyComment(t, mine, addressed, map[string]any{"body": "Re-ran: 2 passed."}))
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1
-		`, mine.ID, addressed); err != nil {
-			t.Fatal(err)
-		}
 		response := rig.replyComment(t, mine, addressed, map[string]any{"body": "Re-ran: 2 passed."})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the mentioned session's reply to its pending attempt: status=%d body=%s, want 201",
@@ -888,13 +881,6 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 
 	t.Run("the targeted session replies, and no other session does", func(t *testing.T) {
 		mine := rig.pendingDirect(t, addressed, "How far is the plan?")
-		replyRefused(t, "the targeted session's reply before its attempt names it",
-			rig.replyMessage(t, mine, addressed, map[string]any{"body": "Half-way; the seed is next."}, false))
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1
-		`, mine.ID, addressed); err != nil {
-			t.Fatal(err)
-		}
 		response := rig.replyMessage(t, mine, addressed, map[string]any{"body": "Half-way; the seed is next."}, false)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("the targeted session's reply to its pending attempt: status=%d body=%s, want 201",
@@ -917,23 +903,13 @@ func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T)
 
 	t.Run("the targeted session accepts, and no other session does", func(t *testing.T) {
 		mine := rig.pendingDirect(t, addressed, "Take this as your turn.")
-		refusedMine := acceptDelivery(t, rig.handler, mine.ID, 1, addressed)
-		if refusedMine.Code != http.StatusForbidden || responseCode(t, refusedMine) != "ACCEPT_FORBIDDEN" {
-			t.Fatalf("the targeted session's accept before its attempt names it: status=%d body=%s, want 403 ACCEPT_FORBIDDEN",
-				refusedMine.Code, refusedMine.Body.String())
-		}
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1
-		`, mine.ID, addressed); err != nil {
-			t.Fatal(err)
-		}
 		accepted := acceptDelivery(t, rig.handler, mine.ID, 1, addressed)
 		if accepted.Code != http.StatusOK {
 			t.Fatalf("the targeted session's accept of its pending attempt: status=%d body=%s, want 200",
 				accepted.Code, accepted.Body.String())
 		}
 		if attempt := decodeBody[acceptedAttempt](t, accepted); attempt.AcceptedAs == nil ||
-			*attempt.AcceptedAs != "user_turn" || attempt.State != "pending" {
+			*attempt.AcceptedAs != "user_turn" || attempt.State != "pending" || attempt.SessionID != addressed {
 			t.Fatalf("the accepted attempt = %+v, want the pending attempt accepted as the session's turn", attempt)
 		}
 		theirs := rig.pendingDirect(t, addressed, "Not yours to take.")
