@@ -68,11 +68,13 @@ import (
 // there: it tells a follower of no change it can act on. A state of no result that replaces a
 // pass, a fail or unknown, or that follows a CI run that ended proving nothing, is not quiet. The
 // yes of a check new at a head that already holds states, as a check a version adds is, is quiet
-// too, since a check added alone makes no head ready; its fail and its unknown are not. And the set form
-// of a head whose set lost checks, which a version that removes a check publishes at each open
-// head, is quiet unless the loss made the head ready (readyByRemoval): every state the head still
-// holds is yes, and a check it lost held a state there that was not yes. A row such a release
-// stores after this process started publishes as any other change.
+// too, since a check added alone makes no head ready; its fail and its unknown are not. The set
+// form of a head whose set lost checks, which a version that removes a check publishes where no
+// check's own event carries the head's new set, is quiet unless the loss made the head ready
+// (readyByRemoval): every state the head still holds is yes, and a check it lost held a state
+// there that was not yes. At a head a removal made ready no event is quiet, whichever carries its
+// new set, an added check's yes included. A row such a release stores after this process started
+// publishes as any other change.
 //
 // A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
 // class 22), would be refused again by every compute of the same data: so it stores nothing,
@@ -1236,9 +1238,9 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 // (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
 // issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
 // check held no state at the head, or where its row already held no result, the yes of a check new
-// at a head that holds a set, and the set form of a set that lost checks, unless the loss made the
-// head ready (readyByRemoval). It answers the events, which the caller publishes once the
-// transaction has committed.
+// at a head that holds a set, and the set form of a set that lost checks; but at a head the loss
+// made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
+// once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
