@@ -9,8 +9,8 @@ body: |-
   `pending`, each fact that does not hold, or `write_failed` and `read_failed`. Each process
   registers `server_processes.native_removal_protocol` 1, and once the record exists the database
   refuses the registration of every build below it, the return of a lapsed row among them. The
-  two-build harness gains the pre-step build (`DISPATCH_PRE_STEP_BUILD`, `PRE_STEP_COMMIT` and
-  `PRE_STEP_TAG` in `scripts/dispatch-build-pins.txt`).
+  two-build harness gains the pre-step build (`DISPATCH_PRE_STEP_BUILD`, `PRE_STEP_COMMIT` in
+  `scripts/dispatch-build-pins.txt`, built as `//packages/envoy/scripts:dispatch_pre_step_release`).
 time: 2026-12-21T11:06:28Z
 custom:
   Issue: INFRA-9377

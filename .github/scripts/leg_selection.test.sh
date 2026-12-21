@@ -2,15 +2,18 @@
 # Tests for .github/scripts/leg_selection.py, the one reader of a run's leg inventory that
 # coverage-list.py --from-bep reads (test-times holds the same contract in Go,
 # tools/bazelci/cmd/test-times): the legs of the jobs `started` names and no other,
-# on a named dispatch (one job started, the other two each with an empty leg) and on the release
-# route (test-x86_64 alone); what each leg owes (its ordinary invocation where its part holds
-# targets, its empty-part record where it holds none); a manifest written before `started`, read
-# through the jobs that kept an artifact and said so; and each refusal, by its reason: a missing
-# manifest (with the download that writes it), one that is not JSON or not one object, one of
-# another run, one that does not say it is complete, one with no legs, a started job with no leg,
-# and a leg with no labels. The manifests are written here as targets.py writes them. A pull
-# request's run whose newest gate record (ci-gate-<attempt>/gate.json) decided anything but `test`
-# started no test job and reads clean and empty; a record of another run, not JSON, or missing, is refused.
+# on a named dispatch (one job started, the other two each with an empty leg, or none where it
+# names no test job) and on the release route (test-x86_64 alone); what each leg owes (its ordinary
+# invocation where its part holds targets, its empty-part record where it holds none); a manifest
+# written before `started`, read through the jobs that kept an artifact and said so; and each
+# refusal, by its reason: a missing manifest (with the download that writes it), one that is not
+# JSON or not one object, one of another run, one that does not say it is complete, one with no
+# legs, a started job with no leg, and a leg with no labels. The manifests are written here as
+# targets.py writes them. A pull request's run keeps a selection that names all three jobs, and
+# whether they ran is its newest gate record's (ci-gate-<attempt>/gate.json): `check`, or `test`
+# from an earlier gate, owes the selection's legs, any other decision started no test job and reads
+# clean and empty; a record of another run or attempt, of a decision no gate wrote, not JSON, or
+# missing, is refused.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -168,7 +171,8 @@ class Refusals(unittest.TestCase):
 class Gate(unittest.TestCase):
     """A pull request's run whose gate (gate.json in its newest ci-gate-<attempt> artifact) decided
     that it tests nothing started no test job, whatever its selection's `started` says: its
-    inventory is empty. A record of another run, of another attempt than its artifact, or of a
+    inventory is empty. One whose gate decided `check`, or whose earlier gate decided `test`, owes
+    its selection's legs. A record of another run, of another attempt than its artifact, or of a
     decision no gate writes suppresses no leg: it is unread."""
 
     def gated(self, decision, run_id="7", text=None, attempt=1, manifest=None):
@@ -178,37 +182,55 @@ class Gate(unittest.TestCase):
             text if text is not None else json.dumps({"run_id": run_id, "run_attempt": str(attempt), "decision": decision}))
         return manifest
 
+    def test_a_held_run_whose_selection_names_three_jobs_and_that_kept_no_leg_owes_none(self):
+        held = self.gated("held")
+        selection = json.loads((held.dir / "ci-targets" / "selection.json").read_text())
+        self.assertEqual(selection["started"], ["test-arm64", "test-browser", "test-x86_64"])
+        self.assertEqual(sorted(path.name for path in held.dir.glob("bazel-bep-*")), [])
+        legs, reason = held.legs()
+        self.assertEqual(legs, [])
+        self.assertEqual(reason, "run 7's pull-request gate decided held, so it started no test job")
+
     def test_a_run_that_tests_nothing_reads_clean_and_empty(self):
-        for decision in ("unapproved", "draft", "held", "stale", "testing-now", "tested-before"):
+        # The gate's own decisions, then those an earlier gate wrote for a run that tested nothing.
+        for decision in ("draft", "stale", "held", "unapproved", "testing-now", "tested-before"):
             with self.subTest(decision):
                 legs, reason = self.gated(decision).legs()
                 self.assertEqual(legs, [])
                 self.assertIn(f"gate decided {decision}, so it started no test job", reason)
 
-    def test_a_run_that_tests_reads_its_selection(self):
+    def test_a_check_run_owes_its_selections_legs(self):
+        legs, reason = self.gated("check").legs()
+        self.assertIsNone(reason)
+        self.assertEqual(names(legs), ["bazel-bep-test-arm64-1", "bazel-bep-test-arm64-2",
+                                       "bazel-bep-test-browser-1", "bazel-bep-test-x86_64-1"])
+        # The control: without the gate record the same run reads as every leg owed too.
+        self.assertEqual(len(Manifest(started=sorted(ALL), legs=ALL).legs()[0]), 4)
+
+    def test_an_earlier_gates_test_record_owes_its_selections_legs(self):
         legs, reason = self.gated("test").legs()
         self.assertIsNone(reason)
         self.assertEqual(len(legs), 4)
-        # The control: without the gate record the same no-test run reads as every leg owed.
-        self.assertEqual(len(Manifest(started=sorted(ALL), legs=ALL).legs()[0]), 4)
 
     def test_the_newest_attempts_record_governs(self):
-        # An approval's re-run: attempt 1 tested nothing, attempt 2 tested; attempt 2's legs ran.
-        rerun = self.gated("test", attempt=2, manifest=self.gated("unapproved", attempt=1))
+        # A re-run: attempt 1 was held, attempt 2 checked; attempt 2's legs ran.
+        rerun = self.gated("check", attempt=2, manifest=self.gated("held", attempt=1))
         self.assertEqual(len(rerun.legs()[0]), 4)
-        held = self.gated("held", attempt=10, manifest=self.gated("test", attempt=9))
-        self.assertEqual(held.legs()[0], [])
+        # Attempt 10 is newer than attempt 9, though its name sorts first.
+        stale = self.gated("stale", attempt=10, manifest=self.gated("check", attempt=9))
+        self.assertEqual(stale.legs()[0], [])
 
     def test_a_record_that_is_no_gate_record_of_this_attempt_is_refused(self):
-        # None of these may suppress a leg: each is unread, and the `test` control below owes its legs.
+        # None of these may suppress a leg: each is unread, and the `check` control below owes its legs.
         empty = Manifest(started=sorted(ALL), legs=ALL)
         (empty.dir / "ci-gate-1").mkdir()
         for name, manifest, want in (
                 ("another run", self.gated("held", run_id="8"), "is no gate record of run 7"),
+                ("not one object", self.gated("held", text="[]"), "is no gate record of run 7"),
                 ("another attempt", self.gated("held", text=json.dumps(
                     {"run_id": "7", "run_attempt": "1", "decision": "held"}), attempt=2),
                  "names attempt 1, not the 2 its artifact does"),
-                ("a decision no gate writes", self.gated("tset"), "holds the decision 'tset', which no gate writes"),
+                ("a decision no gate writes", self.gated("chek"), "holds the decision 'chek', which no gate writes"),
                 ("an empty decision", self.gated(""), "holds the decision '', which no gate writes"),
                 ("no decision", self.gated("held", text=json.dumps({"run_id": "7", "run_attempt": "1"})),
                  "holds the decision None, which no gate writes"),
@@ -218,8 +240,8 @@ class Gate(unittest.TestCase):
                 with self.assertRaises(leg_selection.Unreadable) as raised:
                     manifest.legs()
                 self.assertIn(want, str(raised.exception))
-        # The control: the same shape with a decision the gate writes reads, and `test` owes its legs.
-        self.assertEqual(len(self.gated("test", attempt=2).legs()[0]), 4)
+        # The control: the same shape with a decision the gate writes reads, and `check` owes its legs.
+        self.assertEqual(len(self.gated("check", attempt=2).legs()[0]), 4)
 
 
 def tearDownModule():

@@ -137,6 +137,11 @@ type bootConfig struct {
 	// expires it, zero for the document service's own minute; only
 	// DISPATCH_TEST_UNRECORDED_MARK_TTL, under the test hooks, sets it.
 	UnrecordedMarkTTL time.Duration
+	// RoomQueryDeadline replaces the room queries' latency budget, on the queries this process asks
+	// and on the flushes it answers, with a test's give-up moment (docs.Deps.RoomQueryDeadline). Its
+	// zero value keeps the budget. Only DISPATCH_TEST_ROOM_QUERY_DEADLINE, under the test hooks,
+	// sets it.
+	RoomQueryDeadline clock.Deadline
 	// RouteRosterTTL is how long a stored listener answer serves issue reads' route_status, zero
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
@@ -424,6 +429,10 @@ type bootConfig struct {
 	// every listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); the listener's
 	// ENVOY_OIDC_GOOGLE_AUDIENCE. At most one of it and EnvoyAccountTokenFile is set.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline ends every listener call at a test's give-up moment in place of
+	// envoy.CallWindow after the call began (envoy.WithCallDeadline). Its zero value keeps the
+	// window. Only DISPATCH_TEST_ENVOY_CALL_DEADLINE, under the test hooks, sets it.
+	EnvoyCallDeadline clock.Deadline
 	// RoleHolderWindows are the session windows a role route's holder is judged by
 	// (ENVOY_SESSION_LIVE_WINDOW and ENVOY_SESSION_GONE_HORIZON, roleHolderWindows): what the
 	// outbox's reader of the role and session buckets carries (roles.NewBuckets).

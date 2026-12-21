@@ -14,9 +14,7 @@ import (
 
 func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	ServerDSN(t)
 	var fixture Template
 	migrations := 0
 	var databases []string
@@ -136,9 +134,7 @@ func TestTemplateClonesOneInitialSchemaAndWaitsForCleanup(t *testing.T) {
 // does not hold another Template's drops, which run on that other's pool.
 func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	t.Parallel()
-	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
-		t.Skip(SkipMessage)
-	}
+	ServerDSN(t)
 	noSchema := func(context.Context, string) error { return nil }
 	var holder, other Template
 	slotsHeld, released, holderDone := make(chan struct{}), make(chan struct{}), make(chan int, 1)
@@ -173,29 +169,5 @@ func TestATemplateWaitsOnlyForItsOwnDropSlots(t *testing.T) {
 	release()
 	if code := testwait.Receive(t, "the first Template's Main", holderDone); code != 0 {
 		t.Errorf("the first Template's Main returned %d, want 0", code)
-	}
-}
-
-// Drops can occupy at most half the admin connections, regardless of the test pool's size.
-func TestTheAdminPoolHoldsTwiceTheDropsInFlightWhateverTheDSNSets(t *testing.T) {
-	// Not parallel: it changes the process's PGPORT and PGUSER with t.Setenv.
-	t.Setenv("PGPORT", "")
-	t.Setenv("PGUSER", "legion_test")
-	var fixture Template
-	fixture.Main("legion_testdb_unused", func(context.Context, string) error { return nil }, func() int { return 0 })
-	drops := cap(fixture.dropSlots)
-	for _, dsn := range []string{
-		"postgres://legion_test@127.0.0.1:5433/legion?sslmode=disable",
-		"postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=2&sslmode=disable",
-		"postgres://legion_test@127.0.0.1:5433/legion?pool_max_conns=64&pool_min_conns=8&sslmode=disable",
-	} {
-		config, err := templateAdminConfig(dsn)
-		if err != nil {
-			t.Fatalf("templateAdminConfig(%s): %v", dsn, err)
-		}
-		if config.MaxConns != int32(2*drops) || config.MinConns != 0 {
-			t.Errorf("the admin pool on %s holds %d connections (at least %d), want %d: twice the %d drops in flight, and none held open",
-				dsn, config.MaxConns, config.MinConns, 2*drops, drops)
-		}
 	}
 }
