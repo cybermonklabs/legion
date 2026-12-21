@@ -4,15 +4,7 @@
 # must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/missing-underscore-form
 --- a/packages/envoy/infra/core/layout_helpers_test.go
 +++ b/packages/envoy/infra/core/layout_helpers_test.go
-@@ -2,6 +2,7 @@
- 
- import (
- 	"fmt"
-+	"slices"
- 	"strings"
- 	"testing"
- 
-@@ -177,7 +178,7 @@
+@@ -179,7 +179,7 @@
  		if rendered, ok := head[u.NKey]; ok {
  			publish = rendered
  		}

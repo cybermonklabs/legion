@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The helpers both the render's tests and the layout's live tests take.
@@ -185,4 +187,54 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 		}
 	}
 	return refusals, reports
+}
+
+// stepEdgeMachine is the edge listener's machine id of defaultRenderInput, whose inbox prefix a
+// step's delivery exports name.
+const stepEdgeMachine = "example-edge"
+
+// The context source's crossing rows as a fixture, in the shape INFRA-7052's rows take: an epoch
+// consumer's info and reset under the envoyctx alias, both flow-control forms under their own
+// names, and one source subject.
+var (
+	contextInfoRow = natslayout.ContextService{
+		Subject:  "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
+		Local:    "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1",
+		Response: natslayout.Response{Type: topology.ResponseSingleton},
+	}
+	contextResetRow = natslayout.ContextService{
+		Subject:  "$JS.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
+		Local:    "$JS.envoyctx.API.CONSUMER.RESET.KV_envoy_context_records.ctx-epoch-1",
+		Response: natslayout.Response{Type: topology.ResponseSingleton},
+	}
+	contextFlowFirstRow  = natslayout.ContextService{Subject: "$JS.FC.KV_envoy_context_records.>", Local: "$JS.FC.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
+	contextFlowSecondRow = natslayout.ContextService{Subject: "$JS.FC.*.*.KV_envoy_context_records.>", Local: "$JS.FC.*.*.KV_envoy_context_records.>", Response: natslayout.Response{Type: topology.ResponseSingleton}}
+	contextStreamRow     = natslayout.ContextStream{Subject: "envoyctx.deliver.>"}
+)
+
+// contextInputs are the containment cut's inputs with the fixture context-source rows and the edge
+// listener's machine id.
+func contextInputs() natslayout.Inputs {
+	return natslayout.Inputs{
+		EdgeMachines:          []string{stepEdgeMachine},
+		ContextSourceServices: []natslayout.ContextService{contextInfoRow, contextResetRow, contextFlowFirstRow, contextFlowSecondRow},
+		ContextSourceStreams:  []natslayout.ContextStream{contextStreamRow},
+	}
+}
+
+func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {
+	t.Helper()
+	i := slices.IndexFunc(l.Accounts, func(a natslayout.Account) bool { return a.Name == name })
+	require.GreaterOrEqual(t, i, 0, "the step declares no account %s", name)
+	return &l.Accounts[i]
+}
+
+// layoutStreamImport adds to's stream import of subject from from, put where local says, with
+// from's export of it to to.
+func layoutStreamImport(t *testing.T, l *natslayout.Layout, to, from, subject string, local natslayout.Local) {
+	t.Helper()
+	exporter := layoutAccount(t, l, from)
+	exporter.StreamExports = append(exporter.StreamExports, natslayout.StreamExport{Subject: subject, To: []string{to}})
+	importer := layoutAccount(t, l, to)
+	importer.StreamImports = append(importer.StreamImports, natslayout.StreamImport{Subject: subject, From: from, Local: local})
 }
