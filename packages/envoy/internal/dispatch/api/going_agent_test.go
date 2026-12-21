@@ -993,6 +993,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 	cutNote := fmt.Sprintf("\n[The server cut this answer at %d bytes: what it holds past them is not here.]", agentwire.CallBodyLimit)
 	const privateNote = "read_roster {}: private empty-cut note fixture"
+	const privateArgument = "private empty-cut call argument fixture"
 	for _, tc := range []struct {
 		name, result string
 		safe         bool
@@ -1016,7 +1017,11 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 			if err != nil || claim.Run == nil || claim.Run.ID != run {
 				t.Fatalf("initial claim = %+v %v", claim, err)
 			}
-			body, err := json.Marshal(map[string]any{"call": map[string]string{"tool": going.ReadRoster}, "result": tc.result})
+			call := map[string]any{"tool": going.ReadRoster}
+			if tc.safe {
+				call["arguments"] = map[string]string{"query": privateArgument}
+			}
+			body, err := json.Marshal(map[string]any{"call": call, "result": tc.result})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1035,6 +1040,13 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 				}
 				if note := claim.Run.History[0].Note; note != "Read the roster" {
 					t.Fatalf("empty-cut roster must return a fixed note, not the saved note: %q", note)
+				}
+				if body := claim.Run.History[0].Body; len(body) != 0 {
+					t.Errorf("empty-cut roster claim replayed a body containing private call arguments: %s", body)
+				}
+				var unchanged bool
+				if err := db.Pool.QueryRow(ctx, `select body = $2::jsonb from going_run_steps where run_id = $1 and step = 1`, run, body).Scan(&unchanged); err != nil || !unchanged {
+					t.Errorf("stored empty-cut roster body unchanged = %t, want true: %v", unchanged, err)
 				}
 				return
 			}
