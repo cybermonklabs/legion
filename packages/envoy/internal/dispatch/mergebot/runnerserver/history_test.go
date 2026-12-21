@@ -1,13 +1,13 @@
 package runnerserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -175,8 +175,77 @@ func TestTheTokenReachesTheOriginAndNoFile(t *testing.T) {
 		t.Fatalf("history over HTTP failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
 	}
 	for _, secret := range []string{req.Read.Token, want} {
-		if out, err := exec.Command("grep", "-rlF", secret, s.Workdir).CombinedOutput(); err == nil || len(out) > 0 {
-			t.Fatalf("a credential is in files of the workdir:\n%s", out)
+		if holders := filesHolding(t, s.Workdir, secret); len(holders) > 0 {
+			t.Fatalf("a credential is in files of the workdir: %q", holders)
 		}
+	}
+}
+
+// filesHolding is each regular file under root that holds secret.
+func filesHolding(t *testing.T, root, secret string) []string {
+	t.Helper()
+	var holders []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, []byte(secret)) {
+			holders = append(holders, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return holders
+}
+
+// The staging's checkout's origin is the server's mirror, which the server fetched before the
+// staging's code runs, with every release tag and every file of its commit: a check's own read of
+// origin finds nothing to fetch. dispatch-build-prepare.sh resolve previous, run as the staging
+// user, resolves the previous release from it with no fetch, and a release tag made upstream after
+// the server's fetch stays out of it.
+func TestAChecksReadOfOriginFindsNothingToFetch(t *testing.T) {
+	o := newOrigin(t, map[string]string{
+		".github/scripts/edited-migrations-base.sh":        script(t, ".github/scripts/edited-migrations-base.sh"),
+		"packages/envoy/scripts/dispatch-build-prepare.sh": script(t, "packages/envoy/scripts/dispatch-build-prepare.sh"),
+		"packages/envoy/scripts/build-dispatch-build.sh":   script(t, "packages/envoy/scripts/build-dispatch-build.sh"),
+	}, 200)
+	tag := func(name, rev string, annotated bool) string {
+		args := []string{"tag", name, rev}
+		if annotated {
+			args = []string{"-c", "user.name=CI", "-c", "user.email=ci@example.com", "tag", "--annotate", "--message=" + name, name, rev}
+		}
+		runGit(t, o.dir(), nil, args...)
+		return runGit(t, o.dir(), nil, "rev-parse", name+"^{commit}")
+	}
+	tag("legion-envoy-v30.11.0", "main~150", true)
+	previous := tag("legion-envoy-v30.12.0", "main~100", false)
+	main := o.tip(t, "main")
+	staged := o.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{"a.txt": "a\n"})
+	r := openRunner(t, testSettings(t, o, "/bin/false"))
+	ctx := testContext(t)
+	p := newTestPass(t, r, testRequest("run-a", "automation/merge-bot-run", stagingA, 1, staged, main))
+	if !p.history(ctx) {
+		t.Fatalf("history failed: %v %v (%s)", p.checks, p.details, p.reasonDetail)
+	}
+	later := tag("legion-envoy-v30.13.0", "main~10", true)
+	exit, stdout, detail := p.command(ctx, "prepare", p.checkout.dir, nil, "bash", "packages/envoy/scripts/dispatch-build-prepare.sh", "resolve", "previous")
+	log, err := os.ReadFile(filepath.Join(p.logs, "prepare.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit != 0 || strings.TrimSpace(string(stdout)) != previous {
+		t.Fatalf("dispatch-build-prepare.sh resolve previous exited %d printing %q (%s), want %s, the release before the server's fetch; later is %s:\n%s", exit, stdout, detail, previous, later, log)
+	}
+	if strings.Contains(string(log), "fetched") {
+		t.Fatalf("dispatch-build-prepare.sh fetched from origin:\n%s", log)
+	}
+	if got := runGit(t, r.checkoutDir(), nil, "tag", "--list", "legion-envoy-v30.13.0"); got != "" {
+		t.Fatalf("the checkout holds the tag made after the server's fetch: %q", got)
 	}
 }

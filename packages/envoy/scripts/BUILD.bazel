@@ -974,7 +974,8 @@ exports_files(
 # first-rollout and base builds, which .github/workflows/ci-caches.yaml's dispatch-builds fill reads
 # too (.github/scripts/dispatch-build-pin.sh). The two-build scenarios of
 # //packages/envoy/cmd/dispatch (dispatch_build_test, defs.bzl), the cross-build pair and the
-# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout.
+# multiprocess target of //packages/dispatch, and the two builders below run it from the checkout;
+# the merge bot runner's history test runs it in a checkout the runner fetched.
 filegroup(
     name = "dispatch_build_prepare",
     srcs = [
@@ -986,6 +987,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot/runnerserver:__pkg__",
     ],
 )
 

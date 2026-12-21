@@ -3,120 +3,28 @@ package runnerserver
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
-// checkout is one architecture's warm checkout of the repository: a partial clone of the whole
-// history, every commit and tree and no blob until a checkout needs it, never a shallow one, so
-// the base script and the tests that read history find what a GitHub leg's history step fetches.
-type checkout struct {
-	dir  string
-	home string
-	url  string
-	read runner.ReadAccess
-	path string
-}
-
-// gitWaitDelay bounds how long a killed git may hold its output open.
-const gitWaitDelay = 10 * time.Second
-
-// git runs git in the checkout with an environment of its own: no system or global
-// configuration, no prompt, and, where withRemote is set, the request's token as a header, which
-// no file of the checkout records. Without withRemote, git reads only what the clone holds
-// (GIT_NO_LAZY_FETCH), so an ancestry read never fetches the commit it names.
-func (c *checkout) git(ctx context.Context, withRemote bool, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "protocol.file.allow=always"}, args...)...)
-	if _, err := os.Stat(filepath.Join(c.dir, ".git")); err == nil {
-		cmd.Dir = c.dir
-	}
-	cmd.WaitDelay = gitWaitDelay
-	env := []string{"PATH=" + c.path, "HOME=" + c.home, "XDG_CONFIG_HOME=" + c.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}
-	var secrets []string
-	if !withRemote {
-		env = append(env, "GIT_NO_LAZY_FETCH=1")
-	} else if c.read.Token != "" && !strings.HasPrefix(c.url, "file://") {
-		auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + c.read.Token))
-		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
-		secrets = append(secrets, c.read.Token, auth)
-	}
-	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return stdout.Bytes(), context.Cause(ctx)
-		}
-		return stdout.Bytes(), fmt.Errorf("git %s: %w: %s", args[0], err, redact(tail(stderr.Bytes()), secrets))
-	}
-	return stdout.Bytes(), nil
-}
-
-// fetch brings the checkout to sha, the tip of ref: a partial clone of the origin the first
-// time, then the ref and main, without their blobs, into the clone's history, and a checkout of
-// sha that fetches the blobs of that one tree. A checkout that is there already is kept as it is,
-// a shallow one too: the base script refuses it, and the run is red rather than repaired.
-func (c *checkout) fetch(ctx context.Context, ref, sha string) error {
-	if _, err := os.Stat(filepath.Join(c.dir, ".git")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(filepath.Dir(c.dir), 0o755); err != nil {
-			return err
-		}
-		if _, err := c.git(ctx, true, "clone", "--quiet", "--filter=blob:none", "--no-checkout", "--", c.url, c.dir); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-	if _, err := c.git(ctx, true, "fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin",
-		"+refs/heads/main:refs/remotes/origin/main", "+refs/heads/"+ref+":refs/remotes/origin/"+ref); err != nil {
-		return err
-	}
-	tip, err := c.git(ctx, false, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+ref+"^{commit}")
-	if err != nil {
-		return fmt.Errorf("the origin holds no branch %s: %w", ref, err)
-	}
-	if got := strings.TrimSpace(string(tip)); got != sha {
-		return fmt.Errorf("the origin's %s is %s, not %s, the commit this run tests", ref, got, sha)
-	}
-	if _, err := c.git(ctx, true, "checkout", "--quiet", "--force", "--detach", sha); err != nil {
-		return err
-	}
-	// Files a run before this one left that git does not track or ignore; ignored files, the
-	// installs of the checkout, stay warm.
-	_, err = c.git(ctx, false, "clean", "-ffdq")
-	return err
-}
-
-// isAncestor answers whether ancestor is an ancestor of commit in the clone's own history.
-func (c *checkout) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
-	_, err := c.git(ctx, false, "merge-base", "--is-ancestor", ancestor, commit)
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return false, nil
-	}
-	return false, err
-}
-
 // history brings the run's checkout to its commit and finds the run's base, as a GitHub group
-// run's targets job does: the repository's own edited-migrations-base.sh, run in the checkout on
-// the staging push's event and ref, prints the merge base with main. The base is held to the
-// request: the request's base must be an ancestor of the commit, and the script's base that base
-// or an ancestor of it. A checkout that cannot be made is the runner's own failure, so the run is
-// unavailable; a refused base is the push's, `red: base`. It answers false where no later step can
-// run.
+// run's targets job does: the repository's own edited-migrations-base.sh, run as the staging user
+// in the checkout on the push's event and ref, prints the merge base with main (the first parent,
+// for a push to main). The base is held to the request: the request's base must be an ancestor of
+// the commit, and the script's base that base or an ancestor of it. Then, before the staging's
+// code runs, the checkout gets every file a check reads from history: those of the base, of each
+// first-parent commit from the base to the commit, of main and of each release tag, so a check's
+// own read of origin finds nothing to fetch. A checkout that cannot be made is the runner's own
+// failure, so the run is unavailable; a refused base is the push's, `red: base`. It answers false
+// where no later step can run.
 func (p *pass) history(ctx context.Context) bool {
-	if err := p.checkout.fetch(ctx, p.req.Ref, p.req.SHA); err != nil {
+	mirror, release := p.r.holdMirror(p.recordRun)
+	defer release()
+	if err := p.fetch(ctx, mirror); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the checkout of "+p.req.SHA+": "+err.Error())
 		return false
 	}
@@ -148,16 +56,116 @@ func (p *pass) history(ctx context.Context) bool {
 			return false
 		}
 	}
+	if err := p.fetchHistoryFiles(ctx, mirror, base); err != nil {
+		p.unavailable(runner.ReasonRunnerSetup, "the files of the history from "+base+" to "+p.req.SHA+": "+err.Error())
+		return false
+	}
 	p.base = base
 	p.record("base", runner.Passed, base)
 	return true
+}
+
+// holdMirror holds the mirror for a run's history: a staging's always, waiting for a record run's
+// fetch to end; a record run's only while no staging is in flight and no other run holds it, since
+// a staging's checks read the mirror's refs as its history step left them. It answers whether the
+// run fetches through the mirror, and the release of its hold.
+func (r *Runner) holdMirror(record bool) (bool, func()) {
+	if !record {
+		r.mirror.Lock()
+		return true, r.mirror.Unlock
+	}
+	r.mu.Lock()
+	staging := r.activeStaging != nil
+	r.mu.Unlock()
+	if staging || !r.mirror.TryLock() {
+		return false, func() {}
+	}
+	return true, r.mirror.Unlock
+}
+
+// fetch brings the checkout to the run's commit: the mirror's history first, where the run fetches
+// through it, then the checkout's, the files of the commit's tree and of main's, which leaveMain
+// may put back, and the checkout reset to the commit. A staging tests the tip of its ref; a record
+// run a commit of main's history.
+func (p *pass) fetch(ctx context.Context, mirror bool) error {
+	c := p.checkout
+	if mirror {
+		if err := c.syncMirror(ctx, p.req.Ref); err != nil {
+			return err
+		}
+	}
+	if err := c.syncCheckout(ctx, p.req.Ref, !mirror); err != nil {
+		return err
+	}
+	tips := map[string]string{}
+	for _, ref := range []string{p.req.Ref, "main"} {
+		tip, err := c.git(ctx, c.dir, false, nil, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+ref+"^{commit}")
+		if err != nil {
+			return fmt.Errorf("the origin holds no branch %s: %w", ref, err)
+		}
+		tips[ref] = strings.TrimSpace(string(tip))
+	}
+	if p.recordRun {
+		if ok, err := c.isAncestor(ctx, p.req.SHA, tips["main"]); err != nil || !ok {
+			return fmt.Errorf("the origin's main %s does not hold %s, the commit this run records: %v", tips["main"], p.req.SHA, err)
+		}
+	} else if tips[p.req.Ref] != p.req.SHA {
+		return fmt.Errorf("the origin's %s is %s, not %s, the commit this run tests", p.req.Ref, tips[p.req.Ref], p.req.SHA)
+	}
+	if err := p.fetchFiles(ctx, mirror, []string{p.req.SHA, tips["main"]}); err != nil {
+		return err
+	}
+	return c.reset(ctx, p.req.SHA)
+}
+
+// fetchHistoryFiles fetches every file of the base, of each first-parent commit from the base to
+// the run's commit, of main and of each release tag.
+func (p *pass) fetchHistoryFiles(ctx context.Context, mirror bool, base string) error {
+	c := p.checkout
+	line, err := c.git(ctx, c.dir, false, nil, "rev-list", "--first-parent", p.req.SHA, "^"+base)
+	if err != nil {
+		return err
+	}
+	refs, err := c.git(ctx, c.dir, false, nil, "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/main", releaseTags)
+	if err != nil {
+		return err
+	}
+	commits := append(append([]string{base}, strings.Fields(string(line))...), strings.Fields(string(refs))...)
+	return p.fetchFiles(ctx, mirror, commits)
+}
+
+// fetchFiles fetches every file of commits into the mirror, where the run fetches through it, and
+// then into the checkout from its origin; or, where it does not, into the checkout from the
+// repository itself.
+func (p *pass) fetchFiles(ctx context.Context, mirror bool, commits []string) error {
+	c := p.checkout
+	if !mirror {
+		return c.fetchFiles(ctx, c.dir, upstream, true, commits)
+	}
+	if err := c.fetchFiles(ctx, c.mirror, "origin", true, commits); err != nil {
+		return err
+	}
+	return c.fetchFiles(ctx, c.dir, "origin", false, commits)
+}
+
+// isAncestor answers whether ancestor is an ancestor of commit in the checkout's own history.
+func (c *checkout) isAncestor(ctx context.Context, ancestor, commit string) (bool, error) {
+	_, err := c.git(ctx, c.dir, false, nil, "merge-base", "--is-ancestor", ancestor, commit)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, err
 }
 
 // changeSince is the change from base to head as git names it: each added, modified or deleted
 // path, renames read as a deletion and an addition, as merge-bot-check untouched reads a group's
 // change.
 func (c *checkout) changeSince(ctx context.Context, base, head string) (added, modified, removed []string, err error) {
-	out, err := c.git(ctx, false, "diff", "--no-renames", "--name-status", "-z", base, head, "--")
+	out, err := c.git(ctx, c.dir, false, nil, "diff", "--no-renames", "--name-status", "-z", base, head, "--")
 	if err != nil {
 		return nil, nil, nil, err
 	}

@@ -258,21 +258,21 @@ func TestReadingABazelCommandsOutcome(t *testing.T) {
 	}
 }
 
-// fakeOptionBazel refuses, as Bazel does, an option of the operator's file (its --bazelrc) that it
-// does not know, before its build starts and before it writes a build event; a file of known
-// options starts its build.
+// fakeOptionBazel refuses, as Bazel does, an option of a --bazelrc file (the operator's, or the
+// runner's own) that it does not know, before its build starts and before it writes a build event;
+// files of known options start its build.
 const fakeOptionBazel = `#!/bin/sh
-rc=
+rcs=
 while [ $# -gt 0 ]; do
-  case "$1" in --bazelrc=*) rc=${1#--bazelrc=} ;; --*) ;; *) break ;; esac
+  case "$1" in --bazelrc=*) rcs="$rcs ${1#--bazelrc=}" ;; --*) ;; *) break ;; esac
   shift
 done
 shift
 bep=
 for a; do case "$a" in --build_event_json_file=*) bep=${a#*=} ;; esac; done
-for option in $(sed 's/^[^ ]*//' "$rc"); do
+for option in $(sed 's/^[^ ]*//' $rcs); do
   case "${option%%=*}" in
-    --remote_executor|--remote_instance_name|--remote_timeout|--test_env) ;;
+    --remote_executor|--remote_instance_name|--remote_timeout|--test_env|--repository_cache) ;;
     *) echo "ERROR: $option :: Unrecognized option: $option" >&2; exit 2 ;;
   esac
 done
@@ -312,7 +312,7 @@ func TestAnOperatorFileWithAnUnknownFlagIsNotStarted(t *testing.T) {
 				t.Fatal(err)
 			}
 			bep := filepath.Join(p.temp, "selection", "bep.json")
-			exit, _, detail := p.bazel(testContext(t), "selection", "run", "--config=ci", "--config=remote", "--build_event_json_file="+bep, "//tools/bazelci/cmd/ci-executed")
+			exit, _, detail := p.bazel(testContext(t), p.toolClient(), "selection", bep, "run", "--config=ci", "--config=remote", "//tools/bazelci/cmd/ci-executed")
 			outcome := readBazelOutcome(exit, bep, detail)
 			if outcome.Started != tc.started {
 				t.Fatalf("the selection's command exited %d (%s) with %+v, want started %t", exit, detail, outcome, tc.started)

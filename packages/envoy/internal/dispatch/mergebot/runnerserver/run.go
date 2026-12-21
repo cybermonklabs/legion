@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,7 +24,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
-	"github.com/sjawhar/envoy/programfile"
 )
 
 // Settings are a runner's settings, which cmd/merge-bot-runner reads from its environment.
@@ -30,15 +32,16 @@ type Settings struct {
 	Repo string
 	// Origin is the server it fetches the repository from, https://github.com.
 	Origin string
-	// Workdir holds the runner's checkout, Bazel's output base and its records of runs: the
-	// runner's volume.
+	// Workdir holds the runner's mirror, checkouts, Bazel clients and records of runs: the runner's
+	// volume.
 	Workdir string
 	// Bazelrc is the operator's file, which names the executor service; the repository holds none.
 	Bazelrc string
+	// StagingUser is the user a staging's code runs as, which reads none of the server's
+	// credentials and writes none of its git data or tools.
+	StagingUser string
 	// Arch is the architecture of the host and of every test the runner runs, x86_64 or arm64.
 	Arch string
-	// StagingUser is the user that runs the staging's Bazel clients and checks, which cannot read the server's credentials.
-	StagingUser string
 	// ExcludeTags are the tags of the tests whose preparation the runner has not taken over.
 	ExcludeTags []string
 	// RunBound ends a run that has not ended, unavailable: run_bound.
@@ -52,22 +55,30 @@ type Settings struct {
 	Path string
 }
 
-// Runner is one architecture's runner. It tests one staging push at a time, in one warm checkout
-// with one Bazel server, and keeps each run's record on its volume, so a run it held when its
-// process stopped ends unavailable: runner_lost when it starts again.
+// Runner is one architecture's runner. It tests one staging push at a time on its warm staging
+// client, beside at most one record run of main on its warm record client, and keeps each run's
+// record on its volume, so a run it held when its process stopped ends unavailable: runner_lost
+// when it starts again.
 type Runner struct {
-	s       Settings
+	s    Settings
+	user stagingUser
+	// id tells this runner's runs from those of another runner process on the host, whose run
+	// names may be the same.
+	id      string
 	now     func() time.Time
 	execute func(context.Context, *record)
 	// detectBound passes a run's detection bound, which falls at at: on the clock, as clockBound
 	// passes it. A test passes it on a fact of the run and of its start signal w instead, since the
 	// steps before the run's commands take a time the test cannot bound.
 	detectBound func(at time.Time, w *startSignal) <-chan time.Time
+	// mirror is held by the run that updates the mirror and fetches from it.
+	mirror sync.Mutex
 
 	mu sync.Mutex
 	// runs is each run the volume holds a record of, by its identity.
-	runs   map[string]runner.Request
-	active *record
+	runs          map[string]runner.Request
+	activeStaging *record
+	activeRecord  *record
 	// closed refuses every start once Close has begun.
 	closed bool
 }
@@ -110,26 +121,33 @@ func Open(s Settings) (*Runner, error) {
 		return nil, fmt.Errorf("the Bazel client %q is not an absolute path without a quote", s.Bazel)
 	case strings.ContainsRune(s.Bazelrc, '\''):
 		return nil, fmt.Errorf("the operator's file %q holds a quote", s.Bazelrc)
+	case s.StagingUser == "":
+		return nil, errors.New("no staging user to run a staging's code as")
 	}
 	if f, err := os.Open(s.Bazelrc); err != nil {
 		return nil, fmt.Errorf("the operator's file cannot be read: %w", err)
 	} else {
 		_ = f.Close()
 	}
-	r := &Runner{s: s, now: time.Now, detectBound: clockBound, runs: map[string]runner.Request{}}
+	user, err := lookupStagingUser(s.StagingUser)
+	if err != nil {
+		return nil, err
+	}
+	id := make([]byte, 8)
+	if _, err := rand.Read(id); err != nil {
+		return nil, err
+	}
+	r := &Runner{s: s, user: user, id: hex.EncodeToString(id), now: time.Now, detectBound: clockBound, runs: map[string]runner.Request{}}
 	r.execute = r.run
 	if line, err := RemoteExecutorIn(r.checkoutDir()); err != nil {
 		return nil, err
 	} else if line != "" {
 		return nil, fmt.Errorf("the checkout's .bazelrc names a remote executor (%s): the operator's file names the executor, and the repository none", line)
 	}
-	for _, dir := range []string{r.recordsDir(), r.archDir("bin"), r.archDir("home"), r.archDir("work")} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, err
-		}
+	if err := becomeSubreaper(); err != nil {
+		return nil, err
 	}
-	wrapper := fmt.Sprintf("#!/bin/sh\nexec '%s' %s \"$@\"\n", s.Bazel, strings.Join(quoteAll(r.startup()), " "))
-	if err := programfile.Write(filepath.Join(r.archDir("bin"), "bazel"), os.O_TRUNC, 0o755, strings.NewReader(wrapper)); err != nil {
+	if err := r.layout(); err != nil {
 		return nil, err
 	}
 	entries, err := os.ReadDir(r.recordsDir())
@@ -175,18 +193,63 @@ func (r *Runner) recordsDir() string { return filepath.Join(r.s.Workdir, "runs")
 
 func (r *Runner) recordPath(run string) string { return filepath.Join(r.recordsDir(), run+".json") }
 
-// archDir is a directory of this architecture's on the volume: its checkout, its Bazel output
-// base, the bazel wrapper its scripts run, and each run's working directory.
-func (r *Runner) archDir(name string) string { return filepath.Join(r.s.Workdir, r.s.Arch, name) }
+// archDir is a path of this architecture's on the volume, the volume's table of paths names.
+func (r *Runner) archDir(names ...string) string {
+	return filepath.Join(append([]string{r.s.Workdir, r.s.Arch}, names...)...)
+}
 
+// checkoutDir is the staging's fixed checkout; recordCheckoutDir the record runs' beside it.
 func (r *Runner) checkoutDir() string { return r.archDir("checkout") }
 
-// startup are the Bazel startup options of every command of the runner's, and of each command its
-// scripts run through the wrapper: one output base on the volume and the operator's file, so every
-// command reaches one server, which stays warm from one run to the next.
-func (r *Runner) startup() []string {
-	return []string{"--output_base=" + r.archDir("output_base"), "--bazelrc=" + r.s.Bazelrc}
+func (r *Runner) recordCheckoutDir() string { return r.archDir("record", "checkout") }
+
+func (r *Runner) mirrorDir() string { return filepath.Join(r.s.Workdir, "mirror.git") }
+
+// gitconfig is the global git configuration of the staging user's commands: git admits the
+// checkouts and the mirror, which the server owns, to it (safe.directory). A file and not
+// GIT_CONFIG_COUNT, since git drops the latter from the environment of the upload-pack a fetch or
+// ls-remote of the mirror starts, and keeps GIT_CONFIG_GLOBAL.
+func (r *Runner) gitconfig() string { return r.archDir("bin", "gitconfig") }
+
+// layout makes the volume's fixed paths, each owned as the staging user may touch it: the
+// server's records, logs and tools out of its reach, and the Bazel clients' state its own.
+func (r *Runner) layout() error {
+	for _, dir := range []struct {
+		path string
+		mode os.FileMode
+	}{
+		{r.s.Workdir, 0o755}, {r.recordsDir(), 0o700}, {r.archDir(), 0o755}, {r.archDir("bin"), 0o755}, {r.archDir("logs"), 0o700},
+		{r.archDir("ob"), 0o755}, {r.archDir("record"), 0o755}, {r.archDir("work"), 0o755},
+	} {
+		if err := errors.Join(os.MkdirAll(dir.path, dir.mode), os.Chmod(dir.path, dir.mode)); err != nil {
+			return err
+		}
+	}
+	staging := []string{r.archDir("bazel"), r.archDir("bazel", "output_user_root"), r.archDir("bazel", "install_base"),
+		r.archDir("bazel", "repository_cache"), r.archDir("bazel", "bazelisk"), r.downloaderDir()}
+	for _, c := range clients {
+		staging = append(staging, r.archDir("ob", string(c)))
+	}
+	for _, dir := range staging {
+		if err := r.user.own(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	var config strings.Builder
+	config.WriteString("[safe]\n")
+	for _, dir := range []string{r.checkoutDir(), r.recordCheckoutDir(), r.mirrorDir()} {
+		config.WriteString("\tdirectory = \"" + quote.Replace(dir) + "\"\n")
+	}
+	if err := os.WriteFile(r.gitconfig(), []byte(config.String()), 0o644); err != nil {
+		return err
+	}
+	return r.writeClients()
 }
+
+// downloaderDir is RUNNER_TEMP to setup-bazel's home-rc.sh, which writes the downloader config
+// there: one path from run to run, so the options of every Bazel command stay the same.
+func (r *Runner) downloaderDir() string { return r.archDir("bazel", "downloader") }
 
 func (r *Runner) load(run string) (*record, error) {
 	data, err := os.ReadFile(r.recordPath(run))
@@ -225,11 +288,20 @@ func (r *Runner) save(rec *record) error {
 
 // Start starts the run req names, or answers the run of that name where the runner holds it: a
 // repeat of a start whose answer was lost finds the same run. It refuses another request under a
-// name it holds, and a new run while one is in flight.
+// name it holds, and a new run while one of its kind is in flight: a staging refuses only a
+// staging, and a record run of main only a record run.
 func (r *Runner) Start(req runner.Request) (runner.Result, bool, error) {
 	if err := check(req, r.s.Repo); err != nil {
 		return runner.Result{}, false, err
 	}
+	return r.begin(req)
+}
+
+// recordRun says req is a record run of main, which runs on the record client beside a staging.
+func recordRun(req runner.Request) bool { return req.Staging == "" }
+
+// begin is Start once the request is one the runner can run.
+func (r *Runner) begin(req runner.Request) (runner.Result, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if held, ok := r.runs[req.Run]; ok {
@@ -245,8 +317,16 @@ func (r *Runner) Start(req runner.Request) (runner.Result, bool, error) {
 	if r.closed {
 		return runner.Result{}, false, &runner.APIError{Status: http.StatusServiceUnavailable, Code: runner.CodeStopping, Message: "the runner is stopping"}
 	}
-	if r.active != nil {
-		return runner.Result{}, false, &runner.APIError{Status: http.StatusConflict, Code: runner.CodeInFlight, Message: "run " + strconv.Quote(r.active.Request.Run) + " of staging " + r.active.Request.Staging + " is in flight"}
+	slot := &r.activeStaging
+	if recordRun(req) {
+		slot = &r.activeRecord
+	}
+	if active := *slot; active != nil {
+		what := "staging " + active.Request.Staging
+		if recordRun(req) {
+			what = "main at " + active.Request.SHA
+		}
+		return runner.Result{}, false, &runner.APIError{Status: http.StatusConflict, Code: runner.CodeInFlight, Message: "run " + strconv.Quote(active.Request.Run) + " of " + what + " is in flight"}
 	}
 	rec := &record{Request: req, read: req.Read, done: make(chan struct{})}
 	rec.Request.Read = runner.ReadAccess{}
@@ -257,7 +337,7 @@ func (r *Runner) Start(req runner.Request) (runner.Result, bool, error) {
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	rec.cancel = cancel
-	r.runs[req.Run], r.active = rec.Request, rec
+	r.runs[req.Run], *slot = rec.Request, rec
 	go func() {
 		defer close(rec.done)
 		defer cancel(nil)
@@ -274,9 +354,19 @@ func (r *Runner) Result(run string) (runner.Result, bool) {
 	return r.resultLocked(run)
 }
 
+// inFlight is the run of that name where it is in flight, nil where it is not.
+func (r *Runner) inFlight(run string) *record {
+	for _, active := range []*record{r.activeStaging, r.activeRecord} {
+		if active != nil && active.Request.Run == run {
+			return active
+		}
+	}
+	return nil
+}
+
 func (r *Runner) resultLocked(run string) (runner.Result, bool) {
-	if r.active != nil && r.active.Request.Run == run {
-		return clone(r.active.Result), true
+	if active := r.inFlight(run); active != nil {
+		return clone(active.Result), true
 	}
 	if _, ok := r.runs[run]; !ok {
 		return runner.Result{}, false
@@ -293,9 +383,9 @@ func (r *Runner) resultLocked(run string) (runner.Result, bool) {
 func (r *Runner) Cancel(run string) (runner.Result, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.active != nil && r.active.Request.Run == run {
-		r.active.cancel(errCancelled)
-		return clone(r.active.Result), nil
+	if active := r.inFlight(run); active != nil {
+		active.cancel(errCancelled)
+		return clone(active.Result), nil
 	}
 	result, ok := r.resultLocked(run)
 	if !ok {
@@ -313,17 +403,23 @@ func (r *Runner) Health(ctx context.Context) runner.Health {
 	return runner.Health{Arch: r.s.Arch, ExcludeTags: append([]string{}, r.s.ExcludeTags...), Probes: r.healthProbes(ctx, healthWait)}
 }
 
-// Close stops the run in flight, which ends unavailable: runner_lost, as a run this runner held
+// Close stops the runs in flight, which end unavailable: runner_lost, as a run this runner held
 // when its process stopped ends at its next start, refuses every later start, and returns once
-// the run has ended and its record is written.
+// the runs have ended and their records are written.
 func (r *Runner) Close() {
 	r.mu.Lock()
 	r.closed = true
-	active := r.active
+	active := []*record{r.activeStaging, r.activeRecord}
 	r.mu.Unlock()
-	if active != nil {
-		active.cancel(errStopped)
-		<-active.done
+	for _, rec := range active {
+		if rec != nil {
+			rec.cancel(errStopped)
+		}
+	}
+	for _, rec := range active {
+		if rec != nil {
+			<-rec.done
+		}
 	}
 }
 
@@ -331,8 +427,8 @@ func (r *Runner) Close() {
 func (r *Runner) wait(run string) {
 	r.mu.Lock()
 	var done chan struct{}
-	if r.active != nil && r.active.Request.Run == run {
-		done = r.active.done
+	if active := r.inFlight(run); active != nil {
+		done = active.done
 	}
 	r.mu.Unlock()
 	if done != nil {
@@ -371,11 +467,14 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	watched, stopRun := context.WithCancelCause(bounded)
 	p := r.newPass(rec)
 	p.stopRun = stopRun
-	before := p.serverPID()
+	before := r.serverPID(p.testClient())
 	p.execute(watched)
 	// The steps' end ends the watch: a stall it finds later judges no work of the run.
 	stopRun(nil)
-	after := p.serverPID()
+	if err := p.end(); err != nil {
+		p.unavailable(runner.ReasonRunnerSetup, "the end of the run's processes and directories: "+err.Error())
+	}
+	after := r.serverPID(p.testClient())
 	// A run cut before its verdict step, the reader of its test command's results, still keeps
 	// each result its test command wrote: a failure it saw stays recorded.
 	if _, judged := p.checks["verdict"]; p.ran && !judged {
@@ -400,14 +499,7 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 		p.reason, p.reasonDetail = runner.ReasonRunBound, "the run passed its bound of "+r.s.RunBound.String()
 	}
 	evidence := runner.RunnerEvidence{Selection: p.selection, Checks: p.checks, Targets: p.targets, ExcludedTags: r.s.ExcludeTags}
-	startedOutcomes := func(exits map[string]int) map[string]bazelOutcome {
-		out := make(map[string]bazelOutcome, len(exits))
-		for key, exit := range exits {
-			out[key] = bazelOutcome{Exit: exit, Started: true}
-		}
-		return out
-	}
-	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, Commands: startedOutcomes(p.exits),
+	verdict, reason := verdictOf(verdictInput{Arches: []string{r.s.Arch}, Evidence: evidence, Commands: p.outcomes(),
 		Elapsed: r.now().Sub(started), Bound: r.s.RunBound, Unavailable: p.reason})
 	evidence.Verdict = verdict
 	r.finish(rec, func(res *runner.Result) {
@@ -423,7 +515,29 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	slog.Info("merge bot runner: a run ended", "run", rec.Request.Run, "verdict", verdict, "reason", reason, "seconds", r.now().Sub(started).Seconds())
 }
 
-// finish records the run's end, as set sets it, and frees the runner for the next run.
+// outcomes is each Bazel command of the run as the verdict reads it. A build event file the
+// staging user could have replaced is read only through serverCopy. A command with no such file
+// never started; one whose file the copy refuses, such as a link planted in its place, is taken as
+// started with no event read, so the staging's own planting is judged by the checks it left
+// without a result, never as a fault of the service.
+func (p *pass) outcomes() map[string]bazelOutcome {
+	out := make(map[string]bazelOutcome, len(p.commands))
+	for key, c := range p.commands {
+		copied, err := p.serverCopy(c.BEP)
+		switch {
+		case err == nil:
+			out[key] = readBazelOutcome(c.Exit, copied, c.Stderr)
+		case errors.Is(err, fs.ErrNotExist):
+			out[key] = readBazelOutcome(c.Exit, "", c.Stderr)
+		default:
+			slog.Warn("merge bot runner: a command's build event file is refused, and none of its events is read", "command", key, "error", err)
+			out[key] = bazelOutcome{Exit: c.Exit, Started: true}
+		}
+	}
+	return out
+}
+
+// finish records the run's end, as set sets it, and frees the runner for the next run of its kind.
 func (r *Runner) finish(rec *record, set func(*runner.Result)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -432,7 +546,12 @@ func (r *Runner) finish(rec *record, set func(*runner.Result)) {
 	if err := r.save(rec); err != nil {
 		slog.Error("merge bot runner: a run's end cannot be recorded", "run", rec.Request.Run, "error", err)
 	}
-	r.active = nil
+	if r.activeStaging == rec {
+		r.activeStaging = nil
+	}
+	if r.activeRecord == rec {
+		r.activeRecord = nil
+	}
 }
 
 // checkResults is each check the runner owes, in the table's order, with its outcome on the
@@ -447,10 +566,15 @@ func checkResults(evidence runner.RunnerEvidence, details map[string]string) []r
 
 // pass is one run's work: its paths, what it found and each check's outcome.
 type pass struct {
-	r        *Runner
-	req      runner.Request
-	job      string
+	r   *Runner
+	req runner.Request
+	job string
+	// recordRun is a record run of main, on the record client and its own checkout.
+	recordRun bool
+	// temp is the run's directory, RUNNER_TEMP to the repository's scripts, which holds each of its
+	// Bazel commands' build event files, and the staging user's home and temporary directory.
 	temp     string
+	logs     string
 	checkout *checkout
 
 	base      string
@@ -462,6 +586,7 @@ type pass struct {
 	details      map[string]string
 	targets      []runner.TargetResult
 	exits        map[string]int
+	commands     map[string]bazelRun
 	reason       string
 	reasonDetail string
 	// requestedAt is the run's request, from which the start signal's bound counts, and stopRun
@@ -471,13 +596,54 @@ type pass struct {
 }
 
 func (r *Runner) newPass(rec *record) *pass {
-	temp := filepath.Join(r.archDir("work"), rec.Request.Run)
-	return &pass{
-		r: r, req: rec.Request, job: "test-" + r.s.Arch, temp: temp,
-		checkout: &checkout{dir: r.checkoutDir(), home: r.archDir("home"), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", read: rec.read, path: r.s.Path},
-		checks:   map[string]runner.Outcome{}, details: map[string]string{}, targets: []runner.TargetResult{}, exits: map[string]int{},
+	p := &pass{
+		r: r, req: rec.Request, job: "test-" + r.s.Arch, recordRun: recordRun(rec.Request),
+		temp: r.archDir("work", rec.Request.Run), logs: r.archDir("logs", rec.Request.Run),
+		checkout: &checkout{dir: r.checkoutDir(), mirror: r.mirrorDir(), url: strings.TrimRight(r.s.Origin, "/") + "/" + r.s.Repo + ".git", read: rec.read, path: r.s.Path, user: r.user},
+		checks:   map[string]runner.Outcome{}, details: map[string]string{}, targets: []runner.TargetResult{}, exits: map[string]int{}, commands: map[string]bazelRun{},
 		requestedAt: rec.Result.RequestedAt,
 	}
+	if p.recordRun {
+		p.checkout.dir = r.recordCheckoutDir()
+	}
+	return p
+}
+
+// testClient is the client of the run's bazel test commands; toolClient that of its `bazel run`
+// tools: a staging's tools have a client of their own, which reads other .bazelrc lines.
+func (p *pass) testClient() client {
+	if p.recordRun {
+		return clientRecord
+	}
+	return clientStaging
+}
+
+func (p *pass) toolClient() client {
+	if p.recordRun {
+		return clientRecord
+	}
+	return clientTools
+}
+
+// home and tmp are the staging user's HOME and TMPDIR of this run alone, which end with it.
+func (p *pass) home() string { return filepath.Join(p.temp, "home") }
+
+func (p *pass) tmp() string { return filepath.Join(p.temp, "tmp") }
+
+// tracking is the run's RUNNER_TRACKING_ID, which every process the run starts inherits, as a
+// GitHub runner marks the processes of a job, so the run's end finds each one it left.
+func (p *pass) tracking() string { return "merge-bot-runner_" + p.r.id + "_" + p.req.Run }
+
+// end ends every process the run started but the warm Bazel servers, and the run's home and
+// temporary directory.
+func (p *pass) end() error {
+	var keep []int
+	for _, c := range clients {
+		if pid, err := strconv.Atoi(p.r.serverPID(c)); err == nil {
+			keep = append(keep, pid)
+		}
+	}
+	return errors.Join(endRun("RUNNER_TRACKING_ID="+p.tracking(), keep), os.RemoveAll(p.home()), os.RemoveAll(p.tmp()))
 }
 
 // record keeps a check's outcome where the run records it as a script or a step of its own; the
@@ -500,7 +666,9 @@ func (p *pass) unavailable(reason, detail string) {
 }
 
 // execute runs each check of the inventory's table that the runner owes, in the table's order,
-// and stops where a later check has nothing to run on.
+// and stops where a later check has nothing to run on. A record run of main runs its leg's steps
+// and the verdict reader, and owes no graph check, browser row, failed-target file or untouched
+// judgment.
 func (p *pass) execute(ctx context.Context) {
 	if err := p.fresh(); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the run's working directory: "+err.Error())
@@ -513,7 +681,14 @@ func (p *pass) execute(ctx context.Context) {
 	if !p.downloader(ctx) || !p.choose(ctx) {
 		return
 	}
-	for _, step := range []func(context.Context){p.ciStep, p.serviceSettings, p.validate, p.service, p.tests, p.evidence, p.judge, p.failedTargets, p.graphChecks, p.browserRows, p.untouched} {
+	steps := []func(context.Context){p.ciStep, p.serviceSettings, p.validate, p.service, p.tests, p.evidence, p.judge, p.failedTargets, p.graphChecks, p.browserRows, p.untouched}
+	if p.recordRun {
+		for _, id := range []string{"failed-targets", "graph-checks", "browser-rows", "untouched"} {
+			p.record(id, runner.NotOwed, "a record run of main owes no "+id)
+		}
+		steps = steps[:7]
+	}
+	for _, step := range steps {
 		if ctx.Err() != nil {
 			return
 		}
@@ -521,32 +696,58 @@ func (p *pass) execute(ctx context.Context) {
 	}
 }
 
-// fresh makes the run's working directory, RUNNER_TEMP to the repository's scripts, and drops
-// those of the runs before it.
+// fresh makes the run's directory, which the staging user writes into, with its home and
+// temporary directory, and the server's log directory of the run, and drops those of the runs
+// before it but the one in flight beside it.
 func (p *pass) fresh() error {
-	work := filepath.Dir(p.temp)
-	entries, err := os.ReadDir(work)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(work, entry.Name())); err != nil {
-			return err
+	keep := map[string]bool{p.req.Run: true}
+	p.r.mu.Lock()
+	for _, active := range []*record{p.r.activeStaging, p.r.activeRecord} {
+		if active != nil {
+			keep[active.Request.Run] = true
 		}
 	}
-	return os.MkdirAll(filepath.Join(p.temp, "logs"), 0o700)
+	p.r.mu.Unlock()
+	for _, root := range []string{filepath.Dir(p.temp), filepath.Dir(p.logs)} {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if !keep[entry.Name()] {
+				if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := os.MkdirAll(p.logs, 0o700); err != nil {
+		return err
+	}
+	return errors.Join(p.r.user.share(p.temp), p.r.user.own(p.home(), 0o700), p.r.user.own(p.tmp(), 0o700))
 }
 
-// env is the environment of the repository's scripts and of Bazel: what a GitHub group run's leg
-// gives its steps for the push the run tests, the runner's own bazel wrapper first on PATH, and
-// no variable of the runner's own process.
+// env is the environment of the repository's scripts and of Bazel, and no variable of the
+// runner's own process: what a GitHub group run's leg gives its steps for the push the run tests
+// (.github/scripts/ci-leg.sh's base block, and each pass-through of .bazelrc's test:ci at the value
+// that holds on the executors), the run's own home and temporary directory, the run's client
+// first on PATH, and git's admission of the server's repositories. The base goes to Bazel's
+// client, never to a test's key. A staging sets REGISTRY_MODE as ci-leg.sh sets it for a staging
+// push on the group route, merged-range; a record run as for a push to main.
 func (p *pass) env() []string {
+	bazel, mode := p.r.wrapper(clientGraph), "merged-range"
+	if p.recordRun {
+		bazel, mode = p.r.wrapper(clientRecord), "head"
+	}
 	env := []string{
-		"PATH=" + p.r.archDir("bin") + ":" + p.r.s.Path,
-		"HOME=" + p.r.archDir("home"),
+		"PATH=" + p.r.pathDir(p.recordRun) + ":" + p.r.s.Path,
+		"HOME=" + p.home(),
+		"TMPDIR=" + p.tmp(),
 		"LANG=C.UTF-8",
 		"CI=true",
+		"GITHUB_ACTIONS=true",
 		"RUNNER_TEMP=" + p.temp,
+		"RUNNER_TRACKING_ID=" + p.tracking(),
 		"GITHUB_WORKSPACE=" + p.checkout.dir,
 		"GITHUB_REPOSITORY=" + p.req.Repo,
 		"GITHUB_SHA=" + p.req.SHA,
@@ -556,23 +757,26 @@ func (p *pass) env() []string {
 		"GITHUB_RUN_ATTEMPT=1",
 		"GITHUB_JOB=" + p.job,
 		"CI_DAILY_PAIR=false",
-		"BAZEL=" + filepath.Join(p.r.archDir("bin"), "bazel"),
+		"REGISTRY_MODE=" + mode,
+		"REGISTRY_HEAD_SHA=" + p.req.SHA,
+		"BAZEL=" + bazel,
+		"BAZELISK_HOME=" + p.r.archDir("bazel", "bazelisk"),
 		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_GLOBAL=" + p.r.gitconfig(),
 		"GIT_TERMINAL_PROMPT=0",
 	}
 	if p.base != "" {
-		env = append(env, "LEGION_BASE_SHA="+p.base)
+		env = append(env, "LEGION_BASE_SHA="+p.base, "REGISTRY_BASE_SHA="+p.base)
 	}
 	return env
 }
 
-// command runs argv in dir with the run's environment, extra's variables over it, its output
-// kept in the run's log of step, and answers its exit status, its standard output and the tail of
-// its standard error. A run that ends (cancelled, or past its bound) interrupts the command as a
-// step's timeout interrupts it on GitHub: SIGINT, then a kill.
+// command runs argv in dir as the staging user, with the run's environment, extra's variables
+// over it, its output kept in the server's log of step, and answers its exit status, its standard
+// output and the tail of its standard error. A run that ends (cancelled, or past its bound)
+// interrupts the command as a step's timeout interrupts it on GitHub: SIGINT, then a kill.
 func (p *pass) command(ctx context.Context, step, dir string, extra []string, argv ...string) (int, []byte, string) {
-	log, err := os.OpenFile(filepath.Join(p.temp, "logs", step+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	log, err := os.OpenFile(filepath.Join(p.logs, step+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return -1, nil, "the step's log cannot be written: " + err.Error()
 	}
@@ -582,19 +786,22 @@ func (p *pass) command(ctx context.Context, step, dir string, extra []string, ar
 	cmd.Dir, cmd.Env = dir, append(p.env(), extra...)
 	if !strings.ContainsRune(argv[0], '/') {
 		// exec finds a bare name on this process's PATH; the run's command is the one on the
-		// run's PATH, the bazel wrapper first.
-		found, err := lookPath(argv[0], p.r.archDir("bin")+":"+p.r.s.Path)
+		// run's PATH, the run's bazel first.
+		found, err := lookPath(argv[0], p.r.pathDir(p.recordRun)+":"+p.r.s.Path)
 		if err != nil {
 			return 127, nil, err.Error()
 		}
 		cmd.Path, cmd.Err = found, nil
+	}
+	if p.r.user.credential != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: p.r.user.credential}
 	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
 	cmd.WaitDelay = time.Minute
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = io.MultiWriter(&stdout, log)
 	cmd.Stderr = io.MultiWriter(&stderr, log)
-	err = cmd.Run()
+	err = children.run(cmd)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -608,33 +815,71 @@ func (p *pass) command(ctx context.Context, step, dir string, extra []string, ar
 	return -1, stdout.Bytes(), err.Error()
 }
 
-// bazel runs one Bazel command of step with the runner's startup options, and keeps its exit
-// status as the run's exit code of that step.
-func (p *pass) bazel(ctx context.Context, step string, args ...string) (int, []byte, string) {
-	exit, stdout, detail := p.command(ctx, step, p.checkout.dir, nil, append(append([]string{p.r.s.Bazel}, p.r.startup()...), args...)...)
-	p.exits[p.r.s.Arch+"/"+step] = exit
+// bazelRun is one Bazel command of the run as the verdict reads it: its exit status, its build
+// event file and the tail of its standard error.
+type bazelRun struct {
+	Exit   int
+	BEP    string
+	Stderr string
+}
+
+// bazel runs one Bazel command of step on client c, with a build event file of its own at bep,
+// and keeps the command by "<arch>/<step>": its exit status as the run's exit code of that step,
+// and what the verdict reads of it.
+func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...string) (int, []byte, string) {
+	key := p.r.s.Arch + "/" + step
+	if err := p.runDir(filepath.Dir(bep)); err != nil {
+		p.exits[key], p.commands[key] = -1, bazelRun{Exit: -1, BEP: bep, Stderr: err.Error()}
+		return -1, nil, err.Error()
+	}
+	argv := append([]string{p.r.s.Bazel}, p.r.startup(c)...)
+	argv = append(append(argv, args[0], "--build_event_json_file="+bep, "--nobuild_event_json_file_path_conversion"), args[1:]...)
+	exit, stdout, detail := p.command(ctx, step, p.checkout.dir, nil, argv...)
+	p.exits[key], p.commands[key] = exit, bazelRun{Exit: exit, BEP: bep, Stderr: detail}
 	return exit, stdout, detail
 }
 
+// runDir makes dir, a directory under the run's directory, and each directory between them, the
+// server's, which the staging user's commands write into and cannot replace.
+func (p *pass) runDir(dir string) error {
+	rel, err := filepath.Rel(p.temp, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s is not under the run's directory %s", dir, p.temp)
+	}
+	path := p.temp
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		path = filepath.Join(path, name)
+		if err := p.r.user.share(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordPriority puts a record run's actions behind a staging's: Buildbarn gives each invocation
+// a share of the free slots scaled by 2 to the power of their priority difference over 100, so a
+// record run takes at most 1 in 128 of them while a staging has work queued.
+const recordPriority = "--remote_execution_priority=700"
+
 // build are the options of every Bazel command that builds: CI's configuration on the operator's
-// executor service, for this host's architecture alone.
+// executor service, for this host's architecture alone, a record run's at its priority.
 func (p *pass) build() []string {
 	platform := "//bazel/remote:linux_" + p.r.s.Arch
-	return []string{"--config=ci", "--config=remote", "--platforms=" + platform, "--extra_execution_platforms=" + platform}
-}
-
-// test are the options of every bazel test of the run beside the build options.
-func (p *pass) test() []string {
-	return []string{"--test_env=LEGION_BASE_SHA=" + p.base, "--nobuild_event_json_file_path_conversion"}
-}
-
-// serverPID is the process id of this architecture's Bazel server, "" where none runs.
-func (p *pass) serverPID() string {
-	data, err := os.ReadFile(filepath.Join(p.r.archDir("output_base"), "server", "server.pid.txt"))
-	if err != nil {
-		return ""
+	options := []string{"--config=ci", "--config=remote", "--platforms=" + platform, "--extra_execution_platforms=" + platform}
+	if p.recordRun {
+		options = append(options, recordPriority)
 	}
-	return strings.TrimSpace(string(data))
+	return options
+}
+
+// test are the options of every bazel test beside the build options, the same from one run to
+// the next, so the warm client keeps its analysis cache: each test on an executor, the measured
+// downloads, no runfiles tree, no upload of a local result, no retry that would truncate the build
+// events, and no value of the run's own. The base is in the client's environment: a --test_env of
+// it would put it into every test's key.
+func (p *pass) test() []string {
+	return []string{"--strategy=TestRunner=remote", "--remote_download_minimal", "--nobuild_runfile_links", "--noremote_upload_local_results",
+		"--experimental_remote_cache_eviction_retries=0", "--nozip_undeclared_test_outputs"}
 }
 
 // downloaderScript is setup-bazel's script that writes the ~/.bazelrc of every Bazel command of a
@@ -642,21 +887,20 @@ func (p *pass) serverPID() string {
 const downloaderScript = ".github/actions/setup-bazel/home-rc.sh"
 
 // downloader runs the tree's own setup-bazel script before the run's first Bazel command, as
-// each job's setup-bazel step runs it, into this architecture's home on the volume, which every
-// Bazel command of the run (and of its scripts) reads as ~/.bazelrc: so each rule a GitHub job's
-// downloader config holds (a rewrite, an allow, a block) holds the runner's fetches too, from the
-// same source and never a copy. RUNNER_TEMP is that home, so the config's path, and Bazel's
+// each job's setup-bazel step runs it, into the run's home, which every Bazel command of the run
+// (and of its scripts) reads as ~/.bazelrc: so each rule a GitHub job's downloader config holds (a
+// rewrite, an allow, a block) holds the runner's fetches too, from the same source and never a
+// copy. RUNNER_TEMP is one directory of the architecture's, so the config's path, and Bazel's
 // options with it, stay the same from one run to the next. A script that fails is the tree's
 // failure, as on GitHub: `red: downloader`.
 func (p *pass) downloader(ctx context.Context) bool {
-	home := p.r.archDir("home")
-	exit, stdout, detail := p.command(ctx, "downloader", p.checkout.dir, []string{"RUNNER_TEMP=" + home}, "bash", downloaderScript)
+	exit, stdout, detail := p.command(ctx, "downloader", p.checkout.dir, []string{"RUNNER_TEMP=" + p.r.downloaderDir()}, "bash", downloaderScript)
 	if exit != 0 {
 		p.record("downloader", runner.Failed, fmt.Sprintf("%s exited %d: %s", downloaderScript, exit, detail))
 		return false
 	}
 	config := strings.TrimSpace(string(stdout))
-	rc, err := os.ReadFile(filepath.Join(home, ".bazelrc"))
+	rc, err := p.readRunFile(filepath.Join(p.home(), ".bazelrc"))
 	if err != nil || !strings.Contains(string(rc), "--downloader_config="+config) {
 		p.record("downloader", runner.Failed, fmt.Sprintf("%s printed %q, which the ~/.bazelrc it wrote does not name: %v", downloaderScript, config, err))
 		return false
@@ -669,19 +913,18 @@ func (p *pass) downloader(ctx context.Context) bool {
 // architecture's part: every label its classes hold.
 func (p *pass) choose(ctx context.Context) bool {
 	targets := filepath.Join(p.temp, "ci-targets")
-	if err := os.MkdirAll(targets, 0o700); err != nil {
+	if err := p.runDir(targets); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return false
 	}
 	executed := filepath.Join(targets, "ci-executed.json")
-	exit, stdout, detail := p.bazel(ctx, "selection", append(append([]string{"run"}, p.build()...),
-		"--build_event_json_file="+filepath.Join(p.temp, "selection", "bep.json"), "--nobuild_event_json_file_path_conversion",
+	exit, stdout, detail := p.bazel(ctx, p.toolClient(), "selection", filepath.Join(p.temp, "selection", "bep.json"), append(append([]string{"run"}, p.build()...),
 		"//tools/bazelci/cmd/ci-executed", "--", "--workspace", p.checkout.dir)...)
 	if exit != 0 {
 		p.record("selection", runner.Failed, fmt.Sprintf("bazel run //tools/bazelci/cmd/ci-executed exited %d: %s", exit, detail))
 		return false
 	}
-	if err := errors.Join(os.WriteFile(executed, stdout, 0o600), os.WriteFile(filepath.Join(targets, "base.txt"), []byte(p.base+"\n"), 0o600)); err != nil {
+	if err := errors.Join(writeRunFile(executed, stdout), writeRunFile(filepath.Join(targets, "base.txt"), []byte(p.base+"\n"))); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return false
 	}
@@ -690,7 +933,7 @@ func (p *pass) choose(ctx context.Context) bool {
 		p.record("selection", runner.Failed, fmt.Sprintf("targets.py select --route group exited %d: %s", exit, detail))
 		return false
 	}
-	if err := readJSON(filepath.Join(targets, "selection.json"), &p.selection); err != nil {
+	if err := p.readJSON(filepath.Join(targets, "selection.json"), &p.selection); err != nil {
 		p.record("selection", runner.Failed, "targets.py wrote no selection: "+err.Error())
 		return false
 	}
@@ -717,15 +960,12 @@ func (p *pass) serviceSettings(ctx context.Context) {
 	}
 }
 
-// testOne runs one check's test and keeps its result among the run's targets.
+// testOne runs one check's test on the run's test client, with the options of its part's bazel
+// test, and keeps its result among the run's targets.
 func (p *pass) testOne(ctx context.Context, step, label string) {
 	bep := filepath.Join(p.temp, step, "bep.json")
-	if err := os.MkdirAll(filepath.Dir(bep), 0o700); err != nil {
-		p.details[step] = err.Error()
-		return
-	}
-	args := append(append(append([]string{"test"}, p.build()...), p.test()...), "--build_event_json_file="+bep, label)
-	exit, _, detail := p.bazel(ctx, step, args...)
+	args := append(append(append([]string{"test"}, p.build()...), p.test()...), label)
+	exit, _, detail := p.bazel(ctx, p.testClient(), step, bep, args...)
 	if exit != 0 {
 		p.details[step] = fmt.Sprintf("bazel test %s exited %d: %s", label, exit, detail)
 	}
@@ -734,9 +974,17 @@ func (p *pass) testOne(ctx context.Context, step, label string) {
 
 // keepResults adds each wanted label's result in a BEP to the run's targets: its summary status,
 // cached where no result of it executed, and the status of the verdict reader where one is given.
+// The BEP is read from a copy the server made of it, as a regular file of the run's directory; a
+// BEP it cannot so read gives no result.
 func (p *pass) keepResults(bep string, wanted map[string]bool, statuses map[string]string) {
-	summaries, _ := runner.ReadSummaries(bep)
-	cached := readCached(bep)
+	var summaries map[string]string
+	cached := map[string]bool{}
+	if copied, err := p.serverCopy(bep); err != nil {
+		slog.Warn("merge bot runner: a run's build events cannot be read", "run", p.req.Run, "path", bep, "error", err)
+	} else {
+		summaries, _ = runner.ReadSummaries(copied)
+		cached = readCached(copied)
+	}
 	for label := range wanted {
 		status := statuses[label]
 		if status == "" {
@@ -827,13 +1075,13 @@ func (p *pass) leaveMain() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := p.checkout.git(ctx, true, "checkout", "--quiet", "--force", "--detach", "refs/remotes/origin/main"); err != nil {
+	if _, err := p.checkout.git(ctx, p.checkout.dir, false, nil, "checkout", "--quiet", "--force", "--detach", "refs/remotes/origin/main"); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, "the checkout names a remote executor and could not return to main's tree: "+err.Error())
 	}
 }
 
 // service holds the operator's file to what puts the executor's machine into each test's key:
-// the identities of its tools and of its service images.
+// the identities of its tools, of its service images and of its services' settings.
 func (p *pass) service(context.Context) {
 	data, err := os.ReadFile(p.r.s.Bazelrc)
 	if err != nil {
@@ -854,7 +1102,7 @@ func (p *pass) service(context.Context) {
 		}
 	}
 	var missing []string
-	for _, name := range []string{"LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES"} {
+	for _, name := range []string{"LEGION_RUNNER_TOOLS", "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS"} {
 		if !set[name] {
 			missing = append(missing, "test:remote --test_env="+name+"=<identity>")
 		}
@@ -870,14 +1118,16 @@ func (p *pass) partFile() string { return filepath.Join(p.temp, "leg", "part.txt
 
 func (p *pass) bep() string { return filepath.Join(p.temp, "leg", "ordinary", "bep.json") }
 
-// tests is the run's one bazel test of this architecture's part, on the executor service.
+// tests is the run's one bazel test of this architecture's part, on the executor service, with
+// its build events, compact execution log and profile in files of the run's own.
 func (p *pass) tests(ctx context.Context) {
 	if len(p.part) == 0 {
 		p.record("tests", runner.Passed, "the selection holds no test on "+p.r.s.Arch)
 		p.record("verdict", runner.Passed, "a validated empty part")
 		return
 	}
-	if err := errors.Join(os.MkdirAll(filepath.Dir(p.bep()), 0o700), os.WriteFile(p.partFile(), []byte(strings.Join(p.part, "\n")+"\n"), 0o600)); err != nil {
+	ordinary := filepath.Dir(p.bep())
+	if err := errors.Join(p.runDir(ordinary), writeRunFile(p.partFile(), []byte(strings.Join(p.part, "\n")+"\n"))); err != nil {
 		p.unavailable(runner.ReasonRunnerSetup, err.Error())
 		return
 	}
@@ -885,10 +1135,8 @@ func (p *pass) tests(ctx context.Context) {
 		p.details["evidence"] = fmt.Sprintf("leg-evidence.sh ledger exited %d: %s", exit, detail)
 	}
 	args := append(append(append([]string{"test"}, p.build()...), p.test()...),
-		"--experimental_remote_cache_eviction_retries=0",
-		"--build_event_json_file="+p.bep(),
-		"--nozip_undeclared_test_outputs",
-		"--execution_log_compact_file="+filepath.Join(p.temp, "leg", "ordinary", "exec.log.zst"),
+		"--execution_log_compact_file="+filepath.Join(ordinary, "execution-log.binpb.zst"),
+		"--profile="+filepath.Join(ordinary, "profile.json.gz"),
 		"--target_pattern_file="+p.partFile())
 	if len(p.r.s.ExcludeTags) > 0 {
 		excluded := make([]string, len(p.r.s.ExcludeTags))
@@ -897,7 +1145,7 @@ func (p *pass) tests(ctx context.Context) {
 		}
 		args = append(args, "--test_tag_filters="+strings.Join(excluded, ","))
 	}
-	exit, _, detail := p.bazel(ctx, "tests", args...)
+	exit, _, detail := p.bazel(ctx, p.testClient(), "tests", p.bep(), args...)
 	p.ran = true
 	if ctx.Err() != nil {
 		p.record("tests", runner.Failed, fmt.Sprintf("bazel test was cut (%s) and exited %d", context.Cause(ctx), exit))
@@ -940,13 +1188,13 @@ func (p *pass) judge(ctx context.Context) {
 	if !p.ran {
 		return
 	}
-	exit, stdout, detail := p.bazel(ctx, "verdict", append(append([]string{"run"}, p.build()...),
+	exit, stdout, detail := p.bazel(ctx, p.toolClient(), "verdict", filepath.Join(p.temp, "verdict", "bep.json"), append(append([]string{"run"}, p.build()...),
 		"//tools/bazelci/cmd/bazel-cache", "--", "verdict", "--command", "test", "--requested", p.partFile(), p.bep())...)
 	if exit != 0 {
 		p.record("verdict", runner.Failed, fmt.Sprintf("bazel-cache verdict exited %d: %s", exit, detail))
 		return
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(p.bep()), "verdict.json"), stdout, 0o600); err != nil {
+	if err := writeRunFile(filepath.Join(filepath.Dir(p.bep()), "verdict.json"), stdout); err != nil {
 		p.record("verdict", runner.Failed, err.Error())
 		return
 	}
@@ -987,7 +1235,7 @@ func (p *pass) failedTargets(ctx context.Context) {
 		return
 	}
 	rc := filepath.Join(p.temp, "runtime.bazelrc")
-	if err := os.WriteFile(rc, nil, 0o400); err != nil {
+	if err := writeRunFile(rc, nil); err != nil {
 		p.record("failed-targets", runner.Failed, err.Error())
 		return
 	}
@@ -1025,7 +1273,7 @@ func (p *pass) browserRows(ctx context.Context) {
 		return
 	}
 	records := filepath.Join(p.temp, "browser-rows")
-	if err := errors.Join(os.MkdirAll(records, 0o700), os.Symlink(filepath.Join(p.temp, "leg"), filepath.Join(records, "bazel-bep-test-browser-1"))); err != nil {
+	if err := errors.Join(p.runDir(records), os.Symlink(filepath.Join(p.temp, "leg"), filepath.Join(records, "bazel-bep-test-browser-1"))); err != nil {
 		p.record("browser-rows", runner.Missing, err.Error())
 		return
 	}
@@ -1048,7 +1296,7 @@ func (p *pass) untouched(ctx context.Context) {
 		p.record("untouched", runner.NotOwed, "")
 		return
 	}
-	targets, err := os.ReadFile(filepath.Join(p.temp, "leg-failed", "failed-targets.json"))
+	targets, err := p.readRunFile(filepath.Join(p.temp, "leg-failed", "failed-targets.json"))
 	if err != nil {
 		p.record("untouched", runner.Missing, err.Error())
 		return
@@ -1061,13 +1309,13 @@ func (p *pass) untouched(ctx context.Context) {
 	path := filepath.Join(p.temp, "untouched.json")
 	data, err := json.Marshal(p.untouchedRecord(targets, added, modified, removed))
 	if err == nil {
-		err = os.WriteFile(path, data, 0o600)
+		err = writeRunFile(path, data)
 	}
 	if err != nil {
 		p.record("untouched", runner.Missing, err.Error())
 		return
 	}
-	exit, stdout, detail := p.bazel(ctx, "untouched", append(append([]string{"run"}, p.build()...), "//packages/envoy/cmd/merge-bot-check", "--", "untouched", "--from-file", path)...)
+	exit, stdout, detail := p.bazel(ctx, p.toolClient(), "untouched", filepath.Join(p.temp, "untouched", "bep.json"), append(append([]string{"run"}, p.build()...), "//packages/envoy/cmd/merge-bot-check", "--", "untouched", "--from-file", path)...)
 	switch exit {
 	case 0:
 		p.record("untouched", runner.Passed, strings.TrimSpace(string(stdout)))
@@ -1115,9 +1363,10 @@ func (p *pass) untouchedRecord(targets []byte, added, modified, removed []string
 	}
 }
 
-// readJSON reads the JSON file at path into v, naming the file in a fault of its JSON.
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+// readJSON reads the JSON file at path, a file of the run's directory, into v, naming the file in
+// a fault of its JSON.
+func (p *pass) readJSON(path string, v any) error {
+	b, err := p.readRunFile(path)
 	if err != nil {
 		return err
 	}
@@ -1125,6 +1374,51 @@ func readJSON(path string, v any) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
+}
+
+// readRunFile reads path, a file under the run's directory that the staging user can write, only
+// as a regular file reached inside that directory: a link at its name is refused, and so is a
+// path that leaves the directory, so no file of the server's reaches the run's result.
+func (p *pass) readRunFile(path string) ([]byte, error) {
+	rel, err := filepath.Rel(p.temp, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%s is not under the run's directory %s", path, p.temp)
+	}
+	root, err := os.OpenRoot(p.temp)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	named, err := root.Lstat(rel)
+	if err != nil {
+		return nil, err
+	}
+	if !named.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is no regular file (%s)", path, named.Mode().Type())
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// The staging user can put a link at the name between the two reads: what was opened must be
+	// the regular file the name held.
+	if opened, err := f.Stat(); err != nil || !os.SameFile(named, opened) {
+		return nil, fmt.Errorf("%s changed while the runner opened it: %v", path, err)
+	}
+	return io.ReadAll(f)
+}
+
+// serverCopy copies path, a file of the run's directory, into the server's log directory of the
+// run, for a reader that takes a path, and answers the copy's path.
+func (p *pass) serverCopy(path string) (string, error) {
+	data, err := p.readRunFile(path)
+	if err != nil {
+		return "", err
+	}
+	rel, _ := filepath.Rel(p.temp, path)
+	copied := filepath.Join(p.logs, strings.ReplaceAll(rel, string(filepath.Separator), "_"))
+	return copied, os.WriteFile(copied, data, 0o600)
 }
 
 // lookPath is the first executable file of that name in the directories of path.

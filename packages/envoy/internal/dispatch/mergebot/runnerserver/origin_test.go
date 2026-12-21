@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,6 +37,9 @@ func gitEnv() []string {
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
 }
 
+// runGit runs git in dir as the test's user. It starts git through the runner's guard, as the
+// runner starts each command it waits for, so a run that ends in another test meanwhile reaps none
+// of its exit.
 func runGit(t *testing.T, dir string, stdin []byte, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
@@ -43,11 +47,12 @@ func runGit(t *testing.T, dir string, stdin []byte, args ...string) string {
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := children.run(cmd); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out.Bytes())
 	}
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(out.String())
 }
 
 // newOrigin makes a bare repository whose main holds commits commits, the first of them with
@@ -139,14 +144,19 @@ func openRunner(t *testing.T, s Settings) *Runner {
 }
 
 // testSettings are a runner's settings over o, with a workdir of the test's, an operator's file
-// that names the executor's identities, and bazel the client.
+// that names the executor's identities, bazel the client, and the test's own user as the staging
+// user.
 func testSettings(t *testing.T, o origin, bazel string) Settings {
 	t.Helper()
 	rc := filepath.Join(t.TempDir(), "operator.bazelrc")
-	if err := os.WriteFile(rc, []byte("build:remote --remote_executor=grpc://executor.internal.example:8980\ntest:remote --test_env=LEGION_RUNNER_TOOLS=tools-1 --test_env=LEGION_SERVICE_IMAGES=images-1\n"), 0o600); err != nil {
+	if err := os.WriteFile(rc, []byte("build:remote --remote_executor=grpc://executor.internal.example:8980\ntest:remote --test_env=LEGION_RUNNER_TOOLS=tools-1 --test_env=LEGION_SERVICE_IMAGES=images-1 --test_env=LEGION_SERVICE_SETTINGS=settings-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH")}
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Settings{Repo: o.repo, Origin: o.url(), Workdir: t.TempDir(), Bazelrc: rc, StagingUser: me.Username, Arch: hostArch(), RunBound: time.Hour, DetectBound: 2 * time.Minute, Bazel: bazel, Path: os.Getenv("PATH")}
 }
 
 // testRequest asks for the push n of staging at sha on ref's shape, with base its request base.
