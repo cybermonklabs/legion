@@ -118,7 +118,7 @@ func (startup *startupState) configureWakes() {
 	}
 	// The kept backlink counts' worker (refs.KeptCounts): the marking triggers notify at each
 	// writer's commit that wrote a mark or a pending row.
-	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
+	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,

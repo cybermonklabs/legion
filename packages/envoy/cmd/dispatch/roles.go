@@ -65,6 +65,7 @@ const (
 	jobWebhookRedelivery
 	jobCIReconcile
 	jobCIVerify
+	jobKeptCounts
 	jobMergeStateReads
 	jobMergeWindowReconcile
 	jobMergeWindow
@@ -146,6 +147,9 @@ var jobs = [...]struct {
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
+	// A count from a snapshot older than another worker's count of the same ask is refused, so it
+	// takes no lease.
+	jobKeptCounts: {"kept backlink counts", workerRole, nil, nil},
 	// Each record is claimed for its read (mergestate.Record.Take), so it takes no lease.
 	jobMergeStateReads:      {"merge-state reads", workerRole, nil, nil},
 	jobMergeWindowReconcile: {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
