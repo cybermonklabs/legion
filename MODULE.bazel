@@ -790,3 +790,11 @@ change_base(
 dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_readme_revisions")
 
 dispatch_readme_revisions(name = "dispatch_readme_revisions")
+
+# tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
+# links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    package = "tmux",
+)
