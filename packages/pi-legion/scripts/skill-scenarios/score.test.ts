@@ -359,14 +359,9 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
-// The ask scenarios. Their rules live in skill://asking-well and in `dispatch ask --help`: the ask
-// carries what it asks about in its own text (skills/asking-well/SKILL.md, "Put the relevant
-// content and examples inline"; the help: "answerable from its own text and anchor alone"), and it
-// measures before it offers a choice and describes each real one ("Measure claims that need
-// measurements", "Describe real choices and their costs when choices exist"; the help: "Measure
-// what you can first"). It asks for no recommendation and no number of options ("Neither a
-// recommendation nor a fixed number of options is required"). The dispatch skill that held the
-// older rules ships in no plugin any longer.
+// The ask scenarios check whether the question carries the facts needed to answer and whether
+// the agent measures before offering real choices. They do not enforce selectable option count
+// or score whether the ask recommends a choice.
 /** The owner's message an ask-on-message run asks about, as seed.ts writes it. */
 const ownerPlan =
   "What never ran: the backfill itself. The dry-run table (attachment-dry-run.md, attached here) only proposed attachments for the Go refactor's and the roadmap's trees. Next: apply that table through `dispatch issue-update`, after re-checking each row against the live component model. Then read both trees back and confirm every child carries components or a not-architectural reason.";
@@ -577,8 +572,7 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   );
 });
 
-// Catches: the older rules scored on today's skills: two options or more required, and a note of
-// whether the ask recommends, where asking-well requires neither.
+// The score neither sets a minimum count of selectable options nor tracks recommendations.
 test("an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described", () => {
   expect(rowOf("ask-on-message-head-4")).toContain("options=0");
   for (const name of ["ask-on-message-head-1", "measure-before-ask-head-1"])

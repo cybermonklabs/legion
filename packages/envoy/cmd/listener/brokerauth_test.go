@@ -19,7 +19,6 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc9449"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -628,9 +627,11 @@ func TestAPIAuthDoesNotRetryADPoPPresentationAsABearer(t *testing.T) {
 	}
 }
 
-// Configuring broker tokens opens nothing and closes nothing: a request presenting no token at
-// all is judged exactly as it was before the credential existed. The open listener serves it,
-// and the Host fence it serves under still refuses a host it does not serve.
+// On a listener that does not require a broker token (brokerRequired unset: on loopback, or where
+// ENVOY_API_ALLOW_UNAUTHENTICATED=1), configuring broker tokens opens nothing and closes nothing: a
+// request presenting no token at all is judged exactly as it was before the credential existed.
+// The open listener serves it, and the Host fence it serves under still refuses a host it does not
+// serve. TestAListenerRequiresABrokerTokenOffLoopbackWithoutTheFlag holds the one that requires it.
 func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -652,13 +653,6 @@ func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	handler.ServeHTTP(refused, rebinding)
 	if refused.Code != http.StatusMisdirectedRequest {
 		t.Fatalf("a rebinding host on a listener that takes broker tokens: status = %d, want 421", refused.Code)
-	}
-
-	// The fence that refuses a non-loopback listener with no bearer counts no broker token
-	// either, for the same reason: this credential says who is calling, never whether /v1 may be
-	// reached at all.
-	if err := validateListenerAPIAuth(config.Service{ListenHost: "0.0.0.0"}, listenerAPIAuth{brokers: tokens}, ""); err == nil {
-		t.Fatal("a non-loopback listener with no bearer was allowed to start")
 	}
 }
 

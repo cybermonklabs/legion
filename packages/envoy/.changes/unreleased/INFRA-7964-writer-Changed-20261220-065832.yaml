@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  `merge-bot-check writer` reads the merge bot's merges into `main`, not the merge queue's
+  timeline. For a UTC day it reads `main`'s first-parent history with git at `--main-ref`
+  (default `origin/main`, fetched after the day's end, and held by GitHub's `main`) and the bot's
+  journal of the day (`GET /api/v2/merge-bot/journal`, which lists each row the bot wrote, posted
+  or confirmed on the day, each row a layer of which landed on it, and each unit row open at
+  its start). It places each commit by the time of the update of `main` that
+  brought it, in `main`'s activity log, never by its committer date or its pull request's
+  `merged_at`. Each commit that landed on `main` that day must be the squash
+  commit of a layer the bot counts as its merge: a confirmed row's, or the merged run from the
+  lowest layer of a row whose failure the bot posted, unless its `refused_kind` is
+  `merged_outside_landing`. Each
+  is merged by `legion-implementer[bot]` at the head its group tested, one commit on the commit
+  `main` held at the row's write or on the layer below, with the bot's `merge-bot` success
+  standing at that head, posted after that write and before the merge. At the day's end no
+  `merge-bot` run of App 5341240 that GitHub lets through may stand on an open pull request's
+  head, or a head the journal names, that the bot was not merging: the bot stops merging a head
+  when it records its refusal (`refused_at`) or its failure post (`failure_posted_at`). The
+  ruleset's bypass list is read last and judged as `required-set` judges it. The report lists each
+  merge found done with its head, its parent and the time from its success to the merge. A history
+  that does not reach before the day or past its end, an unread pull request or check-run list, a
+  refusal with no `refused_kind` or an unknown one, or a row whose give-up time the journal does
+  not hold (a release before those times wrote it) and whose success a later run replaced gives
+  UNKNOWN.
+time: 2026-12-20T06:58:32Z
+custom:
+  Issue: INFRA-7964
