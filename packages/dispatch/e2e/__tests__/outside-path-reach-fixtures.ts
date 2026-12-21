@@ -392,7 +392,7 @@ export function reachFixtures() {
   // `driveEach` run, and the removal hook removes what is left inside its 60 s. On a disk other
   // programs share one creation took up to 84 ms, so the directory is on tmpfs where the host has
   // one that allows exec, which the `curl` and `sleep` the rows write here need, and that has room
-  // for six runs at once (the loaded runs of docs/testing.md). tmpfs charges a page for each file
+  // for six runs at once (the loaded runs of docs/testing/bun-tests.md). tmpfs charges a page for each file
   // that holds data, so `driveEach` removes its results once read: with them kept to the end, one
   // run of outside-path-reach-input.test.ts held 10.7 MiB of tmpfs at once; with them removed, 6.7
   // to 7.5 MiB, and one run of all four files 7.3 to 7.8 MiB (three readers, 2026-11-20). So 8 MiB
