@@ -161,16 +161,6 @@ func StateTopic(token string) string {
 	return "notifications.legion." + token + ".state"
 }
 
-// Publisher delivers a notice to one listener topic. Publish asks the listener to keep nothing
-// for a role no live session holds, and answers the session the listener stored the message for:
-// the holder its 200 names (listenerwire.PublishResponse.Holder), "" where the answer names none -
-// a topic that is no role's, or a listener that names no holder. PublishKept asks it to keep the
-// message for the role's next holder and says whether it did.
-type Publisher interface {
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (holder string, err error)
-	PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (kept bool, err error)
-}
-
 // Delivery is the listener's answer: the session it stored the notice for, if named, or that
 // it kept the notice for the role's next holder.
 type Delivery struct {

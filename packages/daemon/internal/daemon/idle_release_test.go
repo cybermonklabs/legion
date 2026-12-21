@@ -363,10 +363,9 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 		issue: issue, token: token, machine: machine}
 }
 
-// drain runs the issue's lifecycle lane until it has nothing left to do. A notice goes through the
-// notice core, which holds a publish the listener delivered until Envoy's receipt that a session
-// took it, so the drain then applies that receipt for each publish the rig's listener delivered
-// (sessionsTakeDelivered), which ends its row.
+// A notice goes through the notice core, which holds a publish the listener delivered until Envoy's
+// receipt that a session took it, so the drain then applies that receipt for each publish the rig's
+// listener delivered (sessionsTakeDelivered), which ends its row.
 func (r *idleRig) drain(t *testing.T) {
 	t.Helper()
 	for range 6 {

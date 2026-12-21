@@ -158,8 +158,8 @@ type olderLauncherRig struct {
 	// error (workflowRuntime.applySessionFact).
 	workflowLog *syncBuffer
 	runner      *outbox
-	notices     *outboxPublisher
-	dispatch    *outboxDispatch
+	notices     *holderPublisher
+	dispatch    *noticeDispatch
 
 	mu sync.Mutex
 	// told is the cause of each forget the machine told the workflow of (Deps.SessionLost), in
@@ -212,7 +212,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 
 	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
 		specs:       &builtSpecs{specs: specs{stateDir: t.TempDir(), project: olderLauncherProject, prompts: composer, appOwners: noAppOwners}},
-		workflowLog: workflowLog, notices: &outboxPublisher{}, dispatch: &outboxDispatch{}}
+		workflowLog: workflowLog, notices: &holderPublisher{}, dispatch: &noticeDispatch{}}
 	sup := newSupervisor(ctx, st, olderLauncherProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
@@ -602,17 +602,6 @@ func (r *olderLauncherRig) drain() {
 	}
 }
 
-// publishedOn is every publish the outbox made to topic, in order.
-func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
-	var on []outboxPublish
-	for _, published := range r.notices.publishes() {
-		if published.topic == topic {
-			on = append(on, published)
-		}
-	}
-	return on
-}
-
 // Through a launcher that has not said it can look a session up by its id, the claim's launch has
 // Oh My Pi resume the session by its id itself, and the agent registers as that session: the claim
 // records the session's file again, nothing is charged, nothing is forgotten and nobody is told of
@@ -707,78 +696,140 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 	}
 }
 
-// A forget through a launcher that has not said it can look a session up by its id says why in
-// every text a reader meets it in: the message on the issue, the notice its architect is
-// published, with the one-line message it is published with, the fresh agent's own prompt (its
-// addressing, which the daemon builds; the role's prompt files use the word "lost" in other
-// senses), and the reason the claim keeps with the session it abandoned. Each names the session,
-// the pod's launcher and Oh My Pi's resume of the session by its id, and none says the session
-// was lost or that no store holds it: the session was not looked up, and a store may hold it
-// still (state-table row 7). The controller is published nothing of it (#4065).
+// A forget through a launcher without session lookup must not say that the session was lost:
+// the launcher could not look it up and Oh My Pi did not resume it by its id. This applies to
+// the original issue message, the fresh agent's addressing, the claim's abandoned reason, and
+// the architect's notice, whether its session takes it or the notice goes to the issue and
+// alert route instead. The controller gets no copy.
 func TestAForgetThroughALauncherWithoutTheLookupSaysSoInEveryText(t *testing.T) {
 	t.Parallel()
-	r := newOlderLauncherRig(t, 0)
-	r.startByAgentLookup()
-	from := len(r.rt.Calls())
-	r.gone()
-	starts := r.starts(from)
-	if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
-		t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
-	}
-	r.awaitForgetTold()
-
-	// A registered controller session holds the controller's role live, so a controller notice of
-	// the forget would be published to that role's topic (the outbox's controllerNotice): none is.
-	registerProjectControllerAs(t, r.pool.Config().ConnString(), olderLauncherProject, "ses_controller")
-	r.notices.holds(legionController, "ses_controller")
-	r.drain()
-
-	type text struct{ what, says string }
-	var texts []text
-	posted := r.dispatch.messages
-	if len(posted) != 1 {
-		t.Fatalf("the outbox posted %d messages on the issue; want the forget's one", len(posted))
-	}
-	texts = append(texts, text{"the message posted on the issue", posted[0]})
-	architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
-	if published := r.publishedOn(controllerRoleTopic); len(published) != 0 {
-		t.Errorf("the outbox published %d times on the controller's role topic; want nothing: the forget is the architect's", len(published))
-	}
-	for _, to := range []struct{ who, topic string }{
-		{"its architect", notify.RoleTopicPrefix + string(architect)},
+	for _, tc := range []struct {
+		name string
+		live bool
+	}{
+		{name: "the architect takes the notice", live: true},
+		{name: "the architect cannot take the notice"},
 	} {
-		published := r.publishedOn(to.topic)
-		if len(published) != 1 {
-			t.Errorf("the outbox published %d times on %s's topic %s; want the forget's one notice", len(published), to.who, to.topic)
-			continue
-		}
-		if want := sessionForgottenKind + " on " + olderLauncherIssue; published[0].message != want {
-			t.Errorf("the notice to %s was published as %q; want %q", to.who, published[0].message, want)
-		}
-		for _, fault := range forbiddenIn(published[0].message) {
-			t.Errorf("the line the notice to %s was published with, %q, %s", to.who, published[0].message, fault)
-		}
-		notice, ok := published[0].payload.(record.Notice)
-		if !ok {
-			t.Errorf("the publish to %s carries %#v; want a notice", to.who, published[0].payload)
-			continue
-		}
-		if notice.Kind != sessionForgottenKind {
-			t.Errorf("the notice to %s is of the kind %q; want %q", to.who, notice.Kind, sessionForgottenKind)
-		}
-		for _, fault := range forbiddenIn(string(notice.Kind)) {
-			t.Errorf("the kind of the notice to %s, %q, %s", to.who, notice.Kind, fault)
-		}
-		texts = append(texts, text{"the reason of the notice to " + to.who, notice.Reason})
-	}
-	texts = append(texts,
-		text{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},
-		text{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why})
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOlderLauncherRig(t, 0)
+			r.startByAgentLookup()
+			from := len(r.rt.Calls())
+			r.gone()
+			starts := r.starts(from)
+			if len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
+				t.Fatalf("the next try made %s; want one Resume of %s by its id, which the launcher refuses, then one Spawn", olderLauncherStarts(starts), olderLauncherSession)
+			}
+			r.awaitForgetTold()
+			r.wantToldOnce()
+			posts, notices := r.rows(record.OutboxKindDispatchMessage), r.rows(record.OutboxKindNotice)
+			if len(posts) != 1 || len(notices) != 1 || posts[0].Issue != olderLauncherIssue || notices[0].Issue != olderLauncherIssue {
+				t.Fatalf("queued issue posts %+v and notices %+v, want one of each on %s", posts, notices, olderLauncherIssue)
+			}
+			postRow, noticeRow := posts[0].ID, notices[0].ID
 
-	for _, each := range texts {
-		for _, fault := range forgetTextFaults(each.says) {
-			t.Errorf("%s, %q, %s", each.what, each.says, fault)
-		}
+			// Keep the controller available so a mistaken relay would reach its role.
+			registerProjectControllerAs(t, r.pool.Config().ConnString(), olderLauncherProject, "ses_controller")
+			r.notices.holds(legionController, "ses_controller")
+			architect := mustClaimToken(t, olderLauncherIssue, claim.RoleArchitect)
+			const session = "ses_architect"
+			if tc.live {
+				if _, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: architect, Project: olderLauncherProject,
+					Tree: olderLauncherIssue, Issue: olderLauncherIssue, Role: claim.RoleArchitect,
+					Generation: 1, State: supervise.StateIdle, Session: session}, ""); err != nil {
+					t.Fatalf("supervise the architect's claim: %v", err)
+				}
+				r.notices.holds(string(architect), session)
+				r.notices.holdBy(func() string { return session })
+			}
+			alerts := &pubsubStandin{}
+			r.runner.alerts = alertRouteTo(t, &syncBuffer{}, alerts)
+			r.drain()
+
+			type text struct{ what, says string }
+			texts := []text{
+				{"the fresh agent's addressing", starts[1].Spec.Prompt.Addressing},
+				{"the reason the claim keeps with the session it abandoned", r.claim().Abandoned.Why},
+			}
+			wantPosts, wantAlerts := 2, 1
+			publishAttempts, published := r.notices.snapshot()
+			if tc.live {
+				wantPosts, wantAlerts = 1, 0
+				topic := notify.RoleTopicPrefix + string(architect)
+				if publishAttempts != 1 || len(published) != 1 || published[0].topic != topic ||
+					published[0].key != record.OutboxKey(noticeRow) || published[0].holder != session {
+					t.Fatalf("made %d publish attempts and stored %+v, want only forget notice row %d on %s for %s",
+						publishAttempts, published, noticeRow, topic, session)
+				}
+				p := published[0]
+				if want := sessionForgottenKind + " on " + olderLauncherIssue; p.message != want {
+					t.Errorf("the architect's publish summary is %q, want %q", p.message, want)
+				}
+				payload, ok := p.payload.(record.Notice)
+				if !ok || payload.Kind != sessionForgottenKind {
+					t.Fatalf("the architect's publish carries %#v, want a %s notice", p.payload, sessionForgottenKind)
+				}
+				texts = append(texts, text{"the reason of the architect's notice", payload.Reason})
+				if held := r.rows(record.OutboxKindNotice); len(held) != 1 || held[0].ID != noticeRow {
+					t.Fatalf("stored publishes left notice rows %+v, want row %d held until its take", held, noticeRow)
+				}
+				take := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: string(architect),
+					Session: p.holder, Key: p.key, At: r.runner.now()}
+				if _, err := intake.ApplyFact(t.Context(), r.pool, "envoy", "take-"+p.key, take, noticeReports{r: r.runner}); err != nil {
+					t.Fatalf("apply the architect's take of row %d: %v", noticeRow, err)
+				}
+				r.drain()
+				if attempts, _ := r.notices.snapshot(); attempts != 1 {
+					t.Errorf("made %d publish attempts after the take, want the original publish only", attempts)
+				}
+			} else if publishAttempts != 0 || len(published) != 0 {
+				t.Fatalf("made %d publish attempts and stored %+v, want no role delivery or controller relay", publishAttempts, published)
+			}
+			if held := r.rows(record.OutboxKindNotice); len(held) != 0 {
+				t.Fatalf("notice rows left %+v, want the forget notice settled", held)
+			}
+
+			posted := r.dispatch.postsOn(olderLauncherIssue)
+			if len(posted) != wantPosts {
+				t.Fatalf("the issue got %q, want %d posts", posted, wantPosts)
+			}
+			var original, fallback string
+			for _, body := range posted {
+				switch {
+				case strings.Contains(body, record.MessageMarker(postRow)):
+					original = body
+				case strings.Contains(body, record.MessageMarker(noticeRow)):
+					fallback = body
+				}
+			}
+			if original == "" || (fallback == "") != tc.live {
+				t.Fatalf("the issue got %q, want original message row %d and fallback row %d only if the architect could not take it", posted, postRow, noticeRow)
+			}
+			texts = append(texts, text{"the original issue message", original})
+			attempts, sent := alerts.state()
+			if attempts != wantAlerts || len(sent) != wantAlerts {
+				t.Fatalf("the alert topic saw %d requests and took %+v, want %d alerts", attempts, sent, wantAlerts)
+			}
+			if !tc.live {
+				heading, words, _ := strings.Cut(fallback, "\n\n")
+				if !strings.Contains(heading, "architect of "+olderLauncherIssue) ||
+					!strings.Contains(words, "implementer of "+olderLauncherIssue) {
+					t.Errorf("fallback on %s = %q, want the architect as recipient in the heading and the implementer as subject in the body",
+						olderLauncherIssue, fallback)
+				}
+				key := fmt.Sprintf("legion/LEGION/outbox/%d", noticeRow)
+				if sent[0]["key"] != key || sent[0]["once_id"] != key ||
+					sent[0]["summary"] != sessionForgottenKind+" on "+olderLauncherIssue+", role implementer" {
+					t.Errorf("the alert = %+v, want one %s alert under key %s", sent[0], sessionForgottenKind, key)
+				}
+				texts = append(texts, text{"the notice written on the issue", fallback}, text{"the alert's instructions", sent[0]["instructions"]})
+			}
+			for _, each := range texts {
+				for _, fault := range forgetTextFaults(each.says) {
+					t.Errorf("%s, %q, %s", each.what, each.says, fault)
+				}
+			}
+		})
 	}
 }
 

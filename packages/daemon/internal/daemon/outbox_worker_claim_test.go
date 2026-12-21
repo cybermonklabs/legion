@@ -271,9 +271,9 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 // `…-implementer`, which the workflow read as the worker on the tester's step. A row with no
 // `claim` member, as a release before wrote every row, reaches the tester's own claim
 // (record.ClaimOrOwn), whatever claim the phases row names on the step when it runs; read as no
-// claim at all, it would be published to no claim's topic. Restated for the notice core: the row
-// is queued and leased as the runner runs one, the claim it reaches runs a session (a token with
-// no claim and no start queued has no holder), and the delivered prompt waits for Envoy's receipt.
+// claim at all, it would be published to no claim's topic. The row is queued and leased as the
+// runner runs one, the claim it reaches runs a session (a token with no claim and no start queued
+// has no holder), and the delivered prompt waits for Envoy's receipt.
 func TestAHookPromptReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -347,8 +347,8 @@ func workerClaimRunner(t *testing.T, pool *store.Pool, records record.Store, pub
 // time the row runs, here key b's, `…-reviewer`. A row with no `claim` member, as the workflow
 // writes the row of the tester's own claim and as a release before wrote every row, reaches the
 // tester's own claim (record.ClaimOrOwn), whatever claim the phases row names on the step.
-// Restated for the notice core: the row is queued and leased, the claim it reaches runs a session,
-// and the delivered message waits for Envoy's receipt.
+// The row is queued and leased, the claim it reaches runs a session, and the delivered message
+// waits for Envoy's receipt.
 func TestAPhaseEndedMessageReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

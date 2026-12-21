@@ -106,7 +106,6 @@ type outbox struct {
 	dispatch   dispatch.Client
 	notices    outboxNotices
 	noticeKeep time.Duration // A nonzero proof override may only shorten the default.
-	catchUps   *catchUpPacing
 	supervisor *supervisor
 	trees      outboxTrees
 	tokens     appauth.Tokens
@@ -371,7 +370,7 @@ type outboxNotices interface {
 // finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
 // machine, a workflow tree close's cleanup, the reopen of a tree past its
 // linger for a retro after a close, a delivery wake and the open resume that refuses one, a
-// project pause's stop of a role and which pause stopped a role, and the end of a pause's hold of
+// project pause's stop of a role, and the end of a pause's hold of
 // a pod a deletion took. The delivery wake's take waits for any release of the issue that still
 // stands, not only for one that recorded the role (store.Store.TakeDeliveryWake): the delivery
 // wake resumes its claim in process, and that resume does not wait for the release's teardown, as
@@ -406,14 +405,12 @@ type outboxTrees interface {
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
-	WokenClaim(ctx context.Context, project, issue string, token claim.Token) (bool, error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
 	ArmPodBackstop(ctx context.Context, backstop store.PodWakeBackstop) error
 	PauseByID(ctx context.Context, id int64) (store.Pause, error)
 	EndPauseStop(ctx context.Context, pause int64, token claim.Token, end store.PauseStopEnd, at time.Time) (bool, error)
-	StoppedByAPause(ctx context.Context, project, issue string, token claim.Token) (int64, error)
 	EndPausePodHold(ctx context.Context, project, issue string, end store.PausePodHoldEnd, at time.Time) (bool, error)
 }
 
@@ -472,7 +469,7 @@ func (r *outbox) publishKeptNotice(ctx context.Context, topic, message string, p
 	return r.notices.PublishKeptNotice(ctx, topic, message, payload, key, keep)
 }
 
-// heldBack is the gate publish and publishKept share: nil when topic may be published to, and
+// heldBack is the gate publish and publishKeptNotice share: nil when topic may be published to, and
 // otherwise why not.
 func (r *outbox) heldBack(ctx context.Context, topic, dedupeKey string) error {
 	if token, held := r.heldTopic(topic); held && r.supervisor != nil {
@@ -553,12 +550,9 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 // settle records what a row's run came to, under the lease the run held: a wait or a failure is
 // retried on the row's backoff (or after the wait GitHub asks for), a failure no retry repairs is
-// finished refused with its kind's follow-up (permanentRefusal, finishRefused), a message to one
-// role that the listener refused for the message itself is finished with one ERROR line and no
-// follow-up but a notice of a pod no path can read's end on the record of that read
-// (messageRefused, refusedNoReaderEnd), and anything else is finished. A row whose finish or retry
-// fails is logged and left leased: its lease expires and the row is due again, so one row's failed
-// transaction never stops the rows after it.
+// finished refused with its kind's follow-up (permanentRefusal, finishRefused), and anything else
+// is finished. A row whose finish or retry fails is logged and left leased: its lease expires and
+// the row is due again, so one row's failed transaction never stops the rows after it.
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
@@ -703,20 +697,6 @@ func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row rec
 // the same transaction and only while the row's lease still holds (endRefused, FinishLeasedOutbox),
 // so a worker whose lease expired commits nothing beside the one that holds the row now.
 //
-// A row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) whose
-// message the listener refused for the message itself (messageRefused) is read first, and its
-// finish tells nobody: the listener answers the same message the same way however often it is
-// sent, so the daemon built a message that no session of the role will ever be handed, which
-// neither the role nor the issue's architect can repair. No notice is queued and no message goes
-// on the issue, not the one an undelivered hook prompt writes either. The one write beside the
-// delete is the end of a notice of a pod no path can read on the store's record of that read
-// (refusedNoReaderEnd), since the outbox deletes the row and that record is the one word of how
-// the notice ended that stays; so only an architect's or a controller's notice has its payload
-// decoded here. The one line, at Error once the finish commits, is what says the message is lost:
-// it names the row, its kind, its issue, its attempts and the refusal. An architect's notice for an
-// owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
-// does.
-//
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
 // status, so a reason Dispatch refuses for good no longer costs the issue its status: the
@@ -732,12 +712,9 @@ func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row rec
 // (store.IssueSandboxHome) for good. The child stays where it is until a person labels it, which
 // admits it as an orphan. A message row Dispatch refused tells the architect that owns the issue
 // (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
-// nothing else would: the message is the daemon's only word on the issue for what it carries. A
-// hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
-// for its role's undelivered prompts, one held for an hour from the first of them
-// (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
-// GitHub refused for good records the refusal as its issue's refusal of its generation
-// (record.Store.RefuseBranch), which the state names, and tells the owning architect
+// nothing else would: the message is the daemon's only word on the issue for what it carries. An
+// issue's branch row GitHub refused for good records the refusal as its issue's refusal of its
+// generation (record.Store.RefuseBranch), which the state names, and tells the owning architect
 // (branchRefusedNotice) only where that record is new: a second refused row of the generation, and
 // one run again after a restart, tell nobody. A controller notice of an alert kind that the
 // project's alert route with no topic could deliver to no person (alertline.ErrNoTopic) tells
@@ -1192,13 +1169,7 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // issue's branch row ends on GitHub's refusal of its create or its move that
 // the same write meets again (ghbranch.PermanentRefusal), since it would otherwise retry for ever
 // and tell nobody, while every start of its issue's roles waits behind it. A controller notice
-// ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers. A
-// row of a kind that publishes a message to one role (record.OutboxKind.WaitsForRole) ends on the
-// listener's refusal of that message itself (messageRefused), read before the kind's own rule,
-// which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
-// row would meet the same refusal on every attempt for ever, and its finish runs none of its
-// kind's follow-ups but a notice of a pod no path can read's end on the record of that read
-// (finishRefused, refusedNoReaderEnd).
+// ends on an alert its route has no topic for (alertline.ErrNoTopic), which no retry delivers.
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease, record.OutboxKindCoreOutage:
@@ -2849,8 +2820,7 @@ func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload recor
 // own — where a machine's logger carries one already, which is why the field is this caller's to
 // add.
 //
-// The line is written when the listener accepts the publish. A failure before acceptance does
-// not count as a wake.
+// A failure before acceptance does not count as a wake.
 //
 // How long the wake waited is the row's own record, not a clock and not its next_at: the notice
 // carries both the moment the pacing let it out and the moment its hold began, so PacedAt less
@@ -2990,6 +2960,12 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return nil
 	}
 	job := r.architectNoticeJob(row, payload, target, tree, withheld)
+	if superseded.approved != 0 {
+		// The existing copy can still yield a receipt, but the issue and alert must
+		// not repeat a request the person's approval superseded.
+		job.escalation = record.Notice{Kind: payload.Kind, Role: payload.Role,
+			Reason: fmt.Sprintf("The changes request for version %d was superseded by approval of version %d.", payload.Version, superseded.approved)}
+	}
 	job.supersededCatchUp = supersededCatchUp
 	if supersededCatchUp && payload.CatchUp != nil && payload.CatchUp.Kept != nil {
 		ended := job.ended
@@ -2998,8 +2974,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				// A later ready may already have sent its catch-up without the decisions
 				// this row still claimed. Hand those decisions to the current tree, only
 				// after the old wire notice can no longer take a receipt.
-				_, key := payload.Published(row.ID)
-				return r.supersededKept(ctx, tree.root.Key, row.ID, key)
+				return r.supersededKept(ctx, tree.root.Key, row.ID, job.key)
 			}
 			return ended(ctx, how, launch)
 		}
@@ -3036,7 +3011,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	token := claim.Token(payload.Role)
 	return r.runRoleNotice(ctx, row, roleNotice{
 		token: token, role: r.recipientRole(token), what: "a role message for " + row.Issue,
-		message: payload.Body, wakeKind: pods.WakeRoleMessage, liveDecline: payload.LeftPodDecline,
+		message: payload.Body, wakeKind: pods.WakeRoleMessage, liveOnly: payload.LeftPodDecline || payload.CloseTurnStop,
 	})
 }
 
@@ -3145,8 +3120,7 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 	})
 }
 
-// updateAsk uses the claim machine's round fence and the original update-ask key. Envoy may keep
-// an accepted ask, but only the take report completes its notice row.
+// updateAsk uses the claim machine's round fence and the original update-ask key.
 func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk) error {
 	if r.notices == nil {
 		return errors.New("update ask executor has no Envoy publisher")
@@ -3273,7 +3247,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+			Role: string(payload.Role), Key: noticeID(row.ID), Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}

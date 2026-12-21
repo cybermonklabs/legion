@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -37,10 +36,6 @@ import (
 // faultMatch is the SQL every transaction that serializes with the facts sends (intake's
 // SerializeFacts): an admission reconcile's and a fact's.
 const faultMatch = "legion.apply_fact"
-
-// noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
-// once its transaction has committed (outbox.releaseWaiting).
-const noticesReleasedMessage = "outbox notices released: their architect is ready"
 
 // faultedPools is one cloned database reached two ways: direct, which seeds and observes, and
 // faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both are
@@ -205,25 +200,6 @@ func TestAReconcileCutBeforeItsCommitTakesNoSlotUntilItsRetry(t *testing.T) {
 	if lines := releaseLogLines(rig.logged, slotTakenMessage); len(lines) != 1 || !strings.Contains(lines[0], "issue="+listedRoot) {
 		t.Errorf("slot taken lines after the retry = %q, want one naming %s", lines, listedRoot)
 	}
-}
-
-// laneWakes records the issue of each lane wake a transaction's commit hooks make.
-type laneWakes struct {
-	mu     sync.Mutex
-	issues []string
-}
-
-func (l *laneWakes) wake(issue string, _ record.OutboxKind) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.issues = append(l.issues, issue)
-}
-
-// sorted is each woken issue, sorted.
-func (l *laneWakes) sorted() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Sorted(slices.Values(l.issues))
 }
 
 // A release of admission's held roots whose commit landed while the store could not be reached

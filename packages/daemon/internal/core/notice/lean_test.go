@@ -435,8 +435,6 @@ func inFreshLists(l notice.Limits, s notice.State, e notice.Event) (notice.State
 	return next, slices.Clone(effects)
 }
 
-// Each value of the core's types that the fixed runs reach crosses to the model and back marked as
-// Cores/Notice/Wire.lean marks it, so the Go encoding and the model's agree field by field.
 func TestCodecRoundTrip(t *testing.T) {
 	requireNoticeLean(t)
 	var (

@@ -36,10 +36,8 @@ const noticeCoreName = "notice"
 // noticeKeep is the deployed window in which Envoy keeps a notice for its recipient.
 const noticeKeep = roleholder.KeptRoleWindow
 
-// noticeLag is Envoy's longest lag from a kept copy's keep end to its drop and dead letter
-// (roleholder.KeptCopyExpiryLag, the age at which the listener's sweep warns of a copy no walk
-// ended). The core moves a notice on at Envoy's dead letter, and by its own bound, the keep plus
-// this lag, only where no dead letter comes.
+// The core moves a notice on at Envoy's dead letter, and by its own bound, the keep plus this lag,
+// only where no dead letter comes.
 const noticeLag = roleholder.KeptCopyExpiryLag
 
 // noticeLimits uses Envoy's deployed window unless a proof asks for a shorter one. The expiry
@@ -188,7 +186,7 @@ type noticeJob struct {
 	// A newer catch-up made this already-raised notice obsolete. Do not retry or start a role
 	// for its old text, but keep the core's original take-or-expiry deadline.
 	supersededCatchUp bool
-	liveDecline       bool
+	liveOnly          bool
 	checksRed         *record.ChecksRedBasis
 	// wakeMark is the pause the row was held by, which a start of its role wakes it under
 	// (wakeForDelivery).
@@ -245,7 +243,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			return nil, fmt.Errorf("%s: the notice core holds %s, which this runner never raised: a raise of a held id is refused", job.what, id)
 		}
 		if raise {
-			// Under the core's lock no drop runs (record.LockNoticeRaises): a row a drop took
+			// Under the core's lock no drop runs (record's lockNoticeDrops): a row a drop took
 			// before this raise is not raised, so the core holds no notice its row cannot carry.
 			var queued bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, row.ID).Scan(&queued); err != nil {
@@ -275,9 +273,9 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			if err != nil {
 				return nil, err
 			}
-			if job.liveDecline {
-				// The left-pod check may tell its already-running reader without making a
-				// parked issue eligible to start a role.
+			if job.liveOnly {
+				// The notice is for a running role even after its issue left the workflow.
+				// It does not make the issue eligible for a start or override a pause.
 				h.Eligible = !paused && h.State == notice.Running
 				if raise && !h.Eligible {
 					target, h = noticeNoArchitect, notice.Holder{}
@@ -412,7 +410,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			}
 			outcome = &o
 		case notice.Start:
-			if job.supersededCatchUp || job.liveDecline || obsoleteChecks {
+			if job.supersededCatchUp || job.liveOnly || obsoleteChecks {
 				break
 			}
 			if job.startHold != nil {
@@ -537,23 +535,30 @@ func current(s notice.State, f notice.Effect) bool {
 	return held && x.Attempts == f.Attempt
 }
 
-// firstOwed is the first effect the core asked for id that is still to carry out and not skipped,
-// held at this attempt. A publish that is no longer the notice's current one is passed over
-// (saveNoticeRun drops it), and so is every publish once one this attempt made was not taken: the
-// core asked it again at once, and it goes at the row's next attempt, on its backoff.
+// firstOwed selects the next effect for id. A failed publish can leave a start
+// queued ahead of its replacement publish. Give that publish its turn first, so
+// Envoy can keep the copy before the wake leaves the role waiting to register.
+// Once a publish fails in this run, leave its retry to the next run's backoff.
 func firstOwed(run noticeRun, id string, failed bool, skipped map[notice.Effect]bool) (notice.Effect, bool) {
+	var start notice.Effect
 	for _, f := range run.Owed {
 		if f.ID != id || skipped[f] {
 			continue
 		}
-		if f.Kind == notice.Deliver || f.Kind == notice.Escalate {
+		switch f.Kind {
+		case notice.Deliver, notice.Escalate:
 			if failed || !current(run.State, f) {
 				continue
 			}
+		case notice.Start:
+			if start.Kind != notice.Start {
+				start = f
+			}
+			continue
 		}
 		return f, true
 	}
-	return notice.Effect{}, false
+	return start, start.Kind == notice.Start
 }
 
 // noticeOutcome is what the core reads from a publish's answer: the stream stored it on the
@@ -695,7 +700,7 @@ func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect,
 }
 
 // lockNoticeRun reads project's notice core under its row lock, making the row where the project
-// has none yet. A drop of outbox rows takes the same lock first (record.LockNoticeRaises), so a row
+// has none yet. A drop of outbox rows takes the same lock first (record's lockNoticeDrops), so a row
 // the core raised is never deleted under it.
 func lockNoticeRun(ctx context.Context, tx pgx.Tx, project string) (noticeRun, error) {
 	if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
@@ -728,8 +733,7 @@ func noticeStateUnique(s notice.State) error {
 	return nil
 }
 
-// noticeRaised says whether the notice core has raised row's notice: its rows' staleness checks run
-// before the raise alone, since the core withdraws no notice it holds.
+// noticeRaised says whether the notice core has raised row's notice.
 func (r *outbox) noticeRaised(ctx context.Context, row int64) (bool, error) {
 	var raised bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -932,7 +936,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 }
 
 func runsNoticeSession(claim supervise.ClaimView) bool {
-	return !claim.Stopping && (claim.State == supervise.StateReady || claim.State == supervise.StateWorking || claim.State == supervise.StateIdle)
+	return !claim.Stopping && supervise.SaidReady(claim.State)
 }
 
 // startQueued reads the start rows and then the durable claim from the same RoleRun read.
@@ -1019,9 +1023,9 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	return outcome
 }
 
-// startTarget carries out the core's start of t: a released claim of a role, or of a controller
-// this daemon launches, is woken. A role message's start takes the workflow's wake of a role
-// message (roleMessageWake), the wake Envoy's report of a kept message takes, whose start row gives
+// startTarget carries out the core's start of t: a released claim of a role is woken. A role
+// message's start takes the workflow's wake of a role message (roleMessageWake), the wake Envoy's
+// report of a kept message takes, whose start row gives
 // the role its task; every other start takes the outbox's own delivery wake (wakeForDelivery). A
 // start that cannot be taken now, a release of the issue still standing among them, fails the
 // attempt, and the start is carried out at the row's next one.
@@ -1065,6 +1069,8 @@ func noticeOnIssueText(issue string, to notice.Target, n record.Notice) string {
 	recipient := cmp.Or(string(n.Role), "agent")
 	if to.Controller() {
 		recipient = "controller"
+	} else if _, agent, ok := claim.Token(to.Role()).Cut(); ok {
+		recipient = string(agent)
 	}
 	words := alertText(n)
 	prefix := string(n.Kind) + ": "

@@ -131,7 +131,7 @@ func excerptOf(value json.RawMessage) string {
 }
 
 // capturedReading is how Publish reads an answer of the publish route, and so what a role-notice
-// outbox row does with it (the daemon's noticeAnswered, permanentRefusal and finishRefused).
+// outbox row does with it (the daemon's permanentRefusal and finishRefused).
 type capturedReading int
 
 const (
@@ -159,8 +159,7 @@ const (
 )
 
 // typedRefusal names the four typed answers this test distinguishes from ErrNotDelivered,
-// ErrMessageRefused and plain failures. It does not decide the row's fate: noticeAnswered and
-// settle do.
+// ErrMessageRefused and plain failures. It does not decide the row's fate: settle does.
 func typedRefusal(err error) string {
 	var refused ErrRefusedByHolder
 	var denied ErrPublishDenied
@@ -184,9 +183,8 @@ func typedRefusal(err error) string {
 // answer's status. A plain error, the 503s that say the message may be stored among them, matches
 // none of those typed answers. ErrNotDelivered and ErrMessageRefused also match none of the four
 // answers typedRefusal names: their own assertions check their reason and holder, or status.
-// The daemon's noticeAnswered handles an ErrNotDelivered by its reason; permanentRefusal and
-// finishRefused end an ErrMessageRefused. Each fixture is replayed by a stand-in listener as it
-// was captured.
+// The daemon's permanentRefusal and finishRefused end an ErrMessageRefused. Each fixture is
+// replayed by a stand-in listener as it was captured.
 //
 // The controls: the parser that reads the holder from another key fails on 200-holder; one that
 // reads every 403 as the holder's capability refusal fails on 403-publish-denied; one that reads

@@ -30,10 +30,10 @@ type MessagePost struct {
 }
 
 // UndeliveredHookPrompts is what the message on an issue that names its undelivered hook prompts
-// to one role holds as data (Store.NameUndeliveredHookPrompt): the role, which is how that role's
-// open message is found, and one paragraph for each prompt it names (HookPrompt.Undelivered), in
-// the order they ended. Message renders the row's Body from it each time the row is written, so
-// the row posts as any message posts.
+// to one role holds as data: the role, which is how that role's open message is found, and one
+// paragraph for each prompt it names (HookPrompt.Undelivered), in the order they ended. Message
+// renders the row's Body from it each time the row is written, so the row posts as any message
+// posts.
 type UndeliveredHookPrompts struct {
 	Role       claim.Role `json:"role"`
 	Paragraphs []string   `json:"paragraphs"`

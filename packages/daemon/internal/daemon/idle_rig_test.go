@@ -241,6 +241,11 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 			Database: ompsessions.Database{Instance: "legion-test:us-central1:sessions", Name: idleRigDatabase(t, pool), User: idleRigUser(t, pool)}},
 		IdleRelease: config.IdleReleaseConfig{IdleMinutes: idleRigIdleMinutes, BackstopMinutes: idleRigBackstopMinutes},
 	}}
+	// The daemon presents its own broker token to the listener, the one it trades for Dispatch
+	// (bootEnviron): only a notice the daemon publishes under its own session with that token asks
+	// the listener for Envoy's take receipt, which is what ends the notice in the daemon's notice
+	// core. The pods take no exchange identity from this (newRuntime).
+	useScratchBrokerListener(&cfg)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -389,6 +394,175 @@ func (r *idleWakeRig) daemonReadsWakes() bool {
 	}
 	r.t.Logf("read the daemon's consumer of the listener's wake reports: %v", err)
 	return false
+}
+
+// idleRigReceiptPrefix opens the key of Envoy's take receipt of a role message on the sending
+// daemon's report subject (intake's envoyReceiptKeyPrefix): envoy.receipt.<role>.<message id>.
+const idleRigReceiptPrefix = "envoy.receipt."
+
+// idleRigReport is what the rig reads of a report the listener stored on the daemon's report
+// subject (idleRigReportSubject): its event id, which the daemon's intake marks processed under
+// the source envoy; its own key, a take receipt's or a dead letter's; the key the daemon gave the
+// notice it reports on, which names the notice's outbox row; and its text, which names the session
+// that took the notice.
+type idleRigReport struct {
+	EventID         string `json:"event_id"`
+	Source          string `json:"source"`
+	Topic           string `json:"topic"`
+	DedupeKey       string `json:"dedupe_key"`
+	SourceDedupeKey string `json:"source_dedupe_key"`
+	Payload         string `json:"payload"`
+}
+
+// idleRigReportSubject is where the listener stores its take receipts and dead letters of the
+// notices rig's daemon publishes under its own session, and where the daemon's notice-report
+// consumer reads them (intake's noticeReportSubject).
+func idleRigReportSubject(rig *idleWakeRig) string {
+	return "notifications.legion." + rig.cfg.Project + ".reports"
+}
+
+// idleRigReports is every report the listener's stream holds on the daemon's report subject,
+// oldest first (idleRigStoredOn).
+func idleRigReports(t *testing.T, rig *idleWakeRig) []idleRigReport {
+	t.Helper()
+	subject := idleRigReportSubject(rig)
+	var reports []idleRigReport
+	for _, data := range idleRigStoredOn(t, rig, subject) {
+		var report idleRigReport
+		if err := json.Unmarshal(data, &report); err != nil {
+			t.Fatalf("decode a report on %s: %v", subject, err)
+		}
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+// idleRigStoredOn is the data of every message the listener's stream holds on subject, which may
+// hold wildcards, oldest first, read through an ordered consumer of the rig's own: it acknowledges
+// nothing, so every consumer of the subject the listener or the daemon holds is left as it was,
+// and the server lets it go 30 s after its last read.
+func idleRigStoredOn(t *testing.T, rig *idleWakeRig, subject string) [][]byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	stream, err := rig.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the listener's notification stream: %v", err)
+	}
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(subject))
+	if err != nil {
+		t.Fatalf("read how many messages the stream holds on %s: %v", subject, err)
+	}
+	stored := 0
+	for _, count := range info.State.Subjects {
+		stored += int(count)
+	}
+	if stored == 0 {
+		return nil
+	}
+	consumer, err := stream.OrderedConsumer(ctx, jetstream.OrderedConsumerConfig{
+		FilterSubjects: []string{subject}, DeliverPolicy: jetstream.DeliverAllPolicy, InactiveThreshold: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("read %s: %v", subject, err)
+	}
+	var messages [][]byte
+	for len(messages) < stored {
+		batch, err := consumer.Fetch(stored-len(messages), jetstream.FetchMaxWait(10*time.Second))
+		if err != nil {
+			t.Fatalf("fetch %s: %v", subject, err)
+		}
+		got := 0
+		for msg := range batch.Messages() {
+			got++
+			messages = append(messages, msg.Data())
+		}
+		if got == 0 {
+			t.Fatalf("fetch %s: %d of the %d messages the stream holds were read, and the next fetch read none: %v",
+				subject, len(messages), stored, batch.Error())
+		}
+	}
+	return messages
+}
+
+// idleRigRequireTakeReceipt fails t unless at least one notice to issue's role that holder's
+// session took ended on Envoy's take receipt of it, and each such receipt ended its notice: the
+// listener's own receipt on the daemon's report subject, naming the role and the session, which
+// the listener logged storing (receiptsSent), whose event the daemon's intake marked processed, and
+// whose key names an outbox row the outbox no longer holds. A frame the stream stored for the
+// session is no take, so a notice row that ended with no receipt, as one the core ended at its
+// publish's 200 would, fails it. A wait for no notice held is then read as the listener's receipt
+// reaching the daemon's notice core, and not as a row gone for some other reason.
+func idleRigRequireTakeReceipt(t *testing.T, rig *idleWakeRig, issue idleRigIssue, holder string) {
+	t.Helper()
+	token := string(rig.token(issue))
+	subject := idleRigReportSubject(rig)
+	reports := idleRigReports(t, rig)
+	var taken []idleRigReport
+	for _, report := range reports {
+		if report.Source == "envoy" && report.Topic == subject && strings.HasPrefix(report.DedupeKey, idleRigReceiptPrefix) &&
+			strings.Contains(report.DedupeKey, token) && strings.Contains(report.Payload, "Session "+holder+", which holds role ") {
+			taken = append(taken, report)
+		}
+	}
+	if len(taken) == 0 {
+		t.Fatalf("%s holds no take receipt of a notice to %s that session %s took, want one: a notice row of %s ended with no receipt from the listener; the subject holds %+v",
+			subject, token, holder, issue.key, reports)
+	}
+	for _, receipt := range taken {
+		row, ok := record.NoticeRowOfKey(receipt.SourceDedupeKey)
+		if !ok {
+			t.Fatalf("the take receipt %s names the key %q, which names no outbox row", receipt.DedupeKey, receipt.SourceDedupeKey)
+		}
+		var processed, held bool
+		if err := rig.pool.QueryRow(context.Background(), `select
+			exists(select 1 from processed_events where source = 'envoy' and event_id = $1),
+			exists(select 1 from outbox where id = $2)`, receipt.EventID, row).Scan(&processed, &held); err != nil {
+			t.Fatalf("read the daemon's mark of the take receipt %s and its outbox row %d: %v", receipt.DedupeKey, row, err)
+		}
+		if !processed || held {
+			t.Errorf("the take receipt %s of outbox row %d is processed by the daemon %t, and the outbox still holds the row %t; want it processed and the row ended",
+				receipt.DedupeKey, row, processed, held)
+		}
+	}
+	if !testwait.Holds(idleRigTakeReceiptWait, idleRigPoll, func() bool {
+		sent := rig.listener.receiptsSent(holder)
+		for _, receipt := range taken {
+			if !slices.Contains(sent, receipt.DedupeKey) {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatalf("the listener logged no line of some take receipt of a notice to %s that session %s took within %s of finding it on %s: %v",
+			token, holder, idleRigTakeReceiptWait, subject, taken)
+	}
+}
+
+// idleRigTakeReceiptWait bounds the end of a notice row once a session has taken its notice: the
+// listener stores Envoy's take receipt as the session answers the frame done, the daemon's
+// notice-report consumer applies it and makes the row due at once (stepNoticeIn), and the outbox
+// runs a due row within outboxLease (30 s), so three minutes is far past what the daemon's own
+// clock makes it wait. A listener that sends no take receipt fails at this bound, not at the test
+// binary's deadline.
+const idleRigTakeReceiptWait = 3 * time.Minute
+
+// idleRigAwaitTakeEnded waits, for at most idleRigTakeReceiptWait from a take the caller has seen,
+// until ended holds: what, the end of notice rows to role that only Envoy's take receipt of each
+// notice brings. It fails naming the take receipts of role that the daemon's report subject holds.
+func idleRigAwaitTakeEnded(t *testing.T, rig *idleWakeRig, role, what string, ended func() bool) {
+	t.Helper()
+	if testwait.Holds(idleRigTakeReceiptWait, idleRigPoll, ended) {
+		return
+	}
+	var receipts []string
+	for _, report := range idleRigReports(t, rig) {
+		if strings.HasPrefix(report.DedupeKey, idleRigReceiptPrefix+role+".") {
+			receipts = append(receipts, report.DedupeKey)
+		}
+	}
+	t.Fatalf("%s did not happen within %s of the take it waits on: it needs Envoy's take receipt of each notice, and %s holds %d take receipts of %s: %v",
+		what, idleRigTakeReceiptWait, idleRigReportSubject(rig), len(receipts), role, receipts)
 }
 
 // stopDaemonAndPods stops the daemon and then every pod's launchers, the order the rig's own
@@ -724,8 +898,16 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	r.built.mu.Lock()
 	r.built.address = address
 	r.built.mu.Unlock()
+	// The agent-secrets block is the daemon's own listener credential here
+	// (useScratchBrokerListener), and a pod made for its exchange identity would carry a projected
+	// token this fake cluster never mounts. So the pods are made without it: each role process
+	// reaches the listener presenting nothing, which the listener serves, and no launch carries
+	// Dispatch (rigSandboxOptions).
 	k := *r.cfg.Runtime.Kubernetes
-	opts, err := rigSandboxOptions(r.cfg, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
+	k.AgentSecrets = nil
+	podConfig := r.cfg
+	podConfig.Runtime.Kubernetes = &k
+	opts, err := rigSandboxOptions(podConfig, k, r.project, lookup(nil), slog.New(slog.NewJSONHandler(r.logs, nil)))
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}

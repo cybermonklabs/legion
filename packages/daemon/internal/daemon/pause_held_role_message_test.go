@@ -27,9 +27,9 @@ import (
 // listener reports the role's wake beside it, which the test applies, and the row reaches the
 // role's session once the wake pacing has launched it. The role launches once after the resume,
 // under the pause's held wake with no release, though a release of its pod from before the pause
-// stands. Restated for the notice core: the row goes through the core, which retries a no-holder
-// answer and holds a delivered message until Envoy's receipt that the session took it (the rig's
-// receipt pump, pumpReceipts), so the row ends at that receipt rather than at the publish.
+// stands. The row goes through the core, which retries a no-holder answer and holds a delivered
+// message until Envoy's receipt that the session took it (the rig's receipt pump, pumpReceipts), so
+// the row ends at that receipt.
 //
 // The negative control is roleMessage without its wait on notify.ErrNoHolder for such a row: the
 // row ends undelivered at its first attempt, and the test fails where it reads the row after that
@@ -108,11 +108,9 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 }
 
 // The boundary of the rule above: a role that an idle release took before the pause was not
-// stopped by the pause. Restated for the notice core (CHECK's planted row R1): before it, main's
-// rule for a role message to a released role held for such a role (the message finished undelivered
-// once the resume let its row run, and launched nothing). Under the core a released role is one
-// Legion can start: once the resume lets the row run, the core publishes the message and starts the
-// role, which takes one wake, and the row stays owed to the role, not ended undelivered.
+// stopped by the pause. Under the core a released role is one Legion can start: once the resume
+// lets the row run, the core publishes the message and starts the role, which takes one wake, and
+// the row stays owed to the role, not ended undelivered.
 func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -193,11 +191,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 // on both clocks while the second pause stands (makeDue), and the second resume marks it with the
 // second pause, while the role's newest stop is still the first pause's. The message still reaches
 // the role once it is back.
-//
-// The negative control is heldMessageOwed asking that the pause that held the row be the pause
-// that stopped the role (an earlier head's `pause != row.HeldByPause`): once the second resume
-// lets the row run, it ends undelivered, and the test fails where it reads the row's mark or the
-// message.
 func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

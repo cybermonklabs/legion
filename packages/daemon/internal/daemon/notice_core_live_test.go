@@ -36,10 +36,10 @@ import (
 )
 
 const (
-	liveNoticeKind = "pull-request-missing"
+	liveNoticeKind        = "pull-request-missing"
 	liveNoticeIssueBudget = 120 * time.Second
-	liveNoticeTakeBudget = 3 * time.Minute
-	liveNoticeShortKeep = 2 * time.Minute
+	liveNoticeTakeBudget  = 3 * time.Minute
+	liveNoticeShortKeep   = 2 * time.Minute
 	liveNoticeSweepBudget = 5 * time.Minute
 )
 
@@ -48,6 +48,7 @@ const (
 // Dispatch. The negative control sends moveOn's notice to the controller instead: the no-publish
 // and no-controller checks must see a request under the original row's dedupe key.
 func TestANoticeItsRecipientCannotTakeReachesItsIssuePageAndOneAlertLive(t *testing.T) {
+	// Not parallel: it sets LEGION_ALERT_TOPIC for the whole process with t.Setenv (startNoticeCoreLive), and it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	p := startNoticeCoreLive(t)
 	var absent liveNotice
 	p.step("an-absent-architect-gets-no-publish", func() {
@@ -134,21 +135,21 @@ func TestANoticeItsRecipientCannotTakeReachesItsIssuePageAndOneAlertLive(t *test
 }
 
 type liveNotice struct {
-	id int64
+	id            int64
 	issue, marker string
-	raised time.Time
+	raised        time.Time
 }
 
 func (n liveNotice) key() string { return record.OutboxKey(n.id) }
 
 type noticeCoreLive struct {
 	*rig
-	pub *rigPublishes
-	alerts *pubsubStandin
-	alertRoute *alertline.Route
+	pub                                       *rigPublishes
+	alerts                                    *pubsubStandin
+	alertRoute                                *alertline.Route
 	absentIssue, suspendedIssue, runningIssue string
-	architect, controller claim.Token
-	rows []liveNotice
+	architect, controller                     claim.Token
+	rows                                      []liveNotice
 }
 
 func startNoticeCoreLive(t *testing.T) *noticeCoreLive {
@@ -262,10 +263,16 @@ func (p *noticeCoreLive) requireAbsent(key string) {
 	}
 	if err := store.Transact(p.t.Context(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := p.records.Issue(ctx, tx, key)
-		if err != nil { return err }
-		if issue == nil { return fmt.Errorf("%s is missing from the daemon", key) }
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("%s is missing from the daemon", key)
+		}
 		run, err := p.records.RoleRun(ctx, tx, token, *issue, claim.RoleArchitect)
-		if err != nil { return err }
+		if err != nil {
+			return err
+		}
 		if why, pending := workflow.ArchitectStartPending(*issue, 0, run); pending {
 			return fmt.Errorf("%s %s", token, why)
 		}
@@ -276,7 +283,7 @@ func (p *noticeCoreLive) requireAbsent(key string) {
 }
 
 func (p *noticeCoreLive) raise(issue string, drop bool) liveNotice {
-	n := liveNotice{issue: issue, marker: "RIG-NOTICE-"+randomSuffix(p.t), raised: time.Now().UTC()}
+	n := liveNotice{issue: issue, marker: "RIG-NOTICE-" + randomSuffix(p.t), raised: time.Now().UTC()}
 	row, err := record.NewOutboxRow(issue, record.Notice{Kind: liveNoticeKind, Role: claim.RoleArchitect, Reason: n.marker}, n.raised)
 	if err == nil {
 		err = store.Transact(p.t.Context(), p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -321,10 +328,14 @@ func (p *noticeCoreLive) withholdRole(session string) func() {
 	ctx, cancel := context.WithTimeout(p.t.Context(), 15*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, p.listenerURL+"/v1/interests/"+url.PathEscape(session), nil)
-	if err != nil { p.fails("release-envoy-role", "build request: %v", err) }
+	if err != nil {
+		p.fails("release-envoy-role", "build request: %v", err)
+	}
 	request.Header.Set("Authorization", "Bearer "+p.listenerToken)
 	response, err := rigListenerClient.Do(request)
-	if err != nil { p.fails("release-envoy-role", "remove %s's interests: %v", session, err) }
+	if err != nil {
+		p.fails("release-envoy-role", "remove %s's interests: %v", session, err)
+	}
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
 		p.fails("release-envoy-role", "remove %s's interests: HTTP %d, want 204", session, response.StatusCode)
@@ -357,18 +368,24 @@ func (p *noticeCoreLive) noPublish(n liveNotice, until time.Time) {
 }
 
 type liveNoticeMessage struct {
-	ID string `json:"id"`
-	Body string `json:"body"`
+	ID        string    `json:"id"`
+	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
 func (p *noticeCoreLive) issueMessages(n liveNotice) []liveNoticeMessage {
-	if n.id == 0 { p.fails("row", "no raised notice was available for this check") }
-	var threads []struct{ Message liveNoticeMessage `json:"message"` }
+	if n.id == 0 {
+		p.fails("row", "no raised notice was available for this check")
+	}
+	var threads []struct {
+		Message liveNoticeMessage `json:"message"`
+	}
 	dispatchCall(p.t, p.scratch.base, http.MethodGet, "/api/v1/issues/"+n.issue+"/messages", nil, &threads)
 	var found []liveNoticeMessage
 	for _, thread := range threads {
-		if strings.Contains(thread.Message.Body, n.marker) { found = append(found, thread.Message) }
+		if strings.Contains(thread.Message.Body, n.marker) {
+			found = append(found, thread.Message)
+		}
 	}
 	return found
 }
@@ -394,13 +411,17 @@ func (p *noticeCoreLive) alertMessages(n liveNotice) []map[string]string {
 	key := fmt.Sprintf("legion/%s/outbox/%d", p.cfg.Project, n.id)
 	var found []map[string]string
 	for _, message := range messages {
-		if message["key"] == key || strings.Contains(message["instructions"], n.marker) { found = append(found, message) }
+		if message["key"] == key || strings.Contains(message["instructions"], n.marker) {
+			found = append(found, message)
+		}
 	}
 	return found
 }
 
 func (p *noticeCoreLive) oneAlert(n liveNotice) {
-	if n.id == 0 { p.fails("row", "no raised notice was available for this check") }
+	if n.id == 0 {
+		p.fails("row", "no raised notice was available for this check")
+	}
 	if !testwait.Holds(liveNoticeIssueBudget, 250*time.Millisecond, func() bool { return p.rowLeft(n) }) {
 		p.fails("row-ended", "row %d did not finish both fallback effects", n.id)
 	}
@@ -410,7 +431,9 @@ func (p *noticeCoreLive) oneAlert(n liveNotice) {
 		!strings.Contains(found[0]["instructions"], n.marker) {
 		p.fails("one-alert", "topic got %+v for row %d, want one notification keyed %q with kind %s, issue %s and the notice's reason", found, n.id, key, liveNoticeKind, n.issue)
 	}
-	if got := p.issueMessages(n); len(got) != 1 { p.fails("issue-once", "row %d has %d issue posts after settlement", n.id, len(got)) }
+	if got := p.issueMessages(n); len(got) != 1 {
+		p.fails("issue-once", "row %d has %d issue posts after settlement", n.id, len(got))
+	}
 	p.note("deployment topic got %+v", found[0])
 }
 
@@ -429,9 +452,11 @@ func (p *noticeCoreLive) awaitPublish(n liveNotice, status int, dropped bool) ri
 
 func (p *noticeCoreLive) onlyPublish(n liveNotice, status int, dropped bool) rigPublish {
 	seen := p.pub.of(n.key())
-	if len(seen) != 1 { p.fails("one-publish", "row %d reached the listener %d times, want one: %+v", n.id, len(seen), seen) }
+	if len(seen) != 1 {
+		p.fails("one-publish", "row %d reached the listener %d times, want one: %+v", n.id, len(seen), seen)
+	}
 	answer := seen[0]
-	wanted := notify.RoleTopicPrefix+string(p.architect)
+	wanted := notify.RoleTopicPrefix + string(p.architect)
 	if (answer.topic != wanted && answer.topic != notify.RoleTopicPrefix+p.cfg.Project+"."+string(p.architect)) ||
 		answer.status != status || answer.dropped != dropped || rigEventID([]byte(answer.answer)) == "" {
 		p.fails("publish-answer", "row %d: %+v, want a real HTTP %d acceptance for %s, answer dropped=%t", n.id, answer, wanted, dropped)
@@ -443,8 +468,8 @@ func (p *noticeCoreLive) onlyPublish(n liveNotice, status int, dropped bool) rig
 func (p *noticeCoreLive) keptOnce(n liveNotice, answer rigPublish) storedMessage {
 	var found []storedMessage
 	event := rigEventID([]byte(answer.answer))
-	for _, name := range []string{string(p.architect), p.cfg.Project+"."+string(p.architect)} {
-		for _, msg := range p.nats.storedOn("notifications.envoy.kept.for.*.role."+name) {
+	for _, name := range []string{string(p.architect), p.cfg.Project + "." + string(p.architect)} {
+		for _, msg := range p.nats.storedOn("notifications.envoy.kept.for.*.role." + name) {
 			var envelope struct {
 				Key string `json:"dedupe_key"`
 			}
@@ -482,12 +507,18 @@ func (p *noticeCoreLive) oneKeptLog(n liveNotice, event string) {
 func (p *noticeCoreLive) heldAcrossRetry(n liveNotice) {
 	var attempts int
 	if !testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
-		if len(p.pub.of(n.key())) != 1 { p.fails("no-republish", "row %d was published again before any take", n.id) }
+		if len(p.pub.of(n.key())) != 1 {
+			p.fails("no-republish", "row %d was published again before any take", n.id)
+		}
 		var state []byte
 		err := p.st.Pool().QueryRow(p.t.Context(), `select state from core_obligation_tables where project = $1 and core = 'notice'`, p.cfg.Project).Scan(&state)
-		if err != nil { p.fails("held-state", "read notice core state: %v", err) }
+		if err != nil {
+			p.fails("held-state", "read notice core state: %v", err)
+		}
 		var run noticeRun
-		if err := json.Unmarshal(state, &run); err != nil { p.fails("held-state", "decode notice core state: %v", err) }
+		if err := json.Unmarshal(state, &run); err != nil {
+			p.fails("held-state", "decode notice core state: %v", err)
+		}
 		x, held := heldNotice(run.State, noticeID(n.id))
 		if err := p.st.Pool().QueryRow(p.t.Context(), `select attempts from outbox where id = $1`, n.id).Scan(&attempts); err != nil {
 			p.fails("held-row", "row %d must wait for an actual take, read attempts: %v", n.id, err)
@@ -500,26 +531,28 @@ func (p *noticeCoreLive) heldAcrossRetry(n liveNotice) {
 }
 
 type liveNoticeReport struct {
-	EventID string `json:"event_id"`
-	Source string `json:"source"`
-	SourceEventID string `json:"source_event_id"`
+	EventID         string `json:"event_id"`
+	Source          string `json:"source"`
+	SourceEventID   string `json:"source_event_id"`
 	SourceDedupeKey string `json:"source_dedupe_key"`
-	Topic string `json:"topic"`
-	DedupeKey string `json:"dedupe_key"`
-	Payload string `json:"payload"`
-	IssuedAt int64 `json:"issued_at"`
-	stored time.Time
-	raw json.RawMessage
+	Topic           string `json:"topic"`
+	DedupeKey       string `json:"dedupe_key"`
+	Payload         string `json:"payload"`
+	IssuedAt        int64  `json:"issued_at"`
+	stored          time.Time
+	raw             json.RawMessage
 }
 
 func (r liveNoticeReport) issued() time.Time { return time.UnixMilli(r.IssuedAt).UTC() }
 
 func (p *noticeCoreLive) reports(n liveNotice) []liveNoticeReport {
-	subject := "notifications.legion."+p.cfg.Project+".reports"
+	subject := "notifications.legion." + p.cfg.Project + ".reports"
 	var found []liveNoticeReport
 	for _, msg := range p.nats.storedOn(subject) {
 		var report liveNoticeReport
-		if err := json.Unmarshal(msg.data, &report); err != nil { p.fails("report-wire", "decode %s at stream sequence %d: %v", subject, msg.seq, err) }
+		if err := json.Unmarshal(msg.data, &report); err != nil {
+			p.fails("report-wire", "decode %s at stream sequence %d: %v", subject, msg.seq, err)
+		}
 		if report.SourceDedupeKey == n.key() {
 			report.stored = msg.at
 			report.raw = msg.data
@@ -535,7 +568,7 @@ func (p *noticeCoreLive) awaitReport(n liveNotice, prefix, event string, until t
 		p.fails("real-report", "no %s report on notifications.legion.%s.reports for %s by %s", prefix, p.cfg.Project, n.key(), until)
 	}
 	report := reports[0]
-	role := string(p.architect)+"."
+	role := string(p.architect) + "."
 	if len(reports) != 1 || report.Source != "envoy" || report.Topic != "notifications.legion."+p.cfg.Project+".reports" ||
 		report.EventID == "" || event == "" || report.SourceEventID != event || report.IssuedAt <= 0 || report.stored.After(until) ||
 		(!strings.HasPrefix(report.DedupeKey, prefix+role) && !strings.HasPrefix(report.DedupeKey, prefix+p.cfg.Project+"."+role)) {
@@ -574,19 +607,29 @@ func (p *noticeCoreLive) taken(n liveNotice, held api.OperatorClaim, event strin
 }
 
 func (p *noticeCoreLive) noController() {
-	if len(p.rows) == 0 { p.fails("no-probes", "no notice rows were raised") }
+	if len(p.rows) == 0 {
+		p.fails("no-probes", "no notice rows were raised")
+	}
 	held := p.holder(p.controller)
-	copies := p.nats.storedOn("notifications.agent."+held.Session)
+	copies := p.nats.storedOn("notifications.agent." + held.Session)
 	var wrong []string
 	for _, n := range p.rows {
 		for _, attempt := range p.pub.of(n.key()) {
-			if strings.HasSuffix(attempt.topic, string(p.controller)) { wrong = append(wrong, n.key()+" on "+attempt.topic) }
+			if strings.HasSuffix(attempt.topic, string(p.controller)) {
+				wrong = append(wrong, n.key()+" on "+attempt.topic)
+			}
 		}
 		for _, copy := range copies {
-			if strings.Contains(string(copy.data), n.marker) { wrong = append(wrong, n.key()+" stored for "+held.Session) }
+			if strings.Contains(string(copy.data), n.marker) {
+				wrong = append(wrong, n.key()+" stored for "+held.Session)
+			}
 		}
 	}
-	if len(wrong) != 0 { p.fails("controller-copy", "the live controller got notices: %v", wrong) }
+	if len(wrong) != 0 {
+		p.fails("controller-copy", "the live controller got notices: %v", wrong)
+	}
 	p.note("no controller publish or stored copy of the %d raised notices", len(p.rows))
-	if len(p.rows) != 5 { p.fails("probe-count", "%d notice rows reached the proof, want five", len(p.rows)) }
+	if len(p.rows) != 5 {
+		p.fails("probe-count", "%d notice rows reached the proof, want five", len(p.rows))
+	}
 }

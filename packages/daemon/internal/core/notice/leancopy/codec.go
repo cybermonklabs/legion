@@ -45,10 +45,7 @@ type Target struct {
 	Role       int64
 }
 
-type Holder struct {
-	State    notice.HolderState
-	Eligible bool
-}
+type Holder = notice.Holder
 
 type Notice struct {
 	ID       int64
@@ -99,20 +96,18 @@ func (n *Names) Target(t notice.Target) Target {
 	return Target{Role: n.Number(t.Role())}
 }
 
-func holder(h notice.Holder) Holder { return Holder{State: h.State, Eligible: h.Eligible} }
-
 func (n *Names) Notice(x notice.Notice) Notice {
 	return Notice{ID: n.Number(x.ID), To: n.Target(x.To), Kind: x.Kind, Created: int64(x.Created), Attempts: x.Attempts,
 		Sent: int64(x.Sent), Awaiting: x.Awaiting}
 }
 
 func (n *Names) State(s notice.State) State {
-	w := State{Controller: holder(s.Controller), Now: int64(s.Now)}
+	w := State{Controller: s.Controller, Now: int64(s.Now)}
 	for _, x := range s.Notices {
 		w.Notices = append(w.Notices, n.Notice(x))
 	}
 	for _, p := range s.Holders {
-		w.Holders = append(w.Holders, RoleHolder{Role: n.Number(p.Role), Holder: holder(p.Holder)})
+		w.Holders = append(w.Holders, RoleHolder{Role: n.Number(p.Role), Holder: p.Holder})
 	}
 	return w
 }
@@ -125,7 +120,7 @@ func (n *Names) Event(e notice.Event) Event {
 	case notice.EventResult:
 		w.ID, w.Attempt, w.Outcome = n.Number(e.ID), e.Attempt, e.Outcome
 	case notice.EventHolder:
-		w.Target, w.Holder = n.Target(e.Target), holder(e.Holder)
+		w.Target, w.Holder = n.Target(e.Target), e.Holder
 	case notice.EventExpired, notice.EventTaken:
 		w.ID, w.Target = n.Number(e.ID), n.Target(e.Target)
 	}
@@ -204,10 +199,7 @@ func (n *Names) EncodeCarrierEvent(e notice.CarrierEvent) []byte {
 func (n *Names) EncodeCarrierResult(r notice.CarrierResult) []byte {
 	var w leancodec.Writer
 	PutState(&w, n.State(r.State))
-	w.Len(len(r.Effects))
-	for _, f := range r.Effects {
-		PutEffect(&w, n.Effect(f))
-	}
+	leancodec.List(&w, r.Effects, func(w *leancodec.Writer, f notice.Effect) { PutEffect(w, n.Effect(f)) })
 	if r.Outage.Carrier == "" {
 		w.Nat(0)
 	} else {

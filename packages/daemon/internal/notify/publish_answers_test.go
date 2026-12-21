@@ -226,8 +226,9 @@ func capturedFixtureProblems(fixtures capturedFixtures, id string) []string {
 	if fixture.Listener != listener {
 		fail("was captured from the listener at %q, not at %s", fixture.Listener, listener)
 	}
-	commandPin, _, _ := strings.Cut(strings.TrimPrefix(fixture.Command, command), " ")
-	if !capturedCommit.MatchString(fixture.Base) || !strings.HasPrefix(fixture.Command, command) || commandPin != listener || fixture.Run == "" {
+	rest, prefixed := strings.CutPrefix(fixture.Command, command)
+	commandPin, _, _ := strings.Cut(rest, " ")
+	if !capturedCommit.MatchString(fixture.Base) || !prefixed || commandPin != listener || fixture.Run == "" {
 		fail("names no capture that made it: base %q, command %q, run %q", fixture.Base, fixture.Command, fixture.Run)
 	}
 	problems = append(problems, captureRequestProblems(id, fixture.Request, body, fixtures.kept)...)

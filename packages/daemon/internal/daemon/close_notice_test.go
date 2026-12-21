@@ -167,18 +167,16 @@ func (r *newsPathRig) publishesTo(token claim.Token) []outboxPublish {
 	return found
 }
 
-// recordedClosePublisher records each attempt before sending it through the HTTP publisher to a
-// storingListener. The listener's stored keys count logical deliveries, not successful calls.
+// recordedClosePublisher records each attempt before the receipt-capable HTTP publisher sends it.
+// The case reads the listener's stored keys separately before it reports a take.
 type recordedClosePublisher struct {
 	outboxNotices
-	attempts *outboxPublisher
+	attempts []outboxPublish
 }
 
-func (p *recordedClosePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	if _, err := p.attempts.Publish(ctx, topic, message, payload, key); err != nil {
-		return "", err
-	}
-	return p.outboxNotices.Publish(ctx, topic, message, payload, key)
+func (p *recordedClosePublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, keep time.Duration) (notify.Delivery, error) {
+	p.attempts = append(p.attempts, outboxPublish{topic: topic, message: message, key: key})
+	return p.outboxNotices.PublishKeptNotice(ctx, topic, message, payload, key, keep)
 }
 
 // movedAt is the span a fact was applied in: every moment the engine read while applying it lies
@@ -463,7 +461,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("3 a person's done of a merged child tells the checking role's worker in its phase turn once", func(t *testing.T) {
 		t.Parallel()
-		r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester}, phase.Implementing)
+		r := childCloseRig(t, workflow.Config{ProductionCheckRole: claim.RoleTester, ProductionCheckBound: time.Hour}, phase.Implementing)
 		r.markRunStarted(pathChild)
 		r.complete(pathChild)
 		if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Testing {
@@ -487,6 +485,15 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 		mark := r.markFor(tester.token)
 		_, moved := r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
+		check := readProductionCheck(t, r.pool, r.records, pathChild)
+		if !check.Open() || !check.LookOpen || check.Looks != 1 || check.Role != claim.RoleTester ||
+			record.CheckGeneration(check) != 1 || check.MergeSHA != "merge-801" {
+			t.Fatalf("the production check after close = %+v, want the first open look of run 1 at merge-801 for the tester", check)
+		}
+		if held := tester.machine.Claim(); held.Token != tester.token || held.State != supervise.StateWorking ||
+			held.Pending == nil || held.Pending.ID != tester.task.ID || held.Pending.ConfirmedAt.IsZero() {
+			t.Fatalf("the checking claim after close = %+v, want %s still working its confirmed testing task %s", held, tester.token, tester.task.ID)
+		}
 		// The tester is kept as the checking role's worker, not as the retro's agent, which is
 		// the implementer.
 		r.toldTurnStops(mark, tester.token, pathChild, record.DoneStatus, moved, false)
@@ -570,43 +577,74 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("the role messages to %s since the done = %+v, want the one notice", turn.token, rows)
 		}
-		key := record.OutboxKey(rows[0].id)
+		row := record.OutboxRow{ID: rows[0].id, Kind: rows[0].kind, Issue: rows[0].issue}
+		key := record.OutboxKey(row.ID)
 
-		// The listener stores the first publish but answers 503 maybe_stored. The retry passes
-		// through the production HTTP publisher and is answered as a duplicate of that key.
+		// A refusal before storage can be retried. If that retry might have been stored, another
+		// send could double the notice when Envoy hands its retained copy to the recipient.
 		listener := &storingListener{stored: map[string]bool{}}
-		server := httptest.NewServer(listener)
+		refused := false
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			listener.mu.Lock()
+			first := !refused
+			refused = true
+			listener.mu.Unlock()
+			if first {
+				http.Error(w, "Envoy could not send the publish", http.StatusServiceUnavailable)
+				return
+			}
+			listener.ServeHTTP(w, req)
+		}))
 		t.Cleanup(server.Close)
-		r.runner.notices = &recordedClosePublisher{outboxNotices: notify.New(server.URL, ""), attempts: r.notices}
-		r.run(ofKind(record.OutboxKindRoleMessage))
+		publisher := &recordedClosePublisher{outboxNotices: notify.New(server.URL, "").WithSourceSession("legion-daemon:LEGION")}
+		r.runner.notices = publisher
+		run := func() {
+			t.Helper()
+			if err := r.runner.runRow(r.ctx, row); err != nil {
+				t.Fatalf("run close notice %d: %v", row.ID, err)
+			}
+		}
+		run()
 		if still, attempts := r.still(rows[0]); !still || attempts != 1 {
-			t.Fatalf("the notice's row after a maybe_stored answer is held %t on %d attempts, want it waiting on its backoff after one", still, attempts)
+			t.Fatalf("after a refusal before storage, the notice is held %t on %d attempts; want it waiting on its backoff after one", still, attempts)
 		}
 		r.later(time.Minute)
-		r.run(ofKind(record.OutboxKindRoleMessage))
-		if still, attempts := r.still(rows[0]); still {
-			t.Fatalf("the notice's row after its retry is held on %d attempts, want it finished", attempts)
+		run()
+		r.later(time.Minute)
+		run()
+		if still, _ := r.still(rows[0]); !still {
+			t.Fatal("the retry's uncertain answer finished the row without a take")
 		}
-		published := r.publishesTo(turn.token)[mark.published:]
+		published := publisher.attempts
 		if len(published) != 2 {
-			t.Fatalf("the publishes to %s's role topic = %+v, want the first attempt and its retry", turn.token, published)
+			t.Fatalf("publishes = %+v, want the refused attempt and its retry, but no resend after maybe_stored", published)
 		}
+		topic := notify.RoleTopicPrefix + string(turn.token)
 		for _, attempt := range published {
-			if attempt.key != key || attempt.message != published[0].message {
-				t.Fatalf("the publishes to %s's role topic = %+v, want each attempt of the one row under its key %s, saying the same", turn.token, published, key)
+			if attempt.topic != topic || attempt.key != key || attempt.message != published[0].message {
+				t.Fatalf("publishes = %+v, want both to %s under key %s with the same text", published, topic, key)
 			}
 		}
 		wantTurnStops(t, published[1].message, pathChild, record.DoneStatus, moved, true)
+		listener.mu.Lock()
+		keys, answered, stored := append([]string(nil), listener.keys...), append([]int(nil), listener.answered...), len(listener.stored)
+		storedKey := listener.stored[key]
+		listener.mu.Unlock()
+		if len(keys) != 1 || keys[0] != key || stored != 1 || !storedKey ||
+			len(answered) != 1 || answered[0] != http.StatusServiceUnavailable {
+			t.Fatalf("after the refused attempt, the listener received keys %q, stored %d copies and answered %v; want one copy under %s, answered maybe_stored", keys, stored, answered, key)
+		}
+		takePublishedNotice(t, r.runner, published[1], r.runner.now())
+		run()
+		if still, attempts := r.still(rows[0]); still {
+			t.Fatalf("the notice's row after its take is held on %d attempts, want it finished", attempts)
+		}
+		run()
+		if got := len(publisher.attempts); got != len(published) {
+			t.Fatalf("replaying the finished row made %d publishes, want the original %d attempts only", got, len(published))
+		}
 		if after := r.seenSince(mark.row, roleMessagesTo(turn.token)); len(after) != 1 {
 			t.Fatalf("the role messages to %s after the replay = %+v, want the one notice", turn.token, after)
-		}
-		listener.mu.Lock()
-		defer listener.mu.Unlock()
-		if len(listener.keys) != 2 || listener.keys[0] != key || listener.keys[1] != key ||
-			len(listener.stored) != 1 || !listener.stored[key] || len(listener.answered) != 2 ||
-			listener.answered[0] != http.StatusServiceUnavailable || listener.answered[1] != http.StatusOK {
-			t.Fatalf("the listener received keys %q, stored %v and answered %v, want two attempts under %s, one stored delivery and answers 503 then 200",
-				listener.keys, listener.stored, listener.answered, key)
 		}
 	})
 

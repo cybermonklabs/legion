@@ -34,14 +34,10 @@ import (
 // the person's word on the ancestor's document has moved, and it is told.
 //
 // LEGION-208's spec step stands open on the person's approval of version 3 of LEGION-100's
-// document, which LEGION-100's own spec gate holds, and both trees run. The review, the ancestor's
-// version 4 and the person's approval of it reach the engine as Dispatch's artifact events do, so
-// the rows are the ones the workflow writes. Each row's first attempt finds no session holding its
-// architect's role, and waits. Where the approval lands while the ancestor's copy waits, that copy
-// finishes with nothing published and one line naming the row, the ancestor and both versions.
-// Where the approval reached the daemon before the changes request's event did, the workflow
-// queues no copy on the ancestor, and one line says so. The control is a request no approval
-// followed, which both architects are told.
+// document, which LEGION-100's own spec gate holds, and both trees run. A copy Envoy has already
+// kept cannot be withdrawn by the daemon. A later approval stops new sends of that copy; if no
+// session takes it by its original bound, the fallback reports supersession, not the old request.
+// An approval before the ancestor copy's first attempt or before it is queued needs no fallback.
 func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testing.T) {
 	t.Parallel()
 	asked := basisSeedApprovedAt.Add(time.Hour)
@@ -59,21 +55,23 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 	const supersededAtQueue = "workflow: the person's approval followed the changes request on the ancestor's document, so its architect is not told it"
 	for _, tc := range []struct {
 		name string
-		// queued are the facts applied before the first attempt, and waited those applied while
-		// the rows wait for their architects.
-		queued, waited []intake.Fact
-		// queuedOnAncestor is whether the workflow queues the ancestor's copy, and toldAncestor
-		// whether the ancestor's architect is told it.
-		queuedOnAncestor, toldAncestor bool
+		// waited facts follow the first attempt at the root's copy. deferAncestor leaves the
+		// ancestor's copy unraised during that attempt.
+		queued, waited                  []intake.Fact
+		queuedOnAncestor, deferAncestor bool
+		toldAncestor                    bool
 	}{
 		{name: "the person approved a later version while the ancestor's copy waited",
 			queued: []intake.Fact{changes}, waited: []intake.Fact{newer, approved}, queuedOnAncestor: true},
+		{name: "the person approved after queueing but before the ancestor's first attempt",
+			queued: []intake.Fact{changes}, waited: []intake.Fact{newer, approved}, queuedOnAncestor: true, deferAncestor: true},
 		{name: "the person's approval of a later version reached the daemon before the changes request",
 			queued: []intake.Fact{newer, approved, changes}},
 		{name: "no approval followed the request",
 			queued: []intake.Fact{changes}, queuedOnAncestor: true, toldAncestor: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			rig := newBasisSeedRig(t)
 			rig.openOnBasis(basisSeedRoot, basisSeedRootDoc)
@@ -122,39 +120,120 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 				}
 			}
 			publisher := &holderPublisher{}
-			publisher.setAbsent(architectTopic(t, basisSeedRoot), architectTopic(t, basisSeedAncestor))
+			registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses-controller")
+			publisher.holds(legionController, "ses-controller")
+			rootTopic, ancestorTopic := architectTopic(t, basisSeedRoot), architectTopic(t, basisSeedAncestor)
+			publisher.setAbsent(rootTopic, ancestorTopic)
 			var logged bytes.Buffer
-			clock := time.Now()
+			clock := time.Now().UTC().Truncate(time.Millisecond).Add(time.Millisecond)
+			raisedAt := clock
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: rig.pool, dispatchProject: "LEGION", records: rig.records,
 				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, rig.pool), project: "legion", gatedSteps: steps, now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatalf("first attempt: %v", err)
+			outputs := captureNoticeOutputs(t, runner)
+			type copyTo struct {
+				issue, topic string
+				queuedRow
+				takes bool
 			}
-			if told := basisChangesTold(t, publisher); len(told) != 0 {
-				t.Fatalf("told %v on the attempt no session holds either architect's role, want every row waiting", told)
+			copies := []copyTo{{issue: basisSeedRoot, topic: rootTopic, queuedRow: root[0], takes: true}}
+			if tc.queuedOnAncestor && !tc.deferAncestor {
+				copies = append(copies, copyTo{issue: basisSeedAncestor, topic: ancestorTopic, queuedRow: ancestor[0], takes: tc.toldAncestor})
+			}
+			run := func(row record.OutboxRow) {
+				t.Helper()
+				if err := runner.runRow(ctx, row); err != nil {
+					t.Fatalf("run notice %d of %s: %v", row.ID, row.Issue, err)
+				}
+			}
+			pass := func() {
+				t.Helper()
+				due, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindNotice}, clock)
+				if err != nil {
+					t.Fatalf("list due notices: %v", err)
+				}
+				for _, row := range due {
+					run(row)
+				}
+			}
+			for _, copy := range copies {
+				run(record.OutboxRow{ID: copy.id, Issue: copy.issue, Kind: record.OutboxKindNotice})
+				if _, held := outboxRowOf(t, rig.pool, copy.id); !held {
+					t.Fatalf("the notice %d for %s finished before its architect took it", copy.id, copy.issue)
+				}
+			}
+			kept := publisher.keptCopies()
+			if _, published := publisher.snapshot(); len(published) != 0 || len(kept) != len(copies) {
+				t.Fatalf("with neither architect holding its role, Envoy stored %+v and kept %+v; want the %d held copies only", published, kept, len(copies))
+			}
+			for i, copy := range copies {
+				p := kept[i]
+				if p.topic != copy.topic || p.key != record.OutboxKey(copy.id) || !reflect.DeepEqual(p.payload, copy.notice) {
+					t.Fatalf("Envoy kept %+v, want notice %d under its own key for %s with the queued review", p, copy.id, copy.topic)
+				}
 			}
 
 			applyFacts(t, rig.pool, engine, tc.waited)
+			if gate := rig.gate(); !gate.OnBasis() || gate.ArtifactID != basisSeedRootDoc ||
+				gate.LatestVersion != 4 || gate.Basis.Version != 3 || gate.Basis.Issue != basisSeedAncestor {
+				t.Fatalf("the root's step = %+v, want it still open on its own version 4 and the ancestor's approval of version 3", gate)
+			}
 			publisher.setAbsent()
+			clock = clock.Add(time.Minute)
+			pass()
+			if got := publisher.keptCopies(); len(got) != len(kept) {
+				t.Fatalf("Envoy kept another copy: %+v, want only the original %+v", got, kept)
+			}
+			_, delivered := publisher.snapshot()
+			for _, published := range delivered {
+				notice, ok := published.payload.(record.Notice)
+				if published.topic != ancestorTopic || !ok || notice.Kind == want.Kind {
+					t.Fatalf("Envoy stored %+v after the wait; want only other notices to the ancestor, no new basis copy or relay", published)
+				}
+				takePublishedNotice(t, runner, published, clock)
+			}
+			for i, copy := range copies {
+				if copy.takes {
+					takePublishedNotice(t, runner, kept[i], clock)
+				}
+			}
+			pass()
+			for _, copy := range copies {
+				if _, held := outboxRowOf(t, rig.pool, copy.id); held == copy.takes {
+					t.Fatalf("notice %d of %s is held %t after take=%t, want only the untaken copy held", copy.id, copy.issue, held, copy.takes)
+				}
+			}
+			outputs.requireCount(t, basisSeedAncestor, 0)
+			if posts := outputs.board.postsOn(basisSeedRoot); len(posts) != 0 {
+				t.Fatalf("the root's notice was written on its issue instead of taken: %q", posts)
+			}
+
+			if tc.queuedOnAncestor && !tc.deferAncestor && !tc.toldAncestor {
+				clock = raisedAt.Add(noticeBound)
+				pass()
+				posts := outputs.requireCount(t, basisSeedAncestor, 1)
+				const superseded = "The changes request for version 3 was superseded by approval of version 4."
+				neutral := func(text string) bool {
+					return strings.Contains(text, superseded) && !strings.Contains(text, "requested changes on version 3") &&
+						!strings.Contains(text, changes.Reason)
+				}
+				_, alerts := outputs.alerts.state()
+				if !strings.Contains(posts[0], record.MessageMarker(ancestor[0].id)) ||
+					!neutral(posts[0]) || alertsKeyed(outputs.alerts, ancestor[0].id) != 1 || !neutral(alerts[0]["instructions"]) {
+					t.Fatalf("expired ancestor copy: issue post %q, alerts %+v; want one neutral supersession report in each under the original row's key", posts, alerts)
+				}
+			}
+			if _, stored := publisher.snapshot(); len(stored) != len(delivered) || len(publisher.keptCopies()) != len(kept) {
+				t.Fatalf("the receipt or expiry caused a new publish: started with stored %+v, kept %+v; now stored %+v, kept %+v", delivered, kept, stored, publisher.keptCopies())
+			}
 			left := func() int {
 				return outboxRowsOfKind(t, rig.pool, basisSeedRoot, record.OutboxKindNotice) +
 					outboxRowsOfKind(t, rig.pool, basisSeedAncestor, record.OutboxKindNotice)
 			}
-			for run := 0; run < 5 && left() > 0; run++ {
-				clock = clock.Add(time.Hour)
-				if err := runner.RunOnce(ctx); err != nil {
-					t.Fatalf("attempt after the wait %d: %v", run, err)
-				}
-			}
 			if rows := left(); rows != 0 {
 				t.Fatalf("%d notice rows of the root and the ancestor left, want every row finished; log %s", rows, logged.String())
 			}
-			wantTold := map[string]int{basisSeedRoot: 1}
-			if tc.toldAncestor {
-				wantTold[basisSeedAncestor] = 1
-			}
-			if told := basisChangesTold(t, publisher); !reflect.DeepEqual(told, wantTold) {
-				t.Fatalf("basis-changes-requested told to the architects of %v, want %v", told, wantTold)
+			if rows := outboxRowsOfKindAnywhere(t, rig.pool, record.OutboxKindControllerNotice); rows != 0 {
+				t.Fatalf("%d controller notices queued, want no relay of a basis changes request", rows)
 			}
 			dropped := textLines(logged.String(), supersededAtDelivery)
 			var basisDropped []string
@@ -165,7 +244,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 					}
 				}
 			}
-			if !tc.queuedOnAncestor || tc.toldAncestor {
+			if !tc.deferAncestor {
 				if len(basisDropped) != 0 {
 					t.Fatalf("logged %q, want no basis-changes-requested row finished without publishing", basisDropped)
 				}
@@ -208,24 +287,4 @@ func basisChangesRows(t *testing.T, pool *store.Pool, issue string) []queuedRow 
 		notices = append(notices, queuedRow{id: row.ID, notice: notice})
 	}
 	return notices
-}
-
-// basisChangesTold is how many basis-changes-requested notices were published to the architect of
-// the root and to the architect of the ancestor, by the issue whose architect it is.
-func basisChangesTold(t *testing.T, publisher *holderPublisher) map[string]int {
-	t.Helper()
-	_, delivered := publisher.snapshot()
-	told := map[string]int{}
-	for _, published := range delivered {
-		notice, ok := published.payload.(record.Notice)
-		if !ok || notice.Kind != "basis-changes-requested" {
-			continue
-		}
-		for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
-			if published.topic == architectTopic(t, key) {
-				told[key]++
-			}
-		}
-	}
-	return told
 }

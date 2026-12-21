@@ -74,13 +74,8 @@ type Notice struct {
 	// The moment is kept here rather than read back from the row's next_at because the two part
 	// company: a failed attempt rewrites next_at to its backoff (RetryOutbox), while the turn the
 	// pacing gave this wake never moves. The outbox writes that wake's one line from it, on
-	// whichever attempt publishes (the daemon's wakeRan), and a ready that releases the
-	// architect's waiting notices leaves the row where it stands only while the moment is still
-	// ahead (the daemon's releaseWaiting), so a catch-up still held stays held, and one whose turn
-	// has come is released like any other notice rather than waiting out a backoff the pacing
-	// never asked for. It is the daemon's own bookkeeping, so the publish drops it (Published) as
-	// it drops ResendOf; a re-held copy keeps it for that one line alone, its next_at being the
-	// re-send delay (the daemon's noticeAnswered).
+	// whichever attempt publishes (the daemon's wakeRan). It is the daemon's own bookkeeping, so the
+	// publish drops it (Published) as it drops ResendOf.
 	PacedAt time.Time `json:"paced_at,omitzero"`
 	// PacedFrom is the moment the engine wrote the row held, on the clock the let-out is read on,
 	// and the two travel together: PacedAt less PacedFrom is how long the pacing held this wake,
@@ -96,7 +91,7 @@ type Notice struct {
 	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
 	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
 	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy.
+	// at the publish.
 	PacedTurns int `json:"paced_turns,omitempty"`
 	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
 	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
@@ -107,7 +102,7 @@ type Notice struct {
 	// outbox published it (the daemon's wakeRan). The let-out writes them with PacedAt
 	// (ReleaseHeldCatchUp) for a row that waited in the queue, and none of them for a row the
 	// pacer let out at its join, which was given no due time; they go where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy. A release before these fields refuses a row that
+	// at the publish. A release before these fields refuses a row that
 	// carries them (DisallowUnknownFields), so the way back of
 	// 20261205212853_claim_launch_failure_times takes them off every notice.
 	PacedDue       time.Time     `json:"paced_due,omitzero"`
@@ -115,8 +110,7 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
-	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
+	// dedupe key (OutboxKey), so the listener's role lane drops a copy that
 	// reaches the holder the original reached within its delivery caches
 	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
 	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
@@ -189,7 +183,7 @@ type Notice struct {
 	// Review is where Dispatch recorded the review a design-approved or design-changes-requested
 	// notice reports: its event's sequence and Dispatch's time of it, each zero when the event or
 	// the read gave none. The outbox keeps it with the decision when nobody in the tree hears the
-	// notice (the daemon's parkDecision, ParkedDecision.At and Seq), so the kept decision is later
+	// notice (the daemon's keepIssueDecision, ParkedDecision.At and Seq), so the kept decision is later
 	// judged against the gate's approval by Dispatch's order, never by the daemon's clock. The
 	// parked-decision controller notice that relays one of those two carries it as the notice did,
 	// and the publish of a relayed changes request asks again of it whether the review stands (the
@@ -792,13 +786,7 @@ func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 // a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
 // the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
 // row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
-// wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
-// the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
-// and only the receipt-timeout path restores the account by hand (the daemon's noticeAnswered).
-// Both then validate the copy before queueing it (reholdNotice, through NewOutboxRow), so a field
-// validateOutboxPayload requires for its kind, as it requires CatchUp of a catch-up notice, is
-// stripped here only together with a restore of its own there, or every re-hold of that kind is
-// refused for want of it (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
+// wakeRan writes it to the log instead).
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})
 	n.ChecksRed = nil
@@ -814,9 +802,7 @@ func (n Notice) Published(id int64) (Notice, string) {
 // catch-up out and the moment its hold began, the turns it waited, and the due time its join was
 // given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedDue, PacedPassedBy,
 // PacedLeftAhead, PacedLate). It is the one statement of which fields that account is, for the
-// publish that strips it (Published, from the zero notice) and the re-hold that puts it back on
-// the copy (the daemon's noticeAnswered), so a field added to the account is stripped and carried
-// alike.
+// publish that strips it (Published, from the zero notice).
 func (n Notice) WithPacingOf(from Notice) Notice {
 	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
 	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
@@ -825,12 +811,12 @@ func (n Notice) WithPacingOf(from Notice) Notice {
 
 // CatchUpIsHeld is whether at, a row's next_at or a notice's PacedAt, is CatchUpHeldAt: the
 // moment of a catch-up the wake pacing still holds in its queue, which is no due moment. The
-// daemon's earlierNoticeFor, catchUpPacing.restore and pacedCatchUps, where it names a row's moment
+// daemon's catchUpPacing.restore and pacedCatchUps, where it names a row's moment
 // in the state's wakesWaiting, test the moment with it, so none of them takes it for a deadline.
 // Two statements of the store compare next_at with CatchUpHeldAt itself (ReleaseHeldCatchUp,
 // CatchUpHeld), and the other readers rely on the held moment sorting after any now: the outbox
-// runs a row only once its next_at has come, and the daemon's releaseWaiting and pacedCatchUps
-// tell a held notice by a PacedAt still ahead of now.
+// runs a row only once its next_at has come, and the daemon's pacedCatchUps tells a held notice
+// by a PacedAt still ahead of now.
 func CatchUpIsHeld(at time.Time) bool {
 	return at.Equal(CatchUpHeldAt)
 }

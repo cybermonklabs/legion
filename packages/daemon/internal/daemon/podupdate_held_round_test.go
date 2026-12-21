@@ -51,8 +51,8 @@ func heldRoundRig(t *testing.T, suspendedBy supervise.SuspendSource) *podUpdateR
 // own executors, each row leased as the outbox leases it: a notice is routed by the notice core
 // over the rig's machines, and a controller notice is published to the controller's role topic,
 // whose live holder is the project's registered controller session. It answers the update-stalled
-// notices published, by topic. Restated for the notice core: a delivered notice's run waits for
-// Envoy's receipt that a session took it, where before it ended at the publish.
+// notices published, by topic. A delivered notice's run waits for Envoy's receipt that a session
+// took it.
 func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	r.t.Helper()
 	registerProjectControllerAs(r.t, r.pool.Config().ConnString(), podUpdateProject, "ses_controller")

@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1497,11 +1496,10 @@ func TestOutboxNoticeKeepsPublisherFailureOwedUntilReceipt(t *testing.T) {
 
 // A role holder the listener calls unresponsive still holds the role: its session is past the live
 // window and inside the gone horizon, so the message is held and published again on the row's
-// backoff rather than taken as a refusal (dispatch://INFRA-392). The refusal comes from a listener
-// answering as the real one does, since what the message's fate turns on is how that body is read.
-// Restated for the notice core: before it, the run answered the listener's error; under the core
-// the failed publish leaves the message held, and the run answers a wait until the row's next
-// attempt, with nothing written on the issue.
+// backoff rather than taken as a refusal. The refusal comes from a listener answering as the real
+// one does, since what the message's fate turns on is how that body is read. The failed publish
+// leaves the message held, and the run answers a wait until the row's next attempt, with nothing
+// written on the issue.
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1522,10 +1520,9 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // A role whose holder does not advertise the message's delivery mode (403 capability) refuses it,
 // and the listener's own NATS grant denies every forward (403 with no reason) until an operator
 // changes it. A holder that did not confirm the message in time (504 receipt_timeout or
-// delivery_failed) is retried. Restated for the notice core: before it, the two refusals ended the
-// row with nothing posted; the core takes a refusal as a recipient that cannot take the notice, so
-// it writes the message on its issue at once with one alert (CHECK's issue-page rule). A 504
-// leaves the message held, and the run answers a wait for the row's retry.
+// delivery_failed) is retried. The core takes a refusal as a recipient that cannot take the notice,
+// so it writes the message on its issue at once with one alert. A 504 leaves the message held, and
+// the run answers a wait for the row's retry.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_impl"`
@@ -1573,87 +1570,6 @@ func roleMessageRunner(t *testing.T, publisher outboxNotices) (*outbox, record.O
 		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now()))
 }
 
-// The bodies of the listener's answers these tests send, each as the real listener writes it
-// (packages/envoy/cmd/listener): its 413 for a message past the server's max payload, in the words
-// notify/testdata/publish/413-forward-too-large.json captured, and its 400 for a field it requires,
-// each an error of its own it writes before it stores anything (notify.ErrMessageRefused), whose
-// bare text the publisher's refusal quotes (listenerTooLargeError, listenerFieldRequiredError); its
-// 404 for a role nobody claims (notify.ErrNoHolder); its 504 for a holder that sent no receipt in
-// time (notify.ErrNotDelivered, receipt_timeout); and the 503 of a bus that did not answer, a plain
-// failure.
-const (
-	listenerTooLargeError      = "too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes"
-	listenerFieldRequiredError = "message is required"
-	listenerTooLarge           = `{"error":"` + listenerTooLargeError + `"}`
-	listenerFieldRequired      = `{"error":"` + listenerFieldRequiredError + `","expected":["message"]}`
-	listenerNoHolder           = `{"error":"no holder for the role","reason":"unclaimed","claim_revision":0}`
-	listenerReceiptTimeout     = `{"error":"event evt-1 was not confirmed by its holder within 4s (receipt_timeout)","reason":"receipt_timeout","event_id":"evt-1","dedupe_key":"legion-outbox:1","holder":"ses_live","attempts":2}`
-	listenerBusDown            = `{"error":"envoy: the message bus did not answer: context deadline exceeded"}`
-)
-
-// listenerStandIn is the Envoy listener as the daemon's own publisher (publisher, a
-// notify.HTTPPublisher pointed at it) meets it: its publish route (POST /v1/messages/publish)
-// records every publish and answers each with status and body, and its role route
-// (GET /v1/roles/<role>) names the session holders maps a role to as that role's live holder, and
-// answers every other role unclaimed.
-type listenerStandIn struct {
-	publisher *notify.HTTPPublisher
-	mu        sync.Mutex
-	status    int
-	body      string
-	holders   map[string]string
-	published []listenerwire.PublishRequest
-}
-
-// newListenerStandIn serves a listenerStandIn that answers every publish with status and body until
-// the test ends.
-func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
-	t.Helper()
-	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	listener.publisher = notify.New(server.URL, "")
-	return listener
-}
-
-func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
-		if holder, held := l.holders[role]; held {
-			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = fmt.Fprintf(w, `{"error":"role %s is unclaimed","reason":"unclaimed"}`, role)
-		return
-	}
-	var request listenerwire.PublishRequest
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" || json.NewDecoder(r.Body).Decode(&request) != nil {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"error":"not found"}`)
-		return
-	}
-	l.published = append(l.published, request)
-	w.WriteHeader(l.status)
-	_, _ = io.WriteString(w, l.body)
-}
-
-// holds makes session the live holder of role at the role route.
-func (l *listenerStandIn) holds(role, session string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.holders[role] = session
-}
-
-// publishes is every publish the listener was asked for, in order.
-func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.published)
-}
-
 // claimedRow is outbox row id leased as a lane leases the row it runs (record.Store.ClaimRow, as
 // runRow claims it), at the runner's moment, with every column the run reads.
 func claimedRow(t *testing.T, runner *outbox, id int64) record.OutboxRow {
@@ -1685,202 +1601,6 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 	return row, true
 }
 
-// publishKey is the dedupe key the publish of outbox row id goes out under: an update ask's
-// claim-qualified key (record.UpdateAskKey), a copied notice's original row key
-// (record.Notice.Published), or the row's own key (record.OutboxKey) for every other row.
-func publishKey(t *testing.T, pool *store.Pool, id int64) string {
-	t.Helper()
-	var keyed int64
-	var kind record.OutboxKind
-	var payload []byte
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id)
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
-		t.Fatalf("read the key of outbox row %d: %v", id, err)
-	}
-	if kind == record.OutboxKindUpdateAsk {
-		var ask record.UpdateAsk
-		if err := json.Unmarshal(payload, &ask); err != nil {
-			t.Fatalf("read the update ask of outbox row %d: %v", id, err)
-		}
-		if ask.Claim == "" {
-			t.Fatalf("the update ask of outbox row %d names no claim", id)
-		}
-		return record.UpdateAskKey(ask.Claim, id)
-	}
-	return record.OutboxKey(keyed)
-}
-
-// queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
-// in id order.
-func queuedRows(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), "select id, kind, issue, next_at from outbox where "+notStateRows+" order by id")
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var id int64
-		var kind, issue string
-		var due time.Time
-		err := row.Scan(&id, &kind, &issue, &due)
-		return fmt.Sprintf("%d %s on %s due %s", id, kind, issue, due.UTC().Format(time.RFC3339)), err
-	})
-	if err != nil {
-		t.Fatalf("read the outbox: %v", err)
-	}
-	return queued
-}
-
-// queueHookPrompt queues the prompt a hook writes when it fires on a move back (firedHook) to
-// LEGION-208's implementer, as hook_prompt_test.go's TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow
-// queues it, and answers the runner, the row's id and the implementer's topic.
-func queueHookPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
-}
-
-// queuePhaseEnded queues the phase-ended message of a tester whose testing phase the admission pass
-// ended (endedByTheWait), as phase_ended_test.go queues it, and answers the runner, the row's id and
-// the tester's topic.
-func queuePhaseEnded(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := hookRunner(t, listener.publisher)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", endedByTheWait, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))
-}
-
-// queueCapPrompt queues the review round cap's prompt to LEGION-208's reviewer, the row
-// cap_prompt_test.go's move writes for each agent of the task, on a runner over the issue in
-// reviewing as that test makes one, and answers the runner, the row's id and the reviewer's topic.
-func queueCapPrompt(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, _, pool := runnerIn(t, phase.Reviewing, "needs_review", listener.publisher, quietLogger())
-	holdSlot(t, pool, "LEGION-208")
-	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.CapPrompt{Role: claim.RoleReviewer, Claim: reviewer,
-		Body: "The review round cap is reached. Agree one list of every finding still open with the task's other agents, and write one final patch that closes it."},
-		time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(reviewer)
-}
-
-// queueNotice queues a pull-request-missing notice of LEGION-2, which its tree's root architect, LEGION-1's,
-// owns, as notice_exceptions_test.go queues one, with that architect's claim in state on session
-// (architectClaimOn), and answers the runner, the row's id and the architect's topic.
-func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimState, session string) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", state, session)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
-}
-
-// queueControllerNotice queues a controller's notice of LEGION-2, as controller_role_topic_test.go
-// queues one, with the project's controller registered as ses_controller and that session the live
-// holder of the controller's role at the listener, so the row publishes (controllerHolds), and
-// answers the runner, the row's id and the controller's role topic.
-func queueControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	return runner, noticeRowID(t, pool), controllerRoleTopic
-}
-
-// queueMergeQueueRemoval queues the merger's message that LEGION-208's pull request #86 left the
-// merge queue at its head, with the issue in merging and its merger launched and ready, as
-// merge_forward_relaunch_test.go queues one, and answers the runner, the row's id and the merger's
-// topic.
-func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, workflow.PhaseStatus(phase.Merging), record.PullRequestOpen, nil)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeQueueRemoval{Number: 86, Head: "sha-1"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-// queueMergeForward queues the merge forward's ask to LEGION-208's merger in merging, with the ask
-// the record holds and the merger launched and ready, as merge_forward_test.go's
-// TestAMergeForwardAskInMergingGoesToTheMerger queues it, and answers the runner, the row's id and
-// the merger's topic.
-func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	asked := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleMerger, Phase: phase.Merging,
-		Why: record.ConflictMergeNext, AskedAt: time.Now()}
-	runner, sup, pool, _ := mergeForwardRunnerAt(t, listener.publisher, phase.Merging, "retro", record.PullRequestOpen, asked)
-	merger := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-		Head: "sha-1", Base: "main", Phase: phase.Merging, PullRequest: 86, Why: record.ConflictMergeNext}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(merger)
-}
-
-// queueRoleMessage queues a role message to LEGION-208's implementer, whose claim the daemon
-// supervises and has not released (startedClaim), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished
-// queues it, and answers the runner, the row's id and the implementer's topic.
-func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	startedClaim(t, sup, claim.RoleImplementer)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(token)
-}
-
-// queueConflictNotice queues the merge-conflict notice the workflow writes for LEGION-208's tester
-// once a second read confirms that its pull request's head conflicts, with the tester launched and
-// ready, as conflict_notice_delivery_test.go's TestConflictNoticeReplaysWhenTheFirstDeliveryNamesNoHolder
-// queues it, so the row's run reaches its publish (deliverHeld). It answers the runner, at the
-// moment that test's first drain runs at, the row's id and the tester's topic.
-func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
-	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
-	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
-		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty,
-		Rules: &record.BaseRules{}, ReadAt: time.Now().Add(-2 * time.Minute)}
-	applyFact(t, pool, "github", "conflict-first", read, engine)
-	read.ReadAt = read.ReadAt.Add(time.Minute)
-	applyFact(t, pool, "github", "conflict-second", read, engine)
-	messages := roleMessageRows(t, pool, "LEGION-208")
-	if len(messages) != 1 {
-		t.Fatalf("UNKNOWN: the confirmed conflict queued the role messages %+v, want one conflict notice", messages)
-	}
-	payload, err := record.DecodeOutboxPayload(messages[0])
-	if message, ok := payload.(record.RoleMessage); err != nil || !ok || message.Conflict == nil {
-		t.Fatalf("UNKNOWN: the role message the confirmed conflict queued is %#v (%v), want a merge-conflict notice", payload, err)
-	}
-	at := time.Now().Add(4 * time.Minute)
-	runner.now = func() time.Time { return at }
-	return runner, messages[0].ID, notify.RoleTopicPrefix + string(tester)
-}
-
-// queueUpdateAsk queues an update round's ask to LEGION-208's tester, whose claim records that
-// round, as podupdate_ask_test.go's askRunner and askRow make them, and answers the runner, the
-// row's id and the tester's topic.
-func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	runner, sup, pool := hookRunner(t, listener.publisher)
-	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
-		t.Fatalf("create the tester's claim: %v", err)
-	}
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: claim.RoleTester, Claim: tester, Round: askedRound, Pod: askedPod, Text: askedText},
-		time.Now().Add(-time.Minute)))
-	return runner, noticeRowID(t, pool), notify.RoleTopicPrefix + string(tester)
-}
-
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the
 // read of LEGION-1's pod pod-a (newNoReaderRig), as the routes read it.
 func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservation {
@@ -1897,8 +1617,6 @@ func noReaderObservation(t *testing.T, pool *store.Pool) store.NoReaderObservati
 // A role message to a role whose pod an idle release took is kept for the role and the role woken
 // (CHECK's planted row R1): the core reads a released claim as one Legion can start, so it publishes
 // the message and asks Envoy to keep it for the role's next session, and its start wakes the role.
-// Restated for the notice core: before it, the row ended before any publish, with no wake, as a
-// message not worth one; that rule is the one R1 replaces.
 func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1941,9 +1659,8 @@ func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mac
 	return machine
 }
 
-// A role whose claim this daemon supervises and has not released is published to as before.
-// Restated for the notice core: the row ends at Envoy's receipt that a session took the message,
-// where before it ended at the publish.
+// A role whose claim this daemon supervises and has not released is published to. The row ends at
+// Envoy's receipt that a session took the message.
 func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1969,13 +1686,10 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 }
 
 // A role message to a role whose wake is coming, or that is up and not holding its topic yet, is
-// owed to that role. Restated for the notice core: before it, a released claim with its wake's
-// start queued published nothing (the start brought the role), one with no wake coming ended the
-// row undelivered, and a launched claim waited on a no-holder answer only while its resume stood
-// open. Under the core every such claim is one Legion can start or runs, so each row publishes the
-// message once, kept, and waits: for Envoy's receipt where the publish went through, or for its
-// retry where the listener answered no holder. None ends undelivered, and none publishes twice in
-// one run; a released claim is started by the core (R1).
+// owed to that role. Under the core every such claim is one Legion can start or runs, so each row
+// publishes the message once, kept, and waits: for Envoy's receipt where the publish went through,
+// or for its retry where the listener answered no holder. None ends undelivered, and none
+// publishes twice in one run; a released claim is started by the core (R1).
 func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2036,11 +1750,9 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 // and makes that claim again while the listener answers it 503, so the topic can stay unheld long
 // after the first turn is recorded. A role message the listener answers with no holder stays owed
 // to the claim for as long as that lasts: it waits, and it is delivered once the session holds its
-// topic, and ends at Envoy's receipt. Restated for the notice core: before it, a claim released
-// since ended the row undelivered and a gone claim's row published once and ended; under the core a
-// released claim is started and the message published kept for its next session (R1), and a claim
-// that failed cannot take the message, so the core writes it on its issue at once and publishes
-// nothing.
+// topic, and ends at Envoy's receipt. Under the core a released claim is started and the message
+// published kept for its next session (R1), and a claim that failed cannot take the message, so the
+// core writes it on its issue at once and publishes nothing.
 func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2116,11 +1828,8 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 }
 
 // Role messages reach one role in the order they were made: a role message waits while an older
-// role message to the same role is still in the outbox. Two CI messages owed to a role wait on
-// their own backoffs, and the newer one, with fewer attempts, comes due first once the topic is
-// held; it waits, the older one is delivered, and the newer one arrives last. A role message to
-// another role waits for none of them. Restated for the notice core: a delivered message's row
-// waits for Envoy's receipt, where before it ended at its publish.
+// role message to the same role is still in the outbox. A role message to another role waits for
+// none of them. A delivered message's row waits for Envoy's receipt.
 func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4046,7 +3755,7 @@ type outboxPublisher struct {
 }
 
 // outboxPublish is one publish a fake publisher recorded. keep is that the publish asked the
-// listener to keep the message for the role's next holder (notify.Publisher.PublishKept); holder
+// listener to keep the message for the role's next holder (notify.HTTPPublisher.PublishKept); holder
 // is the session a delivered publish was stored for, "" where the fake names none.
 type outboxPublish struct {
 	topic, message, key string
@@ -4082,7 +3791,7 @@ func (p *outboxPublisher) publishes() []outboxPublish {
 func (p *outboxPublisher) delivered() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]outboxPublish(nil), p.accepted...)
+	return slices.Clone(p.accepted)
 }
 
 func (p *outboxPublisher) topics() []string {
@@ -4738,12 +4447,10 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 // ISSUE_CLOSED because the issue was closed before the row ran, ends on that attempt instead of
 // retrying for ever. The code is not PARENT_CONTENDED, so dispatch.PermanentRefusal calls the
 // refusal permanent, and both Dispatch kinds take that reading (permanentRefusal): each row is
-// finished with its architect's notice written in the finish's own transaction. Before, one
-// dispatch_message row of a closed issue failed ISSUE_CLOSED once a minute for days with nobody
-// told. The issue's tree has finished here, which is how a Dispatch issue usually comes to be
-// closed, so neither notice reaches anyone either: the architect stopped with the tree
-// (stoppedWithTree), and each notice is finished undelivered with its own line rather than
-// published. So a closed issue costs the outbox one attempt per row and leaves it empty.
+// finished with its architect's notice written in the finish's own transaction. Its architect
+// stopped with the tree, so the notices instead try their issue and each sends one alert. The
+// closed issue refuses the fallback posts too: only the notice rows keep the failed writes,
+// without queuing another refusal notice.
 func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4751,8 +4458,8 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	records := record.NewStore()
 	now := time.Now().UTC()
 	// The root LEGION-1 lingers (its tree has finished) and its architect is suspended with it,
-	// the pair stoppedWithTree reads. LEGION-2's notices are that root architect's, since
-	// LEGION-2 has no sub-architect of its own running.
+	// the pair the notice core's holder/eligibility snapshot reads. LEGION-2's notices are that
+	// root architect's, since LEGION-2 has no sub-architect of its own running.
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
@@ -4767,9 +4474,11 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-2", Status: "in_progress"}, postErr: refusal, statusErr: refusal}
 	publisher := &holderPublisher{}
 	logs := &syncBuffer{}
+	alerts := &pubsubStandin{}
 	runner := &outbox{
 		project: "legion", dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)),
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: sup,
+		alerts:        alertRouteTo(t, logs, alerts),
 		now:           func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
@@ -4841,12 +4550,15 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	// refusalNotice is one of the notices the refusals wrote, by row id, so that the two can be
 	// told apart from the rows left behind later.
 	type refusalNotice struct {
-		id     int64
-		notice record.Notice
+		id      int64
+		issue   string
+		tries   int
+		lastErr string
+		notice  record.Notice
 	}
 	refusalNotices := func() []refusalNotice {
 		t.Helper()
-		rows, err := pool.Query(ctx, "select id, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
+		rows, err := pool.Query(ctx, "select id, issue, attempts, last_error, payload from outbox where kind = $1 order by id", string(record.OutboxKindNotice))
 		if err != nil {
 			t.Fatalf("read the notice rows: %v", err)
 		}
@@ -4855,7 +4567,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		for rows.Next() {
 			var row refusalNotice
 			var payload []byte
-			if err := rows.Scan(&row.id, &payload); err != nil {
+			if err := rows.Scan(&row.id, &row.issue, &row.tries, &row.lastErr, &payload); err != nil {
 				t.Fatalf("read the notice rows: %v", err)
 			}
 			if err := json.Unmarshal(payload, &row.notice); err != nil {
@@ -4888,10 +4600,10 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		{"the refused message", messageNotice},
 		{"the refused status write", statusNotice},
 	} {
-		if tc.row.notice.Kind != "message-refused" || tc.row.notice.Role != claim.RoleArchitect ||
-			!strings.Contains(tc.row.notice.Reason, refusal.Error()) {
-			t.Fatalf("the notice of %s = %+v, want a message-refused notice to the architect carrying %q",
-				tc.name, tc.row.notice, refusal.Error())
+		if tc.row.issue != "LEGION-2" || tc.row.tries != 0 || tc.row.notice.Kind != "message-refused" ||
+			tc.row.notice.Role != claim.RoleArchitect || !strings.Contains(tc.row.notice.Reason, refusal.Error()) {
+			t.Fatalf("the notice of %s = %+v, want an unattempted message-refused notice on LEGION-2 to the architect carrying %q",
+				tc.name, tc.row, refusal.Error())
 		}
 	}
 
@@ -4922,27 +4634,45 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 		}
 	}
 
-	// The notices the finishes wrote run on the next drain, and reach nobody: the architect that
-	// owns them stopped with the tree that finished, so each is finished undelivered with its own
-	// line rather than published.
+	// No architect can take these notices, and writing them on the same closed issue fails.
+	// The alert for each original notice must still reach its sink.
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox notices: %v", err)
 	}
 	if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
 		t.Fatalf("published %d notices (%+v), want none to an architect stopped with its finished tree", attempts, delivered)
 	}
-	const undelivered = "outbox notice finished undelivered: its architect stopped with its finished tree"
-	told := map[int64]bool{}
-	lines := loggedLines(t, logs.String(), undelivered)
-	for _, line := range lines {
-		told[rowOf(line)] = true
+	if len(client.messages) != 3 || fmt.Sprint(client.statuses) != "[done]" {
+		t.Fatalf("attempted %d posts and statuses %v, want the original post, two fallback posts, and the original status only",
+			len(client.messages), client.statuses)
 	}
-	if len(lines) != 2 || !told[messageNotice.id] || !told[statusNotice.id] {
-		t.Fatalf("logged %q for rows %v, want it once for the refused message's notice %d and once for the status write's %d: %s",
-			undelivered, told, messageNotice.id, statusNotice.id, logs.String())
+	attempts, sent := alerts.state()
+	if attempts != 2 || len(sent) != 2 {
+		t.Fatalf("the alert topic received %d requests and accepted %+v, want one alert per notice", attempts, sent)
 	}
-	if remaining := outboxRows(t, pool); remaining != 0 {
-		t.Fatalf("%d rows left in the outbox, want the refusals and their notices all finished", remaining)
+	for _, row := range written {
+		marker := record.MessageMarker(row.id)
+		if !slices.ContainsFunc(client.messages[1:], func(post string) bool {
+			return strings.Contains(post, marker) && strings.Contains(post, row.notice.Reason)
+		}) {
+			t.Errorf("fallback posts %q do not carry notice row %d and its refusal", client.messages[1:], row.id)
+		}
+		key := fmt.Sprintf("legion/LEGION/outbox/%d", row.id)
+		if !slices.ContainsFunc(sent, func(alert map[string]string) bool {
+			return alert["key"] == key && alert["once_id"] == key &&
+				alert["summary"] == "message-refused on LEGION-2, role architect" &&
+				strings.Contains(alert["instructions"], row.notice.Reason)
+		}) {
+			t.Errorf("alerts %+v do not carry notice row %d and its refusal", sent, row.id)
+		}
+	}
+	if left := dispatchRows(); len(left) != 0 {
+		t.Errorf("the refused fallbacks queued Dispatch rows %+v, want none", left)
+	}
+	if left := refusalNotices(); len(left) != 2 || left[0].id != written[0].id || left[1].id != written[1].id ||
+		left[0].tries != 1 || left[1].tries != 1 ||
+		!strings.Contains(left[0].lastErr, refusal.Error()) || !strings.Contains(left[1].lastErr, refusal.Error()) {
+		t.Errorf("notice rows after their refused issue posts = %+v, want only the original notice rows, each holding its first refusal", left)
 	}
 }
 

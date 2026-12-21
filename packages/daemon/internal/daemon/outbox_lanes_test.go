@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -133,23 +132,6 @@ type gatedSpawn struct {
 func (g *gatedSpawn) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	g.gate.enter()
 	return g.Runtime.Spawn(ctx, spec)
-}
-
-// gatedPublisher is holderPublisher with every publish behind a gate, kept or not: a notice
-// blocked in it is a lane blocked on the listener.
-type gatedPublisher struct {
-	*holderPublisher
-	gate *gate
-}
-
-func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	g.gate.enter()
-	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
-}
-
-func (g *gatedPublisher) PublishKeptNotice(ctx context.Context, topic, message string, payload any, key string, keepFor time.Duration) (notify.Delivery, error) {
-	g.gate.enter()
-	return g.holderPublisher.PublishKeptNotice(ctx, topic, message, payload, key, keepFor)
 }
 
 // postingDispatch is Dispatch as a message post meets it: the bodies posted, by issue, and no

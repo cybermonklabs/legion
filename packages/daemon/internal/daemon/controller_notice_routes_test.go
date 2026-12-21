@@ -229,8 +229,9 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 
 // A rebuilt project's controller is still told what reaches it: a daemon wake and an escalation,
 // an architect's included, are published on its role topic, marked and recorded for its
-// read-back, with no topic on the alert route as with one, and no alert line is written. The
-// control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
+// read-back, with no topic on the alert route as with one, and no alert line is written.
+// Storing the notice leaves its row waiting for the controller's take.
+// The control is the alert of the same project (TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo),
 // which is published nowhere.
 func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 	t.Parallel()
@@ -278,11 +279,21 @@ func TestARebuiltProjectsControllerIsToldItsWakesAndEscalations(t *testing.T) {
 				if _, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, time.Now()); err != nil || !found {
 					t.Fatalf("the read-back of row %d is found %t, %v; want the published notice recorded", id, found, err)
 				}
+				if rows := outboxRows(t, runner.pool); rows != 1 {
+					t.Fatalf("%d outbox rows after storage, want one waiting for the controller's take", rows)
+				}
+				takePublishedNotice(t, runner, outboxPublish{topic: published[0].Topic, key: published[0].DedupeKey}, runner.now())
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatalf("run the outbox after the controller's take: %v", err)
+				}
+				if got := listener.attemptedTopics(); !slices.Equal(got, []string{controllerRoleTopic}) {
+					t.Fatalf("publish attempts after the controller's take = %v, want only the original publish to %s", got, controllerRoleTopic)
+				}
 				if lines := alertLines(t, &logged); len(lines) != 0 {
 					t.Fatalf("logged the alert lines %v for a %s, want none", lines, tc.class)
 				}
 				if rows := outboxRows(t, runner.pool); rows != 0 {
-					t.Fatalf("%d outbox rows once the controller was told, want none", rows)
+					t.Fatalf("%d outbox rows after the controller's take, want none", rows)
 				}
 			})
 		}

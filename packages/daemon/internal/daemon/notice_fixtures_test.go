@@ -31,25 +31,6 @@ func architectTopicToken(t *testing.T, issue string) claim.Token {
 	return mustClaimToken(t, issue, claim.RoleArchitect)
 }
 
-// queuedNotices is every queued notice row, as "<kind> on <issue>" with its payload.
-func queuedNotices(t *testing.T, pool *store.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), "select issue, payload::text from outbox where kind = 'notice' order by id")
-	if err != nil {
-		t.Fatalf("read notice rows: %v", err)
-	}
-	defer rows.Close()
-	got := []string{}
-	for rows.Next() {
-		var issue, payload string
-		if err := rows.Scan(&issue, &payload); err != nil {
-			t.Fatalf("scan notice row: %v", err)
-		}
-		got = append(got, issue+" "+payload)
-	}
-	return got
-}
-
 // confirmedAnswer is the error notify.HTTPPublisher returns for the 504 of a listener that
 // confirms a role message before it answers (packages/envoy/cmd/listener/confirmed.go), naming
 // reason and the holder it forwarded to.

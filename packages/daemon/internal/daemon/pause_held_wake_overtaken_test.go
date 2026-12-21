@@ -90,8 +90,7 @@ func TestANoticeOvertakenByAPauseHeldWakeDoesNotWarnOfAStuckResume(t *testing.T)
 	}
 	// The notice core publishes the notice to the released architect, which the listener keeps, and
 	// starts the architect (startTarget, wakeForDelivery), so once the start has run the row waits
-	// for Envoy's receipt that a session took the notice. Restated for the notice core: before it,
-	// the row ended at the publish.
+	// for Envoy's receipt that a session took the notice.
 	if err := testwait.Receive(t, "the overtaken notice's result", done); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the overtaken notice = %v, want it published, its architect started and the row waiting for Envoy's receipt", err)
 	}

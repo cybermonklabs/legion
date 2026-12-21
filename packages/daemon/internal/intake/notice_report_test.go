@@ -17,7 +17,7 @@ func reportJSON(t *testing.T, project, id, source, key, senderKey string, at tim
 		"event_id":        id,
 		"source":          source,
 		"source_event_id": "the-message-the-report-is-about",
-		"topic":           "notifications.legion." + project + ".reports",
+		"topic":           noticeReportSubject(project),
 		"dedupe_key":      key,
 		"issued_at":       at.UnixMilli(),
 		"payload_summary": "a report from Envoy",

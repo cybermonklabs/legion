@@ -215,7 +215,12 @@ func keysOf(state map[string]json.RawMessage) []string {
 // admission starts that worker's phase again on its first pass (admit's resumeSlottedWorkers).
 func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	t.Parallel()
-	cfg := workflowConfig(t, workflowNATS(t))
+	var board *liveDispatch
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		// The failed reviewer can leave a held notice whose issue has no architect to take it.
+		board = newLiveDispatch(t, project)
+		return board.url
+	})
 	key := func(n string) string { return cfg.Project + "-" + n }
 	implementing, reviewing, tested, lingering, lingeringChild, planning := key("1"), key("2"), key("3"), key("4"), key("5"), key("6")
 	// The tree whose tester a close retired while the tree runs again: its session is kept and
@@ -237,7 +242,7 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	putPreviousRun(t, cfg, previousRun{
+	prior := previousRun{
 		issues: []record.Issue{runningRoot(implementing, phase.Implementing), runningRoot(reviewing, phase.Reviewing), runningRoot(tested, phase.Testing), parked, child, runningRoot(planning, phase.Planning), runningRoot(retired, phase.Testing)},
 		slots:  []string{implementing, reviewing, tested, planning, retired},
 		claims: []supervise.Claim{
@@ -251,7 +256,15 @@ func TestABootNamesTheClaimsNothingWillWake(t *testing.T) {
 			holdingTask(previousClaim(t, cfg, retired, retired, claim.RoleTester, supervise.StateRetired), phase.Testing, "Test it."),
 		},
 		rows: []record.OutboxRow{queuedStart, queuedPlan},
-	})
+	}
+	for _, issue := range prior.issues {
+		var parent string
+		if issue.Parent != nil {
+			parent = *issue.Parent
+		}
+		board.place(issue.Key, issue.Status, parent, issue.HandedOver)
+	}
+	putPreviousRun(t, cfg, prior)
 	var logs syncBuffer
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}

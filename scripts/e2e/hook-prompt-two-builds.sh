@@ -3,12 +3,14 @@
 # to a released role reaches the role's woken session when the daemon and the listener are both
 # this checkout's, and is lost when the daemon is an earlier build's and the listener this
 # checkout's. This checkout's listener refuses, with 404 and nothing kept, a role publish that names
-# no source session while no live session holds the role, and the daemon's hook prompts name none.
-# The daemon publishes a released role's prompt once its wake has launched the pod and before the
-# woken session has claimed the role, so the publish meets that refusal. An earlier build's daemon
-# ends the prompt's row at the 404, as it did when the listener kept the prompt and answered 202,
-# so nothing reaches the woken session. This checkout's daemon keeps the row waiting on its backoff
-# until the woken session holds the role, and delivers the prompt once.
+# no source session while no live session holds the role. An earlier build's daemon names none in
+# its hook prompts and publishes a released role's prompt once its wake has launched the pod and
+# before the woken session has claimed the role, so the publish meets that refusal: it ends the
+# prompt's row at the 404, and nothing reaches the woken session. This checkout's daemon publishes
+# each prompt under its own session and broker token, so the listener keeps it for the role's next
+# live holder and answers 202 with the kept copy's event id. The woken session is handed the kept
+# copy under that event id once it holds the role, the row waits for Envoy's receipt of that take,
+# and the prompt reaches the session once.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/hook-prompt-two-builds.sh --base-commit <rev>

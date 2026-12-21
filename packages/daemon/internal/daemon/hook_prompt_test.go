@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,10 +39,9 @@ var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.Role
 // A hook prompt is the deployment's own words for the round a move back opened, and the role the
 // hook named is who they were written for: the row publishes its own message — the daemon's facts
 // of the firing and then the hook's words — to that role's Envoy topic, under the row's own key and
-// with keep, so the listener keeps it for a role no live session holds. Restated for the notice
-// core: before it, the row ended at the publish, with no claim of the role at all; under the core a
-// role with no claim and no start queued has no holder, so the role here holds a claim, and the row
-// ends at Envoy's receipt that a session of the role took the prompt.
+// with keep, so the listener keeps it for a role no live session holds. Under the core a role with
+// no claim and no start queued has no holder, so the role here holds a claim, and the row ends at
+// Envoy's receipt that a session of the role took the prompt.
 func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -78,10 +78,9 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 }
 
 // A listener that keeps a publish for a role no live session holds answers the prompt kept,
-// holding it for the role's next holder. Restated for the notice core: before it, the row ended
-// there with that listener as the prompt's keeper, and with no claim of the role at all. Under the
-// core the role holds a claim (a role with none and no start queued has no holder), and the row
-// stands until Envoy's receipt that the role's next session took the kept copy, or its dead letter.
+// holding it for the role's next holder. Under the core the role holds a claim (a role with none
+// and no start queued has no holder), and the row stands until Envoy's receipt that the role's
+// next session took the kept copy, or its dead letter.
 func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -118,12 +117,10 @@ func TestAHookPromptForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
 
 // A released role's resume can wait for its turn in the wake pacing, which over a wave is more
 // than an hour away, and meanwhile the claim reads launching with no process (supervise's
-// waitOnMachine). Restated for the notice core: before it, the row published nothing while the wake
-// waited and published once the turn had launched the resume. Under the core the first attempt
-// publishes the prompt kept, once, whatever the park, and the row waits for Envoy's receipt as a
-// routine wait, publishing nothing more. A park longer than the core's bound outlasts the keep, so
-// the core writes the prompt on its issue at the bound; the wake still launches at its turn
-// (keptAfterTheParkedWake).
+// waitOnMachine). Under the core the first attempt publishes the prompt kept, once, whatever the
+// park, and the row waits for Envoy's receipt as a routine wait, publishing nothing more. A park
+// longer than the core's bound outlasts the keep, so the core writes the prompt on its issue at the
+// bound; the wake still launches at its turn (keptAfterTheParkedWake).
 func TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 	t.Parallel()
 	keptAfterTheParkedWake(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
@@ -131,9 +128,9 @@ func TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 
 // The turn a parked resume waits for lives in the machine's memory alone, and an operator's
 // resume ends the park long before it: the request drops the waiting wake and launches at once
-// (supervise's dropWakeFor). Restated for the notice core: the prompt was published kept at the
-// first attempt, the attempt at the bound publishes nothing more, and Envoy hands the launched
-// session the kept copy, whose receipt ends the row (keptAfterAnOperatorsResume).
+// (supervise's dropWakeFor). The prompt was published kept at the first attempt, the attempt at
+// the bound publishes nothing more, and Envoy hands the launched session the kept copy, whose
+// receipt ends the row (keptAfterAnOperatorsResume).
 func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
 	t.Parallel()
 	keptAfterAnOperatorsResume(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
@@ -219,7 +216,7 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	drainAt(t, runner, 2*time.Minute, "the row's attempt after the 503")
 
 	listener.mu.Lock()
-	keys, answered, stored := append([]string(nil), listener.keys...), append([]int(nil), listener.answered...), len(listener.stored)
+	keys, answered, stored := slices.Clone(listener.keys), slices.Clone(listener.answered), len(listener.stored)
 	listener.mu.Unlock()
 	if len(keys) == 0 || answered[0] != http.StatusServiceUnavailable {
 		return fmt.Sprintf("the listener was sent keys %q and answered %v, want the first publish answered 503", keys, answered)
@@ -242,13 +239,10 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 }
 
 // A hook prompt whose first publish the stream stored and the listener answered 503 maybe_stored
-// reaches its holder once. Restated for the notice core (rule 3 of the notice-delivery model,
-// cybermonklabs/legion#10368): before it, the row retried the publish under its own key, and the
-// stream dropped the second copy as a duplicate. Under the core the listener may have kept the
-// copy, so the core waits for Envoy's keep — its receipt, or its dead letter — and publishes
-// nothing more; Envoy's receipt of the one copy ends the row. The control is a daemon that reads
-// the 503 as a plain failure and publishes again under a new id: the stream stores a second copy,
-// and the row fails.
+// reaches its holder once. Under the core the listener may have kept the copy, so the core waits
+// for Envoy's keep — its receipt, or its dead letter — and publishes nothing more; Envoy's receipt
+// of the one copy ends the row. The control is a daemon that reads the 503 as a plain failure and
+// publishes again under a new id: the stream stores a second copy, and the row fails.
 func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the core waits for Envoy's keep", func(t *testing.T) {
@@ -272,8 +266,7 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 // live session can take a publish now, so the row's first attempt publishes. The claim is one of
 // the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
 // earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess).
-// Restated for the notice core: before it, the row ended at its first attempt's publish; under the
-// core it ends at Envoy's receipt that the live session took it.
+// Under the core the row ends at Envoy's receipt that the live session took it.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	t.Run("a hook prompt", func(t *testing.T) {
@@ -451,12 +444,10 @@ func recordedReleasedClaim(t *testing.T, runner *outbox, role claim.Role) *super
 // keeps a kept publish for the role's next holder (holderPublisher with keeps), as the listener of
 // cybermonklabs/legion#4079 answers a released role whose woken session has not claimed it yet.
 //
-// Restated for the notice core (CHECK's planted row R1): before it, the first attempt woke the pod
-// and published nothing, and the next attempt published with keep and ended the row. Under the core
-// a released claim is one Legion can start, so the first attempt publishes message kept, once, and
-// starts the role, which the wake does; the row then waits, as a routine wait to the core's bound,
-// for Envoy's receipt that the woken session took the copy, and an attempt before it publishes
-// nothing more. The receipt ends the row (keptOnce).
+// Under the core a released claim is one Legion can start, so the first attempt publishes message
+// kept, once, and starts the role, which the wake does; the row then waits, as a routine wait to
+// the core's bound, for Envoy's receipt that the woken session took the copy, and an attempt
+// before it publishes nothing more. The receipt ends the row (keptOnce).
 func keptAcrossTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -526,11 +517,10 @@ type parkedWake struct {
 // (heldClock), so the resume the core's start makes waits, its claim launching with no process and
 // its view naming the waiting launch.
 //
-// Restated for the notice core: before it, the attempts up to the park published nothing, since a
-// kept copy's hour runs from its publish. Under the core the first attempt publishes the message
-// kept, once, whatever the start's park (R1): Envoy keeps it for the role's next session, and a
-// keep that ends before the pod comes back is Envoy's dead letter, which moves the notice on to its
-// issue. The row's next attempt, parkFound on, publishes nothing more.
+// Under the core the first attempt publishes the message kept, once, whatever the start's park:
+// Envoy keeps it for the role's next session, and a keep that ends before the pod comes back is
+// Envoy's dead letter, which moves the notice on to its issue. The row's next attempt, parkFound
+// on, publishes nothing more.
 func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *parkedWake {
 	t.Helper()
 	publisher := &holderPublisher{keeps: true}
@@ -580,13 +570,12 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 
 // keptAfterTheParkedWake drives one row for role's released claim on LEGION-208 through a resume
 // the wake pacing parks (parkTheWake) for parkedTurn, which is longer than the core's bound.
-// Restated for the notice core: before it, the row waited for the parked launch as a routine wait to
-// parkedWakeBound and published once the resume launched. Under the core the copy Envoy keeps was
-// published at the first attempt with the time left to the core's bound as its keep; the row waits
-// for Envoy's receipt through the park, as a routine wait, and publishes nothing more. No session
-// takes the copy by the bound, so the core moves the message on: it is written on its issue with
-// message's words, once, and nothing is published again. The wake still runs at its turn and the
-// resume launches; the woken session reads its task, and the message it missed stands on the issue.
+// Under the core the copy Envoy keeps was published at the first attempt with the time left to the
+// core's bound as its keep; the row waits for Envoy's receipt through the park, as a routine wait,
+// and publishes nothing more. No session takes the copy by the bound, so the core moves the
+// message on: it is written on its issue with message's words, once, and nothing is published
+// again. The wake still runs at its turn and the resume launches; the woken session reads its
+// task, and the message it missed stands on the issue.
 func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	p := parkTheWake(t, payload, role)
@@ -618,10 +607,9 @@ func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role cla
 // keptAfterAnOperatorsResume drives one row for role's released claim on LEGION-208 to the park
 // the wake pacing makes of its resume (parkTheWake), and then resumes the claim as an operator does
 // through the API's resume route (supervise.RequestResume): the request drops the waiting wake and
-// launches at once (supervise's dropWakeFor), the pacing's timer never fired. Restated for the
-// notice core: before it, the row's attempt at the bound published the message; under the core the
-// first attempt published it kept, the attempt at the bound publishes nothing more, and Envoy hands
-// the launched session the kept copy, whose receipt ends the row (keptOnce).
+// launches at once (supervise's dropWakeFor), the pacing's timer never fired. Under the core the
+// first attempt published the message kept, the attempt at the bound publishes nothing more, and
+// Envoy hands the launched session the kept copy, whose receipt ends the row (keptOnce).
 func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
 	t.Helper()
 	p := parkTheWake(t, payload, role)

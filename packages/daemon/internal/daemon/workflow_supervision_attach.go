@@ -29,7 +29,7 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
 // the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
-// woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
+// woken as it commits. It is what
 // supervision's update-round sweep and its stall backstop write their notices, their asks and
 // their issue message through (plan.enqueue), and the narrowest thing that gives
 // supervision an outbox at all: rows to write, and no engine, no admission and no Dispatch client
@@ -131,6 +131,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.noticeKeep = supervision.plan.noticeKeep
+	if now := supervision.plan.outboxNow; now != nil {
+		w.outbox.now = now
+	}
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
@@ -151,7 +154,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.deployment = w.engine.Deployment()
 		supervision.finalKept = w.engine.CountLateFinal
 	}
-	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
 		w.outbox.runs = func(lane record.OutboxLane) bool { return lane != record.LaneGatewayClass }
 	}

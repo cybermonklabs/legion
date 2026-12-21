@@ -626,12 +626,12 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
 // architect is told once for each message on the issue that names such prompts, when the first of
-// them opens that message (Store.NameUndeliveredHookPrompt), so a role that is not coming makes
-// one notice an hour, as it makes one message. The reason names the role, the hook, why the
-// prompt was not delivered, and when the message that names every prompt of that hour posts,
-// with the words, which the architect can give to the role another way. No earlier release
-// decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
-// release that names undelivered hook prompts on the issue").
+// them opens that message, so a role that is not coming makes one notice an hour, as it makes one
+// message. The reason names the role, the hook, why the prompt was not delivered, and when the
+// message that names every prompt of that hour posts, with the words, which the architect can give
+// to the role another way. No earlier release decodes it, so a rollback deletes its unsent rows
+// first (docs/kubernetes.md, "Rolling back the release that names undelivered hook prompts on the
+// issue").
 //
 // `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
 // private-name rules, refused in a way a retry meets again, so the row ended rather than retried

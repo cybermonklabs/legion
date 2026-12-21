@@ -36,10 +36,8 @@ import (
 // tree whose architect nobody will hold (the second) and a failed claim on a running tree (the
 // third).
 //
-// Restated for the notice core: before it, the decision also went to the controller as a
-// parked-decision notice. No agent carries a notice for another, the controller included, so the
-// issue page replaces that notice; the kept decision stays, since it reaches the tree's own
-// architect (CHECK and LEGION, 2026-12-19 07:22Z).
+// No agent carries a notice for another, the controller included, so the issue page replaces that
+// notice; the kept decision stays, since it reaches the tree's own architect.
 func TestASpecDecisionNobodyInItsTreeHearsIsWrittenOnItsIssueAndKept(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
@@ -112,9 +110,7 @@ func TestASpecDecisionNobodyInItsTreeHearsIsWrittenOnItsIssueAndKept(t *testing.
 
 // A notice of the machinery to an architect that stopped with its finished tree (a child's status,
 // here) keeps nothing: no person decided anything, so nothing is kept for the root and no spec
-// decision line is written. Restated for the notice core: before it, the notice was dropped with
-// one finished-undelivered line; under the core its recipient cannot take it, so it is written on
-// its issue with that one line instead.
+// decision line is written.
 func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -148,8 +144,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 // A spec decision that names no person keeps nothing: gates.design off opened the gate, or the
 // release before this one queued the notice, which then carries no ref either. The log line names
 // the notice's ref, empty for the old release's notice, which is how A5 tells the two apart.
-// Restated for the notice core: the line is the keep's own (keepIssueDecision), where before it
-// was the controller relay's.
+// The line is the keep's own (keepIssueDecision).
 func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -201,8 +196,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 // the two are ordered by Dispatch's times (record.EventMark.After). A review asked at no mark would
 // come after any approval with no sequence and be kept as the person's word. The control is a
 // changes request Dispatch recorded after that approval, which is the person's word and is kept.
-// Restated for the notice core: before it, the kept request was also relayed to the controller;
-// under the core no controller notice is written in either case.
+// No controller notice is written in either case.
 func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)
@@ -292,8 +286,7 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 // the document's ref, and the claim a start holds on it. Here alice asked for changes at version 3
 // ("cut the migration"), that request was kept, and a start claimed it; her earlier request at
 // version 2 then reaches the stopped tree. The newer decision stays kept, at its own time, and
-// claimed. Restated for the notice core: no controller notice is written for either request, where
-// before the newer one was relayed.
+// claimed. No controller notice is written for either request.
 func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -665,11 +658,10 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 }
 
 // A catch-up forgets the decisions it named once it reached its architect, and leaves them when it
-// ends undelivered, so the next catch-up names them again. Restated for the notice core: a
-// published catch-up is held until Envoy's receipt that the architect's session took it, so its
-// first run marks the telling (toldKept) and forgets nothing yet; the receipt ends the row, and
-// that end forgets what it named (settleTold). One its architect cannot take is written on its
-// issue and leaves them.
+// ends undelivered, so the next catch-up names them again. A published catch-up is held until
+// Envoy's receipt that the architect's session took it; the receipt ends the row, and that end
+// forgets what it named (settleTold). One its architect cannot take is written on its issue and
+// leaves them.
 func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 	t.Parallel()
 	spec, at := "dispatch://LEGION-1/spec", time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)

@@ -1393,6 +1393,7 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	token := rig.token(architect)
 	held := rig.api.claim(token)
 	idleRigAwaitNothingHeld(t, rig, architect, held.Generation)
+	idleRigRequireTakeReceipt(t, rig, architect, held.Session)
 	process := rig.agents.role(architect.key, string(claim.RoleArchitect))
 	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
 		Generation: held.Generation, Reason: "the agent ended its session"}
@@ -1430,22 +1431,43 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 // the start resumes it when it runs. The ready's fact queues the launch's catch-up in the
 // transaction that marks the fact processed, and the claim reads ready before that fact is
 // applied (supervise's durableWrite publishes the claim, then reports the ready), so one statement
-// reads the mark and the rows: a read that finds the mark finds the catch-up too.
+// reads the mark and the rows: a read that finds the mark finds the catch-up too. A notice row
+// ends only on Envoy's receipt that the architect's session took it, so once the architect has
+// taken a publish of the daemon's the wait for its end is bounded (idleRigAwaitTakeEnded).
 func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIssue, launch uint64) {
 	t.Helper()
 	ready := terminalEventID(supervise.Claim{Token: rig.token(architect), Generation: launch}, supervise.StateReady)
-	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued", launch, architect.key), func() bool {
+	topic := notify.RoleTopicPrefix + string(rig.token(architect))
+	held := func() (bool, int) {
 		var applied bool
-		var held int
+		var rows int
 		if err := rig.pool.QueryRow(context.Background(), `select
 			exists(select 1 from processed_events where source = $1 and event_id = $2),
 			(select count(*) from outbox where issue = $3
 				and (kind = $4 or (kind = $5 and payload->>'op' = 'start' and payload->>'role' = $6)))`,
 			terminalSource, ready, architect.key, string(record.OutboxKindNotice), string(record.OutboxKindSupervise),
-			string(claim.RoleArchitect)).Scan(&applied, &held); err != nil {
+			string(claim.RoleArchitect)).Scan(&applied, &rows); err != nil {
 			t.Fatalf("read the ready of %s and the outbox rows held for its root architect: %v", architect.key, err)
 		}
-		return applied && held == 0
+		return applied, rows
+	}
+	// The architect's process records a message before it answers the frame done, which is its take.
+	taken := func() bool {
+		published := append(rig.listener.publishEvents(topic, http.StatusOK, "broker"), rig.listener.publishEvents(topic, http.StatusAccepted, "broker")...)
+		for _, message := range rig.agents.messages(architect.key, string(claim.RoleArchitect)) {
+			if slices.Contains(published, message.ID) {
+				return true
+			}
+		}
+		return false
+	}
+	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued or a notice of the daemon's taken", launch, architect.key), func() bool {
+		applied, rows := held()
+		return applied && (rows == 0 || taken())
+	})
+	idleRigAwaitTakeEnded(t, rig, string(rig.token(architect)), fmt.Sprintf("no notice or start of the root architect of %s queued", architect.key), func() bool {
+		_, rows := held()
+		return rows == 0
 	})
 }
 

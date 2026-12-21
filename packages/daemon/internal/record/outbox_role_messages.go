@@ -12,22 +12,6 @@ import (
 // is the claim token, which the runner addresses as a role topic, and Body is the whole of what the
 // holder is told. It is how the daemon reaches a worker with something to read rather than a task
 // to do - a settled head's check results, which move nothing (workflow's tellChecks).
-// A role with no live holder and no wake coming is told nothing: the row finishes, since the
-// message is of a moment that has passed by the time anyone claims the role.
-//
-// A role whose claim is released is told nothing either, and is not woken for the message: the
-// row finishes without a publish. Before a release stopped its session cleanly, such a message to
-// a released role was dropped all the same once that session expired, and a wake for each message
-// would start a pod for every CI settlement and every gate move, once per released role.
-// Published, the message would meet a released role as one nobody holds: the listener answers
-// holder_lapsed, or unclaimed once the reaper has freed the claim, and raises the role's wake
-// beside either, so the pod would come back for a message the row had already dropped. The
-// exceptions are a row a project's pause held for a role a pause stopped, and a row whose role a
-// wake is already bringing back: without the pause the role would have had the message, and the
-// woken role reads only its wake's task, so the row is published to the role once its session is
-// back (internal/daemon's outbox.roleMessage, heldMessageOwed and wokenMessageOwed). The paused
-// row's publish wakes its role; the woken role's row publishes nothing while its claim is still
-// released, since its wake's queued start brings it back.
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
@@ -38,6 +22,9 @@ type RoleMessage struct {
 	// LeftPodDecline reports unpushed work on a left pod's disk to the claim that read it.
 	// It can reach that already-running claim without ever starting it.
 	LeftPodDecline bool `json:"leftPodDecline,omitempty"`
+	// CloseTurnStop tells a running claim kept for a retro or a production check
+	// that its phase work stops, even though its issue has left the workflow.
+	CloseTurnStop bool `json:"closeTurnStop,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
@@ -185,16 +172,6 @@ func (p PhaseEnded) Message(issue string) string {
 // prompt exactly as the deployment wrote it, so a hook that spells a word in angle brackets says
 // that word. There is nothing for a hook to interpolate, because every fact it could ask for
 // stands above its words already.
-//
-// The prompt is published with keep and names no source session, since the daemon is none. The
-// Envoy listener keeps nothing for such a publish to a role no live session holds, since no notice
-// of an expired copy could reach its sender, and answers it 404; the row is then the prompt's
-// keeper, and waits up to an hour after it was made for a session to hold the role before it ends
-// undelivered with a message on the issue. A listener that keeps such a publish answers it kept,
-// and the row ends with one log line, the listener its keeper. The daemon's hookPrompt and
-// publishKeptToRole say what each answer does to the row, and why a later round's session can be
-// handed the prompt and what bounds it; the move back and the counts Message states tell that
-// reader which round the words were written for.
 type HookPrompt struct {
 	Hook        string         `json:"hook"`
 	Role        claim.Role     `json:"role"`
@@ -260,11 +237,10 @@ func (p HookPrompt) Undelivered(why string) string {
 		p.Hook, p.Count, p.From, p.To, why, p.Role, p.Prompt)
 }
 
-// Message is the message on issue that names these prompts: the data it is found and added to by
-// (Store.NameUndeliveredHookPrompt), and the body rendered from it, which is an opening, each
-// prompt's paragraph (HookPrompt.Undelivered) in the order they ended, and a closing, a blank line
-// between each. The body is rendered at each write, so the row posts as any message posts, and a
-// row whose data a rollback stripped posts the body it holds.
+// Message is the message on issue that names these prompts: the data, and the body rendered from
+// it, which is an opening, each prompt's paragraph (HookPrompt.Undelivered) in the order they
+// ended, and a closing, a blank line between each. The body is rendered at each write, so the row
+// posts as any message posts, and a row whose data a rollback stripped posts the body it holds.
 func (p UndeliveredHookPrompts) Message(issue string) MessagePost {
 	opening := fmt.Sprintf("Legion hook prompts to the %s of %s were not delivered. This message names every prompt to the %s that ended undelivered in the hour after the first of them did.",
 		p.Role, issue, p.Role)

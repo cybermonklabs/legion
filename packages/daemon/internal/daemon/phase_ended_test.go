@@ -24,19 +24,18 @@ var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testi
 // is published with keep, the listener keeps it for the role's next holder, which the woken session
 // is, and the pod is woken once. Published with keep: false, the message would meet the no-holder
 // answer and be kept nowhere, and the stopped worker would go on with the phase the wait ended.
-// Restated for the notice core (R1): the first attempt publishes and wakes together, and the row
-// ends at Envoy's receipt that the woken session took the kept copy (keptAcrossTheWake).
+// The first attempt publishes and wakes together, and the row ends at Envoy's receipt that the
+// woken session took the kept copy (keptAcrossTheWake).
 func TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
 	t.Parallel()
 	keptAcrossTheWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
 }
 
 // A phase-ended message to a released role whose resume the wake pacing parks, as a hook prompt
-// is (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod). Restated for the notice core: before
-// it, the row published nothing while the park held and published once the turn had launched the
-// resume; under the core the first attempt publishes the message kept, once, the row waits for
-// Envoy's receipt through the park as a routine wait, and a park longer than the core's bound sees
-// the message written on its issue at the bound (keptAfterTheParkedWake).
+// is (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod). Under the core the first attempt
+// publishes the message kept, once, the row waits for Envoy's receipt through the park as a
+// routine wait, and a park longer than the core's bound sees the message written on its issue at
+// the bound (keptAfterTheParkedWake).
 func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 	t.Parallel()
 	keptAfterTheParkedWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
@@ -44,9 +43,9 @@ func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
 
 // An operator's resume of a released role whose resume the wake pacing parked launches the claim
 // at once (supervise's dropWakeFor), as for a hook prompt
-// (TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound). Restated for the notice
-// core: the message was published kept at the first attempt, the attempt at the bound publishes
-// nothing more, and the receipt ends the row (keptAfterAnOperatorsResume).
+// (TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound). The message was published
+// kept at the first attempt, the attempt at the bound publishes nothing more, and the receipt ends
+// the row (keptAfterAnOperatorsResume).
 func TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
 	t.Parallel()
 	keptAfterAnOperatorsResume(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
@@ -55,8 +54,7 @@ func TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound
 // A relaunch the wake pacing parks over a process the claim still records holds no phase-ended
 // row, as it holds no hook prompt (TestARelaunchParkedOverALiveProcessHoldsNoRow): the claim's live
 // session can take a publish now, so the row's first attempt publishes the message to the
-// stopped worker's topic. Restated for the notice core: the row ends at Envoy's receipt that the
-// live session took it, where before it ended at that publish.
+// stopped worker's topic. The row ends at Envoy's receipt that the live session took it.
 func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -82,11 +80,9 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 
 // The answers of the confirmed publish route to a phase-ended message. A holder that did not
 // confirm the message in time can take it on the next attempt, and a role with no live holder may
-// hold a session soon: both keep the row's retry, with nothing written on the issue. Restated for
-// the notice core: before it, a holder that does not advertise the delivery mode and a forward the
-// listener's own NATS grant denies kept the retry too. The core takes a refusal as a recipient
-// that cannot take the notice, so it writes the message on its issue at once (CHECK's issue-page
-// rule); no agent carries it for another.
+// hold a session soon: both keep the row's retry, with nothing written on the issue. The core takes
+// a refusal as a recipient that cannot take the notice, so it writes the message on its issue at
+// once; no agent carries it for another.
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	const denial = `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "notifications.agent.ses_t"`

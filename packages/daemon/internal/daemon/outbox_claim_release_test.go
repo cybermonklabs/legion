@@ -675,19 +675,32 @@ func testReleaseClaimLane(t *testing.T) {
 	commitRows(t, pool, runner.records, "board",
 		mustOutboxRow(t, claimIssue, record.OrdinaryStatusWrite("icebox", "backlog", ""), clock.Now()),
 		mustOutboxRow(t, claimIssue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now()))
-	testwait.Eventually(t, "the status write and the notice ran while the release waited", func() bool {
+	var published outboxPublish
+	testwait.Eventually(t, "the status write finished and the stored notice waits for its take while the release waits", func() bool {
 		_, delivered := publisher.snapshot()
-		return len(client.statusWrites()) == 1 && len(delivered) == 1
+		if len(client.statusWrites()) != 1 || len(delivered) != 1 {
+			return false
+		}
+		row, ok := record.NoticeRowOfKey(delivered[0].key)
+		if !ok {
+			t.Fatalf("the notice was published without an outbox key: %+v", delivered[0])
+		}
+		var waiting bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from outbox
+			where id = $1 and kind = 'notice' and lease_token = '' and attempts = 1)`, row).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the notice waits for its take: %v", err)
+		}
+		published = delivered[0]
+		return waiting
 	})
-	// A delivered row leaves the outbox when its finish commits, which comes after the delivery
-	// the wait above saw, so the count is waited for rather than read once: read once, it can run
-	// between the two and find a delivered row still there.
-	var left int
+	takePublishedNotice(t, runner, published, clock.Now())
+	var left, releases int
 	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		left = outboxRowsOf(t, pool, claimIssue)
-		return left == 1
+		releases = outboxRowsOfKind(t, pool, claimIssue, record.OutboxKindClaimRelease)
+		return left == 1 && releases == 1
 	}) {
-		t.Fatalf("rows left on %s = %d, want the waiting release alone", claimIssue, left)
+		t.Fatalf("rows left on %s = %d including %d claim releases, want the waiting release alone", claimIssue, left, releases)
 	}
 	if got := client.statusWrites(); !slices.Equal(got, []string{"icebox"}) {
 		t.Fatalf("statuses written = %v, want the one icebox write", got)

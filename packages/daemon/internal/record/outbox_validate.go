@@ -50,8 +50,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message's artifact %s holds %d bytes, more than the %d of one Dispatch document", artifact.Name, len(artifact.Content), MaxMessageArtifactBytes)
 			}
 		}
-		// The role is how the message is found again (Store.NameUndeliveredHookPrompt), and a
-		// message that names no prompt names nothing.
+		// The role is how the message is found again, and a message that names no prompt names nothing.
 		if prompts := value.HookPrompts; prompts != nil {
 			if prompts.Role == "" || len(prompts.Paragraphs) == 0 || value.Artifact != nil {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")

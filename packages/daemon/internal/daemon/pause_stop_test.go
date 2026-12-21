@@ -1018,9 +1018,8 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 // the held wake: the pause's owed launch, not a resume no process came behind. The daemon says so
 // at Info, writes no Warn that the resume stands open with no process behind it, and resumes the
 // role through the wake pacing; the held wake's start row, which runs next, finds the role
-// running, and the role launches once. Restated for the notice core: the notice is published and
-// its architect started (R1) in the same attempt, which then waits for Envoy's receipt that a
-// session took the notice, where before it ended at the publish.
+// running, and the role launches once. The notice is published and its architect started in the
+// same attempt, which then waits for Envoy's receipt that a session took the notice.
 func TestANoticeThatMeetsThePausesHeldWakeAtTheResumeWarnsOfNoStuckResume(t *testing.T) {
 	t.Parallel()
 	const stuck = `"msg":"wake: a released pod's resume stands open with no process behind it; this wake resumes it"`

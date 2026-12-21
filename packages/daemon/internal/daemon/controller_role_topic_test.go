@@ -102,12 +102,7 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	if strings.Contains(text, "level=ERROR") || strings.Contains(text, `msg="outbox row failed"`) {
 		t.Fatalf("the two waits were logged as a failure:\n%s", text)
 	}
-	var waits []string
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, `msg="outbox controller report has no live registered holder"`) {
-			waits = append(waits, line)
-		}
-	}
+	waits := textLines(text, `msg="outbox controller report has no live registered holder"`)
 	if len(waits) != 2 || !strings.Contains(waits[0], "no holder") ||
 		!strings.Contains(waits[1], "ses_controller") || !strings.Contains(waits[1], notify.StateUnresponsive) {
 		t.Fatalf("logged the holder refusals %q, want one naming no holder and one naming ses_controller unresponsive:\n%s", waits, text)

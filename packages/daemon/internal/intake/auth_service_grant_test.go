@@ -55,7 +55,7 @@ var daemonGrantCalls = []daemonGrantCall{
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
+	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "no daemon code subscribes; the grant is kept for compatibility",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},

@@ -118,8 +118,7 @@ func TestStallProducerWithdrawsImplementerAskOnTesting(t *testing.T) {
 			confirmsConflict(t, pool, tc.rules)
 			askedOnce(t, pool, phase.Implementing, "in_progress", tc.why, "", tc.checks...)
 			stallGapAssertNotices(t, pool)
-			ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead,
-				Base: "main", Phase: phase.Implementing, Repo: "sjawhar/legion", PullRequest: 42, Why: tc.why, Checks: tc.checks}
+			ask := withChecks(implementerAsked(phase.Implementing, tc.why), tc.checks...)
 
 			completesImplementingAt(t, pool)
 			assertPhase(t, pool, phase.Testing)
@@ -155,8 +154,6 @@ func TestStallProducerPlannerAfterImplementer(t *testing.T) {
 	}
 }
 
-// Replay testing attempt 8 of INFRA-1588 with today's policy and no notification delivery.
-// The reconstructed reads from cases_on_merge are inputs, not recovered GitHub responses.
 func TestStallProducerAttempt8CurrentPolicy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

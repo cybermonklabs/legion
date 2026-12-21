@@ -58,15 +58,15 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 }
 
 // askRow is the ask of askedRound to role, queued and leased on runner's outbox as the runner
-// leases a row before it runs it: the notice core runs only a row it finds under its lease.
+// leases a row before it runs it.
 func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 	t.Helper()
 	return leasedOutboxRow(t, runner.pool, runner.records,
 		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
-// askAlerts is the number of alerts keyed by row on the JSON log logs: the line a route with no
-// topic writes for each alert (alertline).
+// askAlerts is the number of alerts keyed by row on the JSON log logs: the line a route writes for
+// each alert (alertline).
 func askAlerts(t *testing.T, logs string, row int64) int {
 	t.Helper()
 	count := 0
@@ -83,9 +83,9 @@ func askAlerts(t *testing.T, logs string, row int64) int {
 // under this claim's key of the row (record.UpdateAskKey), so a retried row is one delivery and the
 // wait route tells the ask from news for this claim alone (record.IsUpdateAskKey). When the
 // publisher has taken it, the executor writes the one line the production check greps for, with
-// the row, the issue, the round, the pod, the claim, the role and the topic. Restated for the notice
-// core: before it, the row ended at the publish; the core holds a publish its holder answered until
-// Envoy's receipt that a session took it, so the run answers that wait, and the receipt ends the row.
+// the row, the issue, the round, the pod, the claim, the role and the topic. The core holds a publish
+// its holder answered until Envoy's receipt that a session took it, so the run answers that wait,
+// and the receipt ends the row.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
@@ -133,12 +133,10 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 }
 
 // A role no live session holds — its session has not registered its topic yet, the ordinary case —
-// is not woken to be asked. Restated for the notice core (dispatch://INFRA-6532 L19): before it, the
-// row finished undelivered with one Info line and no mark, so the ask was lost and the sweep asked
-// again. Under the core the ask is published kept: Envoy keeps it for the role's next session, which
-// reads it there, so the ask is given and the claim is marked asked, and the sweep asks no more. The
-// row waits for Envoy's receipt or the core's bound, and no published line is written, since no
-// live session took it.
+// is not woken to be asked. Under the core the ask is published kept: Envoy keeps it for the role's
+// next session, which reads it there, so the ask is given and the claim is marked asked, and the
+// sweep asks no more. The row waits for Envoy's receipt or the core's bound, and no published line
+// is written, since no live session took it.
 func TestPodUpdateAskNobodyHoldsIsKeptForTheRolesNextSession(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
@@ -201,13 +199,11 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 // the round under a key of its own: the listener takes a key once, so the retried row is one
 // delivery and the second row is not taken for its repeat.
 //
-// Restated for the notice core: before it, a holder that does not advertise the delivery mode and a
-// forward the listener's own NATS grant denies kept the retry too, and each run answered the
-// publish's error. The core takes both as refusals, which it writes on the ask's issue at once with
-// one alert, since no agent carries a notice for another (CHECK's issue-page rule,
-// dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). A failed attempt leaves the ask
-// held, so the run answers a wait until the row's next attempt, and an attempt whose holder answered
-// waits for Envoy's receipt.
+// The core takes a holder that does not advertise the delivery mode and a forward the listener's
+// own NATS grant denies as refusals, which it writes on the ask's issue at once with one alert,
+// since no agent carries a notice for another. A failed attempt leaves the ask held, so the run
+// answers a wait until the row's next attempt, and an attempt whose holder answered waits for
+// Envoy's receipt.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	timeout := notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"}

@@ -84,8 +84,6 @@ func TestStallProducerSameReviewerLaunchReplaysDeliveredHold(t *testing.T) {
 	hold := initial[1]
 	keyOfHold := record.OutboxKey(hold.ID)
 	hold.LeaseToken = leaseOutboxRow(t, pool, hold.ID)
-	// Under the notice core an accepted publish is not yet a delivery: the row waits for the
-	// reviewer session's take, which Envoy reports and the notice-report consumer applies.
 	var waiting routineWaiting
 	if err := runner.execute(ctx, hold); !errors.As(err, &waiting) {
 		t.Fatalf("execute reviewer hold %d: %v; want it to wait for the reviewer session's take", hold.ID, err)

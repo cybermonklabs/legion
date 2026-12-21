@@ -50,14 +50,12 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// before a lane's claim committed would wait on the claim's row lock and then delete the row it
 	// had read unclaimed. Under the lock a claim either commits before the lock is taken, and the
 	// delete, a statement of its own, reads the token it wrote, or it waits for this transaction
-	// and claims nothing when the delete took its row. A copy a re-hold queues while this runs
-	// (reholdNotice, which carries the row's claims onto it) is covered the same way: its own claim
-	// waits here too.
+	// and claims nothing when the delete took its row.
 	//
 	// The lock takes no row: a lane finishing a catch-up deletes its row and then waits on the
-	// decisions it claimed, which the callers of this drop have locked first (workflow.Adopt and
-	// spentKept lock them through UnclaimedKept before they queue a catch-up), so a row lock here
-	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
+	// decisions it claimed, which the callers of this drop have locked first (workflow.Adopt locks
+	// them through UnclaimedKept before it queues a catch-up), so a row lock here would close a
+	// deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}

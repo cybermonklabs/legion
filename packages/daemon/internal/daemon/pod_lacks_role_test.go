@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -320,7 +322,23 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
+	// An explicit report goes to the controller only while its registered session holds the role.
+	// Keep the pause rig's publisher and its take receipts; supply the missing role lookup.
+	listener := newNoticeListener()
+	role := r.controller()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/v1/roles/"+string(role) {
+			listener.ServeHTTP(w, req)
+			return
+		}
+		r.envoy.serve(w, req)
+	}))
+	t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
 	r.boot()
+	r.controllerUp()
+	listener.holds(string(role), r.claim(role).Session)
+	r.envoy.hold(role)
 	return r
 }
 
@@ -451,29 +469,14 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-// podWaitNotices is each pod-wait-held notice queued for the controller of the rig's issue.
-func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
-	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
-	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		var payload []byte
-		var notice record.ControllerNotice
-		if err := rows.Scan(&payload); err != nil {
-			r.t.Fatal(err)
+// podWaitNotices reads the listener's copy, since a receipt can remove the original outbox row
+// before the test observes it.
+func (r *lacksRoleRig) podWaitNotices() []pauseEnvoyPublish {
+	var notices []pauseEnvoyPublish
+	for _, sent := range r.envoy.publishedTo(r.controller()) {
+		if sent.message == string(record.PodWaitHeldNotice)+" on "+r.issue {
+			notices = append(notices, sent)
 		}
-		if err := json.Unmarshal(payload, &notice); err != nil {
-			r.t.Fatalf("decode a notice of %s: %v", r.issue, err)
-		}
-		notices = append(notices, notice)
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
 	}
 	return notices
 }
@@ -486,12 +489,24 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	if len(notices) != 1 {
 		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
-	if notices[0].Role != checkerRole {
-		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
+	row, ok := record.NoticeRowOfKey(notices[0].key)
+	if !ok {
+		r.t.Fatalf("%s: the controller's notice has no outbox key: %q", what, notices[0].key)
+	}
+	read, found, err := store.PublishedControllerNotice(r.ctx, r.pool, r.cfg.Project, row, r.clock.Now())
+	if err != nil || !found || read.Issue != r.issue {
+		r.t.Fatalf("%s: read back notice %s of %s: issue %q, found %t, error %v", what, notices[0].key, r.issue, read.Issue, found, err)
+	}
+	var payload record.ControllerNotice
+	if err := json.Unmarshal(read.Payload, &payload); err != nil {
+		r.t.Fatalf("%s: decode the controller's notice %s: %v", what, read.Payload, err)
+	}
+	if payload.Kind != record.PodWaitHeldNotice || payload.Role != checkerRole {
+		r.t.Errorf("%s: the notice is %s for %q, want %s for the checker", what, payload.Kind, payload.Role, record.PodWaitHeldNotice)
 	}
 	for _, named := range []string{string(checkerRole), r.issue, r.pod} {
-		if !strings.Contains(notices[0].Reason, named) {
-			r.t.Errorf("%s: the notice %q does not name %s", what, notices[0].Reason, named)
+		if !strings.Contains(payload.Reason, named) {
+			r.t.Errorf("%s: the notice %q does not name %s", what, payload.Reason, named)
 		}
 	}
 }
@@ -501,16 +516,34 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 // otherwise fails the test with where the checker's and the implementer's claims stand (standing).
 func (r *lacksRoleRig) awaitTold(what string) {
 	r.t.Helper()
-	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
+	var sent []pauseEnvoyPublish
+	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
+		sent = r.podWaitNotices()
+		return len(sent) > 0
+	}) {
 		_, gone := r.pods.podOf(r.issue)
 		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
 			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
 	}
+	row, ok := record.NoticeRowOfKey(sent[0].key)
+	if !ok {
+		r.t.Fatalf("%s: the controller's notice has no outbox key: %q", what, sent[0].key)
+	}
+	r.await(what+": the outbox row to finish after the controller takes its notice", func() bool {
+		r.envoy.mu.Lock()
+		taken := r.envoy.receipted[sent[0].key]
+		r.envoy.mu.Unlock()
+		return taken && r.count(`select count(*) from outbox where id = $1`, row) == 0
+	})
 }
 
 // wantToldNothing holds the controller to no pod-wait-held notice of the rig's issue.
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
+	if queued := r.count(`select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
+		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice)); queued != 0 {
+		r.t.Fatalf("%s: the daemon queued %d pod-wait-held notices, want none: a round ends the wait", what, queued)
+	}
 	if notices := r.podWaitNotices(); len(notices) != 0 {
 		r.t.Fatalf("%s: the controller was told %+v, want nothing: a round ends the wait", what, notices)
 	}

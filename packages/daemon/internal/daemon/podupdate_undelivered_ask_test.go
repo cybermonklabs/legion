@@ -1,12 +1,9 @@
 package daemon
 
-// An update round's ask counts once it was given (dispatch://INFRA-4109 R4, dispatch://INFRA-4131
-// R4, verification's c-undelivered-ask-asked-again). The sweep enqueues the ask and marks nothing;
+// An update round's ask counts once it was given. The sweep enqueues the ask and marks nothing;
 // the outbox's row publishes it through the notice core under the claim's own lock and marks the
 // claim asked when a session took the publish or Envoy kept it for the role's next session (updateAsk,
-// supervise's Machine.PublishUpdateAsk). Restated for the notice core (dispatch://INFRA-6532 L19):
-// before it, an ask that found no live holder on the role's topic was lost and left the claim
-// unasked, so a later sweep asked again. Under the core no ask is lost: Envoy keeps it, the claim is
+// supervise's Machine.PublishUpdateAsk). Under the core no ask is lost: Envoy keeps it, the claim is
 // marked, and the role's next session reads it, so a role reads one ask of the round whatever other
 // row of the round runs before or after it, and the round ends once it answers, long before its bound.
 //
@@ -135,14 +132,7 @@ func (r *podUpdateRig) askedOf(role claim.Role) int {
 // replaced minutes after the round opened, long before its thirty-minute bound and with no bound
 // named on the replacement's line.
 //
-// Restated for the notice core: before it, the ask that found no holder ended undelivered and left
-// the implementer unasked, so a later sweep asked again and the implementer was asked twice. Under
-// the core the ask is kept, so the implementer is asked once and reads that ask.
-//
-// The negative control is the rule of main before INFRA-4109 R4, BET-1291's planner and BET-690's
-// reviewer on 2026-11-17: the sweep marked the claim asked when it enqueued the ask, the row that
-// found no holder finished with nothing kept, and nothing reached the role, so the round waited
-// for its bound.
+// Under the core the ask is kept, so the implementer is asked once and reads that ask.
 func TestPodUpdateAskThatFoundNoHolderIsKeptAndTheRoundEndsLongBeforeItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -198,11 +188,6 @@ func TestPodUpdateAskThatFoundNoHolderIsKeptAndTheRoundEndsLongBeforeItsBound(t 
 // lane runs it inside the enqueue itself, and the role's topic has no holder: Envoy keeps the ask
 // for the role's next session, and the row marks the claim under its lock, so nothing the sweep
 // does after the enqueue asks it again. Once the session holds the topic, Envoy hands it the ask.
-//
-// Restated for the notice core: before it, the ask was lost there, the claim stayed unasked, and
-// the next sweep asked again. The negative control is a mark made after the enqueue, which is where
-// the sweep made it on main: the lost row finished, the sweep's mark stood, and nothing reached the
-// role.
 func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsKeptForItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -257,14 +242,6 @@ func TestPodUpdateAskThatFoundNoHolderBeforeTheSweepMovedOnIsKeptForItsSession(t
 // role's next session) marks the claim under its lock, and the other finds the mark and publishes
 // nothing. The sweep asks no claim while an ask of it waits in the outbox, and none once an ask of
 // it was given.
-//
-// Restated for the notice core: before it, an older row that found no holder was lost, and the
-// newer row's delivery was the one ask; under the core the older row's ask is kept and is the one.
-//
-// The negative control is 74ab1cd3's take-back: the older row that found no holder cleared the
-// mark the sweep had made for the newer row, the newer row's delivery left the claim unmarked,
-// and the next sweep asked the session again. On main, with no take-back, every queued row
-// publishes, and a session the first row reached is asked by the second as well.
 func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -490,13 +467,7 @@ func (p stoppingPublisher) PublishKeptNotice(ctx context.Context, topic, message
 // mark written: the mark's write runs under context.WithoutCancel, bounded by the claim-write
 // deadline (supervise's Machine.PublishUpdateAsk), as the outbox's own settle takes a fresh
 // context. Otherwise every ordinary stop after a delivered publish would leave the stored claim
-// unmarked, and the next boot would ask the role again. The negative control is dc009ea4, which
-// wrote the mark under the lane's context: the store refused the write as cancelled, and the
-// stored claim held no mark.
-//
-// Before the notice core, the row finished at the publish. Under it, a delivered ask is held until
-// Envoy's receipt that a session took it, so the run answers either the stop or that wait, and the
-// row runs again at the next boot, where the machine finds the mark and publishes nothing new.
+// unmarked, and the next boot would ask the role again.
 func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))

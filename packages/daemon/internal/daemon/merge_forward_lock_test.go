@@ -70,15 +70,16 @@ func (s *endEntered) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 // daemon's store too. An end that read the claim through the supervisor's lock would wait on the
 // Create, which holds that lock while Store.AdmitClaim waits on the fact lock, until PostgreSQL
 // ended the end's idle transaction.
-func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, row int64, c supervise.Claim, ahead time.Duration, what string) {
+func createDuringEnd(t *testing.T, runner *outbox, row int64, c supervise.Claim, ahead time.Duration, what string) {
 	t.Helper()
 	ctx := context.Background()
+	pool := runner.pool
 	var issue, kind string
 	if err := pool.QueryRow(ctx, "select issue, kind from outbox where id = $1", row).Scan(&issue, &kind); err != nil {
 		t.Fatalf("read the issue and kind of the row of %s: %v", what, err)
 	}
 	at := drainAt(t, runner, ahead, "store "+what+" with Envoy")
-	_, delivered := publisher.snapshot()
+	delivered := deliveredBy(runner.notices)
 	if len(delivered) != 1 {
 		t.Fatalf("Envoy stored %+v, want one publish of %s before its take", delivered, what)
 	}
@@ -188,6 +189,6 @@ func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	}
 	tester := supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester), Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-208", Role: claim.RoleTester, State: supervise.StateQueued}
-	createDuringEnd(t, runner, pool, publisher, row, tester, 10*time.Minute, "the merge-forward ask")
+	createDuringEnd(t, runner, row, tester, 10*time.Minute, "the merge-forward ask")
 	askToldOnce(t, pool, publisher, owedAsk, machine.Claim().Generation)
 }

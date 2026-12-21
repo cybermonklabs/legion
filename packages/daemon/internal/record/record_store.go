@@ -1674,18 +1674,6 @@ type Store interface {
 	// with sequences above head's and at most through; a lease no longer head's is
 	// ErrOutboxLeaseLost and the caller's transaction finishes none of them.
 	FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error
-	// NameUndeliveredHookPrompt names paragraph (HookPrompt.Undelivered) in the message on issue
-	// that names role's undelivered hook prompts, inside tx, and answers when that message posts
-	// and whether this call opened it. It takes tx's lock on that role's window of issue first,
-	// held until tx ends, so two prompts that end together never both open one. The window it
-	// joins is the oldest Dispatch message row of issue whose payload names role's undelivered
-	// prompts (MessagePost.HookPrompts) and that no run has had: never attempted, made after
-	// now less window, due after now, and under no live lease. A row a post already tried is no
-	// open window, though it is held for its retry, since that retry may find the post made and
-	// add nothing it carries. Joining appends paragraph to the row's data and renders its body
-	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
-	// join it opens one: a new row made at now and due window after now.
-	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
@@ -1796,14 +1784,6 @@ type Store interface {
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
-	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest
-	// first: the rows the fence reads, from which the daemon keeps those that go to the same
-	// architect as the later one (its earlierNoticeFor), since a child's own architect and the
-	// root's each take notices of the one tree.
-	// Each row comes whole, its next_at among it, so the holder can wait for the moment the row it
-	// waits behind is due rather than climb a backoff to it (the daemon's deliverNotice, whose
-	// fence waits with wait.Until for a catch-up the wake pacing holds).
-	EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]OutboxRow, error)
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)

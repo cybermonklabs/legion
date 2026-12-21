@@ -324,12 +324,11 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 // its row is delivered and recorded as delivered. A row that ended undelivered, or one recorded as
 // delivered while it waits, fails the case.
 //
-// Restated for the notice core: before it, the architect's row was retried until the architect held
-// its role. Under the core the architect's notice is published at once and Envoy keeps it for the
+// Under the core the architect's notice is published at once and Envoy keeps it for the
 // architect's next session (the kept answer), which is no delivery: the record says delivered only
-// once Envoy's receipt says that session took it, here when the architect comes back and Envoy hands
-// it the kept copy. The controller's is published once its session holds the controller's role, and
-// is delivered at Envoy's receipt of that publish.
+// once Envoy's receipt says that session took it, here when the architect comes back and Envoy
+// hands it the kept copy. The controller's is published once its session holds the controller's
+// role, and is delivered at Envoy's receipt of that publish.
 func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)

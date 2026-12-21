@@ -409,7 +409,7 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // hear has key's architect hear the person's approval of version of key's own primary document:
 // the design-approved notice that approval's opening queued for it (workflow's applyArtifact) is
 // finished as the notice executor finishes a notice whose publish the architect's session took
-// (noticeAnswered), which deletes the row. The architect of a running root hears that approval
+// (the terminal report), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
 // failing at each attempt of its backoff (fault.Backoff), for the rest of the run. An attempt
 // that lands while a person's move to the backlog has the tree linger finishes it undelivered

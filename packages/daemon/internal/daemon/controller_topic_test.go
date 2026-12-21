@@ -311,12 +311,12 @@ func runOutDispatch(t *testing.T, project string) string {
 // (packages/envoy/cmd/listener/api.go publishHandler). A publish it takes on the role topic
 // (notify.RoleTopicPrefix) of a role a test gave a live holder (holds) names that session as the
 // holder it stored the message for, as the listener's 200 does (listenerwire.PublishResponse's
-// holder, which notify.Publisher.Publish answers); every other publish it takes names none. Its
+// holder, which notify.HTTPPublisher.Publish answers); every other publish it takes names none. Its
 // role lookup (GET /v1/roles/<role>) names the live holder a test gave a role (holds), and answers
 // every other role as one no claim names, as the listener's 404 does (writeRoleHolderError).
 //
 // refuseUnheld, which refuseUnheldRoles sets, is the real listener's answer to a publish that asks
-// it to keep nothing (keep: false, as notify.Publisher.Publish sends) on the role topic of a role
+// it to keep nothing (keep: false, as notify.HTTPPublisher.Publish sends) on the role topic of a role
 // no live session holds: 404 unclaimed (writeRoleHolderError), which the outbox reads as
 // notify.ErrNoHolder. A held message waits on it (the daemon's deliverHeld); a role message
 // (roleMessage) and a notice to an architect whose claim ended (noticeAnswered) end undelivered.

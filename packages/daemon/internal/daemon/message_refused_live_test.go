@@ -84,9 +84,7 @@ const (
 	// notify/testdata/publish/413-forward-too-large.json holds as a captured listener wrote it.
 	natsRefusal = "too large to publish whole"
 	// refusedWithin bounds the wait for every large row's first publish: a row the proof writes
-	// wakes no lane, so the outbox's sweep finds it (outboxLease), and the architect's notice can
-	// wait behind a catch-up of the architect's own ready that is still on the outbox
-	// (earlierNoticeFor) for a few rungs of its backoff.
+	// wakes no lane, so the outbox's sweep finds it (outboxLease).
 	refusedWithin = 5 * time.Minute
 	// refusedSettle is how long after the last first refusal the step counts the publishes again: a
 	// row the daemon retried is due again a second after its failure (fault.Backoff), and its

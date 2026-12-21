@@ -667,7 +667,7 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 			if r.keptAsk(row) {
 				return true
 			}
-			r.takeAsk(row, r.deliveredAsks())
+			r.takeAsk(row, deliveredBy(r.listener))
 			return false
 		}
 		if err != nil {
@@ -682,12 +682,6 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	if _, err := r.pool.Exec(r.ctx, "delete from outbox where id = $1", row.ID); err != nil {
 		r.t.Fatalf("finish update ask %d: %v", row.ID, err)
 	}
-}
-
-// deliveredAsks is every publish the rig's listener delivered to a live holder.
-func (r *podUpdateRig) deliveredAsks() []outboxPublish {
-	_, delivered := r.listener.snapshot()
-	return delivered
 }
 
 // keptAsk says whether Envoy kept a publish of row's ask for the role's next session.

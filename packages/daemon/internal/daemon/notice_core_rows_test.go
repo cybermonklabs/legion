@@ -178,10 +178,6 @@ func newCoreRig(t *testing.T, lingers, controller bool) *coreRig {
 	return r
 }
 
-func (r *coreRig) controllerTopic() string {
-	return notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))
-}
-
 func (r *coreRig) queue(issue string, payload record.OutboxPayload) int64 {
 	r.t.Helper()
 	var id int64
@@ -197,9 +193,7 @@ func (r *coreRig) queue(issue string, payload record.OutboxPayload) int64 {
 
 func (r *coreRig) run() {
 	r.t.Helper()
-	if err := r.runner.RunOnce(context.Background()); err != nil {
-		r.t.Fatalf("run the outbox: %v", err)
-	}
+	runOnce(r.t, r.runner)
 }
 
 // after moves the clock by d and runs the outbox.
@@ -312,9 +306,6 @@ func (r *coreRig) untold(topic string) {
 	}
 }
 
-// onItsIssue runs the outbox once more, which posts the message the core queued, and asserts row's
-// notice of kind was written on issue once with one alert keyed by its row, and that nothing
-// reached the controller: no agent carries a notice its recipient cannot take.
 func (r *coreRig) onItsIssue(issue string, kind record.NoticeKind, row int64) {
 	r.t.Helper()
 	r.run()
@@ -325,7 +316,7 @@ func (r *coreRig) onItsIssue(issue string, kind record.NoticeKind, row int64) {
 	if accepted := alertsKeyed(r.alerts, row); accepted != 1 {
 		r.t.Fatalf("%d alerts accepted for outbox/%d, want one\nlog:\n%s", accepted, row, r.logged.String())
 	}
-	r.untold(r.controllerTopic())
+	r.untold(controllerRoleTopic)
 }
 
 // notOnItsIssue asserts no message was written on issue yet.
@@ -374,8 +365,6 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		for _, p := range r.listener.to(topic) {
 			keys = append(keys, p.key)
 		}
-		// #10823 adds the row's stored timestamp to the key. This case measures which
-		// rows the runner published, independently of the chosen wire key version.
 		hasRow := func(id int64) bool {
 			want := record.OutboxKey(id)
 			return slices.ContainsFunc(keys, func(key string) bool {
@@ -450,13 +439,9 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		topic := architectTopic(t, "LEGION-1")
 		r.listener.refuse(topic, fmt.Errorf("publish notice: %w", notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_arch"}))
 		id := r.queue("LEGION-1", phaseFinished)
-		// The core moves the notice on at the first failure at or past its bound, and the row's
-		// next run posts its message, one backoff later at most.
 		end := r.clock.Add(noticeBound + fault.BackoffMost + time.Minute)
 		r.run()
 		for r.clock.Before(end) {
-			// Follow the issue's carrier, including any copy put into the outbox in
-			// place of the first row by the old runner, to exercise the copy limit.
 			var due *time.Time
 			if err := r.pool.QueryRow(t.Context(), `select min(next_at) from outbox where issue = $1 and kind = 'notice'`, "LEGION-1").Scan(&due); err != nil {
 				t.Fatal(err)
@@ -556,7 +541,7 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		id := r.queue("LEGION-1", record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "the pod holds unpushed work"})
 		r.run()
 		r.run()
-		r.untold(r.controllerTopic())
+		r.untold(controllerRoleTopic)
 		var copies int
 		if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'controller_notice'`).Scan(&copies); err != nil {
 			t.Fatal(err)
@@ -626,10 +611,6 @@ func runOnce(t *testing.T, runner *outbox) {
 	}
 }
 
-func controllerTopic() string {
-	return notify.RoleTopicPrefix + string(claim.ControllerToken("legion"))
-}
-
 func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 	t.Parallel()
 	t.Run("R1 a role message to a released role is kept for it and the role woken", func(t *testing.T) {
@@ -669,7 +650,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		if written := posts.postsOn("LEGION-208"); len(written) != 1 || !strings.Contains(written[0], "so it is written here") {
 			t.Fatalf("messages on LEGION-208 %q at the core's bound, want the hook prompt written there once", written)
 		}
-		if told := listener.to(controllerTopic()); len(told) != 0 {
+		if told := listener.to(controllerRoleTopic); len(told) != 0 {
 			t.Fatalf("published to the controller %+v, want nothing: no agent carries a role's message", told)
 		}
 	})
@@ -708,7 +689,7 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 			if written := posts.postsOn("LEGION-208"); len(written) != 1 || !strings.Contains(written[0], "so it is written here") {
 				t.Fatalf("messages on LEGION-208 %q, want the conflict notice written there once", written)
 			}
-			if told := listener.to(controllerTopic()); len(told) != 0 {
+			if told := listener.to(controllerRoleTopic); len(told) != 0 {
 				t.Fatalf("published to the controller %+v, want nothing", told)
 			}
 		})

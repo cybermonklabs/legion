@@ -22,7 +22,7 @@ import (
 
 // roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, under a
 // resume a wake opened and a first turn stamped, so a role message the listener answers with no
-// holder is owed to it (wokenMessageOwed), and queue, which puts a role message of that issue in
+// holder is owed to it (runRoleNotice), and queue, which puts a role message of that issue in
 // the outbox, due at once, and answers its row.
 func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()

@@ -19,7 +19,7 @@ import (
 )
 
 // A daemon's start deletes the consumers its earlier releases made for its project, and no other
-// consumer, each by one delete request of its name, once it has opened its three
+// consumer, each by one delete request of its name, once it has opened its four
 // (deletePreviousConsumers, previousConsumerNames):
 //
 //   - The stream holds ACME's earlier consumer legion-go-ACME-dispatch-server, ACME's Dispatch,

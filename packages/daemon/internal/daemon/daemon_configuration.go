@@ -289,6 +289,9 @@ type overrides struct {
 	noticeAlerts *alertline.Route
 	// noticeKeep shortens retained Envoy notices in a live proof. Zero uses the deployed default.
 	noticeKeep time.Duration
+	// outboxNow lets a whole-daemon proof advance notice deadlines and the rows
+	// that carry them on the same clock. Nil uses the wall clock.
+	outboxNow func() time.Time
 	// supervising hands a whole-daemon test the supervisor run built and a function that applies
 	// one fact with the workflow's own handlers (intake.ApplyFact over the workflow's pool, as the
 	// daemon's consumers, its API and its own passes apply each fact), once run has built both and
@@ -694,6 +697,7 @@ type plan struct {
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	noticeKeep              time.Duration
+	outboxNow               func() time.Time
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
 	// beforeDecision is overrides.beforeDecision; nil runs nothing.
@@ -815,7 +819,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
-		noticeKeep:      o.noticeKeep,
+		noticeKeep: o.noticeKeep, outboxNow: o.outboxNow,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
 		fleetAlerts: o.fleetAlerts,
 		totalsClock: totalsClock, beforeKeepFinal: o.beforeKeepFinal, paneModes: paneModes,

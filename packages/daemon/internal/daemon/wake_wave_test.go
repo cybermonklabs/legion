@@ -14,7 +14,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -24,7 +23,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -2355,43 +2353,4 @@ func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testi
 		t.Fatalf("a place joined after the second start is due at %s, %s past this claim's turn, want %s past it: the second start took a place",
 			due, due.Sub(wake.At), turn)
 	}
-}
-
-// noticeRowOf is the notice row of one issue, and whether the outbox holds one.
-func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool) {
-	t.Helper()
-	var row noticeRow
-	// A notice the pacing reserved no moment for carries no paced_at at all (omitzero).
-	var pacedAt *time.Time
-	err := pool.QueryRow(context.Background(), `select id, (payload->>'paced_at')::timestamptz, created_at, next_at
-		from outbox where kind = $1 and issue = $2 order by id`, string(record.OutboxKindNotice), issue).Scan(&row.id, &pacedAt, &row.createdAt, &row.nextAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return noticeRow{}, false
-	}
-	if err != nil {
-		t.Fatalf("read the notice row of %s: %v", issue, err)
-	}
-	if pacedAt != nil {
-		row.pacedAt = pacedAt.UTC()
-	}
-	row.createdAt, row.nextAt = row.createdAt.UTC(), row.nextAt.UTC()
-	return row, true
-}
-
-// publishedTo is the kind of each notice published to the issue's architect, in order.
-func publishedTo(t *testing.T, publisher *holderPublisher, issue string) []string {
-	t.Helper()
-	_, delivered := publisher.snapshot()
-	var kinds []string
-	for _, published := range delivered {
-		if published.topic != architectTopic(t, issue) {
-			continue
-		}
-		notice, ok := published.payload.(record.Notice)
-		if !ok {
-			t.Fatalf("the architect of %s was published %T, want a notice", issue, published.payload)
-		}
-		kinds = append(kinds, string(notice.Kind))
-	}
-	return kinds
 }

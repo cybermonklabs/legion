@@ -474,12 +474,20 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		}
 	}
 	machine.Wait()
-	if err := attempt(); err != nil {
-		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it published", numbered, err)
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice to %s once it is ready at sha-2 = %v, want it stored and waiting for its take", numbered, err)
 	}
 	topic := notify.RoleTopicPrefix + string(numbered)
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || delivered[0].topic != topic || delivered[0].message != record.ConflictNotice(&pr) {
 		t.Fatalf("delivered %+v, want the conflict notice once, to %s", delivered, topic)
+	}
+	if _, kept := outboxRowOf(t, pool, id); !kept {
+		t.Fatal("HTTP storage completed the notice instead of waiting for the numbered reviewer to take it")
+	}
+	takePublishedNotice(t, runner, delivered[0], runner.now())
+	if err := attempt(); err != nil {
+		t.Fatalf("%s's take did not end the notice: %v", numbered, err)
 	}
 	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("critic-2 was resumed %d times, want once", len(resumes))

@@ -101,12 +101,10 @@ func hookPromptRow(t *testing.T, pool *store.Pool) int64 {
 }
 
 // A hook prompt to a role no live session holds waits for a session to hold the role, nothing
-// posted on the issue. Restated for the notice core: before it, the listener refused the publish,
-// which named no source session and no keep time, and the row retried it for the hour after it was
-// made. Under the core the implementer holds a claim (a role with none and no start queued has no
-// holder), the core asks Envoy to keep the prompt for the time left to its bound (keep_for), and
-// Envoy keeps it for the role's next session: one publish, kept, and the row waits for Envoy's
-// receipt or dead letter, publishing nothing more inside the bound.
+// posted on the issue. Under the core the implementer holds a claim (a role with none and no start
+// queued has no holder), the core asks Envoy to keep the prompt for the time left to its bound
+// (keep_for), and Envoy keeps it for the role's next session: one publish, kept, and the row waits
+// for Envoy's receipt or dead letter, publishing nothing more inside the bound.
 func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, _ := unheldHookRunner(t)
@@ -128,10 +126,8 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 
 // Once the core's bound has passed with no session of the role taking it, the prompt is written on
 // its issue as a Dispatch message with the hook's words, and given one alert; nothing publishes it
-// again. Restated for the notice core: before it, the row ended once the hour after it was made had
-// passed, before any publish, and one message held for an hour named every prompt of the role that
-// ended in it. Under the core the bound runs from the prompt's raise, and each prompt is a notice of
-// its own: one message and one alert.
+// again. Under the core the bound runs from the prompt's raise, and each prompt is a notice of its
+// own: one message and one alert.
 func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, _ := unheldHookRunner(t)
@@ -159,10 +155,9 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 }
 
 // A role whose claim failed or was retired has no session coming back for it, so its prompt is
-// written on its issue at once, with one alert, and nothing is published. Restated for the notice
-// core: before it, the prompt ended at its first refusal with a message naming the claim's end;
-// under the core a role that cannot be started cannot take the notice, so the core writes it on its
-// issue before any publish.
+// written on its issue at once, with one alert, and nothing is published. Under the core a role
+// that cannot be started cannot take the notice, so the core writes it on its issue before any
+// publish.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {
@@ -198,10 +193,8 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 
 // Each hook prompt its role cannot take is written on its issue as a message of its own, with one
 // alert, at the run after the move: prompts to one role, to another role, and across a restart of
-// the daemon. Restated for the notice core (and renamed: it was
-// TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage): before it, one message held for
-// an hour named every prompt of a role that ended in it. Under the core each notice its recipient
-// cannot take is written on its issue with one alert, and none is held for another.
+// the daemon. Under the core each notice its recipient cannot take is written on its issue with
+// one alert, and none is held for another.
 func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
@@ -237,13 +230,10 @@ func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 }
 
 // A released role's woken session can claim its role only after several of the row's attempts.
-// The prompt reaches it once, the pod is woken once, and nothing is posted on the issue. Restated
-// for the notice core (R1): before it, the first attempt woke the pod and published nothing, each
-// later attempt before the claim was refused with nothing kept, and the first attempt after the
-// claim delivered the prompt. Under the core the first attempt publishes the prompt with a keep
-// time and starts the role: Envoy keeps it for the role's next session, the attempts before the
-// claim publish nothing more, and once the woken session holds the role Envoy hands it the kept
-// copy, whose receipt ends the row.
+// The prompt reaches it once, the pod is woken once, and nothing is posted on the issue. Under the
+// core the first attempt publishes the prompt with a keep time and starts the role: Envoy keeps it
+// for the role's next session, the attempts before the claim publish nothing more, and once the
+// woken session holds the role Envoy hands it the kept copy, whose receipt ends the row.
 func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -288,11 +278,8 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 }
 
 // A hook prompt that ends undelivered tells no other agent: it is written on its issue, and the
-// issue's architect gets no notice of it. Restated for the notice core (and renamed: it was
-// TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage): before it, the prompt
-// that opened a role's message wrote a hook-prompt-undelivered notice to the architect. No agent
-// carries a notice for another, the architect included (the owner's answer,
-// dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39), so the issue page replaces it.
+// issue's architect gets no notice of it. No agent carries a notice for another, the architect
+// included.
 func TestAnUndeliveredHookPromptTellsNoOtherAgent(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
@@ -328,9 +315,8 @@ type restartRow struct {
 	after func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string
 }
 
-// restartRows are the three rows c-r18-daemon names for a daemon that restarts while a work-back
-// Envoy keeps for the role's next session waits inside the core's bound, which runs from the
-// work-back's raise.
+// restartRows are the three rows for a daemon that restarts while a work-back Envoy keeps for the
+// role's next session waits inside the core's bound, which runs from the work-back's raise.
 var restartRows = []restartRow{
 	{name: "a session holds the role after the restart", after: func(t *testing.T, runner *outbox, pool *store.Pool, publisher *holderPublisher, topic string, outputs noticeTestOutputs) string {
 		drainAt(t, runner, 2*time.Minute, "the restarted daemon's attempt before a session holds the role")
@@ -403,9 +389,8 @@ func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublis
 // at the bound when none does, and writes it there at its first attempt when it stays down past the
 // bound. The control runs each row again with the restarted daemon given a new database that holds
 // the issue's record and no outbox row, which is what a daemon that kept the wait in its process
-// memory alone would leave after the restart, and each must fail. Restated for the notice core: the
-// listener no longer refuses the work-back, since the core asks Envoy to keep it for the time left
-// to its bound; the hour after the row was made is the core's bound from the work-back's raise; the
+// memory alone would leave after the restart, and each must fail. The listener does not refuse the
+// work-back, since the core asks Envoy to keep it for the time left to its bound; the hour after the row was made is the core's bound from the work-back's raise; the
 // restarted supervisor restores the implementer's claim as a restarted daemon restores it from its
 // store; and the work-back ends at Envoy's receipt that the session took the kept copy.
 func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {

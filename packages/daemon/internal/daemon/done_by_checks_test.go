@@ -166,6 +166,8 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
 		}})
 		first, second, third := r.issues[0].key, r.issues[1].key, r.issues[2].key
+		architect := r.workerOf(first, claim.RoleArchitect)
+		r.notices.holds(string(architect.token), architect.session)
 		thirdSeeded(r, third)
 		look := firstToItsMerge(r, first)
 		secondClosesAtItsProductionPass(r, second)
@@ -517,6 +519,7 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	r.awaitCloseWaitDocument(first, "the entry into verifying", closeWaitTime(*row.CloseWaitSince), doneByChecksMergeCommit)
 	messages := r.daemonMessages(first)
 	t.Logf("%s holds %d messages in Dispatch at its entry into verifying", first, messages)
+	r.awaitArchitectTakes(first)
 
 	tester := r.worker(claim.RoleTester)
 	opened, _, _ := r.lookOf(tester, 1, stepRecordsWait)
@@ -757,6 +760,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 	pass := r.record("pass", r.standIn.commitOnMain(doneByChecksSecondPassCommit))
 	r.awaitResultFact(pass)
+	r.awaitArchitectTakes(first)
 	reported := r.reportLook(tester, second, 1, secondID, "pass", nil)
 	tester.endTurn()
 
@@ -799,6 +803,14 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if len(notices) != 1 {
 		t.Fatalf("the controller was told %d closed-check-failed notices, want one: %+v", len(notices), notices)
 	}
+	rowID := r.takeNotice(notices[0], claim.ControllerToken(r.project), r.controllerSession)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the controller's closed-check-failed notice to finish", func() bool {
+		var pending bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox where id = $1)`, rowID).Scan(&pending); err != nil {
+			t.Fatalf("read controller notice row %d: %v", rowID, err)
+		}
+		return !pending
+	})
 	t.Logf("the controller was told once: %s, %s", notices[0].Message, notices[0].Payload)
 	r.awaitIssue(first, "the fail after the close", inPhase(phase.Done))
 }

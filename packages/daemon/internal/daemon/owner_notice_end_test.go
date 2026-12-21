@@ -124,10 +124,10 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 }
 
 // ownerStepOf is the owner-step of run starts of key's acceptance, step 5 of task, as a start
-// queues it, with resends copies spent before it.
-func ownerStepOf(task string, starts int64, resends int) record.Notice {
+// queues it.
+func ownerStepOf(task string, starts int64) record.Notice {
 	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept the widget.",
-		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}, Resends: resends}
+		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}}
 }
 
 // The owner is idle at its own acceptance:owner and silent past the bound. The real sweep's pass
@@ -137,12 +137,12 @@ func ownerStepOf(task string, starts int64, resends int) record.Notice {
 // queues nothing. The finish of the told row wrote owner_notice_ended_at, the end of the run's
 // last notice, from which the owner's silence runs, and the silence's event id names it.
 //
-// Two rows move the end from the publish. A delayed finish: the owner-step is published at T0 and
-// its row finished at T1, half the bound later, so the end is T1, a pass at T0 plus the bound
-// queues nothing, and the first pass after T1 plus the bound queues exactly one. A stale lease:
-// worker A leases the owner-step row and stalls, its lease expires, worker B leases the row,
-// publishes it and finishes it at T1, and the finish of A returns at T2, half the bound later, and
-// deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues exactly one.
+// Two rows move the end from the publish. A delayed finish: Envoy stores the owner-step at T0
+// without ending it; after its take receipt the row finishes at T1, half the bound later. A pass
+// at T0 plus the bound queues nothing, and the first pass after T1 plus the bound queues exactly one.
+// With a stale lease, worker A leases the owner-step row and stalls, its lease expires, and
+// worker B leases the row, publishes it and finishes it at T1. Worker A's finish returns at T2
+// and deletes nothing: the end stays T1, and the first pass after T1 plus the bound queues one.
 //
 // The controls: OwnerSilentSince with the notice's end deleted from its moments, so the silence's
 // event id and start do not name that end, queues none after the first telling; an end written at
@@ -197,11 +197,30 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		r := start(t)
 		published := base.Add(time.Minute)
 		clock := &heldClock{at: published}
-		runner := r.runner(clock, &outboxPublisher{})
+		var row int64
+		if err := r.pool.QueryRow(r.ctx, `select id from outbox where issue = $1 and kind = 'notice'
+			and payload->>'kind' = 'owner-step'`, r.issue.Key).Scan(&row); err != nil {
+			t.Fatalf("read the queued owner-step: %v", err)
+		}
+		publisher := &holderPublisher{holder: func() string { return "ses-owner" }}
+		runner := r.runner(clock, publisher)
 		runner.records = laterFinish{Store: r.records, clock: clock, by: ownerBound / 2}
 		if err := runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run the outbox at %s: %v", published, err)
 		}
+		attempts, delivered := publisher.snapshot()
+		if attempts != 1 || len(delivered) != 1 || delivered[0].key != record.OutboxKey(row) ||
+			delivered[0].topic != notify.RoleTopicPrefix+string(r.token) || delivered[0].holder != "ses-owner" {
+			t.Fatalf("the listener saw %d attempts and stored %+v, want owner-step row %d for session ses-owner under %s once",
+				attempts, delivered, row, r.token)
+		}
+		if told, _ := r.told(); told != 1 {
+			t.Fatalf("a stored publish without a take left %d owner-steps queued, want the original", told)
+		}
+		if ended := noticeEndedOf(t, r.pool, r.issue.Key, 1); !ended.IsZero() {
+			t.Fatalf("a stored publish without a take marked the owner-step ended at %s", ended)
+		}
+		sessionsTakeDelivered(t, runner, delivered, published)
 		finished := published.Add(ownerBound / 2)
 		r.sweep(published.Add(ownerBound), stepped)
 		if told, _ := r.told(); told != 0 {
@@ -247,7 +266,7 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 	stepped := base.Add(-3 * time.Hour)
 	queued := func(t *testing.T) *acceptanceRig {
 		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf(r.task, 1, 0), base.Add(-2*time.Hour)))
+		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, ownerStepOf(r.task, 1), base.Add(-2*time.Hour)))
 		return r
 	}
 	left := base.Add(time.Minute)
@@ -473,7 +492,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	// the moment the row finishes.
 	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
 		return func(c *endCase) time.Time {
-			c.deliver(ownerStepOf("default", 1, 0), publisher)
+			c.deliver(ownerStepOf("default", 1), publisher)
 			return c.at
 		}
 	}
@@ -487,7 +506,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "the telling, finished half the bound after its publish", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: func(c *endCase) time.Time {
 				c.records = laterFinish{Store: c.records, clock: c.clock, by: ownerBound / 2}
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{})
+				c.deliver(ownerStepOf("default", 1), &outboxPublisher{})
 				return c.at.Add(ownerBound / 2)
 			}},
 		{name: "(a) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
@@ -504,7 +523,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "(g) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {
-				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})
+				c.deliver(ownerStepOf("default", 1), &outboxPublisher{err: denied})
 				return time.Time{}
 			}},
 	} {
@@ -524,11 +543,9 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 // architect runs, the row is published to that claim's role topic, and no publish goes to the
 // root's architect.
 //
-// Restated for the notice core: before it, while the child's own architect held no role
-// (suspended by the operator), the row waited for that claim and was published once it ran.
 // Under the core an operator-suspended architect cannot take the notice, so the core writes it on
-// the child's issue at once with one alert (CHECK's planted row F1), and nothing is published to
-// either architect. A published row ends at Envoy's receipt, where before it ended at the publish.
+// the child's issue at once with one alert, and nothing is published to either architect. A
+// published row ends at Envoy's receipt.
 //
 // The control: the route of every other notice (record.OwningArchitect) publishes the row to the
 // root's architect.
@@ -546,7 +563,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 		t.Parallel()
 		c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
 		superviseRoot(t, c.sup)
-		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
 		publisher := &outboxPublisher{}
 		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
 		for run := range 2 {
@@ -564,7 +581,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 		t.Parallel()
 		c := newEndCase(t, endAtChild, supervise.StateIdle, 1)
 		superviseRoot(t, c.sup)
-		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1, 0), c.at.Add(-time.Minute)))
+		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
 		own := notify.RoleTopicPrefix + string(c.architect)
 		publisher := &outboxPublisher{}
 		runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)

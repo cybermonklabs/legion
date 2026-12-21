@@ -55,7 +55,7 @@ func TestALegacyParkedRequestAlreadyRaisedWaitsForItsTakeAfterApproval(t *testin
 		t.Fatal("the taken request still has an outbox row")
 	}
 	r.notOnItsIssue(issue)
-	r.untold(r.controllerTopic())
+	r.untold(controllerRoleTopic)
 }
 
 func TestANumberedRoleNoticeRecognizesOnlyItsOwnQueuedStart(t *testing.T) {

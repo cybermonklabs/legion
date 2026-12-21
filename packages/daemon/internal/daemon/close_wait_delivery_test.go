@@ -390,8 +390,6 @@ func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice,
 // that leaves a released architect's pod down, with no resume recorded and the claim still
 // released.
 //
-// Restated for the notice core: before it, the row's first attempt, LEGION-2 still in verifying,
-// waited for a session to hold the architect's topic, and the attempt after the move was judged.
 // The core publishes the notice at the attempt that raises it, kept by Envoy for the architect's
 // next session where no session holds the topic, and withdraws no notice it raised, so the
 // delivery judges a close-wait notice at that attempt, the row's first.

@@ -17,12 +17,10 @@ import (
 
 // A person's spec decision whose notice no architect of its tree takes is written on its issue
 // page with one alert, as every notice its recipient cannot take is, and it is kept for the root's
-// next architect start, which names it (keepIssueDecision, record.KeepParkedDecision). The kept
+// next architect start, which names it (keepIssueDecision, record.Store.AddParkedDecision). The kept
 // decision reaches the tree's own architect, so it carries no notice for anyone else, and no
-// controller notice is written (CHECK and LEGION, 2026-12-19 07:22Z, beside the owner's answer
-// dispatch://INFRA-3570/ask/fb707f6b-8ac2-4358-a1b5-74b32d43ce39). The row run again keeps the
-// decision no second time. The control is any other notice written on its issue page the same way,
-// which keeps nothing.
+// controller notice is written. The row run again keeps the decision no second time. The control
+// is any other notice written on its issue page the same way, which keeps nothing.
 func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextStart(t *testing.T) {
 	t.Parallel()
 	review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
@@ -79,8 +77,6 @@ func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextSt
 	})
 }
 
-// nextArchitectStartTask is the text root's next architect start names its kept decisions in
-// (workflow.ParkedDecisionTask), as admission composes it.
 func nextArchitectStartTask(t *testing.T, r *coreRig, root string) string {
 	t.Helper()
 	var task string

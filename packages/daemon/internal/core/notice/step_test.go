@@ -1,6 +1,7 @@
 package notice_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -11,10 +12,11 @@ import (
 
 // The table copies the events and the expected effects of the decide-checked examples of
 // Cores/Notice/Cases.lean, Cores/Notice/ExpiryRows.lean and Cores/Notice/ConflictRows.lean and of
-// each planted fault's control under Cores/Notice/Faults: role "1" is the recipient, up a running
-// and eligible holder, ctlUp the controller up, the keep 10 ms and Envoy's expiry lag 5 ms, so the
-// bound is 15 ms. A notice its recipient cannot take goes onto its issue page with one alert, and
-// the core holds it no more, whoever the recipient is.
+// each planted fault's control under Cores/Notice/Faults, and holds two rows of its own for the
+// top of Go's clock (clockEdgeRows): role "1" is the recipient, up a running and eligible holder,
+// ctlUp the controller up, the keep 10 ms and Envoy's expiry lag 5 ms, so the bound is 15 ms. A
+// notice its recipient cannot take goes onto its issue page with one alert, and the core holds it
+// no more, whoever the recipient is.
 
 // defaultLimits are the model's table limits (Cases.l): a keep of 10, a lag of 5 and a grain of 1,
 // where flooring to the grain changes nothing.
@@ -566,25 +568,57 @@ var conflictReplayRows = []row{
 		then(sent, result("conflict", 1, refused(notice.RefusedDenied), 1)), onIssuePage("conflict"), nil),
 }
 
+// clockEdgeLimits keep a notice for under one grain: Cases.l's keep of 10 and lag of 5, and a
+// grain of 60. lastAt is the last time notice.go's domain lets an event carry under them,
+// MaxInt64 less the keep and the lag.
+var clockEdgeLimits = notice.Limits{Keep: 10, Lag: 5, Grain: 60}
+
+const lastAt = core.Time(math.MaxInt64) - 15
+
+// subGrainFailure is notice 1 raised to running role 1 at at, and its publish failed at at.
+func subGrainFailure(at core.Time) []notice.Event {
+	return []notice.Event{ctlUp, role1(up), raise("1", r1, notice.Plain, at), result("1", 1, failed, at)}
+}
+
+// No Lean example states these rows: the same events at 0 and at lastAt, which the model, whose
+// times are natural numbers, answers alike. With under one grain of keep left, a failed publish
+// waits for its bound and is not published again, though at lastAt the clock plus a grain is past
+// MaxInt64. TestStepAgreesWithLean holds both rows to the model too.
+var clockEdgeRows = []row{
+	{name: "a failed publish with under one grain of keep left waits for its bound",
+		limits: clockEdgeLimits, events: subGrainFailure(0), want: lastOnly(subGrainFailure(0), nil),
+		held: []string{"1"}, checkHeld: true},
+	{name: "a failed publish with under one grain of keep left waits for its bound at the clock's last time",
+		limits: clockEdgeLimits, events: subGrainFailure(lastAt), want: lastOnly(subGrainFailure(lastAt), nil),
+		held: []string{"1"}, checkHeld: true},
+}
+
 // tableRows is every row of the table.
-func tableRows() []row { return slices.Concat(plantRows, caseRows, expiryRows, conflictReplayRows) }
+func tableRows() []row {
+	return slices.Concat(plantRows, caseRows, expiryRows, conflictReplayRows, clockEdgeRows)
+}
+
+func (r row) check(t *testing.T) {
+	t.Helper()
+	each, s := r.run()
+	for i, want := range r.want {
+		if got := each[i]; !reflect.DeepEqual(got, want) {
+			t.Errorf("event %d (%+v): effects %+v, want %+v", i, r.events[i], got, want)
+		}
+	}
+	if r.checkHeld {
+		if got := ids(s); !reflect.DeepEqual(got, r.held) {
+			t.Errorf("held after the last event %v, want %v", got, r.held)
+		}
+	}
+}
 
 func TestStepMatchesTheModelsCases(t *testing.T) {
 	t.Parallel()
 	for _, r := range tableRows() {
 		t.Run(r.name, func(t *testing.T) {
 			t.Parallel()
-			each, s := r.run()
-			for i, want := range r.want {
-				if got := each[i]; !reflect.DeepEqual(got, want) {
-					t.Errorf("event %d (%+v): effects %+v, want %+v", i, r.events[i], got, want)
-				}
-			}
-			if r.checkHeld {
-				if got := ids(s); !reflect.DeepEqual(got, r.held) {
-					t.Errorf("held after the last event %v, want %v", got, r.held)
-				}
-			}
+			r.check(t)
 		})
 	}
 }

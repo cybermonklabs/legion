@@ -151,18 +151,12 @@ const (
 	keptDelivers keptPublishMode = iota
 	// keptNoHolder: no live session holds the role (notify.ErrNoHolder), so the row waits while
 	// the architect's claim can hold its role again, and finishes undelivered once nobody will
-	// hold it (architectEnded).
+	// hold it (the notice core's holder snapshot).
 	keptNoHolder
 	// keptRefuses: the holder does not advertise the delivery mode, so the row finishes
 	// undelivered (notify.ErrRefusedByHolder) and releases what it claimed.
 	keptRefuses
-	// keptReceiptTimeout: the holder did not confirm in time, so the daemon re-holds the notice
-	// (notify.ErrNotDelivered) and the copy takes the original's claims over (MoveKeptClaims).
-	// Under the run's own mode only a notice nobody has re-held yet is answered this way, so the
-	// re-hold budget (noticeReholdDelays) is never spent and the copy is never dropped for
-	// exhausting it; the interleaving step answers the one publish it holds open whatever its
-	// resends, which is how a catch-up the run superseded during its publish reaches the
-	// re-hold's superseded branch (raceRow).
+	// keptReceiptTimeout: the holder did not confirm in time (notify.ErrNotDelivered).
 	keptReceiptTimeout
 	// keptDenied: the listener's own NATS grant refuses the forward (notify.ErrPublishDenied),
 	// which no retry can change until an operator changes the grant, so the row finishes
@@ -315,10 +309,9 @@ func (p *keptPublisher) generationAtPublish(key string) (uint64, bool, error) {
 	return generation, known, p.genErr
 }
 
-// answer is what this run's mode makes of one publish, and the mode that answer is of: a copy the
-// re-hold already queued is delivered rather than timed out again, so the re-hold budget is never
-// spent. A publish a race held open is answered as the step that armed it chose, whatever the
-// notice's resends: that answer is one the generator picked, not the run's standing mode.
+// answer is what this run's mode makes of one publish, and the mode that answer is of. A publish a
+// race held open is answered as the step that armed it chose: that answer is one the generator
+// picked, not the run's standing mode.
 func (p *keptPublisher) answer(topic string, payload any, key string, raced *keptRace) (keptPublishMode, error) {
 	mode := p.mode
 	if raced != nil {
@@ -338,7 +331,7 @@ func (p *keptPublisher) answer(topic string, payload any, key string, raced *kep
 		return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
 			notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, EventID: key})
 	case keptReceiptTimeout:
-		if notice, ok := payload.(record.Notice); ok && (raced != nil || notice.Resends == 0) {
+		if _, ok := payload.(record.Notice); ok {
 			return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
 				notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-other"})
 		}
@@ -600,8 +593,9 @@ type keptCounts struct {
 	// outbox's start, case StateFailed).
 	retriedFailed int
 	// endedCatchUps is every catch-up the executor finished undelivered because nobody will hold
-	// the architect's role again (architectEnded), and endedByFailure those of them whose reason
-	// was the claim itself — failed, retired or unsupervised — rather than the lingering tree.
+	// the architect's role again (the notice core's holder snapshot), and endedByFailure those of
+	// them whose reason was the claim itself — failed, retired or unsupervised — rather than the
+	// lingering tree.
 	endedCatchUps  int
 	endedByFailure int
 	// raced is every catch-up publish held open for an interleaving, together every step that ran
@@ -922,16 +916,16 @@ type keptRun struct {
 // (supervise.Limits.LaunchFailures) into failed, which the run tells the workflow as the daemon's
 // terminal hook does (claimFailed), and from there through the start row's relaunch of a failed
 // claim and the catch-up the executor finishes because nobody will hold the architect's role again
-// (architectEnded). The denied forward finishes a catch-up undelivered as a refusal does; the
-// failed forward is none of the answers the executor classifies, so its row fails without
-// finishing and is retried: on its backoff in a lane, at once here (retryRow). Each run reports
-// how often each of these fired (keptCounts).
+// (the notice core's holder snapshot). The denied forward finishes a catch-up undelivered as a
+// refusal does; the failed forward is none of the answers the executor classifies, so its row
+// fails without finishing and is retried: on its backoff in a lane, at once here (retryRow). Each
+// run reports how often each of these fired (keptCounts).
 //
 // Three the machinery has are left out. A newer decision on a reference already kept replaces its
 // row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
 // reference" stops meaning anything; every decision here is made on a reference of its own. The
 // outbox's own keepIssueDecision, which keeps the decision a spec-decision notice written on its
-// issue reported, reaches the same keep (record.KeepParkedDecision) this test makes through
+// issue reported, reaches the same keep (Store.AddParkedDecision) this test makes through
 // record.RelayParkedDecision, and adds only the notice routing its own tests cover. The notice the
 // executor cannot route (errNoticeUnroutable) needs a
 // record with no such issue, no tree or no recorded root, which the rest of the run reads as a

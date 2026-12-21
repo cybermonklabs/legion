@@ -69,9 +69,17 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		live[n] = c
 	}
 	catchChild := r.catchUpFamily(601, 602, ordinary)
-	row := r.catchUp(second[len(second)-1].issue)
-	burst := r.expect("the sole burst catch-up", r.architectKey(second[len(second)-1].issue),
-		second[len(second)-1].issue, pacingSecond, row)
+	// The burst catch-up is for a running architect, not the implementer whose
+	// unfinished launch waits in Second. Without that recipient it goes to the
+	// issue instead of publishing at its pacing turn.
+	burstIssue := second[len(second)-1].issue
+	burstArchitect := r.idleRole(219, burstIssue, burstIssue, claim.RoleArchitect, api.DaemonAPIVersion())
+	if _, err := r.st.AdmitClaim(t.Context(), burstArchitect); err != nil {
+		t.Fatalf("seed the burst catch-up's architect: %v", err)
+	}
+	writePrompt(t, r.cfg, burstArchitect.Token)
+	row := r.catchUp(burstIssue)
+	burst := r.expect("the sole burst catch-up", r.architectKey(burstIssue), burstIssue, pacingSecond, row)
 	r.boot()
 	refreshTurn := dialWaveTurn(t, waveStreamAddress(t, r.logs), heldBootToken, heldRefresh.Token)
 	r.awaitClaimState(heldRefresh.Token, supervise.StateWorking)

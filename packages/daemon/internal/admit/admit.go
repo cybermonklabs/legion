@@ -582,7 +582,7 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+	err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
 	return err
 }
@@ -852,7 +852,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err != nil || !a.slotFree(judged) {
 			return released, nil, err
 		}
-		_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
+		err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
 		return released, nil, err
 	}
 	a.mu.Lock()
@@ -1006,7 +1006,7 @@ func (a *Admission) wakeForFreeSlot(ctx context.Context, tx pgx.Tx, released []s
 	if err != nil || !a.slotFree(judged) {
 		return err
 	}
-	_, err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
+	err = a.wakeRegisteredController(ctx, tx, record.ControllerNotice{Kind: record.SlotFreeNotice}, released[0], a.now())
 	return err
 }
 
@@ -1107,12 +1107,13 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 
 // wakeRegisteredController is for a tick, a todo wake or a freed slot. Those wakes only ask
 // the controller to read the current state that its next registration already reads.
-func (a *Admission) wakeRegisteredController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) (bool, error) {
+func (a *Admission) wakeRegisteredController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string, dueAt time.Time) error {
 	session, err := a.store.ControllerSession(ctx, tx, a.project)
 	if err != nil || session == "" {
-		return false, err
+		return err
 	}
-	return a.wakeController(ctx, tx, notice, issue, dueAt)
+	_, err = a.wakeController(ctx, tx, notice, issue, dueAt)
+	return err
 }
 
 // TellController queues notice on issue in the caller's transaction, for a caller outside any

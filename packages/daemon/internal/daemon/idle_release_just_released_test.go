@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,18 +153,18 @@ func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 // messages are for: the release's stop of its process is what deletes its registration, so its
 // session reads gone, and the daemon then queues its role two hook prompts, each a row of the
 // role-message lane, as two hooks of the deployment firing on one move back queue them. No
-// sender tries either again. The first row's first attempt wakes the pod (wakeForDelivery) and
-// waits on its backoff, and each row's attempts after that resume has launched publish, with
-// keep, while the woken session has not claimed the role yet: its process is held before it
-// registers with the listener (idleRigPlan.HoldsBeforeEnvoy), as a woken Oh My Pi is still
-// starting then. No live session holds the role, and the publish names no source session, so the
-// listener refuses it with nothing kept (404, its request line's outcome role_no_source_session),
-// and each row waits on its backoff (publishKeptToRole). The process is held until the listener has
-// refused each prompt twice, past two of the row's backoff steps. Once the process goes on, its
-// registration and its claim of the role give the role a live holder, and each row's next attempt
-// delivers its prompt to the woken session. A refused publish stores nothing, so each prompt
-// reaches that session once. A row that ended at the refusal, as the daemon's rows did when the
-// listener kept such a publish, would leave the woken session with no prompt at all.
+// sender tries either again. The daemon's notice core publishes each prompt to the role's topic
+// under the daemon's own session and broker token, asking Envoy to keep it, and then starts the
+// released role, while the woken session has not claimed the role yet: its process is
+// held before it registers with the listener (idleRigPlan.HoldsBeforeEnvoy), as a woken Oh My Pi
+// is still starting then. No live session holds the role, so the listener keeps each prompt for
+// the role's next live holder (202, kept). A kept copy is no take, so the core holds each row
+// until Envoy's receipt that a session of the role took its copy (noticeOutcome). The process is
+// held until the listener has kept both prompts. Once it goes on, its registration and its claim
+// of the role give the role a live holder, which the listener hands each kept copy to, and the
+// session's take of each is what ends its row. A row that ended at the keep would carry nothing
+// of its prompt to the issue if no session ever took it, and a prompt published again would reach
+// the session twice.
 func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigJustReleasedOutbox)
@@ -204,52 +205,67 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 		t.Fatalf("enqueue both hook prompts of %s: %v", issue.key, err)
 	}
 
-	// 3. The woken process registers with the daemon and holds. Count two recorded retries
-	//    after a sessionless 404 for each row, not retries spent waiting for the pod to launch.
-	//    The listener log independently counts refusals of publishes to this role.
+	// 3. The woken process registers with the daemon and holds while the listener keeps both
+	//    prompts, which it answers 202 under the daemon's broker token, each under the event id
+	//    the session is later given it by.
 	topic := notify.RoleTopicPrefix + string(rig.token(issue))
-	var lastAttempt, refusals [len(rows)]int
-	idleRigEventually(t, "both hook rows of "+issue.key+" retried twice after the listener refused to keep them", func() bool {
-		for i, id := range rows {
-			var attempts int
-			var lastError string
-			if err := rig.pool.QueryRow(ctx, `select attempts, last_error from outbox where id = $1`, id).Scan(&attempts, &lastError); err != nil {
-				t.Fatalf("read retry metadata for the %s hook row %d: %v", prompts[i].Hook, id, err)
+	defer func() {
+		if t.Failed() {
+			for _, line := range rig.listener.publishesTo(topic) {
+				t.Logf("listener hook publish: %s", line)
 			}
-			if attempts > lastAttempt[i] && strings.Contains(lastError, "listener returned 404 Not Found:") &&
-				strings.Contains(lastError, "nothing was kept, because the publish names no source_session") {
-				refusals[i]++
-			}
-			lastAttempt[i] = attempts
 		}
-		return refusals[0] >= 2 && refusals[1] >= 2 && idleRigNoSessionRefusals(rig, topic) >= 4
+	}()
+	var kept []string
+	idleRigEventually(t, "the listener keeping both hook prompts of "+issue.key+" for the role's next session", func() bool {
+		kept = rig.listener.publishEvents(topic, http.StatusAccepted, "broker")
+		return len(kept) >= len(rows)
 	})
 	idleRigEventually(t, "the woken process of "+issue.key+" registered with the daemon", func() bool {
 		return rig.agents.role(issue.key, string(issue.role)).Registered > registered
 	})
 	if left := idleRigHookRows(t, rig, issue); left != 2 {
-		t.Fatalf("after two refusals of each prompt, %d hook-prompt rows of %s are left, want both waiting for a session to hold the role", left, issue.key)
+		t.Fatalf("after the listener kept each prompt, %d hook-prompt rows of %s are left, want both waiting for a session of the role to take them", left, issue.key)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true})
-	idleRigEventually(t, "the two hook-prompt rows of "+issue.key+" finished", func() bool {
+	// The woken session records each prompt before it answers the frame done, which is its take.
+	idleRigEventually(t, "the woken session of "+issue.key+" taking both kept prompts", func() bool {
+		for _, prompt := range prompts {
+			if idleRigCount(rig.agents.messages(issue.key, string(issue.role)), idleRigPublishedText(t, prompt.Message(issue.key))) == 0 {
+				return false
+			}
+		}
+		return true
+	})
+	idleRigAwaitTakeEnded(t, rig, string(rig.token(issue)), "the end of both hook-prompt rows of "+issue.key, func() bool {
 		return idleRigHookRows(t, rig, issue) == 0
 	})
 
-	// 4. The pod comes back once. The first row's wake is the one resume: a later attempt of
-	//    either row finds the claim no longer released and wakes nothing, and the listener's wake
-	//    report beside each refused publish meets the resume that wake opened.
+	// 4. The pod comes back once. The core publishes before it starts the role, so two wakes race
+	//    for the one resume: the listener's report of the first kept prompt (role_message) and the
+	//    core's own start of the released role (delivery), which waits while the release stands
+	//    and is retried on the row's backoff. Whichever takes the resume, every later wake of either
+	//    row finds the claim no longer released and wakes nothing.
 	rig.awaitResumed(issue, registered+1)
-	if resumes := rig.resumesOf(issue); len(resumes) != 1 || resumes[0].Kind != pods.WakeDelivery {
-		t.Errorf("the resumes of %s are recorded as %+v, want one, of kind %q", issue.key, resumes, pods.WakeDelivery)
+	if resumes := rig.resumesOf(issue); len(resumes) != 1 || (resumes[0].Kind != pods.WakeRoleMessage && resumes[0].Kind != pods.WakeDelivery) {
+		t.Errorf("the resumes of %s are recorded as %+v, want one, of kind %q or %q", issue.key, resumes, pods.WakeRoleMessage, pods.WakeDelivery)
 	}
 
-	// 5. Each row's attempt after the woken session holds the role delivers its prompt, so each
-	//    reaches that session once, and nothing sends either again. The daemon publishes a role
-	//    message's text as its payload too, which the listener carries as a JSON document
-	//    (notify's Publish), and the session records that payload, so it is the text's JSON
-	//    encoding that is counted.
-	idleRigDeliveredOnce(t, rig, issue, idleRigPublishedText(t, hook.Message(issue.key)))
-	idleRigDeliveredOnce(t, rig, issue, idleRigPublishedText(t, loop.Message(issue.key)))
+	// 5. The listener hands each kept copy to the woken session once it holds the role, so each
+	//    prompt reaches that session once, under the event id the listener kept it by, and nothing
+	//    sends either again. The daemon publishes a role message's text as its payload too, which
+	//    the listener carries as a JSON document (notify's Publish), and the session records that
+	//    payload, so it is the text's JSON encoding that is counted.
+	for _, prompt := range prompts {
+		text := idleRigPublishedText(t, prompt.Message(issue.key))
+		idleRigDeliveredOnce(t, rig, issue, text)
+		for _, message := range rig.agents.messages(issue.key, string(issue.role)) {
+			if strings.Contains(message.Text, text) && !slices.Contains(kept, message.ID) {
+				t.Errorf("the woken session of %s was given the %s hook's prompt as event %s, which is none of the event ids the listener kept the prompts under, %v",
+					issue.key, prompt.Hook, message.ID, kept)
+			}
+		}
+	}
 }
 
 // idleRigHookRows is how many hook-prompt rows of issue the outbox holds.
@@ -261,26 +277,6 @@ func idleRigHookRows(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
 		t.Fatalf("read the outbox rows of %s: %v", issue.key, err)
 	}
 	return left
-}
-
-// idleRigNoSessionRefusals counts the listener's sessionless 404 publish records for topic.
-func idleRigNoSessionRefusals(rig *idleWakeRig, topic string) int {
-	refused := 0
-	for line := range strings.SplitSeq(rig.listener.log(), "\n") {
-		var entry struct {
-			Msg     string `json:"msg"`
-			Outcome string `json:"outcome"`
-			Topic   string `json:"topic"`
-			Status  int    `json:"status"`
-		}
-		if json.Unmarshal([]byte(line), &entry) != nil {
-			continue
-		}
-		if entry.Msg == "listener publish" && entry.Outcome == "role_no_source_session" && entry.Topic == topic && entry.Status == http.StatusNotFound {
-			refused++
-		}
-	}
-	return refused
 }
 
 // idleRigPublishedText is text as a role session records a message the daemon published: the

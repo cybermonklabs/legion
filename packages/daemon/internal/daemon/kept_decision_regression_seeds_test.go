@@ -5,8 +5,7 @@ import (
 	"testing"
 )
 
-// The 300-step seeds found faults in the kept-decision model. The old copy-based cases from
-// seeds 427 and 713 now run as directed receipt tests in catch_up_settling_test.go.
+// The 300-step seeds found faults in the kept-decision model.
 var keptLongRegressionSeeds = []int64{11, 41, 48, 69, 73, 96, 125, 262, 311, 363, 365, 366, 367, 388, 414, 432, 459, 475, 479}
 
 // keptShortRegressionSeeds are the seeds whose runs at the default length found faults earlier in

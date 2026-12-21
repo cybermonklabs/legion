@@ -51,14 +51,6 @@ const (
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
 )
 
-// architectHoldingItsRole is the issue's architect, ready on a session of its own in the issue's
-// pod: the role a silence's notice is addressed to. The notice core publishes a notice only to a
-// role that holds its session or that Legion can start; to an architect with no claim at all it
-// writes the notice on its issue page instead, so a case that reads the publish holds one.
-func architectHoldingItsRole() podUpdateRole {
-	return readyWorker(claim.RoleArchitect)
-}
-
 // silentWorker is the worker these tests are about: a registered worker of the issue's pod, on
 // this daemon's contract, that has retired a confirmed task of the issue's one run — which is
 // every phase worker that has been given its phase's work and taken it — and was given the work
@@ -422,7 +414,7 @@ func TestSilentPhaseWorkerGetsItsTaskAgainWithNoUpdateRound(t *testing.T) {
 // the daemon's log beside the notice.
 func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 	t.Parallel()
-	rig := aSilentPhaseWorker(t, architectHoldingItsRole())
+	rig := aSilentPhaseWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	last := rig.clock.Now().UTC()
 	rig.goesQuiet(worker)
@@ -551,7 +543,7 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 func TestSilentPhaseWorkerIsToldOncePerSilence(t *testing.T) {
 	t.Parallel()
 	t.Run("the silence the daemon repaired", func(t *testing.T) {
-		rig := aSilentPhaseWorker(t, architectHoldingItsRole())
+		rig := aSilentPhaseWorker(t, readyWorker(claim.RoleArchitect))
 		worker := claim.RoleImplementer
 		first := rig.clock.Now().UTC()
 		rig.goesQuiet(worker)
@@ -886,7 +878,7 @@ func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 // nothing. That is R6 of dispatch://INFRA-3163.
 func TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
+	rig := aBackgroundStalledWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	conn := rig.workers[worker]
@@ -1072,7 +1064,7 @@ func TestWorkerBackgroundStalledCountsFromTheFirstReportOfItsStretch(t *testing.
 // hear nothing of the job that is hanging now.
 func TestWorkerBackgroundStalledIsToldAgainForAStretchThatBeganAgain(t *testing.T) {
 	t.Parallel()
-	rig := aBackgroundStalledWorker(t, architectHoldingItsRole())
+	rig := aBackgroundStalledWorker(t, readyWorker(claim.RoleArchitect))
 	worker := claim.RoleImplementer
 	rig.goesQuiet(worker)
 	first := rig.reportsBackgroundWork(worker, "async-job")

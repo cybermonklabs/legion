@@ -95,9 +95,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 
 			// A publish its holder answered 200 holder leaves its notice held for Envoy's receipt,
 			// so the row waits, and the architect's record holds no outcome yet: Envoy only stored
-			// the publish. Restated for the notice core: before it, the record said delivered at the
-			// publish; the core ends the notice as reached at Envoy's receipt that the session took
-			// it, and the row's next run writes the record then.
+			// the publish. The core ends the notice as reached at Envoy's receipt that the session
+			// took it, and the row's next run writes the record then.
 			err = runner.notice(ctx, architectRow, architect)
 			if tc.delivered {
 				if !errors.Is(err, wait.ErrWaiting) {

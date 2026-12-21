@@ -118,12 +118,10 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // the row carries no reason for the removal, so the merger reads the reason on GitHub and acts on
 // it, as the message says. It stops nothing it reaches, as a hook prompt stops nothing.
 //
-// The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
-// ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
-// listener keeps its prompt for the role's next holder (publishKeptToRole). Nothing else tells a
-// merger of this removal: its pull request waits out of the queue with nobody to enqueue it again
-// or send the issue back, and a merger whose pod was released would learn of it only when the
-// release's backstop wakes it (backstop_minutes, an hour by default). So the row is delivered as
+// Nothing else tells a merger of this removal: its pull request waits out of the queue with nobody
+// to enqueue it again or send the issue back, and a merger whose pod was released would learn of
+// it only when the release's backstop wakes it (backstop_minutes, an hour by default). So the row
+// is delivered as
 // deliverHeld delivers a held message: a released merger is woken, and the row waits until the
 // session of the merger's current launch holds the role. A copy stored for the session of an
 // earlier launch, whose stop has not reached the listener, would tell the merger of the new launch
@@ -214,13 +212,21 @@ type heldMessage struct {
 // undelivered where the core wrote it on its issue, which also releases the review hold the row
 // took (releaseReviewHold).
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
+	var publishLaunch supervise.ClaimView
 	return r.runRoleNotice(ctx, row, roleNotice{token: m.token, role: m.role, what: m.what, message: m.message, fields: m.attributes,
-		hold:      func(ctx context.Context) error { return r.heldMessageHold(ctx, row, m) },
+		hold: func(ctx context.Context) error {
+			if err := r.heldMessageHold(ctx, row, m); err != nil {
+				return err
+			}
+			// Envoy can store the frame before the HTTP response reaches us. A relaunch
+			// in between can reuse the session, but cannot change which launch took it.
+			publishLaunch = r.supervisedClaim(m.token)
+			return nil
+		},
 		startHold: func(ctx context.Context) error { return r.heldStartHold(ctx, m) },
 		acceptedLaunch: func(delivery notify.Delivery) uint64 {
-			launch := r.supervisedClaim(m.token)
-			if delivery.Holder == "" && m.creditUnnamedHolder || delivery.Holder != "" && launch.HoldsSession(delivery.Holder) {
-				return launch.Generation
+			if delivery.Holder == "" && m.creditUnnamedHolder || delivery.Holder != "" && publishLaunch.HoldsSession(delivery.Holder) {
+				return publishLaunch.Generation
 			}
 			return 0
 		},
@@ -241,12 +247,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 // heldMessageHold is what holds a publish of m to its role's session at an attempt, nil once it may
 // go. A message whose producer's rule no longer holds (m.stale) is held for good. A review role the
 // deployment or the issue's plan defines whose issue pod's role-init prepares no recorded review
-// commits for it receives nothing there (supervise.Deps.DeliveryWaits). A released role is
-// published to at once, Envoy keeping the message for the session its start brings. Any other
-// role's message waits for the claim's launch to register its session, since a publish before it
-// reaches an earlier launch's session or none, and is published to no launch below the one the row
-// was sent at. A review role is told nothing by a process launched for a head other than the one
-// its record holds now (reviewerAtRecordedHead).
+// commits for it receives nothing there (supervise.Deps.DeliveryWaits). A kept publish can wake
+// a released role, so it must pass the same gate as the explicit start. A failed or retired claim
+// with a replacement queued also passes that gate and then waits for the new launch to register.
+// Otherwise an existing launch must register and be at least the launch named by the row.
+// A review role's registered launch must also work at the recorded head (reviewerAtRecordedHead).
 func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m heldMessage) error {
 	if m.stale != "" {
 		return wait.Errorf("%s is no longer owed (%s): it is not published, and is written on its issue at the core's bound", m.what, m.stale)
@@ -257,7 +262,16 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 			return reviewWait
 		}
 	}
-	if held.Released() || held.Generation == 0 && held.State == "" {
+	if held.Released() {
+		return r.heldStartHold(ctx, m)
+	}
+	if supervise.FailedOrRetired(held.State) {
+		if err := r.heldStartHold(ctx, m); err != nil {
+			return err
+		}
+		return wait.Errorf("%s waits for a new %s launch to register: the previous launch is %s", m.what, m.role, held.State)
+	}
+	if held.Generation == 0 && held.State == "" {
 		return nil
 	}
 	if held.Generation == 0 {

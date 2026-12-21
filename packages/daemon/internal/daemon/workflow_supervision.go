@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readyReleaseTimeout bounds one release of ready architects' waiting notices
-// (outbox.releaseWaiting): a read of a project's waiting notices and their trees, then one update,
-// each well under a second. A release that runs this long holds a database that stopped answering;
-// it is logged, and the notices it would have released still go on their schedule.
 const readyReleaseTimeout = 30 * time.Second
 
 // sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held

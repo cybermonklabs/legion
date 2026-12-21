@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -149,7 +150,7 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 
 // intakeHandlers serves both a live delivery and an operator replay.
 func (w *workflowRuntime) intakeHandlers() []intake.Handler {
-	return append(w.handlers[:len(w.handlers):len(w.handlers)], noticeReports{r: w.outbox})
+	return append(slices.Clip(w.handlers), noticeReports{r: w.outbox})
 }
 
 // consumerHandlers lets a test drop live delivery without also dropping an operator replay.

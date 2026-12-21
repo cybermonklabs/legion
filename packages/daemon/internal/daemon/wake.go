@@ -326,8 +326,7 @@ func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role
 // forward whose role is released (mergeForwardMessage). Every other delivery is an outbox `start`
 // or a task, for which the supervise machine already resumes a suspended agent (deliverResuming);
 // these publish to a live session instead, so the row's own retry is what waits for the pod, and
-// this is what makes the pod come back for it to find. The kept role messages reach its body,
-// deliveryWake, through publishKeptToRole, on the claim's one read of their attempt (claimWakeOf).
+// this is what makes the pod come back for it to find.
 //
 // It answers whether the row must wait for a launch of the claim, and when that launch runs where
 // the wake pacing holds it. The row waits for a released claim, which it resumes here, and for a
@@ -413,14 +412,17 @@ func (r *outbox) wakeForDelivery(ctx context.Context, token claim.Token, detail 
 	return r.deliveryWake(ctx, token, wake, detail, mark)
 }
 
-// roleMessageWake takes the same wake as Envoy's own report, so their shared reservation
-// gives the restarted role one start and the task that explains why it started.
+// roleMessageWake shares the fact lock with Envoy's report so both wakes see the
+// same workflow reservation and give the role one start with a task.
 func (r *outbox) roleMessageWake(ctx context.Context, token claim.Token, what string) error {
 	if r.engine == nil {
 		return fmt.Errorf("%s: the outbox has no workflow engine to wake %s", what, token)
 	}
 	report := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: r.now().UTC(), Report: what}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactWith(pg.InClass(ctx, pg.ClassFacts), r.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return fmt.Errorf("%s: serialize wake of %s: %w", what, token, err)
+		}
 		result, err := r.engine.Apply(ctx, tx, report)
 		if err != nil {
 			return fmt.Errorf("%s: wake %s: %w", what, token, err)
@@ -433,9 +435,7 @@ func (r *outbox) roleMessageWake(ctx context.Context, token claim.Token, what st
 }
 
 // claimWake is the one read of a claim a delivery row's attempt makes, and what it decides about a
-// wake of that claim, for both the rows that wake a released claim (deliveryWake) and the kept role
-// messages that wait past their hour only while a wake is coming (keptRoleMessageEnded,
-// wakeComing). machine is nil where no claim is supervised, and then nothing else is set.
+// wake of that claim. machine is nil where no claim is supervised, and then nothing else is set.
 type claimWake struct {
 	machine *supervise.Machine
 	view    supervise.ClaimView

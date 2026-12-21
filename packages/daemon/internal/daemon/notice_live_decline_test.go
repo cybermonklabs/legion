@@ -65,7 +65,7 @@ func TestALeftPodDeclineDoesNotStartAClaimOrBypassAPause(t *testing.T) {
 			if got := r.listener.to("notifications.role." + string(token)); len(got) != 0 {
 				t.Errorf("the unavailable or paused planner got %+v; want no publish", got)
 			}
-			r.untold(r.controllerTopic())
+			r.untold(controllerRoleTopic)
 			_, accepted := r.alerts.state()
 			if len(accepted) != 1 {
 				t.Errorf("alert topic got %+v, want one decline alert", accepted)

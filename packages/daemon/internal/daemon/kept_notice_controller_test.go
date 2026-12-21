@@ -12,18 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A pod no role runs in, kept for its disk, is told to someone (the Legion reviewer's point 1 on
-// R6 of #5285). The daemon counts the pod told when it queues the issue's architect's
-// workspace-kept notice (store's recordDecline), so the notice must not finish with nobody told:
-// where the owning architect will not hold its role again (its claim failed, as the root of a
-// production issue's round did on a provider's 429), the notice is written on its issue as a
-// Dispatch message with one alert, once, however often its row runs, and no copy of it goes to the
-// controller: a workspace-kept notice is an upgrade notice, which no agent carries (the decision of
-// 2026-12-19 on INFRA-3570). The same holds where the notice's row runs after the architect stopped
-// with its tree, which lingers now (stoppedWithTree, the Legion reviewer's point 3 on R6's review
-// fixes): a row that waited on its backoff while the tree finished ends there before any publish,
-// and its notice is written on its issue as well. Control: an architect
-// that holds its role gets the notice, and nothing is written on the issue.
+// A pod no role runs in, kept for its disk, is told to someone. The daemon counts the pod told
+// when it queues the issue's architect's workspace-kept notice (store's recordDecline), so the
+// notice must not finish with nobody told: where the owning architect will not hold its role again
+// (its claim failed), the notice is written on its issue as a Dispatch message with one alert,
+// once, however often its row runs, and no copy of it goes to the controller: a workspace-kept
+// notice is an upgrade notice, which no agent carries. The same holds where the notice's row runs
+// after the architect stopped with its tree, which lingers. Control: an architect that holds its
+// role gets the notice, and nothing is written on the issue.
 func TestAKeptPodsNoticeGoesOnItsIssueWhenNoArchitectWillHearIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

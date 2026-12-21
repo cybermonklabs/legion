@@ -39,12 +39,10 @@ func phaseEndedRowMadeAt(t *testing.T, runner *outbox, pool *store.Pool, made ti
 }
 
 // A phase-ended message to a role no live session holds waits for a session to hold the role and
-// reaches that session once it does. Restated for the notice core: before it, the listener refused
-// the publish, which named no keep time, and the row retried it inside the hour after it was made.
-// Under the core the tester holds a claim (a role with none and no start queued has no holder), the
-// core asks Envoy to keep the message for the time left to its bound, and Envoy keeps it for the
-// role's next session: once a session holds the role, Envoy hands it the kept copy, and the
-// session's receipt ends the row. Nothing is published twice.
+// reaches that session once it does. Under the core the tester holds a claim (a role with none and
+// no start queued has no holder), the core asks Envoy to keep the message for the time left to its
+// bound, and Envoy keeps it for the role's next session: once a session holds the role, Envoy hands
+// it the kept copy, and the session's receipt ends the row. Nothing is published twice.
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, topic, _ := unheldTesterRunner(t)
@@ -72,11 +70,9 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 }
 
 // Once the core's bound has passed with no session of the role taking it, a phase-ended message is
-// written on its issue as a Dispatch message, with one alert, and nothing publishes it again.
-// Restated for the notice core: before it, the row ended once the hour after it was made had
-// passed, before any publish, with its log line alone and no message on the issue, since the
-// role's next task names its phase anyway. Under the core the bound runs from the message's raise,
-// and every notice its recipient cannot take is written on its issue with one alert.
+// written on its issue as a Dispatch message, with one alert, and nothing publishes it again. Under
+// the core the bound runs from the message's raise, and every notice its recipient cannot take is
+// written on its issue with one alert.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
 	runner, sup, pool, publisher, _, _ := unheldTesterRunner(t)
@@ -100,11 +96,9 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 
 // keptReleasedRows are two of the three kinds of kept role message, as a released-role test
 // enqueues and reads them: a hook prompt to the implementer of an issue in implementing, and a
-// phase-ended message to the tester of an issue in testing. Restated for the notice core: before
-// it, the hook prompt ended with a message on the issue and the phase-ended message with its log
-// line alone; under the core both end as every notice its recipient cannot take ends, written on
-// its issue with the message's words. The third kind, the review round cap's prompt, takes the
-// same flow (TestTheCapPromptReachesAReleasedRole).
+// phase-ended message to the tester of an issue in testing. Under the core both end as every notice
+// its recipient cannot take ends, written on its issue with the message's words. The third kind,
+// the review round cap's prompt, takes the same flow.
 var keptReleasedRows = []struct {
 	kind    string
 	role    claim.Role
@@ -130,9 +124,7 @@ var keptReleasedRows = []struct {
 // so the core publishes the message and starts the role at its first attempt, and the row waits for
 // the woken session. An issue that has left the workflow is not eligible: the core writes the
 // message on its issue at once, publishes nothing and wakes nothing. Each row is the other's
-// control. Restated for the notice core: before it, the wait ran past the hour after the row was
-// made only while a wake could come, and the out-of-workflow row ended at that hour as its kind
-// ended; under the core the bound runs from the raise, and the out-of-workflow row moves to its
+// control. Under the core the bound runs from the raise, and the out-of-workflow row moves to its
 // issue at once.
 func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
 	t.Parallel()
@@ -189,10 +181,9 @@ func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t 
 }
 
 // A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// message is written on its issue at once, with one alert, and nothing is published. Restated for
-// the notice core: before it, the row ended at once with its log line naming that end and no
-// message on the issue; under the core a role that cannot be started cannot take the notice, and
-// every notice its recipient cannot take is written on its issue.
+// message is written on its issue at once, with one alert, and nothing is published. Under the core
+// a role that cannot be started cannot take the notice, and every notice its recipient cannot take
+// is written on its issue.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateRetired} {

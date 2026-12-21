@@ -496,11 +496,10 @@ func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 // the role says that the pause stopped its session (workflow.WakeTask). The Envoy listener's report
 // of the kept publish, applied after, wakes nothing a second time.
 //
-// Restated for the notice core (CHECK's planted row R1): before it, the outbox woke nothing for a
-// role message and the listener's report was the role's wake. Under the core a released role is
-// started for the message, and the runner takes that start as the very wake the listener's report
-// takes (roleMessageWake), so the woken session still gets the task naming the pause; the outbox's
-// own delivery wake, which resumes a role with no task, is not taken for a role message.
+// Under the core a released role is started for the message, and the runner takes that start as
+// the very wake the listener's report takes (roleMessageWake), so the woken session still gets the
+// task naming the pause; the outbox's own delivery wake, which resumes a role with no task, is not
+// taken for a role message.
 func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -555,17 +554,10 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	}
 }
 
-// The bound of a held role message's wait through the listener's gone answer for the role the
-// pause stopped (TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume): it
-// waits only while that role can come back for it (outbox.heldMessageOwed). An operator's
-// suspension of the stopped role while the project is paused takes the suspension over from the
-// pause's release (supervise.SuspendedByOperator), and nothing of the daemon's brings that role
-// back, so once the resume lets the row run it takes main's path: it is published, the listener
-// answers that the role's session is gone, and the row ends undelivered, with no launch and no
-// wake.
-//
-// The negative control is the wait counted whatever the claim's state: the row waits for a role
-// that is not coming back, and the test fails where it waits for the row to end.
+// An operator's suspension of the stopped role while the project is paused takes the suspension
+// over from the pause's release (supervise.SuspendedByOperator), and nothing of the daemon's brings
+// that role back, so once the resume lets the row run the row ends undelivered, with no launch and
+// no wake.
 func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

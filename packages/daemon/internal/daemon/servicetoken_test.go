@@ -241,7 +241,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 // (natsauth.DaemonCredential) is the connection's (chooseNATSConnection), and workflow.connect
 // dials it through natsauth.ConnectService: the auth service is given the file's token at every
 // CONNECT and admits it as daemon/<account>, under the name the daemon's connection carries
-// (natsauth.ConnectionName). On that connection the connect creates the project's three durable
+// (natsauth.ConnectionName). On that connection the connect creates the project's durable
 // consumers, and neither the daemon's log nor the server's names a refused permission but the
 // earlier consumer's delete.
 //

@@ -62,7 +62,6 @@ func TestNoticeRuntimeRoutesOnlyToItsRecipientOrItsIssueAndAlert(t *testing.T) {
 				wantTopics = nil
 			}
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, clock))
-			// A fallback can enqueue a row on another lane; drain again at the same instant.
 			for range 3 {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("run the notice outbox: %v", err)

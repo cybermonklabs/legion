@@ -31,8 +31,11 @@ import (
 // PORT, ENVOY_LISTEN_HOST, ENVOY_MACHINE_ID, NATS_URLS and a HOME of its own, waited on until
 // /healthz says healthy — but on a listening socket the test holds from the listener's first start
 // until the test ends, handed to each start as ENVOY_LISTEN_FD, so no other program can take the
-// port before the first start or between a stop and the next. The rig adds one other setting of its
-// own, its agent wait (idleRigAgentWait).
+// port before the first start or between a stop and the next. The rig adds two other settings of
+// its own: its agent wait (idleRigAgentWait), and the package broker's settings at the socket's
+// origin (scratchBroker.listenerEnv), so the listener checks a broker token where a caller presents
+// one, as a daemon on useScratchBrokerListener does, and serves a request that presents none,
+// since no ENVOY_API_TOKEN asks for one.
 type idleRigListener struct {
 	t   *testing.T
 	url string
@@ -65,6 +68,14 @@ func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) 
 	t.Helper()
 	socket, port := heldSocket(t)
 	return startIdleRigListenerOn(t, natsURL, machine, socket, port, env...)
+}
+
+// idleRigListenerOrigin is the origin a listener on the socket the test holds at port answers at:
+// the URL every caller of the rig reaches it by, and the ENVOY_PUBLIC_URL a broker token's DPoP
+// proof names (scratchBroker.listenerEnv). The listener checks each proof's URL against that
+// setting alone, so the two must be one string, and a start on the same socket keeps both.
+func idleRigListenerOrigin(port int) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }
 
 // startIdleRigListenerOn is startIdleRigListener on the socket the test holds, listening on port,
@@ -107,11 +118,12 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = home
 	// What the caller names comes after the rig's own, so it takes the place of any of them it
-	// names again.
-	cmd.Env = append(append(os.Environ(),
+	// names again. The broker's settings name the socket's own origin, so the URL a proof names is
+	// the URL every caller reaches this listener at, at this start and every start after it.
+	cmd.Env = append(append(append(os.Environ(),
 		"HOME="+home, "PORT="+fmt.Sprint(port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_LISTEN_FD=3",
 		"ENVOY_MACHINE_ID="+machine, "NATS_URLS="+natsURL,
-		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), env...)
+		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), sharedScratchBroker().listenerEnv(idleRigListenerOrigin(port))...), env...)
 	// ExtraFiles' first entry is the listener's descriptor 3. The test keeps its own descriptor of
 	// the socket open, so the port stays held while no listener runs.
 	cmd.ExtraFiles = []*os.File{socket}
@@ -130,7 +142,7 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	// the listener as it gives up, 30 s before the test binary's deadline, still has its answer.
 	replies, cancelReplies := replyContext(t)
 	t.Cleanup(cancelReplies)
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: idleRigListenerOrigin(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
 	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
 	// ended, so its NATS clients are gone before the test's server checks that it holds none
 	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100
@@ -190,8 +202,51 @@ func (l *idleRigListener) publishesTo(topics ...string) []string {
 	return lines
 }
 
+// publishEvents is the event id of each message the listener logged answering a publish to topic
+// with status under credential, oldest first: the listener's own record of what it answered each
+// request, which a row the daemon still holds does not say.
+func (l *idleRigListener) publishEvents(topic string, status int, credential string) []string {
+	var events []string
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg        string `json:"msg"`
+			Topic      string `json:"topic"`
+			EventID    string `json:"event_id"`
+			Status     int    `json:"status"`
+			Credential string `json:"credential"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listener publish" && entry.Topic == topic &&
+			entry.Status == status && entry.Credential == credential && entry.EventID != "" && !slices.Contains(events, entry.EventID) {
+			events = append(events, entry.EventID)
+		}
+	}
+	return events
+}
+
+// idleRigReceiptLine is the line the listener logs once the stream has stored the take receipt of
+// a role message whose holder's session answered the frame done (cmd/listener's
+// roleReceiptStoredLine). A listener built before take receipts logs none.
+const idleRigReceiptLine = "listener sent the receipt of a role message its holder's session took"
+
+// receiptsSent is the id of each take receipt the listener logged storing for a role message that
+// holder's session took: the receipt's dedupe key on the daemon's report subject.
+func (l *idleRigListener) receiptsSent(holder string) []string {
+	var sent []string
+	for line := range strings.SplitSeq(l.log(), "\n") {
+		var entry struct {
+			Msg     string `json:"msg"`
+			Holder  string `json:"holder"`
+			Receipt string `json:"receipt"`
+		}
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == idleRigReceiptLine && entry.Holder == holder {
+			sent = append(sent, entry.Receipt)
+		}
+	}
+	return sent
+}
+
 // log is the listener's own output so far, which a test reads its request lines from
-// (idleRigNoSessionRefusals, publishesTo).
+// (publishesTo, publishEvents, receiptsSent).
 func (l *idleRigListener) log() string {
 	read, err := os.ReadFile(l.logs)
 	if err != nil {
