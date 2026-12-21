@@ -875,22 +875,31 @@ func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sh
 
 // repositoryRead is the prologue of every read the App makes about one repository, here, in
 // commit_held.go and in pull_request_heads.go's ReadThroughCommitPulls: it splits repoFull
-// into the owner and repo GitHub's paths take and mints that repository's installation token.
-// A name GitHub's names do not allow comes back as refs.SplitGitHubRepo's own error, before any
-// GitHub call, and a refused mint as that error wrapped under ErrTokenMint: cannotSeeRepository
-// and RepositoryUnreadable classify the mint's own error, and the results route reads
-// ErrTokenMint to name the mint as the read that failed (api/results_linked.go,
+// into the owner and repo GitHub's paths take and mints that repository's installation token
+// (mintToken). A name GitHub's names do not allow comes back as refs.SplitGitHubRepo's own error,
+// before any GitHub call, and a refused mint as that error wrapped under ErrTokenMint:
+// cannotSeeRepository and RepositoryUnreadable classify the mint's own error, and the results route
+// reads ErrTokenMint to name the mint as the read that failed (api/results_linked.go,
 // linkedReadRefusal).
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {
 	owner, repo, err = refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return "", "", "", err
 	}
-	token, err = client.RepositoryToken(ctx, owner, repo)
+	token, err = mintToken(ctx, client, owner, repo)
 	if err != nil {
 		return "", "", "", fmt.Errorf("%w for %s: %w", ErrTokenMint, repoFull, err)
 	}
 	return owner, repo, token, nil
+}
+
+// mintToken is owner/repo's installation token (githubapp.Client.RepositoryToken), waited for under
+// the GitHub deadline ctx carries (GitHubCall), so a mint that does not answer ends there for a
+// read waiting on it; the client's shared fetch of the token goes on for its other callers.
+func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
+	call, done := GitHubCall(ctx)
+	token, err := client.RepositoryToken(call, owner, repo)
+	return token, done(err)
 }
 
 // ErrTokenMint is repositoryRead's failure to mint the installation token a read of a repository
@@ -898,36 +907,28 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 // around the mint's own error, so the read that failed is the mint and not the repository's.
 var ErrTokenMint = errors.New("mint installation token")
 
-// repositoryDefaultBranch is the name of repoFull's default branch, read through the App. The
-// read takes a call of the call slots ctx carries for its length (takeCallSlot), the token mint
-// before it none.
+// repositoryDefaultBranch is the name of repoFull's default branch, read through the App in one
+// call (askGitHub), after the token mint, which takes no call slot.
 func repositoryDefaultBranch(ctx context.Context, client *githubapp.Client, repoFull string) (string, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return "", err
 	}
-	release, err := takeCallSlot(ctx)
-	if err != nil {
-		return "", err
-	}
-	defer release()
-	return client.DefaultBranch(ctx, token, owner, repo)
+	return askGitHub(ctx, func(call context.Context) (string, error) {
+		return client.DefaultBranch(call, token, owner, repo)
+	})
 }
 
 // askGitHubCommitOnBranch asks the App whether sha is on branch of repoFull. It is the read
 // ApplyCommitOnBranch makes when nothing stored answers, and PrefetchDefaultBranchCommit makes
 // ahead of it, named for the call it spends so it cannot be mistaken for ApplyCommitOnBranch. The
-// compare takes a call of the call slots ctx carries for its length (takeCallSlot), the token mint
-// before it none.
+// compare is one call (askGitHub), after the token mint, which takes no call slot.
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
 		return false, err
 	}
-	release, err := takeCallSlot(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer release()
-	return client.CommitOnBranch(ctx, token, owner, repo, branch, sha)
+	return askGitHub(ctx, func(call context.Context) (bool, error) {
+		return client.CommitOnBranch(call, token, owner, repo, branch, sha)
+	})
 }

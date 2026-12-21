@@ -39,10 +39,10 @@ import (
 // reads no check run. The same comparisonReader judges where derived and recorded results stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
-// token mints and every page together: the route is read inside a role's turn and inside the
-// reviewer's gate, and a read that runs out is a failed read the next one repairs.
-// githubapp.RequestTimeout bounds one call at twice this, so the bound is the context's
-// (ciReadBound), which runs on the server's clock.
+// token mints and every page together, inside the results read's GitHub deadline (readCIRuns): the
+// route is read inside a role's turn and inside the reviewer's gate, and a read that runs out is a
+// failed read the next one repairs. githubapp.RequestTimeout bounds one call at twice this, so the
+// bound is the context's (ciReadBound), which runs on the server's clock.
 const ciReadDeadline = 10 * time.Second
 
 // ciReadBound is ctx bounded by ciReadDeadline on s's clock (s.clock(): Deps.Clock, the real
@@ -501,9 +501,10 @@ type ciHeadRead struct {
 }
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
-// time, all under one ciReadDeadline: a head whose read did not end by then, its wait for one of
-// the process's results calls included, answers its error, and every other head keeps its own
-// answer. Each answer is at the index of its head.
+// time, all under one ciReadDeadline and inside the results read's GitHub deadline ctx carries: a
+// head whose read did not end by then, its wait for one of the process's results calls included,
+// answers its error, and every other head keeps its own answer. Each answer is at the index of its
+// head.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
@@ -652,19 +653,20 @@ func ciRepoScopeOf(repo string) string {
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
-// under one ciReadDeadline, on one of the process's results calls (server.resultsCalls), which it
-// takes after its token mint and waits for on that bound, never the request's, so a full pool costs
-// the read its own deadline at most. It answers one run of each name in names (ciRunReplaces): the
-// run of the highest id, since GitHub keeps every attempt of a run and the newest decides
-// (classify.mergeAttemptSets in the daemon keeps one name's run the same way), except that a run
-// of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one from before it. A row
-// whose repository is no name GitHub allows
+// under one ciReadDeadline and the results read's GitHub deadline ctx carries
+// (delivery.GitHubCall), whichever passes first, on one of the process's results calls
+// (server.resultsCalls), which it takes after its token mint and waits for on those bounds, never
+// the request's, so a full pool costs the read its own deadline at most. It answers one run of each
+// name in names (ciRunReplaces): the run of the highest id, since GitHub keeps every attempt of a
+// run and the newest decides (classify.mergeAttemptSets in the daemon keeps one name's run the same
+// way), except that a run of ci-ok's from contracts.CIOKEvidenceEnd on never takes the place of one
+// from before it. A row whose repository is no name GitHub allows
 // (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
 // by `acme/..`, the name a repository rename stored before the routes held names to that rule
 // gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
-// token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
-// worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
-// names it.
+// token GitHub would not mint, an HTTP error, a rate limit and either deadline are each the error,
+// worded as GitHub answered it, the GitHub deadline's naming its cause. The token never reaches
+// it: it is sent in a header, and no answer names it.
 func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
@@ -672,8 +674,9 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
-	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+	call, done := delivery.GitHubCall(ctx)
+	runs, err := s.readCIRunPages(call, owner, repo, head.HeadSHA, names)
+	if err = done(err); err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
 	}
 	return runs, err

@@ -2359,11 +2359,11 @@ type storedHistory struct {
 // the row is of, and nil where none does. The row's keys stand in only where it is proven at
 // payload's base branch and under AttributionRuleVersion, and its keys were read at payload's head:
 // then they are the keys of the history at that head, which a whole read of it would read again.
-// The stand-in is for the commit history alone: the links, the cited issue, the branch, the title
-// and the body of payload still decide first (attributeHead). It matches the base branch, not the
-// base commit the process's memo keys on (CommitHistories), so a base that takes in some of the
-// head's commits, as a stacked parent merged with a merge commit does, keeps the keys of the larger
-// history until the head moves.
+// The stand-in is for the commit history alone: attributeHead ranks its keys with the links, the
+// cited issue, the branch, the title and the body of payload in the ranks' one order. It matches
+// the base branch, not the base commit the process's memo keys on (CommitHistories), so a base that
+// takes in some of the head's commits, as a stacked parent merged with a merge commit does, keeps
+// the keys of the larger history until the head moves.
 func (r storedHistory) keysFor(payload pullRequestPayload) *commitKeys {
 	if !r.proven || r.keys == nil || r.baseRef != payload.Base.Ref || r.rule != AttributionRuleVersion || r.keysHead != payload.Head.SHA {
 		return nil
@@ -3295,15 +3295,15 @@ func (p payloadAttribution) finished(attributed headAttributionResult, err error
 	return attributed, err
 }
 
-// tokenFor asks client for repoFull's installation token on ctx, as each page of a history read
-// does (readGitHubPage).
+// tokenFor asks client for repoFull's installation token on ctx (mintToken), as each page of a
+// history read does (readGitHubPage).
 func tokenFor(ctx context.Context, client *githubapp.Client, repoFull string) func() (string, error) {
 	return func() (string, error) {
 		owner, repo, err := refs.SplitGitHubRepo(repoFull)
 		if err != nil {
 			return "", err
 		}
-		return client.RepositoryToken(ctx, owner, repo)
+		return mintToken(ctx, client, owner, repo)
 	}
 }
 
@@ -3491,13 +3491,13 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return headRead{}, true, err
 	}
-	if _, err := client.RepositoryToken(ctx, owner, repo); err != nil {
+	if _, err := mintToken(ctx, client, owner, repo); err != nil {
 		if RepositoryUnreadable(err) {
 			return headRead{refusal: err}, true, nil
 		}
 		return headRead{}, false, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
 	}
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
+	token := func() (string, error) { return mintToken(ctx, client, owner, repo) }
 	payload, _, err := messages.pullRequest(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
 		if errors.Is(err, ErrPullRequestNotFound) || RepositoryUnreadable(err) {
@@ -3691,7 +3691,9 @@ func (a *Attributor) ReadCommitPulls(
 }
 
 // readCommitPulls is ReadCommitPulls, writer saying whether a whole read with no request's memo
-// fills the process's memo of whole histories: the record-time read-through's does.
+// fills the process's memo of whole histories: the record-time read-through's does. Its fetch of
+// the commit's pull requests, whose pages the client mints a token for each, runs under the GitHub
+// deadline ctx carries (GitHubCall).
 func (a *Attributor) readCommitPulls(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, writer bool, answers HeadAnswers, repoFull, sha string, now time.Time,
 ) (CommitPulls, error) {
@@ -3699,7 +3701,9 @@ func (a *Attributor) readCommitPulls(
 	if err != nil {
 		return CommitPulls{}, err
 	}
-	payloads, err := fetchCommitPullPayloads(ctx, a.waits, client, owner, repo, sha)
+	fetch, done := GitHubCall(ctx)
+	payloads, err := fetchCommitPullPayloads(fetch, a.waits, client, owner, repo, sha)
+	err = done(err)
 	if err != nil || len(payloads) == 0 {
 		return CommitPulls{}, err
 	}

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -24,8 +25,8 @@ const githubPageAttempts = 3
 // 3 s beside the tries themselves.
 //
 // The REST transport (githubapp.Client.buildREST) applies the attempt's deadline
-// from callTimeout. This file adds none of its own, so a page has one deadline
-// however it is read.
+// from callTimeout, and a results read's GitHub deadline bounds each attempt and each wait beside
+// it (WithGitHubDeadline); this file adds no deadline of its own.
 const githubPageRetryWait = time.Second
 
 // githubPageBackoff is the wait before each retry of a page, read by the attempt just made
@@ -105,13 +106,13 @@ type callSlots struct {
 // WithCallSlots is ctx carrying call slots, a delivery value the api's results computation
 // installs: pool, the process's shared calls, and a cap of limit calls of the computation's own.
 // Every GitHub call a delivery read on ctx makes for the computation takes one of each for the
-// length of that call alone (takeCallSlot): each try of a page (askGitHubPage), a branch compare
-// (askGitHubCommitOnBranch), a holds compare (Branches.CommitHolds) and a read of a repository's
-// default branch (repositoryDefaultBranch). So the reads of one computation, side by side or not,
-// keep at most limit calls to GitHub in flight, those of every computation on pool no more than
-// pool holds, and the connections the client takes for its rate-limit ledger before each call
-// with them. No call is held across a wait between tries or another goroutine's work, and a wait
-// for one ends when its context does.
+// length of that call alone (takeCallSlot): each try of a page (askGitHubPage), and each one-call
+// read (askGitHub): a branch compare (askGitHubCommitOnBranch), a holds compare
+// (Branches.CommitHolds) and a read of a repository's default branch (repositoryDefaultBranch).
+// So the reads of one computation, side by side or not, keep at most limit calls to GitHub in
+// flight, those of every computation on pool no more than pool holds, and the connections the
+// client takes for its rate-limit ledger before each call with them. No call is held across a wait
+// between tries or another goroutine's work, and a wait for one ends when its context does.
 func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.Context {
 	return context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)})
 }
@@ -159,12 +160,93 @@ func takeCall(ctx context.Context, calls chan struct{}) error {
 	}
 }
 
+// askGitHub makes one GitHub call through ask, on a call of the call slots ctx carries, taken for
+// the call's length (takeCallSlot), under the GitHub deadline ctx carries (GitHubCall).
+func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answer, error)) (Answer, error) {
+	call, done := GitHubCall(ctx)
+	release, err := takeCallSlot(call)
+	if err != nil {
+		var none Answer
+		return none, done(err)
+	}
+	defer release()
+	answer, err := ask(call)
+	return answer, done(err)
+}
+
+// gitHubDeadlineKey is the key of the GitHub deadline a context carries (WithGitHubDeadline).
+type gitHubDeadlineKey struct{}
+
+// WithGitHubDeadline is ctx carrying stop as the deadline of its GitHub calls, a delivery value as
+// the call slots are (WithCallSlots), which the api's results computation installs: once stop ends,
+// every GitHub call a read on ctx makes ends with it, with an error naming stop's cause
+// (GitHubCall). A page's try in flight is cut, the wait before its retry ends and no try starts
+// after it (askGitHubPage); so does a one-call read (askGitHub), a wait for a call slot, and the
+// mint of an installation token a read waits on (mintToken, readCommitPulls). ctx itself goes on,
+// so the read's database reads and writes run after stop, and the read takes each call stop ended
+// for a GitHub read that failed now: none of them is refused for good, and a later read asks again.
+func WithGitHubDeadline(ctx, stop context.Context) context.Context {
+	return context.WithValue(ctx, gitHubDeadlineKey{}, stop)
+}
+
+// GitHubCall is ctx bounded for GitHub calls by the GitHub deadline ctx carries
+// (WithGitHubDeadline): it ends once the deadline passes, with the deadline's cause, and at once
+// where it has passed already. done ends that bound and answers err, the calls' error, naming the
+// deadline's cause where the deadline has passed and ctx has not ended (gitHubStoppedError). On a
+// context that carries no deadline it is ctx itself, and done answers err as it is. The caller
+// calls done once, on every path.
+func GitHubCall(ctx context.Context) (call context.Context, done func(err error) error) {
+	stop, _ := ctx.Value(gitHubDeadlineKey{}).(context.Context)
+	if stop == nil {
+		return ctx, unbounded
+	}
+	bounded, cancel := context.WithCancelCause(ctx)
+	if stop.Err() != nil {
+		cancel(context.Cause(stop))
+	}
+	unhook := context.AfterFunc(stop, func() { cancel(context.Cause(stop)) })
+	return bounded, func(err error) error {
+		unhook()
+		cancel(context.Canceled)
+		return stoppedAt(ctx, stop, err)
+	}
+}
+
+// unbounded is GitHubCall's done on a context that carries no GitHub deadline.
+func unbounded(err error) error { return err }
+
+// stoppedAt is err, the error of a GitHub call on ctx under stop, a GitHub deadline (GitHubCall):
+// a gitHubStoppedError where stop has ended, ctx has not and err does not name stop's cause
+// already, and err itself otherwise.
+func stoppedAt(ctx, stop context.Context, err error) error {
+	if err == nil || stop.Err() == nil || ctx.Err() != nil {
+		return err
+	}
+	cause := context.Cause(stop)
+	if errors.Is(err, cause) {
+		return err
+	}
+	return &gitHubStoppedError{err: err, cause: cause}
+}
+
+// gitHubStoppedError is a GitHub call a GitHub deadline ended (WithGitHubDeadline): the call's own
+// error and the deadline's cause, both of which it unwraps to.
+type gitHubStoppedError struct {
+	err, cause error
+}
+
+func (e *gitHubStoppedError) Error() string { return e.err.Error() + ": " + e.cause.Error() }
+
+func (e *gitHubStoppedError) Unwrap() []error { return []error{e.cause, e.err} }
+
 // askGitHubPage asks for one page through ask, again while retryGitHubPage says the outcome is
 // worth asking again for, and returns the last try's answer. Before each retry it waits
 // githubPageBackoff on waits, the caller's clock (pageClock); a caller's context that ends during
 // that wait ends the page with the last try's answer. Each try takes one of the call slots ctx
 // carries for its own length (WithCallSlots), and a history read's meter counts its time
-// (historyMeter).
+// (historyMeter). The tries, the waits between them and the waits for a call slot are under the
+// GitHub deadline ctx carries (GitHubCall): a deadline that passes ends the page as a caller's
+// context that ends does, and its error names the deadline.
 //
 // Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
 // notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
@@ -172,22 +254,23 @@ func takeCall(ctx context.Context, calls chan struct{}) error {
 // and one it answers 502 every try is the last try's 502.
 func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	meter := historyMeterOf(ctx)
+	call, done := GitHubCall(ctx)
 	for attempt := 1; ; attempt++ {
-		release, err := takeCallSlot(ctx)
+		release, err := takeCallSlot(call)
 		if err != nil {
-			return nil, 0, nil, err
+			return nil, 0, nil, done(err)
 		}
-		asked, held := githubreads.Hold(ctx)
+		asked, held := githubreads.Hold(call)
 		started := time.Now()
 		body, status, header, err := ask(asked)
 		meter.add(time.Since(started))
 		release()
-		if retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {
+		if retryGitHubPage(call, attempt, status, err) && waits.Sleep(call, githubPageBackoff.Ceiling(attempt)) == nil {
 			held.Drop()
 			continue
 		}
 		held.Keep()
-		return body, status, header, err
+		return body, status, header, done(err)
 	}
 }
 
