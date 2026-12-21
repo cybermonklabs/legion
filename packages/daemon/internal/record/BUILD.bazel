@@ -331,6 +331,7 @@ go_test(
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
+        "testing_wait_bounds_test.go",
         "tick_slots_notice_test.go",
         "todo_wake_test.go",
         "tree_generation_test.go",

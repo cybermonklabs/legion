@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +14,11 @@ import (
 )
 
 // fireWaitBound applies row's bound through engine as the outbox does when it comes due: the fact
-// the row names, under the event id the daemon's executor gives it, so a second firing of one row
-// applies nothing.
+// the row names, under the event id the daemon's executor gives it (record.TestingWaitBoundEventID),
+// so a second firing of one row applies nothing.
 func (r *statesRig) fireWaitBound(engine *Engine, row testingRow[record.TestingWaitBound]) {
 	r.t.Helper()
-	applyFactOf(r.t, r.pool, engine, "outbox", fmt.Sprintf("testing-wait-bound:LEGION-208:%d", row.id),
+	applyFactOf(r.t, r.pool, engine, "outbox", record.TestingWaitBoundEventID("LEGION-208", row.id),
 		intake.TestingWaitBound{Issue: "LEGION-208", Row: row.id, Wait: row.payload.TestingWait})
 }
 

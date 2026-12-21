@@ -15,6 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -545,5 +548,77 @@ func TestTheRunnerDeliversTheTestingWaitBound(t *testing.T) {
 	}
 	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
 		t.Fatalf("ACME-1 stands in %s after the bound, want testing: nothing moves on the bound alone", got)
+	}
+}
+
+// waitBoundsLoad is a handler that loads the workflow core's state of issue in the fact's own
+// transaction, as the core's runner loads it for an event of that fact, and keeps the pending
+// bounds the load holds (workflow.State.WaitBounds).
+type waitBoundsLoad struct {
+	core  workflowcore.Core
+	issue string
+	waits []coreworkflow.TestingWait
+}
+
+func (l *waitBoundsLoad) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	s, err := l.core.Load(ctx, tx, l.issue, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
+	l.waits = s.WaitBounds
+	return intake.Result{}, err
+}
+
+// The fact the wait-bound runner applies marks its row's event processed under the outbox source
+// (record.TestingWaitBoundEventID), so a load in a later fact, while the outbox has not finished the
+// row, holds no such wait among the core's pending bounds. The control is the same load before the
+// bound fires, which holds the report's wait.
+func TestTheRunnersBoundFactLeavesItsWaitOutOfALaterLoad(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, w := checkStatesRig(t, &stateLogs{})
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Testing, "in_progress")); err != nil {
+			return err
+		}
+		return openAt(ctx, tx, records, "ACME-1", 70, statesHeadOne)
+	})
+	testerCompletes(t, w, "ACME-1", statesHeadOne, 3)
+	row := record.OutboxRow{Kind: record.OutboxKindTestingWaitBound, Issue: "ACME-1"}
+	if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = 'ACME-1' and kind = $1`,
+		string(record.OutboxKindTestingWaitBound)).Scan(&row.ID, &row.Payload); err != nil {
+		t.Fatalf("read ACME-1's testing_wait_bound row: %v", err)
+	}
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode ACME-1's testing_wait_bound row: %v", err)
+	}
+	bound := decoded.(record.TestingWaitBound)
+	loads := 0
+	pending := func() []coreworkflow.TestingWait {
+		t.Helper()
+		loads++
+		load := &waitBoundsLoad{core: workflowcore.New(record.NewStore(), w.engine), issue: "ACME-1"}
+		applyFact(t, w.pool, "controller", fmt.Sprintf("later-fact-%d", loads), intake.ControllerTick{}, load)
+		return load.waits
+	}
+	if waits := pending(); len(waits) != 1 || waits[0].Record != "test-ACME-1" || waits[0].Serial != 3 || waits[0].Tested != statesHeadOne {
+		t.Fatalf("a load before the bound fires holds the pending bounds %+v, want the report's one wait: the case's control", waits)
+	}
+
+	if err := secondReadRunner(w).testingWaitBound(ctx, row, bound); err != nil {
+		t.Fatalf("run the bound of row %d: %v", row.ID, err)
+	}
+	var processed, queued int
+	if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
+		record.TestingWaitBoundEventID("ACME-1", row.ID)).Scan(&processed); err != nil {
+		t.Fatalf("read the bound's processed event: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where id = $1`, row.ID).Scan(&queued); err != nil {
+		t.Fatalf("read the bound's row: %v", err)
+	}
+	if processed != 1 || queued != 1 {
+		t.Fatalf("after the runner's bound, %d processed events name the row and %d rows stand, want one of each: the fact applied, the row not finished",
+			processed, queued)
+	}
+	if waits := pending(); len(waits) != 0 {
+		t.Fatalf("a load in a later fact after the bound fired holds the pending bounds %+v, want none", waits)
 	}
 }
