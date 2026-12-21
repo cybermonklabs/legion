@@ -895,6 +895,38 @@ func TestIdentifierR4SetupAnswersPairByIdentity(t *testing.T) {
 	}
 }
 
+// TestIdentifierR4SetupAnswersPairWAcrossItsStackName holds a shared setup answer's identity to the
+// probe and step that took it (r4NativeHelperStep): W's shared and probe stacks of the r4 family,
+// W-r4 and W-r4-<probe>, pair with B's and H's of the same probe and step, as all three of one
+// identity; a W stack whose name only begins with r4, and a B stack's r4 segment, keep theirs.
+func TestIdentifierR4SetupAnswersPairWAcrossItsStackName(t *testing.T) {
+	t.Parallel()
+	const test, step = "TestIdentifierRefusalsLive/r4/outputs/outbox-holder", "forced create issue D32 outbox holder"
+	for _, stacks := range [][3]string{{"W-r4", "B", "H"}, {"W-r4-d32", "B-d32", "H-d32"}} {
+		var entries []r4NativeHelperAnswer
+		for _, role := range stacks {
+			side, identity := r4NativeHelperStep(role, step)
+			entries = append(entries, r4NativeHelperAnswer{test: test + "/lone-cr", step: identity, side: side})
+		}
+		pairs := r4NativeHelperPairs(test, entries)
+		if len(pairs) != 1 {
+			t.Errorf("%v: got %d identities %v, want one", stacks, len(pairs), slices.Sorted(maps.Keys(pairs)))
+			continue
+		}
+		for id, sides := range pairs {
+			if len(sides) != 3 || sides["W"].side != "W" || sides["B"].side != "B" || sides["H"].side != "H" {
+				t.Errorf("%v: identity %q holds sides %v, want W, B and H", stacks, id, slices.Sorted(maps.Keys(sides)))
+			}
+		}
+	}
+	_, b := r4NativeHelperStep("B-d32", step)
+	for _, role := range []string{"W-r4p-d32", "B-r4-d32"} {
+		if _, identity := r4NativeHelperStep(role, step); identity == b {
+			t.Errorf("%s must keep its own segment in its step, got %q", role, identity)
+		}
+	}
+}
+
 // r4NativeRegisterSession registers sid through stack's listener, failing t by the step's name
 // where the listener answers other than 200, and records the answer whole for its case's comparison
 // of setup answers (r4NativeRecordHelper), with what the answer names of its own side: its
@@ -1026,12 +1058,25 @@ var (
 // setup answers when the case ends (r4NativeCompareHelperAnswers); registration is nil but for a
 // listener registration.
 func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string, answer identifierObservedAnswer, registration *r4NotRemovableRegistration) {
-	side, role, _ := strings.Cut(stack.Role, "-")
+	side, identity := r4NativeHelperStep(stack.Role, step)
 	r4NativeHelperMu.Lock()
 	defer r4NativeHelperMu.Unlock()
 	r4NativeHelperAnswers = append(r4NativeHelperAnswers, r4NativeHelperAnswer{
-		test: t.Name(), step: strings.TrimSpace(role + " " + step), side: side, answer: answer, registration: registration,
+		test: t.Name(), step: identity, side: side, answer: answer, registration: registration,
 	})
+}
+
+// r4NativeHelperStep is the side of the stack role names and the step it took there as its
+// identity names it: the role past its side, then step. The r4 family names each W stack of its own
+// W-r4[-<probe>] (r4NativeEnsureWarningStack, r4NativeStartProbeStack), where B's and H's of the
+// same probe are B[-<probe>] and H[-<probe>], so that segment of a W role names nothing the step
+// pairs by.
+func r4NativeHelperStep(role, step string) (side, identity string) {
+	side, rest, _ := strings.Cut(role, "-")
+	if probe, r4 := strings.CutPrefix(rest, "r4"); side == "W" && r4 && (probe == "" || probe[0] == '-') {
+		rest = strings.TrimPrefix(probe, "-")
+	}
+	return side, strings.TrimSpace(rest + " " + step)
 }
 
 // r4NativeHelperPairs is, by identity, each side's answer among entries recorded in test or a test
