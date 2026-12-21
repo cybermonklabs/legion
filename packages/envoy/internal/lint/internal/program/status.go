@@ -88,7 +88,8 @@ const (
 	// method of a package-level variable by the variable), and Value is 1 where the call meets the
 	// condition of its form: fmt.Errorf's constant format that holds no %w, errors.New and
 	// context.Context's Err always, and any other function, or method of a package-level variable
-	// of an inert type, where every argument is inert (inert).
+	// of an inert type, where every argument is inert (inert). As a func value (FuncOrigins), it is
+	// the result of Call, a call of a function outside the module: a context's cancel function.
 	ReadOutside
 	// ReadFuncCall is result Result of Call, a call through a func value, which Of reads as a func
 	// value (FuncOrigins); Name is the call as an unread origin names it, which the capability
@@ -105,6 +106,11 @@ const (
 	// slice, an array or a map of them held there: Var in an Origin, and in a Read Strings[Name],
 	// the variable's or the field's key (Store).
 	ReadStored
+	// ReadInert is a func value that runs nothing a rule reads: a function or a literal of the
+	// module the summary keeps none of, since it keeps each one that can, or a function outside
+	// the module, which runs no function of the module but those its call passes, each of which
+	// the census enters at that call.
+	ReadInert
 	// ReadUnread is any other value: a field, an element, a map's value, a pointee, a local whose
 	// address is taken or that a function literal assigns, a captured variable (but a func value),
 	// a range's variable over anything but a slice or an array literal or a variadic parameter (but
@@ -1074,6 +1080,9 @@ func (s *Sink) result(c *ast.CallExpr, index int, as valueKind, seen map[*types.
 		return Origin{Kind: ReadResult, Value: index, Name: guardName(fn), Call: c, Of: []Origin{code, status}}
 	}
 	if !report.InModule(fn.Pkg().Path()) {
+		if as == readsFunc {
+			return Origin{Kind: ReadOutside, Name: guardName(fn), Call: c}
+		}
 		return s.unreadOf(c)
 	}
 	if sig.Recv() != nil && types.IsInterface(sig.Recv().Type()) {
@@ -1995,12 +2004,15 @@ func (s *Sink) elements(expression ast.Expr, seen map[*types.Var]bool) []Origin 
 
 // Captured is where variable, a parameter, the receiver or a local of the body that a function
 // literal at at captures, comes from as a func value (FuncOrigins); ok is false where the body
-// assigns it at or after at, assigns it in a function literal, or takes its address.
+// assigns it at or after at, assigns it in a function literal, or takes its address. The one
+// assignment at at it reads is of that literal itself (var walk func(); walk = func() { walk() }):
+// the literal runs only once the assignment is done, so the variable holds it then.
 func (s *Sink) Captured(variable *types.Var, at token.Pos) ([]Origin, bool) {
 	held := s.assignmentsOf(variable)
 	if held.unread {
 		return nil, false
 	}
+	var own *ast.FuncLit
 	for _, each := range held.values {
 		var end token.Pos
 		switch {
@@ -2011,11 +2023,19 @@ func (s *Sink) Captured(variable *types.Var, at token.Pos) ([]Origin, bool) {
 		case each.element != nil:
 			end = each.element.End()
 		}
+		if lit, ok := ast.Unparen(each.value).(*ast.FuncLit); ok && lit.Pos() == at && own == nil {
+			own = lit
+			continue
+		}
 		if end > at {
 			return nil, false
 		}
 	}
-	return s.variable(variable, at, readsFunc, map[*types.Var]bool{}), true
+	origins := s.variable(variable, at, readsFunc, map[*types.Var]bool{})
+	if own != nil {
+		origins = append(origins, Origin{Kind: ReadFunc, Expr: own})
+	}
+	return origins, true
 }
 
 // FuncReceiver is the receiver c, a call of a method of a func type, calls it on; nil for any
@@ -2644,6 +2664,8 @@ func (b *builder) reads(n *node, origins []Origin) []Read {
 			for _, t := range b.functionValue(origin.Expr) {
 				if value, ok := b.value(t); ok && value.Func != 0 {
 					read = Read{Kind: ReadFunc, Value: value.Func}
+				} else if !ok {
+					read = Read{Kind: ReadInert}
 				}
 			}
 		case origin.Kind == ReadCapture:
@@ -2820,6 +2842,8 @@ func (p *Package) readText(read Read) string {
 			return "inert " + name
 		}
 		return "outside " + name
+	case ReadInert:
+		return "inert"
 	case ReadUnread:
 		if name != "" {
 			return "(unread " + name + ")"

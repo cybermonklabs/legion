@@ -189,11 +189,14 @@ type call struct {
 }
 
 // target is a function a call names or a value is: one of the package's bodies, a function of
-// another package (or one of this package's that has no body), or an interface method.
+// another package (or one of this package's that has no body), or an interface method. within is,
+// for an interface method, the named interface the call's operand has where that differs from the
+// interface that declares the method, which it embeds: only a type implementing within runs it.
 type target struct {
-	node  *node
-	fn    *types.Func
-	iface *types.Func
+	node   *node
+	fn     *types.Func
+	iface  *types.Func
+	within *types.Named
 }
 
 // summarise builds the summary of the pass's package from its non-test files, or nil where it has
@@ -264,27 +267,27 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	return b.pkg
 }
 
-// holds is whether fn holds a call or an effect: whether a call of it can run something a rule
-// reads.
-func holds(fn *Function) bool {
+// Holds is whether fn holds a call or an effect: whether a call of it can run something a rule
+// reads, so a summary that carries fn keeps each call of it.
+func Holds(fn *Function) bool {
 	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
 		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
 		len(fn.DecisionChecks) > 0 || len(fn.Census) > 0 || fn.Shape&TakesCode != 0
 }
 
 // carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
-// run something a rule reads: it holds a call or an effect, or it holds a literal that can and that
-// runs where it does, one of no go statement, which the census walks with it.
+// run something a rule reads: it holds a call or an effect, or it holds a literal that can, which
+// the census walks with it, one of a go statement among them.
 func carriedLive(pkg *Package) []bool {
 	live := make([]bool, len(pkg.Functions))
 	for index := range pkg.Functions {
-		live[index] = holds(&pkg.Functions[index])
+		live[index] = Holds(&pkg.Functions[index])
 	}
 	// A literal comes after its holder, so one pass from the last carries each literal's
 	// liveness up its holders.
 	for index := len(pkg.Functions) - 1; index >= 0; index-- {
 		fn := &pkg.Functions[index]
-		if live[index] && !fn.Goes && fn.Within > 0 && fn.Within <= len(live) {
+		if live[index] && fn.Within > 0 && fn.Within <= len(live) {
 			live[fn.Within-1] = true
 		}
 	}
@@ -425,6 +428,7 @@ func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
 	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
+	var operand types.Type
 	switch f := fun.(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[f]; lit != nil {
@@ -437,6 +441,7 @@ func (b *builder) resolveCall(c *call) {
 			object = selection.Obj()
 			if selection.Kind() == types.MethodVal {
 				c.field = b.fieldOf(f.X)
+				operand = selection.Recv()
 			}
 		} else {
 			object = info.Uses[f.Sel]
@@ -444,7 +449,7 @@ func (b *builder) resolveCall(c *call) {
 	}
 	switch object := object.(type) {
 	case *types.Func:
-		c.names = b.targetOf(object)
+		c.names = b.targetOf(object).through(operand)
 	case *types.Var:
 		c.variable = object.Origin()
 	}
@@ -525,6 +530,21 @@ func (b *builder) targetOf(fn *types.Func) target {
 	return target{fn: fn}
 }
 
+// through is t with the interface operand, a selected method's receiver, has: an interface method
+// read where operand is a named interface other than the one that declares it, or an instance of
+// it.
+func (t target) through(operand types.Type) target {
+	if t.iface == nil || operand == nil {
+		return t
+	}
+	named, ok := types.Unalias(operand).(*types.Named)
+	if !ok || !types.IsInterface(named) || types.Identical(named.Origin(), t.iface.Signature().Recv().Type()) {
+		return t
+	}
+	t.within = named
+	return t
+}
+
 // functionValue is what calling value would run: a function literal, or a function or method
 // named as a value, instantiated or not.
 func (b *builder) functionValue(value ast.Expr) []target {
@@ -541,7 +561,7 @@ func (b *builder) functionValue(value ast.Expr) []target {
 	case *ast.SelectorExpr:
 		if selection, ok := info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return []target{b.targetOf(fn)}
+				return []target{b.targetOf(fn).through(selection.Recv())}
 			}
 		} else if fn, ok := info.Uses[v.Sel].(*types.Func); ok {
 			return []target{b.targetOf(fn)}
@@ -551,10 +571,11 @@ func (b *builder) functionValue(value ast.Expr) []target {
 }
 
 // calledFunction is the function or method call names, as the type information resolves its
-// function expression; nil for a call through a value, a conversion or a builtin.
+// function expression, instantiated or not; nil for a call through a value, a conversion or a
+// builtin.
 func (b *builder) calledFunction(c *ast.CallExpr) *types.Func {
 	var object types.Object
-	switch fun := ast.Unparen(c.Fun).(type) {
+	switch fun := withoutInstance(c.Fun).(type) {
 	case *ast.Ident:
 		object = b.pass.TypesInfo.Uses[fun]
 	case *ast.SelectorExpr:
@@ -657,7 +678,7 @@ func (b *builder) readEffects(n *node) {
 			return origin.Kind != ReadNil && (origin.Kind != ReadUnread || origin.Var != nil)
 		})
 	}
-	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0 || len(n.statuses) > 0 || len(n.assigns) > 0 ||
+	n.effects = Holds(fn) || len(n.census) > 0 || len(n.leaves) > 0 || len(n.statuses) > 0 || len(n.assigns) > 0 ||
 		slices.ContainsFunc(n.returns, followed) || slices.ContainsFunc(n.funcReturns, followed)
 	if n.object != nil {
 		switch guardName(n.object) {
@@ -755,7 +776,8 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 		return &SQL{Param: index}
 	}
 	text, known := b.fold.Text(expression)
-	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, expression)}
+	texts, vars := b.constantTexts(n, expression)
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known, Texts: texts, TextVars: vars}
 }
 
 // readOnly reports whether a BeginTx call opens a read-only transaction: an argument names
@@ -791,9 +813,9 @@ func (b *builder) markHandlers() {
 
 // keep decides what the summary keeps: every function that holds an effect or a call that can
 // run one (a call of an interface method, through a variable or a field, or of a function that
-// holds one, here or in a package the closure holds), or a literal that can and that runs where it
-// does (one of no go statement, which the census walks with it), every route handler and every
-// check a rule names, and the functions whose bodies hold a literal it keeps.
+// holds one, here or in a package the closure holds), or a literal that can (which the census
+// walks with it, one of a go statement among them), every route handler and every check a rule
+// names, and the functions whose bodies hold a literal it keeps.
 func (b *builder) keep() {
 	for _, n := range b.nodes {
 		n.live = n.effects
@@ -822,7 +844,7 @@ func (b *builder) keep() {
 			if !n.live && slices.ContainsFunc(n.calls, func(c *call) bool { return c.live }) {
 				n.live, changed = true, true
 			}
-			if n.live && !n.goes && n.within != nil && !n.within.live {
+			if n.live && n.within != nil && !n.within.live {
 				n.within.live, changed = true, true
 			}
 		}
@@ -925,6 +947,7 @@ func (b *builder) record() {
 		b.pkg.Functions[n.index] = fn
 	}
 	b.recordUnkept()
+	b.recordIdle()
 	b.recordTypes()
 	b.recordStores()
 	b.recordConversions()
@@ -933,6 +956,9 @@ func (b *builder) record() {
 	b.recordContexts()
 	b.recordRows()
 	b.recordTexts()
+	b.recordAssignedVars()
+	b.recordFieldsAndMaps()
+	b.recordCalledExported()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
 			if path, err := strconv.Unquote(spec.Path.Value); err == nil && report.InModule(path) {
@@ -1046,7 +1072,8 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					param = index
 				}
-				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Texts: b.constantTexts(n, argument), Param: param})
+				texts, vars := b.constantTexts(n, argument)
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Texts: texts, TextVars: vars, Param: param})
 			}
 		}
 		if n.sink != nil {
@@ -1157,7 +1184,7 @@ func (b *builder) value(t target) (Value, bool) {
 	case t.fn != nil && t.fn.Pkg() != nil:
 		return Value{Func: -(b.ref(Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}) + 1)}, true
 	case t.iface != nil:
-		return b.interfaceMethod(t.iface), true
+		return b.interfaceMethod(t.iface, t.within), true
 	}
 	return Value{}, false
 }
@@ -1217,27 +1244,32 @@ func (b *builder) inSource(p token.Pos) bool {
 }
 
 // interfaceMethod writes the interface method fn as a Value, adding its interface to Interfaces
-// once.
-func (b *builder) interfaceMethod(fn *types.Func) Value {
+// once for each interface within, an embedding one the call's operand has, nil for none.
+func (b *builder) interfaceMethod(fn *types.Func, within *types.Named) Value {
 	recv := fn.Signature().Recv().Type()
 	key := types.TypeString(recv, nil)
-	index, ok := b.ifaces[key]
+	set := recv.Underlying()
+	withinKey := ""
+	if within != nil {
+		withinKey, set = types.TypeString(within, nil), within.Underlying()
+	}
+	index, ok := b.ifaces[key+"\x00"+withinKey]
 	if !ok {
-		iface := Interface{Key: key}
+		iface := Interface{Key: key, Within: withinKey}
 		if named, isNamed := recv.(*types.Named); isNamed {
 			iface.Name = named.Obj().Name()
 			if named.Obj().Pkg() != nil {
 				iface.Name = named.Obj().Pkg().Name() + "." + iface.Name
 			}
 		}
-		if underlying, isInterface := recv.Underlying().(*types.Interface); isInterface {
+		if underlying, isInterface := set.(*types.Interface); isInterface {
 			for i := range underlying.NumMethods() {
 				method := underlying.Method(i)
 				iface.Methods = append(iface.Methods, Method{ID: method.Id(), Sig: b.str(signature(method.Signature()))})
 			}
 		}
 		index = len(b.pkg.Interfaces)
-		b.ifaces[key] = index
+		b.ifaces[key+"\x00"+withinKey] = index
 		b.pkg.Interfaces = append(b.pkg.Interfaces, iface)
 	}
 	method := slices.IndexFunc(b.pkg.Interfaces[index].Methods, func(m Method) bool { return m.ID == fn.Id() })
@@ -1317,9 +1349,9 @@ func (b *builder) recordTypes() {
 
 // recordStores writes what the non-test files write in each variable or struct field of a func
 // type, or of a slice, an array or a map of them, and each function they store in any other
-// (Store): assigned, declared with one, written into a struct literal, or appended, and the func
-// types whose elements they write through a slice or a map that is no variable's or field's
-// (OpenElements).
+// (Store): assigned, by one value or one of a multi-value assignment, declared with one, written
+// into a struct literal, or appended, and the func types whose elements they write through a slice
+// or a map that is no variable's or field's (OpenElements).
 func (b *builder) recordStores() {
 	stores := map[string]*storeWrites{}
 	var keys []string
@@ -1337,7 +1369,10 @@ func (b *builder) recordStores() {
 	slices.Sort(keys)
 	for _, key := range keys {
 		each := stores[key]
-		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Open: each.open}
+		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Inert: each.inert, Open: each.open}
+		for _, copied := range slices.Compact(slices.Sorted(slices.Values(each.copies))) {
+			store.Copies = append(store.Copies, b.str(copied))
+		}
 		if each.elem != "" {
 			store.Elem = b.str(each.elem) + 1
 		}
@@ -1512,10 +1547,13 @@ func callSignature(info *types.Info, c *ast.CallExpr) (*types.Signature, bool) {
 // storeWrites is what the package writes in one variable or field (Store), elem the func type of
 // its elements, empty for a func.
 type storeWrites struct {
-	values []Value
-	params []StoredParam
-	open   bool
-	elem   string
+	values  []Value
+	params  []StoredParam
+	results []StoredResult
+	copies  []string
+	inert   bool
+	open    bool
+	elem    string
 }
 
 // readStores reads the writes of root, the body of n or a package-level declaration (n nil), but
@@ -1575,26 +1613,47 @@ func (b *builder) readStores(root ast.Node, n *node, stores map[string]*storeWri
 			}
 		}
 	}
+	// tuple reads target, the index-th variable of a multi-value assignment of values: a result of
+	// the one call values holds (storeResult), or open.
+	tuple := func(target ast.Expr, values []ast.Expr, index int) {
+		call, isCall := ast.Unparen(values[0]).(*ast.CallExpr)
+		_, isElement := ast.Unparen(target).(*ast.IndexExpr)
+		variable := storeVar(info, target)
+		if !isCall || len(values) != 1 || isElement || variable == nil {
+			write(target, nil)
+			return
+		}
+		if _, isFunc := variable.Type().Underlying().(*types.Signature); !isFunc {
+			write(target, nil)
+			return
+		}
+		if each := writes(variable); !b.storeResult(each, call, index, n) {
+			each.open = true
+		}
+	}
 	ast.Inspect(root, func(visited ast.Node) bool {
 		switch x := visited.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.AssignStmt:
 			for index, target := range x.Lhs {
-				var value ast.Expr
-				if len(x.Lhs) == len(x.Rhs) && (x.Tok == token.ASSIGN || x.Tok == token.DEFINE) {
-					value = x.Rhs[index]
+				assigns := x.Tok == token.ASSIGN || x.Tok == token.DEFINE
+				switch {
+				case assigns && len(x.Lhs) == len(x.Rhs):
+					write(target, x.Rhs[index])
+				case assigns:
+					tuple(target, x.Rhs, index)
+				default:
+					write(target, nil)
 				}
-				write(target, value)
 			}
 		case *ast.ValueSpec:
 			for index, name := range x.Names {
-				var value ast.Expr
-				if len(x.Values) == len(x.Names) {
-					value = x.Values[index]
-				}
-				if len(x.Values) > 0 || value != nil {
-					write(name, value)
+				switch {
+				case len(x.Values) == len(x.Names):
+					write(name, x.Values[index])
+				case len(x.Values) > 0:
+					tuple(name, x.Values, index)
 				}
 			}
 		case *ast.RangeStmt:
@@ -1731,44 +1790,132 @@ func (b *builder) storedParamHolder(n *node) *node {
 }
 
 // storeFunc reads value, a func value n (nil for a package-level declaration) writes into a
-// Store: a function it names (open where the summary keeps none of it), nil, a parameter of n or
-// of a function whose body holds n, which that function never assigns; any other value is open.
+// Store: a function it names, a literal the summary keeps none of (inert), nil, a parameter of n
+// or of a function whose body holds n, which that function never assigns, the result of a call of
+// n's (storeResult), and any other value of n's body by where it comes from (storeOrigins); any
+// other value is open.
 func (b *builder) storeFunc(each *storeWrites, value ast.Expr, n *node) {
 	if targets := b.functionValue(value); len(targets) > 0 {
 		for _, t := range targets {
 			if v, ok := b.value(t); ok {
 				each.values = append(each.values, v)
 			} else {
-				each.open = true
+				each.inert = true
 			}
 		}
 		return
 	}
-	ident, ok := ast.Unparen(value).(*ast.Ident)
-	if !ok {
-		each.open = true
+	if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && b.storeResult(each, call, 0, n) {
 		return
 	}
-	switch object := b.pass.TypesInfo.Uses[ident].(type) {
-	case *types.Nil:
-		return
-	case *types.Var:
-		for holder := n; holder != nil; holder = holder.within {
-			if holder.sig == nil {
-				continue
+	if ident, ok := ast.Unparen(value).(*ast.Ident); ok {
+		switch object := b.pass.TypesInfo.Uses[ident].(type) {
+		case *types.Nil:
+			return
+		case *types.Var:
+			for holder := n; holder != nil; holder = holder.within {
+				if holder.sig == nil {
+					continue
+				}
+				index := slices.Index(slices.Collect(holder.sig.Params().Variables()), object)
+				if index < 0 {
+					continue
+				}
+				if holder.recorded && holder.sink != nil && holder.sink.unassigned(index) {
+					each.params = append(each.params, StoredParam{Func: holder.index + 1, Param: index})
+					return
+				}
+				break
 			}
-			index := slices.Index(slices.Collect(holder.sig.Params().Variables()), object)
-			if index < 0 {
-				continue
-			}
-			if holder.recorded && holder.sink != nil && holder.sink.unassigned(index) {
-				each.params = append(each.params, StoredParam{Func: holder.index + 1, Param: index})
-				return
-			}
-			break
 		}
+	}
+	if n != nil && n.sink != nil {
+		b.storeOrigins(each, n.sink.FuncOrigins(value), n)
+		return
 	}
 	each.open = true
+}
+
+// storeOrigins adds to each what a func value n's body writes into a Store comes from
+// (Sink.FuncOrigins): a function or a literal it names (storeFunc), nil, the result of a call of
+// a function outside the module (inert), the result of a call n keeps (storeResult), a parameter
+// of n where the summary keeps n, a capture read in the function that declares it
+// (Sink.Captured), and a func-typed variable or field it copies (Copies); any other origin, an
+// element of a slice, an array or a map among them, is open.
+func (b *builder) storeOrigins(each *storeWrites, origins []Origin, n *node) {
+	for _, origin := range origins {
+		switch origin.Kind {
+		case ReadNil:
+		case ReadFunc:
+			b.storeFunc(each, origin.Expr, n)
+		case ReadOutside:
+			each.inert = true
+		case ReadEither:
+			b.storeOrigins(each, origin.Of, n)
+		case ReadResult:
+			if origin.Call == nil || !b.storeResult(each, origin.Call, origin.Value, n) {
+				each.open = true
+			}
+		case ReadParam:
+			if origin.Value < 0 || !n.recorded {
+				each.open = true
+				continue
+			}
+			each.params = append(each.params, StoredParam{Func: n.index + 1, Param: origin.Value})
+		case ReadCapture:
+			declaring := n.within
+			for declaring != nil && !declares(declaring.body, declaring.sig, origin.Var) {
+				declaring = declaring.within
+			}
+			if declaring == nil || declaring.sink == nil {
+				each.open = true
+				continue
+			}
+			held, ok := declaring.sink.Captured(origin.Var, n.at)
+			if !ok {
+				each.open = true
+				continue
+			}
+			b.storeOrigins(each, held, declaring)
+		case ReadStored:
+			// An element of a slice, an array or a map stays open: which element a read finds is
+			// not read, and a missing key gives a nil the write did not choose.
+			if _, isFunc := origin.Var.Type().Underlying().(*types.Signature); !isFunc {
+				each.open = true
+			} else if key := b.keyer.Key(origin.Var.Origin()); key != "" {
+				each.copies = append(each.copies, key)
+			} else {
+				each.open = true
+			}
+		default:
+			each.open = true
+		}
+	}
+}
+
+// storeResult adds result index of call, a call of n's body, to what each holds (StoredResult), or
+// marks it inert where call calls a function outside the module, whose result runs no function of
+// the module but those the call passes, which the census enters at the call; false where n is no
+// function the summary keeps, or the call no call it keeps: a conversion, a builtin, or a call of a
+// function that runs nothing a rule reads.
+func (b *builder) storeResult(each *storeWrites, call *ast.CallExpr, index int, n *node) bool {
+	if n == nil || !n.recorded {
+		return false
+	}
+	if _, ok := callSignature(b.pass.TypesInfo, call); !ok {
+		return false
+	}
+	if fn := b.calledFunction(call); fn != nil && fn.Pkg() != nil && !report.InModule(fn.Pkg().Path()) {
+		each.inert = true
+		return true
+	}
+	for _, c := range n.calls {
+		if c.expr == call && c.index >= 0 {
+			each.results = append(each.results, StoredResult{Func: n.index + 1, Call: c.index + 1, Result: index})
+			return true
+		}
+	}
+	return false
 }
 
 // storeElements reads value, a slice, an array or a map of func values written into variable

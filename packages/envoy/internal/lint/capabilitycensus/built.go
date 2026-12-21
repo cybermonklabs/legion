@@ -13,16 +13,23 @@ import (
 
 // builtCode is the program's code that a built-statement stop pins (Census.Built): each declared
 // function's text by its program.TextName, each package-level constant or variable by name, the
-// package-level variables a function of the module assigns, and each call that hands a function
-// text, by the function called; and the code hash of each declared function that keeps no text
-// (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
+// package-level variables a function of the module assigns, each call that hands a function
+// text, by the function called; how the module's composite literals set each string field and
+// the fields it stores into; each package-level map of strings and the maps it writes; each
+// exported function the module calls or takes as a value; and the code hash of each declared
+// function that keeps no text (program.Package.Hashes), which a stop's code pin reads (Facts.Code).
 type builtCode struct {
-	funcs    map[string]*program.TextFunc
-	decls    map[string]*program.TextDeclaration
-	hashes   map[string]string
-	assigned map[string]bool
-	taken    map[string]bool
-	callers  map[string][]textCall
+	funcs     map[string]*program.TextFunc
+	decls     map[string]*program.TextDeclaration
+	hashes    map[string]string
+	assigned  map[string]bool
+	taken     map[string]bool
+	callers   map[string][]textCall
+	fields    map[string][]program.FieldLiteral
+	stored    map[string]bool
+	maps      map[string]*program.TextMap
+	mapWrites map[string]bool
+	called    map[string]bool
 }
 
 // textCall is a call that hands a function text: the code that makes it, its line in a closure
@@ -37,7 +44,8 @@ type textCall struct {
 
 func newBuiltCode(prog *program.Program) *builtCode {
 	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{},
-		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}}
+		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
+		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{}}
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
 			fn := &pkg.Texts[index]
@@ -71,6 +79,22 @@ func newBuiltCode(prog *program.Program) *builtCode {
 		}
 		for _, name := range pkg.Taken {
 			code.taken[name] = true
+			code.called[name] = true
+		}
+		for _, literal := range pkg.FieldLiterals {
+			code.fields[literal.Field] = append(code.fields[literal.Field], literal)
+		}
+		for _, field := range pkg.FieldStores {
+			code.stored[field] = true
+		}
+		for index := range pkg.Maps {
+			code.maps[pkg.Maps[index].Name] = &pkg.Maps[index]
+		}
+		for _, name := range pkg.MapWrites {
+			code.mapWrites[name] = true
+		}
+		for _, name := range pkg.CalledExported {
+			code.called[name] = true
 		}
 	}
 	return code
@@ -180,7 +204,8 @@ func linesHash(lines map[string]bool) string {
 // the text no hash holds. A parameter of a function no call of the module names feeds no value,
 // since the closure is read again on each run and a test's call serves nothing; one of a function
 // the module takes as a value (Package.Taken) is unpinnable. A package-level variable is admitted
-// only while no function of the module assigns it.
+// only while no function of the module assigns it, a string field and an element of a
+// package-level map as field and element say.
 func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map[string]bool) []string {
 	var others []string
 	seen := map[string]bool{}
@@ -257,11 +282,55 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 			}
 		case program.TextOther:
 			others = append(others, text.Name+" in "+at.fn.Name)
+		case program.TextField:
+			if other := code.field(text.Name, lines); other != "" {
+				others = append(others, other+" in "+at.fn.Name)
+			}
+		case program.TextElem:
+			if other := code.element(text.Name, lines); other != "" {
+				others = append(others, other+" in "+at.fn.Name)
+			}
 		}
 	}
 	visit(&frame{fn: in}, text)
 	slices.Sort(others)
 	return slices.Compact(others)
+}
+
+// field adds to lines the values the module's composite literals set name, a string field, to,
+// where no function stores into it and each sets it to a constant; and answers why it cannot
+// otherwise.
+func (code *builtCode) field(name string, lines map[string]bool) string {
+	if code.stored[name] {
+		return "the field " + name + ", which a function of the module stores into"
+	}
+	var values []string
+	for _, literal := range code.fields[name] {
+		if !literal.Constant {
+			return "the field " + name + ", which a composite literal of the module sets to a value built at run time"
+		}
+		values = append(values, strconv.Quote(literal.Text))
+	}
+	slices.Sort(values)
+	lines["field "+name+" "+strings.Join(slices.Compact(values), ",")] = true
+	return ""
+}
+
+// element adds to lines the declaration of name, a package-level map of strings, where its
+// literal holds only constants and no function writes it or hands it on; and answers why it
+// cannot otherwise.
+func (code *builtCode) element(name string, lines map[string]bool) string {
+	declared := code.maps[name]
+	switch {
+	case declared == nil:
+		return "an element of the map " + name + ", whose declaration the census holds no summary of"
+	case !declared.Constant:
+		return "an element of the map " + name + ", whose literal holds a value built at run time"
+	case code.mapWrites[name]:
+		return "an element of the map " + name + ", which a function of the module writes or hands on"
+	}
+	lines["map "+name+" "+declared.Code] = true
+	return ""
 }
 
 // builtHash is the hash of the code that builds the statement of v, a read of one row whose

@@ -440,21 +440,51 @@ func (r *specFormRefusal) body(code string) specFormError {
 // approval (specform.ActApproval) judges in the transaction that writes it, and it takes the lock
 // of each root's list before it reads that list (lockSpecTerms).
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	lock := unlockedSpecTerms
 	if act == specform.ActApproval {
-		lock = lockedSpecTerms
+		return f.lockedSpecFormUnder(ctx, q, documents, act)
 	}
-	return f.specFormUnder(ctx, q, documents, act, lock)
+	return f.specFormUnder(ctx, q, documents, act)
 }
 
-// specFormUnder is specFormOf with the lock of each root's list taken where lock says so.
-func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act, lock specTermsLock) (specFormResult, error) {
+// specFormUnder is specFormOf with no lock taken, as a capability check judges.
+func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	judge, result, read, err := f.readSpecForm(ctx, q, documents, act)
+	if err != nil || judge == nil {
+		return result, err
+	}
+	if err := judge.judgeRead(ctx, &result, read); err != nil {
+		return specFormResult{}, err
+	}
+	return result, nil
+}
+
+// lockedSpecFormUnder is specFormOf with the lock of each root's list taken before the list is
+// read (lockSpecTermsOf). The lock is a path of its own, which a capability check's judgment
+// never runs, rather than a flag the shared judgment reads.
+func (f SpecForm) lockedSpecFormUnder(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	judge, result, read, err := f.readSpecForm(ctx, q, documents, act)
+	if err != nil || judge == nil {
+		return result, err
+	}
+	if err := lockSpecTermsOf(ctx, q, result.documents, read); err != nil {
+		return specFormResult{}, err
+	}
+	if err := judge.judgeRead(ctx, &result, read); err != nil {
+		return specFormResult{}, err
+	}
+	return result, nil
+}
+
+// readSpecForm reads each of documents for the judgment of act: the judge, the result with each
+// document's scope, and each document's texts, nil for one that is not judged. With no root named
+// and an act other than a read, it reads nothing and answers no judge.
+func (f SpecForm) readSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (*specFormJudge, specFormResult, []*specform.Extracted, error) {
 	var result specFormResult
 	if len(f.roots) == 0 && act != actRead {
-		return result, nil
+		return nil, result, nil, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: lock == lockedSpecTerms,
+		form: f, q: q,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
@@ -465,51 +495,58 @@ func (f SpecForm) specFormUnder(ctx context.Context, q queryer, documents []mode
 	for _, named := range documents {
 		artifact, err := artifactMetadata(ctx, q, named.ArtifactID)
 		if err != nil {
-			return specFormResult{}, err
+			return nil, specFormResult{}, nil, err
 		}
 		scope, err := f.specScopeOf(ctx, q, artifact)
 		if err != nil {
-			return specFormResult{}, err
+			return nil, specFormResult{}, nil, err
 		}
 		document := specFormDocument{artifact: artifact, version: named.Version, specScope: scope}
 		var extracted *specform.Extracted
 		if scope.inScope() || act == actRead {
 			texts, err := judge.read(ctx, &document)
 			if err != nil {
-				return specFormResult{}, err
+				return nil, specFormResult{}, nil, err
 			}
 			extracted = &texts
 		}
 		result.documents = append(result.documents, document)
 		read = append(read, extracted)
 	}
+	return judge, result, read, nil
+}
+
+// judgeRead judges each document of result whose texts read holds, in order.
+func (j *specFormJudge) judgeRead(ctx context.Context, result *specFormResult, read []*specform.Extracted) error {
 	for index, extracted := range read {
 		if extracted != nil {
-			if err := judge.judge(ctx, &result.documents[index], *extracted); err != nil {
-				return specFormResult{}, err
+			if err := j.judge(ctx, &result.documents[index], *extracted); err != nil {
+				return err
 			}
 		}
 	}
-	return result, nil
+	return nil
 }
 
-// specTermsLock is whether a judgment takes the lock of each root's list of terms before it reads
-// the list (lockSpecTerms): a person's approval, which writes in its transaction what it decides
-// against the list, takes it; a capability check of that approval reads the list with no lock, as
-// it takes none, and every other judgment writes nothing against the list.
-type specTermsLock bool
-
-const (
-	lockedSpecTerms   specTermsLock = true
-	unlockedSpecTerms specTermsLock = false
-)
-
-// refuseSpecForm judges documents on q (specFormUnder, under lock) and answers the judgment, with
-// a *specFormRefusal of act when a text of a document in scope breaks the form. It has two call
-// sites: the opening or hand-back of an approval request, and an approval in a person's name
+// refuseSpecForm judges documents on q (specFormUnder, with no lock) and answers the judgment,
+// with a *specFormRefusal of act when a text of a document in scope breaks the form. It has two
+// call sites: the opening or hand-back of an approval request, and an approval in a person's name
 // (approvalDocuments); a capability check of either calls it on its read-only transaction.
-func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act, lock specTermsLock) (specFormResult, error) {
-	result, err := f.specFormUnder(ctx, q, documents, act, lock)
+func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	result, err := f.specFormUnder(ctx, q, documents, act)
+	return refusedSpecForm(result, err, act)
+}
+
+// lockedRefuseSpecForm is refuseSpecForm with the lock of each root's list taken
+// (lockedSpecFormUnder), for an approval in a person's name, which writes what it decides.
+func (f SpecForm) lockedRefuseSpecForm(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
+	result, err := f.lockedSpecFormUnder(ctx, q, documents, act)
+	return refusedSpecForm(result, err, act)
+}
+
+// refusedSpecForm is a judgment's answer: err where it failed, and a *specFormRefusal of act where
+// a text of a document in scope breaks the form.
+func refusedSpecForm(result specFormResult, err error, act specform.Act) (specFormResult, error) {
 	if err != nil {
 		return specFormResult{}, err
 	}
@@ -520,17 +557,41 @@ func (f SpecForm) refuseSpecForm(ctx context.Context, q queryer, documents []mod
 }
 
 // approvalDocuments is every document a review in a person's name of document covers, each at
-// the version the review records for it, judged for the form when the review approves. With
-// request, the approval request open on document, the review answers that request, so it covers
-// every document request names, each at the version it names, and document at document.Version
-// in its place; with none, document alone. An approval is judged as call site 2 judges
-// (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form refuses
-// the whole approval. A request for changes is never judged. This is the one answer to which
-// documents an approval covers, and the one judgment of them: the person's review on either
+// the version the review records for it, judged for the form when the review approves, with no
+// lock, as a capability check judges it (approvalDocumentsOf). An approval is judged as call site
+// 2 judges (refuseSpecForm at ActApproval): a text of one of those documents that breaks the form
+// refuses the whole approval. A request for changes is never judged. This is the one answer to
+// which documents an approval covers, and the one judgment of them: the person's review on either
 // review route and her answer to an approval request write a review of each document it returns
-// (queueApprovalReviews), and the carry of an approval in her name asks it before it answers the
-// request or writes its own review (carryBreaksForm).
-func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string, lock specTermsLock) ([]model.AskApprovalDocument, error) {
+// (queueApprovalReviews, through lockedApprovalDocuments), and the carry of an approval in her
+// name asks it before it answers the request or writes its own review (carryBreaksForm).
+func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+	documents := approvalDocumentsOf(request, document)
+	if state == "approved" {
+		if _, err := f.refuseSpecForm(ctx, q, documents, specform.ActApproval); err != nil {
+			return nil, err
+		}
+	}
+	return documents, nil
+}
+
+// lockedApprovalDocuments is approvalDocuments with the lock of each root's list taken before the
+// list is read (lockedRefuseSpecForm), for the review a person's approval writes.
+func (f SpecForm) lockedApprovalDocuments(ctx context.Context, q queryer, request *model.AskApproval, document model.AskApprovalDocument, state string) ([]model.AskApprovalDocument, error) {
+	documents := approvalDocumentsOf(request, document)
+	if state == "approved" {
+		if _, err := f.lockedRefuseSpecForm(ctx, q, documents, specform.ActApproval); err != nil {
+			return nil, err
+		}
+	}
+	return documents, nil
+}
+
+// approvalDocumentsOf is every document a review of document covers. With request, the approval
+// request open on document, the review answers that request, so it covers every document request
+// names, each at the version it names, and document at document.Version in its place; with none,
+// document alone.
+func approvalDocumentsOf(request *model.AskApproval, document model.AskApprovalDocument) []model.AskApprovalDocument {
 	documents := []model.AskApprovalDocument{document}
 	if request != nil {
 		documents = make([]model.AskApprovalDocument, 0, len(request.Documents)+1)
@@ -545,21 +606,16 @@ func (f SpecForm) approvalDocuments(ctx context.Context, q queryer, request *mod
 			documents = append(documents, document)
 		}
 	}
-	if state == "approved" {
-		if _, err := f.refuseSpecForm(ctx, q, documents, specform.ActApproval, lock); err != nil {
-			return nil, err
-		}
-	}
-	return documents, nil
+	return documents
 }
 
 // carryBreaksForm is the form gate of the carry of an approval (docs.FormGate): whether the
 // approval that the carry would write in the person's name - of document, at its version, which
-// answers request when one is open - is refused (approvalDocuments), as her own Approve of the
-// same request is. A document that no root covers reads nothing more. NewSpecForm sets it as the
-// gate of the process's document service.
+// answers request when one is open - is refused (lockedApprovalDocuments), as her own Approve of
+// the same request is. A document that no root covers reads nothing more. NewSpecForm sets it as
+// the gate of the process's document service.
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
-	_, err := f.approvalDocuments(ctx, tx, request, document, "approved", lockedSpecTerms)
+	_, err := f.lockedApprovalDocuments(ctx, tx, request, document, "approved")
 	var refusal *specFormRefusal
 	if errors.As(err, &refusal) {
 		return true, nil
@@ -572,9 +628,6 @@ func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model
 type specFormJudge struct {
 	form SpecForm
 	q    queryer
-	// lock is whether the judgment takes the lock of each root's list before it reads the list:
-	// a person's approval does, because it writes in q what it decides against the list.
-	lock bool
 	// skip is every document the call names: the version it names stands in for an approved one.
 	skip map[string]bool
 	// base is the context every document shares, read at the first judgment.

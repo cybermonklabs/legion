@@ -99,18 +99,23 @@ func hangGuard(ctx context.Context, guard time.Duration) (context.Context, conte
 // (withReadLimit, limitedRead).
 type waitClockKey struct{}
 
+// waitClock is the value withWaitClock stores under waitClockKey. The clock rides in a struct
+// rather than as the interface itself, since an assertion of ctx.Value to clock.Clock would let a
+// value of any type be a clock to the capability census, which then reads no clock method's result.
+type waitClock struct{ clock clock.Clock }
+
 // withWaitClock is ctx carrying c as the clock the waits made under it arm their hang guard and
 // their run of reads on: the clock of the client whose connection they wait on (WithClock), which
 // EnsureKeyValue and SetKeyValueMaxAge find through the connection (clockOwning), and the client's
 // stream ensure and its keeper's passes through the client.
 func withWaitClock(ctx context.Context, c clock.Clock) context.Context {
-	return context.WithValue(ctx, waitClockKey{}, c)
+	return context.WithValue(ctx, waitClockKey{}, waitClock{clock: c})
 }
 
 // waitClockOf is the clock ctx carries (withWaitClock), or clock.Real when it carries none.
 func waitClockOf(ctx context.Context) clock.Clock {
-	if c, ok := ctx.Value(waitClockKey{}).(clock.Clock); ok {
-		return c
+	if held, ok := ctx.Value(waitClockKey{}).(waitClock); ok && held.clock != nil {
+		return held.clock
 	}
 	return clock.Real()
 }

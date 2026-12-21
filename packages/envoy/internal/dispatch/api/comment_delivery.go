@@ -1243,7 +1243,9 @@ func (s *server) deliverResolvedCommentMention(
 		// error is this attempt's outcome, with nothing to try again.
 		send()
 	} else {
-		err = takeover.retry(ctx, send, func() (bool, error) {
+		// A literal, rather than the local send, is what the capability census follows into the
+		// retry's tries.
+		err = takeover.retry(ctx, func() string { return send() }, func() (bool, error) {
 			// A pinned row is rechecked; with no session pinned yet the recipient is still the
 			// mention's target, resolved afresh rather than sent the resolve error the row holds.
 			var pinned *model.CommentDelivery
@@ -1455,18 +1457,15 @@ func (s *server) mentionCopyHolderFor(
 	if !s.deps.OutboxPublishes {
 		return nil, nil
 	}
-	var key string
-	var holds func(context.Context, string) bool
 	switch {
 	case recipient.keptRole != "":
-		key = contracts.RoleTopicPrefix + recipient.keptRole
+		return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, contracts.RoleTopicPrefix+recipient.keptRole, nil)
 	case recipient.session != "":
-		key = contracts.LegacyAgentSubject(recipient.session)
-		holds = func(ctx context.Context, role string) bool { return s.roleHolderMayBe(ctx, role, recipient.session) }
-	default:
-		return nil, nil
+		return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, contracts.LegacyAgentSubject(recipient.session), func(ctx context.Context, role string) bool {
+			return s.roleHolderMayBe(ctx, role, recipient.session)
+		})
 	}
-	return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, key, holds)
+	return nil, nil
 }
 
 // roleHolderMayBe is whether sessionID holds role now, or may. Only two answers are a no: the

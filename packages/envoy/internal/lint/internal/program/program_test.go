@@ -2,6 +2,7 @@ package program_test
 
 import (
 	"go/token"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,6 +26,14 @@ func TestAnInterfaceCallReachesAnImplementationDownstream(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/store",
 		"github.com/sjawhar/envoy/internal/events",
 		"github.com/sjawhar/envoy/cmd/server")
+}
+
+// A call through an interface that embeds the one declaring its method reaches only the types
+// that implement the embedding interface, the operand's: a type implementing the embedded one
+// alone is reached through a call of the embedded one, never through the embedding one.
+func TestACallThroughAnEmbeddingInterfaceReachesItsImplementationsAlone(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/embedded")
 }
 
 // A function stored in another package's variable, and a literal stored in its struct field,
@@ -145,11 +154,77 @@ func TestEachCallOutsideTheModuleIsKeptAtItsPlace(t *testing.T) {
 // A statement whose SQL the fold cannot read keeps each text it may hold where every value it
 // takes is a constant: a local's stores and a function's returns, and an argument a call hands a
 // function of the module that sends it keeps them too; a local a call it cannot read feeds keeps
-// none. Each statement whose SQL is no constant keeps the text it is built from (TextFunc.Sent),
-// and each function with a string result and each declaration their string literals (Pieces).
+// none. A text a package-level variable gives names the variable (SQL.TextVars), and the package
+// names each variable a function, init included, assigns, or a declaration takes the address of
+// (Package.AssignedVars). Each statement whose SQL is no constant keeps the text it is built from
+// (TextFunc.Sent), and each function with a string result and each declaration their string
+// literals (Pieces).
 func TestEachStatementKeepsTheConstantsItsSQLMayHold(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), constantTexts, "github.com/sjawhar/envoy/internal/constants")
+}
+
+// A statement's text keeps a string field of a struct type of the module and an element of a
+// package-level map by name, and the string result of a call with two results as the call's text.
+// The package keeps how each composite literal sets each string field, and each field a function
+// stores into (Package.FieldLiterals, Package.FieldStores); each package-level map of strings,
+// whether its literal holds only constants, and each map a function writes (Package.Maps,
+// Package.MapWrites); and each exported function of the module it calls
+// (Package.CalledExported).
+func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")
+}
+
+// fieldTexts reports, in the pass's own package, each TextFunc.Sent at its place, and at the
+// package clause each field's literals, the fields stored into, each map, the maps written and the
+// exported functions called.
+var fieldTexts = &analysis.Analyzer{
+	Name:     "fieldtexts",
+	Doc:      "reports the fields and maps the summary of the pass's package keeps",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		short := func(name string) string { return name[strings.LastIndex(name, "/")+1:] }
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Texts {
+				for _, sent := range fn.Sent {
+					report.Reportf(pass, positionOf(pass, pkg, sent.At), "sent %s", textKinds(sent.Text))
+				}
+			}
+			literals := map[string][]string{}
+			for _, literal := range pkg.FieldLiterals {
+				value := "unread"
+				if literal.Constant {
+					value = strconv.Quote(literal.Text)
+				}
+				literals[literal.Field] = append(literals[literal.Field], value)
+			}
+			for _, field := range slices.Sorted(maps.Keys(literals)) {
+				report.Absence(pass, token.NoPos, "field literals %s: %s", short(field), strings.Join(literals[field], " "))
+			}
+			for _, field := range pkg.FieldStores {
+				report.Absence(pass, token.NoPos, "field stores %s", short(field))
+			}
+			for _, held := range pkg.Maps {
+				kind := "unread"
+				if held.Constant {
+					kind = "constant"
+				}
+				report.Absence(pass, token.NoPos, "map %s %s", short(held.Name), kind)
+			}
+			for _, name := range pkg.MapWrites {
+				report.Absence(pass, token.NoPos, "map writes %s", short(name))
+			}
+			for _, name := range pkg.CalledExported {
+				report.Absence(pass, token.NoPos, "called %s", short(name))
+			}
+		}
+		return nil, nil
+	},
 }
 
 // constantTexts reports, in the pass's own package, the SQL of each statement sent outside the
@@ -168,6 +243,13 @@ var constantTexts = &analysis.Analyzer{
 			}
 			return strings.Join(texts, " ")
 		}
+		short := func(names []string) string {
+			var held []string
+			for _, name := range names {
+				held = append(held, name[strings.LastIndex(name, "/")+1:])
+			}
+			return strings.Join(held, " ")
+		}
 		for _, pkg := range result.Summary.Packages {
 			if pkg.Path != pass.Pkg.Path() {
 				continue
@@ -178,6 +260,8 @@ var constantTexts = &analysis.Analyzer{
 					case sql == nil:
 					case sql.Param >= 0:
 						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql param %d", sql.Param)
+					case len(sql.Texts) > 0 && len(sql.TextVars) > 0:
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql texts %s vars %s", quoted(slices.Clone(sql.Texts)), short(sql.TextVars))
 					case len(sql.Texts) > 0:
 						report.Reportf(pass, positionOf(pass, pkg, call.At), "sql texts %s", quoted(slices.Clone(sql.Texts)))
 					case !sql.Known:
@@ -203,19 +287,26 @@ var constantTexts = &analysis.Analyzer{
 			for _, declared := range pkg.Declarations {
 				report.Absence(pass, token.NoPos, "pieces %s: %s", declared.Name[strings.LastIndex(declared.Name, "/")+1:], quoted(slices.Clone(declared.Pieces)))
 			}
+			if len(pkg.AssignedVars) > 0 {
+				report.Absence(pass, token.NoPos, "assigned %s", short(pkg.AssignedVars))
+			}
 		}
 		return nil, nil
 	},
 }
 
-// textKinds renders text by its kinds: "const", "decl", "param", "other", and "all(…)", "call(…)"
-// and "pure(…)" around what it is made of.
+// textKinds renders text by its kinds: "const", "decl", "param", "other", "field:<field>" and
+// "elem:<map>", and "all(…)", "call(…)" and "pure(…)" around what it is made of.
 func textKinds(text program.Text) string {
 	name := map[program.TextKind]string{
 		program.TextConst: "const", program.TextDecl: "decl", program.TextCall: "call", program.TextParam: "param",
-		program.TextPure: "pure", program.TextAll: "all", program.TextOther: "other",
+		program.TextPure: "pure", program.TextAll: "all", program.TextOther: "other", program.TextField: "field", program.TextElem: "elem",
 	}[text.Kind]
-	if text.Kind != program.TextCall && text.Kind != program.TextPure && text.Kind != program.TextAll {
+	switch text.Kind {
+	case program.TextField, program.TextElem:
+		return name + ":" + text.Name[strings.LastIndex(text.Name, "/")+1:]
+	case program.TextCall, program.TextPure, program.TextAll:
+	default:
 		return name
 	}
 	var parts []string
@@ -226,7 +317,7 @@ func textKinds(text program.Text) string {
 }
 
 // outsides reports each OutsideCall a function of the pass's own package keeps, at its place, and
-// each function of the package's Unkept at the package clause of its first file.
+// each function of the package's Unkept and Idle at the package clause of its first file.
 var outsides = &analysis.Analyzer{
 	Name:     "outsides",
 	Doc:      "reports each call outside the module the summary of the pass's package keeps",
@@ -248,6 +339,9 @@ var outsides = &analysis.Analyzer{
 					calls = append(calls, outsideText(pkg, call))
 				}
 				report.Absence(pass, token.NoPos, "unkept %s: %s", fn.Name, strings.Join(calls, ", "))
+			}
+			for _, name := range pkg.Idle {
+				report.Absence(pass, token.NoPos, "idle %s", name)
 			}
 		}
 		return nil, nil

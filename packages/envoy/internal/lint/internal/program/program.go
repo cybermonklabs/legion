@@ -18,8 +18,8 @@
 // facts of its imports carry. A package fact reaches only the direct importers of its package, so
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
-// function value, serves a route, or holds a literal it keeps that runs where the function does
-// (one of no go statement), so it grows with what the rules read rather than with the package; it
+// function value, serves a route, or holds a literal it keeps (one a go statement runs among
+// them), so it grows with what the rules read rather than with the package; it
 // keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so a rule can
 // tell one gone, and the functions whose bodies hold a literal it keeps, which name the literal.
 // A file whose name ends _test.go adds nothing to a
@@ -244,6 +244,29 @@ type Package struct {
 	// module no summary keeps, with each such call, by what it runs alone: what a summary of an
 	// importer records at a call of it.
 	Unkept []UnkeptFunc
+	// Idle is each exported function and method of the package, by Function.Name, that the
+	// summary does not keep and whose body runs nothing outside the module, itself or through a
+	// function of the module (recordIdle): an importer whose export data omits the function's
+	// type, an unexported one, still knows from it that the function exists and runs nothing.
+	Idle []string
+	// AssignedVars is each package-level variable, "<path>.<name>", that a function or a function
+	// literal of the package assigns, takes the address of or stores through, whether the summary
+	// keeps it or not, init included, or that a package-level declaration takes the address of
+	// (recordAssignedVars).
+	AssignedVars []string
+	// FieldLiterals is how each composite literal of the package's files sets each string field
+	// of a struct type of the module, and FieldStores each such field the files assign, increment,
+	// range into or take the address of (recordFieldsAndMaps).
+	FieldLiterals []FieldLiteral
+	FieldStores   []string
+	// Maps is each package-level map of the package whose elements are strings, and MapWrites
+	// each such map of the module the files use other than to read an element, to range over it
+	// or to take its length (recordFieldsAndMaps).
+	Maps      []TextMap
+	MapWrites []string
+	// CalledExported is each exported function and method of the module the package's files
+	// call, by TextName (recordCalledExported).
+	CalledExported []string
 }
 
 // Sentinel is a package-level error variable, Strings[Var] "<path>.<name>", and where its
@@ -423,6 +446,15 @@ const (
 	// WritesStatus is a call that writes the answer's status (StatusSite), and how it reads that
 	// status (Status).
 	WritesStatus
+	// MatchesVar is a package-level error an error type's own Is method compares its target with
+	// (Matches), by the variable: errors.Is matches a value of the type with that error.
+	MatchesVar
+	// MatchesType is a type an error type's own As method asserts its target to point to
+	// (Matches), by the type: errors.As finds a value of the type as one of that type.
+	MatchesType
+	// MatchesUnread is an error type's own Is or As method whose form Matches cannot read, by the
+	// receiver's type.
+	MatchesUnread
 )
 
 // Shape marks what the capability census reads of a function's signature.
@@ -601,15 +633,17 @@ const (
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its
 // whitespace collapsed; Known is false for an argument the fold cannot read, and Texts then each
-// text it may hold where every value it takes is a constant (Sink.ConstantTexts), folded alike.
+// text it may hold where every value it takes is a constant (Sink.ConstantTexts), folded alike,
+// which holds only while each package-level variable of TextVars holds its declared value.
 // Param is the calling function's parameter the argument is, one the function never assigns, and
 // -1 for any other.
 type Arg struct {
-	Index int
-	Text  string
-	Known bool
-	Texts []string
-	Param int
+	Index    int
+	Text     string
+	Known    bool
+	Texts    []string
+	TextVars []string
+	Param    int
 }
 
 // StatementKind marks what a statement does.
@@ -651,12 +685,14 @@ type Pool struct {
 // assigns (Param, counted from 0, of a declared function), or its text as package sqltext folds
 // it, lower-cased with its whitespace collapsed; Known is false where the fold cannot read it, and
 // Texts then each text it may hold where every value it takes is a constant
-// (Sink.ConstantTexts), folded alike.
+// (Sink.ConstantTexts), folded alike, which holds only while each package-level variable of
+// TextVars holds its declared value.
 type SQL struct {
-	Param int
-	Text  string
-	Known bool
-	Texts []string
+	Param    int
+	Text     string
+	Known    bool
+	Texts    []string
+	TextVars []string
 }
 
 // Selector is a place and a name read there.
@@ -706,27 +742,44 @@ type Interface struct {
 	// Name is a named interface's name, "<package name>.<type name>"; empty for an interface
 	// literal.
 	Name string
-	// Methods is its method set, sorted by ID.
+	// Within is the named interface a call's operand has where that embeds this one, as
+	// types.TypeString writes it, and empty where the operand has this one: only a type that
+	// implements Within runs the call, so a call of hash.Hash's Write reaches no other io.Writer.
+	Within string
+	// Methods is its method set, sorted by ID, or Within's where Within is set.
 	Methods []Method
 }
 
 // Store is one variable or field of a func type, or of a slice, an array or a map of them,
 // Strings[Var] its key, and what the package's non-test files write in it: Values each function a
-// write names, Params each parameter a write stores, which its function never assigns, and Open
-// whether a write stores anything else or takes its address. Strings[Elem-1] is the func type of a
-// slice's, an array's or a map's elements, whose writes through any other slice OpenElements holds;
-// 0 for a func.
+// write names, Params each parameter a write stores, which its function never assigns, Results
+// each result of a call a write stores, one value of a multi-value assignment among them, Copies
+// each variable or field whose value a write copies there (Strings[Copies[i]], its key), as a
+// local the write stores is read back to where its value comes from, Inert whether a write stores
+// a value that runs nothing a rule reads (a literal the summary keeps none of, or the result of a
+// call of a function outside the module, as ReadInert says), and Open whether a write stores
+// anything else or takes its address. Strings[Elem-1] is the func type of a slice's, an array's or
+// a map's elements, whose writes through any other slice OpenElements holds; 0 for a func.
 type Store struct {
-	Var    int
-	Values []Value
-	Params []StoredParam
-	Open   bool
-	Elem   int
+	Var     int
+	Values  []Value
+	Params  []StoredParam
+	Results []StoredResult
+	Copies  []int
+	Inert   bool
+	Open    bool
+	Elem    int
 }
 
 // StoredParam is parameter Param of Functions[Func-1], which a write stores in a Store.
 type StoredParam struct {
 	Func, Param int
+}
+
+// StoredResult is result Result of the call Calls[Call-1] of Functions[Func-1], which a write
+// stores in a Store: what the call runs returns there (Function.FuncReturns).
+type StoredResult struct {
+	Func, Call, Result int
 }
 
 // Conversion is one conversion to the interface Strings[Interface], a named interface of the

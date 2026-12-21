@@ -461,17 +461,15 @@ func (s *server) resolveThroughTakeover(
 	ctx context.Context, target, delivery string, wait bool,
 ) (ResolvedMention, takeoverRetry) {
 	takeover := s.newTakeoverRetry()
+	if !wait {
+		return s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target)), takeover
+	}
 	var resolved ResolvedMention
-	resolve := func() string {
+	// A try that holds nothing has nothing to renew, so retry answers no error.
+	_ = takeover.retry(ctx, func() string {
 		resolved = s.resolveMentionTarget(ctx, target, delivery, s.commentLookupBound(target))
 		return resolved.ResolveError
-	}
-	if !wait {
-		resolve()
-		return resolved, takeover
-	}
-	// A try that holds nothing has nothing to renew, so retry answers no error.
-	_ = takeover.retry(ctx, resolve, nil)
+	}, nil)
 	return resolved, takeover
 }
 

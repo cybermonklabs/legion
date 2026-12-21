@@ -263,8 +263,7 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	}
 	hides := route.HidesRow != nil
 	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer, Conversations: hides}
-	set := func(name, value string) { resolved[name] = value }
-	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.actor.Recorded(), viewer)
+	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, func(name, value string) { resolved[name] = value }, id, blockID, caller.actor.Recorded(), viewer)
 	return missing == nil && err == nil, err
 }
 

@@ -360,18 +360,21 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 }
 
 // queueApprovalFacts reads the same reviews and open requests whether the statements take
-// document ids directly or resolve them from a batch of issue keys.
+// document ids directly or resolve them from a batch of issue keys. Each statement is queued as
+// the caller hands it, never reassigned, so each SQL is the caller's argument.
 func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
 	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
 	})
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		requests = requestsAtCut
-	}
-	b.Queue(requests, keys).Query(func(rows pgx.Rows) error {
+	scanRequests := func(rows pgx.Rows) error {
 		return scanOpenApprovalRequests(rows, facts.requests)
-	})
+	}
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		b.Queue(requestsAtCut, keys).Query(scanRequests)
+	} else {
+		b.Queue(requests, keys).Query(scanRequests)
+	}
 	return facts
 }
 
@@ -663,7 +666,7 @@ func (s *server) queueApprovalReviews(
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state, lockedSpecTerms)
+	documents, err := s.deps.SpecForm.lockedApprovalDocuments(ctx, tx, request, document, state)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -869,7 +872,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if open != nil {
 		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
-	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest, unlockedSpecTerms)
+	form, err := s.deps.SpecForm.refuseSpecForm(r.Context(), tx, judged, specform.ActRequest)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -207,17 +207,17 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	}
 }
 
-// The wait VerifyMark arms in production (wallMarkTimer) fires at the duration it is armed with:
-// never before it, and before a timer armed after it for half as long again. The second half
-// reads no wall clock: a timer channel hands a value to a receive once its deadline has passed
-// (Go's synchronous timer channels), so once the later timer has fired the earlier deadline has
-// passed too. A machine slow enough to deschedule the row past both deadlines can only pass a
-// fault, never fail a right timer.
+// The wait VerifyMark arms in production (markTimerOn of no clock) fires at the duration it is
+// armed with: never before it, and before a timer armed after it for half as long again. The
+// second half reads no wall clock: a timer channel hands a value to a receive once its deadline
+// has passed (Go's synchronous timer channels), so once the later timer has fired the earlier
+// deadline has passed too. A machine slow enough to deschedule the row past both deadlines can
+// only pass a fault, never fail a right timer.
 func TestTheMarkTimerFiresAtItsDuration(t *testing.T) {
 	t.Parallel()
 	const d = 200 * time.Millisecond
 	armed := time.Now()
-	wait, stop := wallMarkTimer(d)
+	wait, stop := markTimerOn(nil)(d)
 	defer stop()
 	later := time.NewTimer(d * 3 / 2)
 	defer later.Stop()

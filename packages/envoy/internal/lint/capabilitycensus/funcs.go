@@ -14,12 +14,17 @@ import (
 // funcs is what a func value can be: the functions it names, the parameters of the function it is
 // read in that hold it (for a call's path to follow, funcsOf), with hold the parameters of other
 // functions that hold it, a captured one (captured) or one written into a variable or a field
-// (held), and unread where it can be a value the census cannot follow.
+// (held), inert where it can be a value that calls nothing the census reads (nil, a function the
+// census holds none of, the result of a call outside the module, a test seam Census.Seams names),
+// seams each variable or field it can be that only test code sets and Census.Seams does not name,
+// and unread where it can be a value the census cannot follow.
 type funcs struct {
 	fns      []*node
 	params   []int
 	held     []paramKey
 	captured []paramKey
+	seams    []string
+	inert    bool
 	unread   bool
 }
 
@@ -44,6 +49,12 @@ func (f *funcs) add(more funcs) {
 			f.captured = append(f.captured, key)
 		}
 	}
+	for _, name := range more.seams {
+		if !slices.Contains(f.seams, name) {
+			f.seams = append(f.seams, name)
+		}
+	}
+	f.inert = f.inert || more.inert
 	f.unread = f.unread || more.unread
 }
 
@@ -99,21 +110,23 @@ func (r *reader) argumentFuncs(n *node, c *call, index int) funcs {
 }
 
 // funcsOf is what v, a func value read in n, can be, by the rules an error value is followed by: a
-// function literal or a named function; nil, which is none; the result of a call, followed into
-// the returns of each function the call runs, a parameter of that function read at the call; a
-// parameter of n, kept for the call's path to follow, or, with sites, followed into its argument
-// at every call of n (paramFuncs); a capture, read as the variable in the function that declares
-// it, whose parameters are followed at every call of that function; a value a variable or a field
-// holds, through the functions and the parameters the program writes there (storedFuncs). With
-// hold, a parameter of the function that declares a capture (captured), and one written into a
-// variable or a field (held), is kept for the walk to read at the calls that pass it. Any other
-// value is unread.
+// function literal or a named function; nil, a function the census holds none of (program.ReadInert)
+// and the result of a call outside the module (program.ReadOutside, a context's cancel function),
+// which call none it reads (inert); the result of a call, followed into the returns of each
+// function the call runs, a parameter of that function read at the call; a parameter of n, kept
+// for the call's path to follow, or, with sites, followed into its argument at every call of n
+// (paramFuncs); a capture, read as the variable in the function that declares it, whose
+// parameters are followed at every call of that function; a value a variable or a field holds,
+// through the functions and the parameters the program writes there (storedFuncs). With hold, a
+// parameter of the function that declares a capture (captured), and one written into a variable
+// or a field (held), is kept for the walk to read at the calls that pass it. Any other value is
+// unread.
 func (r *reader) funcsOf(n *node, v value, sites, hold bool, seen map[any]bool) funcs {
 	switch v.kind {
 	case program.ReadFunc:
 		return funcs{fns: []*node{v.target}}
-	case program.ReadNil:
-		return funcs{}
+	case program.ReadNil, program.ReadInert, program.ReadOutside:
+		return funcs{inert: true}
 	case program.ReadEither:
 		var all funcs
 		for _, each := range v.of {
@@ -174,7 +187,7 @@ func (r *reader) resultFuncs(n *node, v value, sites, hold bool, seen map[any]bo
 		}
 		for _, from := range r.funcReturnsOf(callee, v.number) {
 			got := r.funcsOf(callee, from, false, hold, seen)
-			all.add(funcs{fns: got.fns, held: got.held, captured: got.captured, unread: got.unread})
+			all.add(funcs{fns: got.fns, held: got.held, captured: got.captured, inert: got.inert, unread: got.unread})
 			for _, param := range got.params {
 				all.add(r.funcsOf(n, r.funcArgument(n, v.call, param), sites, hold, seen))
 			}
@@ -209,22 +222,42 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 }
 
 // storedFuncs is what the variable or field key holds as a func value, or as the elements of a
-// slice, an array or a map of them: each function the program writes there, and each parameter it
-// writes there, followed at every call of its function, or, with hold, kept (held). It is unread
-// where a write stores any other value, takes the key's address or writes its element type through
-// another slice, where a function written there is one the census does not hold, and where the
-// program writes it nowhere.
+// slice, an array or a map of them: each function the program writes there, each parameter it
+// writes there, followed at every call of its function, or, with hold, kept (held), each result of
+// a call it writes there, followed into the returns of what the call runs (resultFuncs), and what
+// each variable or field it copies there holds (program.StoredCopies); inert where a write stores
+// a value that calls nothing the census reads (program.StoredInert). A key no non-test file
+// writes, and one only a setter no call of the program runs writes (its function's parameter),
+// is a test seam: one Census.Seams names calls nothing, and one it does not name is reported
+// (funcs.seams). A key Census.Seams names that a non-test file writes anything else, or that a
+// setter a call of the program runs writes, is reported too (seamStored, seamSetters). It is
+// unread where a write stores any other value, takes the key's address or writes its element type
+// through another slice, and where a function written there is one the census does not hold.
 func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	if seen[storedKey(key)] {
 		return funcs{}
 	}
 	seen[storedKey(key)] = true
 	defer delete(seen, storedKey(key))
+	name := r.storedName(key)
+	_, seam := r.seams[name]
+	if seam {
+		r.seamsMet[name] = true
+	}
 	fns, params, open, written := r.prog.StoredIn(key)
-	if open || !written {
+	switch {
+	case !written && seam:
+		return funcs{inert: true}
+	case !written:
+		return funcs{seams: []string{name}}
+	}
+	if seam && (open || len(fns) > 0 || r.prog.StoredInert(key) || len(r.prog.StoredCopies(key)) > 0 || len(r.prog.StoredResults(key)) > 0) {
+		r.seamStored[name] = true
+	}
+	if open {
 		return funcs{unread: true}
 	}
-	var all funcs
+	all := funcs{inert: r.prog.StoredInert(key)}
 	for _, fn := range fns {
 		if each := r.nodes[fn]; each != nil {
 			all.add(funcs{fns: []*node{each}})
@@ -234,14 +267,42 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	}
 	for _, each := range params {
 		holder := r.nodes[each.Func]
+		testOnly := holder != nil && !r.takenAsValue(holder) && len(r.callersOf(holder)) == 0
+		if seam && holder != nil && !testOnly {
+			if r.seamSetters[name] == nil {
+				r.seamSetters[name] = map[*node]bool{}
+			}
+			r.seamSetters[name][holder] = true
+		}
 		switch {
 		case holder == nil:
 			all.unread = true
+		case seam && testOnly:
+			all.inert = true
 		case hold:
 			all.add(funcs{held: []paramKey{{holder, each.Param}}})
 		default:
 			all.add(r.paramFuncs(holder, each.Param, seen))
 		}
+	}
+	for _, copied := range r.prog.StoredCopies(key) {
+		all.add(r.storedFuncs(copied, hold, seen))
+	}
+	for _, each := range r.prog.StoredResults(key) {
+		holder := r.nodes[each.Func]
+		var held *call
+		if holder != nil {
+			for _, c := range holder.calls {
+				if c.site == each.Func.Calls[each.Call] {
+					held = c
+				}
+			}
+		}
+		if held == nil {
+			all.unread = true
+			continue
+		}
+		all.add(r.resultFuncs(holder, value{kind: program.ReadResult, call: held, number: each.Result}, true, hold, seen))
 	}
 	return all
 }
@@ -616,16 +677,16 @@ func (r *reader) attributable(key paramKey, seen map[paramKey]bool) bool {
 }
 
 // funcArguments is the index of each argument of c, a call of n's, that is a func value, and of
-// none for a call that hands its functions to another goroutine (async), for an at-call, which
-// names its rule and does not run it, and for a call of a function declared outside the module,
-// whose callbacks the walk enters only as the call's site lists them (CallSite.Passed).
+// none for an at-call, which names its rule and does not run it, and for a call of a function
+// declared outside the module, whose callbacks the walk enters only as the call's site lists them
+// (CallSite.Passed).
 func (r *reader) funcArguments(n *node, c *call) []int {
 	var indexes []int
 	switch {
 	case c.atCall || r.outsideCall(n, c):
 		return nil
 	case n.api:
-		if c.expr == nil || r.asyncCall(c.expr) {
+		if c.expr == nil {
 			return nil
 		}
 		for index, argument := range c.expr.Args {
@@ -633,7 +694,7 @@ func (r *reader) funcArguments(n *node, c *call) []int {
 				indexes = append(indexes, index)
 			}
 		}
-	case c.site != nil && !async(c.site):
+	case c.site != nil:
 		for _, each := range c.site.Call.Funcs {
 			indexes = append(indexes, each.Index)
 		}
@@ -721,24 +782,40 @@ func (r *reader) convertedBy(n *node) []string {
 // implements it for (call.implements); a callee no such type implements it for is dropped.
 func (r *reader) readImplements(c *call) {
 	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool { return !r.inProduction(callee) })
-	if c.site == nil || len(c.site.Implementers) == 0 || c.site.Callee.Path == "" || report.InModule(c.site.Callee.Path) {
+	if !outsideInterfaceCall(c.site) {
 		return
 	}
 	c.implements = map[*node][]string{}
 	c.callees = slices.DeleteFunc(c.callees, func(callee *node) bool {
-		types, ok := c.site.Implementers[callee.fn]
-		if callee.fn == nil || !ok {
+		kept, ok := r.implementing(c.site, callee.fn)
+		if !ok {
 			return false
-		}
-		var kept []string
-		for _, key := range types {
-			if r.productionPath(key[:strings.LastIndex(key, ".")]) {
-				kept = append(kept, key)
-			}
 		}
 		c.implements[callee] = kept
 		return len(kept) == 0
 	})
+}
+
+// outsideInterfaceCall reports whether site is a call of a method of an interface declared outside
+// the module that types of the closure implement.
+func outsideInterfaceCall(site *program.CallSite) bool {
+	return site != nil && len(site.Implementers) > 0 && site.Callee.Path != "" && !report.InModule(site.Callee.Path)
+}
+
+// implementing is, for site, an outsideInterfaceCall, the production types fn implements its method
+// for, and false where fn is no method that implements it.
+func (r *reader) implementing(site *program.CallSite, fn *program.Func) ([]string, bool) {
+	types, ok := site.Implementers[fn]
+	if fn == nil || !ok {
+		return nil, false
+	}
+	var kept []string
+	for _, key := range types {
+		if r.productionPath(key[:strings.LastIndex(key, ".")]) {
+			kept = append(kept, key)
+		}
+	}
+	return kept, true
 }
 
 // throughValue is the func value c, a call of n's, runs through, read from n's syntax in package

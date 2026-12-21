@@ -324,7 +324,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 		if of == projectPathNone {
 			continue
 		}
-		project, _, err := s.rowProjectResolver(of)(ctx, q, step.path)
+		project, _, err := s.rowProjectOf(ctx, q, of, step.path)
 		if err != nil {
 			return targetUnread, err
 		}

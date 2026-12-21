@@ -23,6 +23,8 @@ func (table corpusTable) census(pins string) Census {
 		DocsReads:       table.docsReads,
 		OutboundReads:   table.outboundReads,
 		Calls:           map[SiteKey]Call{},
+		Seams:           table.seams,
+		DepsFields:      table.depsFields,
 		NotFoundReads:   table.notFoundReads,
 		AtCalls:         map[SiteKey][]string{},
 	}

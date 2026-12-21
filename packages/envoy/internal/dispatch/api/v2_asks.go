@@ -1070,11 +1070,12 @@ func (s *server) changeAskFollowerV2(
 			return false
 		}
 	}
-	var back func(ctx context.Context, q queryer) error
-	if readBack != nil {
-		back = func(ctx context.Context, q queryer) error { return readBack(ctx, q, askID, sessionID) }
+	if readBack == nil {
+		return s.writeAskFollower(w, r, actor, askID, sessionID, follow, nil)
 	}
-	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, back)
+	return s.writeAskFollower(w, r, actor, askID, sessionID, follow, func(ctx context.Context, q queryer) error {
+		return readBack(ctx, q, askID, sessionID)
+	})
 }
 
 // followAskV2 answers PUT /api/v2/asks/{id}/followers/{session_id}: 200 with the follower, which

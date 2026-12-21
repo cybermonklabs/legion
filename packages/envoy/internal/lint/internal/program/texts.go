@@ -36,6 +36,14 @@ const (
 	// TextOther is a value no hash of code holds, Name saying what it is: a request's value, a
 	// field, an element, a call through an interface or a func value, text read at run time.
 	TextOther
+	// TextField is the string field Name ("<path>.<type>.<field>") of a struct type of the module,
+	// which the census admits while no function assigns it and every composite literal of the
+	// module sets it to a constant (Package.FieldLiterals, Package.FieldStores).
+	TextField
+	// TextElem is an element of the package-level map Name ("<path>.<name>") of the module, which
+	// the census admits while its literal holds only constants and no function writes it or hands
+	// it on (Package.Maps, Package.MapWrites).
+	TextElem
 )
 
 // Text is where a value that feeds a statement's text comes from, as the summary keeps it, for
@@ -115,7 +123,14 @@ func (s *Sink) text(expression ast.Expr, seen map[*types.Var]bool) Text {
 		if _, selected := s.info.Selections[x]; !selected {
 			return s.identText(x.Sel, seen, other)
 		}
+		if key, ok := fieldKey(s.info, x); ok {
+			return Text{Kind: TextField, Name: key}
+		}
 		return Text{Kind: TextOther, Name: "the field " + types.ExprString(x)}
+	case *ast.IndexExpr:
+		if name, ok := mapElement(s.info, x); ok {
+			return Text{Kind: TextElem, Name: name}
+		}
 	case *ast.CallExpr:
 		return s.callText(x, seen)
 	}
@@ -156,6 +171,8 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 				all.Of = append(all.Of, Text{Kind: TextConst})
 			case each.value != nil:
 				all.Of = append(all.Of, s.text(each.value, seen))
+			case each.call != nil:
+				all.Of = append(all.Of, s.resultText(each.call, each.result, object.Name(), seen))
 			default:
 				all.Of = append(all.Of, Text{Kind: TextOther, Name: "the local " + object.Name() + ", which a result of a call gives"})
 			}
@@ -206,6 +223,29 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 		pure.Of = append(pure.Of, s.text(argument, seen))
 	}
 	return pure
+}
+
+// resultText is the text of result index of c, a call with more than one result that the local
+// name takes: the string result TextReturns keeps of a function of the module, its first, read as
+// the call's text.
+func (s *Sink) resultText(c *ast.CallExpr, index int, name string, seen map[*types.Var]bool) Text {
+	unread := Text{Kind: TextOther, Name: "the local " + name + ", which a result of a call gives"}
+	fn := calledFunc(s.info, c)
+	if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
+		return unread
+	}
+	results := fn.Signature().Results()
+	first := -1
+	for at := range results.Len() {
+		if isString(results.At(at).Type()) {
+			first = at
+			break
+		}
+	}
+	if first != index {
+		return unread
+	}
+	return s.callText(c, seen)
 }
 
 // Built is the text of each statement of the body's QueryRows on a DatabaseReceivers type or a

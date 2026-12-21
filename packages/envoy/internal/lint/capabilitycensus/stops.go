@@ -130,8 +130,10 @@ type Census struct {
 	// walk of the capability route's writes passes (writes.go): a package by its path ("strings"),
 	// a function by its package's path and its name ("fmt.Sprintf"), a type by its package's path
 	// and its name ("time.Time"), whose value methods, or an interface's methods, or a call
-	// through a value of a func type, it passes, and a method by its type's name and its own
-	// ("sync.Mutex.Lock"), each with its reason.
+	// through a value of a func type, it passes, a method by its type's name and its own
+	// ("sync.Mutex.Lock"), a function with its constant first argument
+	// ("runtime.GOMAXPROCS(0)"), and any of these in one function alone ("<function> <call>",
+	// the function that makes the call as the census names it), each with its reason.
 	ResultOnly map[string]string
 	// ThirdParty are the functions and methods of another module than the standard library that
 	// compute only their result, which the walk passes: each by its exact name, as ResultOnly
@@ -147,10 +149,25 @@ type Census struct {
 	// with why it changes nothing where it goes: one outside the module by its name as ResultOnly
 	// names a method ("net/http.Client.Head"), one of the module's clients by the census's name.
 	OutboundReads map[string]string
+	// ResolutionCalls are the functions of the module the caller resolution calls that the walk
+	// passes and does not enter only where the walk from the capability route's handler reaches
+	// the call, never a judge, each by the census's name with its reason.
+	ResolutionCalls map[string]string
 	// Calls are the calls of a method or a func value of a field of package api's Deps the walk
 	// of the capability route's writes passes, by site (the form the method's or the field's
 	// name, the ordinal among the function's Deps calls of that form), each with its reason.
 	Calls map[SiteKey]Call
+	// Seams are the test seams, each a func-typed variable or field that no non-test file of its
+	// package stores, by the census's name ("api.lockHook", "docs.Service.hook"), each with its
+	// reason: a call through one calls nothing on every walk, and a call through any other such
+	// variable or field the walks cannot follow (unread.go).
+	Seams map[string]string
+	// DepsFields are the func-typed fields of package api's Deps that only the copy from DepsInput
+	// stores, whose functions main wires in, by the census's name ("api.Deps.ResolveWriteDestinations"),
+	// each with what the write does with the field's error and results, checked against main's
+	// implementation: a call through one calls nothing on the walks of the rules (unread.go), and a
+	// field of that shape the table does not name reports.
+	DepsFields map[string]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
 	// its write writes, or no table for a statement that writes none.
@@ -160,6 +177,11 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// CheckLayers are the rows of routeLayerTable that wrap the capability route's request, each
+	// by its wrap function's census name ("api.server.drainBeforeAnswer"), which a test of package
+	// api holds to the rows whose applies holds for the mounted route. The walk of the
+	// capability route's writes admits the types these rows' wrappers convert, and no other row's.
+	CheckLayers []string
 	// Mappings are the 4xx mappings of an error declared outside the module: each one an error
 	// writer (writeHandlerError and the forwarding writers, readMappings) makes of such a type or
 	// package-level variable, by the function whose branch maps it, the error and the code; and
@@ -192,14 +214,30 @@ type Mapping struct {
 // writes passes (Census.BuiltReads): Code, the hash of the code that builds its text, and the
 // reason. It holds only while the walk cannot read the text, the code still hashes to Code, and
 // no string literal of that code reads as a write, a lock or a transaction's begin or end.
+//
+// Where the text takes a leaf no hash holds, the entry names each such leaf in Leaves, as the
+// census words it, and the reason says why the text is a read whatever the leaf holds; Code then
+// also holds the code of each function of Functions, which builds the text behind those leaves,
+// and the entry holds only while no non-test file of the program calls, or takes as a value, any
+// function of Uncalled. Functions and Uncalled name functions as program.TextName does.
 type BuiltRead struct {
 	Code, Reason string
+	Functions    []string
+	Leaves       []string
+	Uncalled     []string
 }
 
 // ThirdPartyRead is a function or a method of another module that computes only its result
-// (Census.ThirdParty): the module, the version of it the reason was read against, and the reason.
+// (Census.ThirdParty): the module, the version of it the reason was read against, and the reason;
+// or one that calls back into the module, whose Followed are the implementations of the module
+// main hands it, by the census's name, and whose FollowedInterfaces are the interfaces of its own
+// module ("<path>.<name>") through which it calls whatever the module registers with it: the
+// walk enters, at its call, each Followed and each method of each type of the module that
+// implements a FollowedInterfaces interface.
 type ThirdPartyRead struct {
 	Module, Version, Reason string
+	Followed                []string
+	FollowedInterfaces      []string
 }
 
 // StatusReader is how a function outside the module that takes the ResponseWriter reads the
@@ -342,8 +380,111 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
-	NotFoundReads:   notFoundReads,
-	Mappings:        mappings,
+	OutboundReads:   outboundReads,
+	ResolutionCalls: resolutionCalls,
+	BuiltReads:      builtReads,
+	CheckLayers: []string{
+		"api.server.drainBeforeAnswer", "api.server.varyOnDisplayTreesLayer", "api.server.refuseLimitedToken", "api.server.asOfGate",
+		"api.server.readV2QueryLayer", "api.server.refuseUnstorableParametersLayer", "api.server.resolveIDPrefixes",
+		"api.server.refuseChangedLoginLayer", "api.server.writeNeedsASignedInPerson", "api.server.withinSessionScope",
+		"api.server.withinProjectScope", "api.server.gateDelegatedWriteLayer", "api.server.withinGoingRunLayer", "api.server.readV2BodyLayer",
+		"api.server.gateCredentialCreationStates", "api.server.gateApproveOnlyStates", "api.server.gateV2Authorities",
+		"api.server.readV2UploadLayer", "api.server.withinSeenDocument", "api.server.reportsContextEndLayer",
+	},
+	Seams:         testSeams,
+	NotFoundReads: notFoundReads,
+	Mappings:      mappings,
+}
+
+// testSeams are the server closure's test seams (Census.Seams): each func-typed variable or field
+// that only test code sets, its package's test files or a setter only tests call, directly or
+// through the field a constructor copies it from. The census checks each entry at every head: one
+// that a non-test file stores, or that a function its program calls sets, is reported.
+var testSeams = map[string]string{
+	"api.deliveryHub.observe":                      "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.afterRead":               "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.aroundPage":              "only test files of internal/dispatch/api set it",
+	"api.eventStreamRelay.aroundRead":              "only test files of internal/dispatch/api set it",
+	"api.serverCommentsState.beforeCommentCommit":  "only test files of internal/dispatch/api set it",
+	"api.serverCommentsState.mentionLookupBound":   "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.adviceQueryHook":        "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.beforeCrossProjectRead": "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.beforeDuplicateRead":    "only test files of internal/dispatch/api set it",
+	"api.serverSearchState.nearCopyRowID":          "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.afterIssueLoad":          "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.afterMentionCopyRule":    "only test files of internal/dispatch/api set it",
+	"api.serverWriteState.statusChangeAfterStep":   "only test files of internal/dispatch/api set it",
+	"architecture.Importer.afterCalledAt":          "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterFailureSuperseded": "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterFlightTaken":       "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterSourcesLocked":     "only test files of internal/dispatch/architecture set it",
+	"architecture.Importer.afterSyncRefusal":       "only test files of internal/dispatch/architecture set it",
+	"bus.Client.afterInstall":                      "only test files of internal/bus set it",
+	"bus.Client.beforeSubjectsKept":                "only test files of internal/bus set it",
+	"bus.connectOpts.afterCoreSendFlush":           "only test files of internal/bus set it",
+	"bus.connectOpts.afterPublishTransport":        "only WithAfterPublishTransport sets it, and only tests call that",
+	"bus.connectOpts.beforeCoreSendFlush":          "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestFlush":           "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestSend":            "only test files of internal/bus set it",
+	"bus.connectOpts.beforeRequestWait":            "only test files of internal/bus set it",
+	"bus.connectOpts.beforeStoredSend":             "only test files of internal/bus set it",
+	"bus.connectOpts.closedHook":                   "only test files of internal/bus set it",
+	"bus.connectOpts.jetStreamWatchTaken":          "only test files of internal/bus set it",
+	"bus.connectOpts.lifeEndGate":                  "only test files of internal/bus set it",
+	"bus.connectOpts.reconnectErrClock":            "only WithReconnectErrClock sets it, and only tests call that",
+	"bus.connectOpts.reconnectWaitTick":            "only test files of internal/bus set it",
+	"bus.connectOpts.signalledRecordRead":          "only test files of internal/bus set it",
+	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
+	"docs.PgVersioned.beforeFold":                  "only test files of internal/dispatch/docs set it",
+	"docs.PgVersioned.storedHistoryHeld":           "only test files of internal/dispatch/docs set it",
+	"docs.Service.admissionRendered":               "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterAnchorRefresh":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterCaptureAuthorsTake":         "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterCaptureFork":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterForkRead":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterLiveCommit":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterMarkMiss":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterPublishRefused":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterReadWarm":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRetireLeft":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRetireReserved":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomClosePinned":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomCloseReserved":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterRoomClosed":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleLock":                 "only AfterSettleLockForTest sets it, and only tests call that",
+	"docs.Service.afterSettleRead":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleReconcile":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleTreeRead":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleVersionRead":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSettleVersionWrite":         "only AfterSettleVersionWriteForTest sets it, and only tests call that",
+	"docs.Service.afterSettleWarm":                 "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketAdmitted":             "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketIssueRead":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterSocketPreload":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterStateLookup":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.awaitingRetirement":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeAwarenessResolve":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeCloseBehindHeadLock":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeFailedEviction":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeFlushMeasure":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforePublish":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeRefusedAppendClose":        "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeSettleCommit":              "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeSettleStart":               "only BeforeSettleStartForTest sets it, and only tests call that",
+	"docs.Service.beforeSettleVersionRender":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.betweenCloseSnapshotReads":       "only test files of internal/dispatch/docs set it",
+	"docs.Service.checkRendering":                  "only test files of internal/dispatch/docs set it",
+	"docs.Service.inServiceTransaction":            "only test files of internal/dispatch/docs set it",
+	"docs.Service.retireEntered":                   "only test files of internal/dispatch/docs set it",
+	"docs.Service.settlementWoke":                  "only test files of internal/dispatch/docs set it",
+	"docs.awarenessWindows.beforeRaise":            "only test files of internal/dispatch/docs set it",
+	"docs.roomCatchUps.afterRead":                  "only test files of internal/dispatch/docs set it",
+	"docs.roomServer.awaitingCloseGate":            "only test files of internal/dispatch/docs set it",
+	"docs.roomSync.listening":                      "only test files of internal/dispatch/docs set it",
+	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
+	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
+	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
+	"pmdoc.readBackObserver":                       "only test files of internal/dispatch/pmdoc set it",
 }
 
 // undeletedTables are the tables no statement of the module deletes a row of, with the stops and
@@ -390,11 +531,102 @@ var unreadDeletes = map[string]UnreadDelete{
 }
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
-// package api lists them (callerResolutionWrites, capability_check_test.go).
+// package api lists them (callerResolutionWrites, capability_check_test.go): a token's use, a
+// broker caller's spent proof, a signed-in person's own row, and the end of a lapsed sign-in,
+// whose transaction (PgPeopleStore.EndSubject) locks the person's row, advances its sessions'
+// generation and forgets its confirmation.
 var resolutionWrites = []ResolutionWrite{
 	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
 	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
+	{Site: SiteKey{Function: "dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed", Form: "QueryRow", Ordinal: 1}, Table: "dpop_proofs",
+		Columns: []string{"expires_at", "htu", "jti"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Record", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"email"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Confirm", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.ConfirmSubject", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.End", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
+	{Site: SiteKey{Function: "peoplestore.PgSessionStore.RevokeSessions", Form: "Exec", Ordinal: 1}, Table: "user_sessions", Columns: []string{"generation", "login"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Begin", Ordinal: 1}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "QueryRow", Ordinal: 1}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Exec", Ordinal: 1}, Table: "user_sessions", Columns: []string{"generation", "login"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Exec", Ordinal: 2}, Table: "people", Columns: []string{"confirmed_at", "refresh_token"}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Commit", Ordinal: 1}},
+	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.EndSubject", Form: "Rollback", Ordinal: 1}},
 }
+
+// outboundReads are the outbound calls the walk of the capability route's writes passes, each with
+// why it changes nothing where it goes (Census.OutboundReads).
+var outboundReads = map[string]string{
+	"ciphertoken.Verifier.introspect": "it reads Dispatch's own projected account token (Options.Account, ciphertoken.AccountToken, a file read; " +
+		"cmd/dispatch/startup_auth.go) and POSTs the presented token to the secrets broker's introspection endpoint (introspect.go), which answers " +
+		"the token's state and changes nothing",
+	"oidc.Keys.read": "it GETs the issuer's JSON Web Key Set at the Keys' jwksURI with its HTTPClient, a plain &http.Client{} (NewKeysAt, keys.go; " +
+		"no caller replaces it), and parses the set it answers into the keys Key selects from, changing nothing",
+}
+
+// resolutionCalls are the caller resolution's own calls the walk passes on the walk from the
+// capability route's handler alone (Census.ResolutionCalls).
+var resolutionCalls = map[string]string{
+	"oidc.CodeFlow.Refresh": "the browser sign-in's renewal: identity.Membership.refresh redeems the person's refresh token at the identity " +
+		"provider for new tokens (codeflow.go), which the resolution of every request's caller may do and no judge does",
+}
+
+// builtReads are the statements the walk of the capability route's writes reaches whose SQL is
+// built at run time, each with why every text it builds only reads (Census.BuiltReads).
+var builtReads = map[SiteKey]BuiltRead{
+	{Function: "refs.readItemState", Form: "QueryRow", Ordinal: 1}: {Code: "983d0723d617b1be",
+		Reason: "it reads the item's state row: a select over the item's table and its block state table (itemStateStatement), whose names the fields of " +
+			"itemTables give, which ItemKind.tables sets from constants alone (item_blocks.go)"},
+	{Function: "refs.storedItemBlocks", Form: "Query", Ordinal: 1}: {Code: "fe0fa0969e11de31",
+		Reason: "it reads every block the item held: a select over the item's blocks table (storedItemBlocksStatement), named by itemTables.blocks and " +
+			"itemTables.item, constants of ItemKind.tables (item_blocks.go)"},
+	{Function: "refs.heldItemBlockLinks", Form: "Query", Ordinal: 1}: {Code: "a9dee6cf4945b353",
+		Reason: "it reads the mentions the item's blocks hold: a select over its refs table (heldItemBlockLinksQuery), named by itemTables.refs and " +
+			"itemTables.item, constants of ItemKind.tables, and for an ask a select of ask_block_refs and refs (item_blocks.go)"},
+	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "1a15b7ace4793543",
+		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
+			"priority terms (issue_queries.go). asof.sqlList quotes each event type of a package-level slice of constants as a string literal, and " +
+			"documentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever those two leaves hold",
+		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
+	{Function: "events.OpenedEventIDs", Form: "Query", Ordinal: 1}: {Code: "24d7946552e859bb",
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
+	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
+		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "d53fae590d401863",
+		Reason: "at a cut, it reads the open approval requests of the documents: the select openApprovalAsksAtCutFor writes (reviews.go), or " +
+			"gateOpenAsksAtCutStatement (approval_gate.go). asof.sqlList quotes the event types of a slice of constants, and documentRolePredicate " +
+			"adds a dot to its alias, a constant each caller hands it, so the text is a select whatever those leaves hold",
+		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "cb0ea995c199de8e",
+		Reason: "it reads the open approval requests of the documents: the select openApprovalAsksFor writes (reviews.go), or " +
+			"gateOpenAsksStatement (approval_gate.go). documentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text " +
+			"is a select whatever that leaf holds",
+		Leaves: []string{documentRoleAliasLeaf}},
+	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "67ef707fe5bb8faf",
+		Reason: "it reads the asks of an issue or a document: the select of askReadColumns from askReadFrom (ask_rows.go) each listIssueAsksQuery " +
+			"and listArtifactAsksQuery variable holds (asks.go). asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, " +
+			"so the text is a select whatever that leaf holds",
+		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
+	{Function: "refs.QueueBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "bebbd8f123b1ebe9",
+		Reason: "it counts the edges into each address: a select of to_id, count(*) over the union of the arms backlinkTargetArms builds " +
+			"(backlinkCountSQL), each a select backlinkArm.sql or backlinkTarget.readOnce writes, whose code the entry pins (backlink_counts.go). " +
+			"A test's rewrite, which WithCountStatement alone puts in a context, may replace the statement, and no non-test file calls it",
+		Functions: []string{dispatchPath + "/refs.backlinkArm.sql", dispatchPath + "/refs.backlinkTarget.readOnce"},
+		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.backlinkCountSQL",
+			"the call rewrite in " + dispatchPath + "/refs.backlinkCountStatement"},
+		Uncalled: []string{dispatchPath + "/refs.WithCountStatement"}},
+}
+
+// The leaves builtReads' entries name, as the census words them, and the reason the two reads of
+// an ask's opening events share.
+const (
+	dispatchPath          = "github.com/sjawhar/envoy/internal/dispatch"
+	sqlListLeaf           = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
+	documentRoleAliasLeaf = "the parameter alias, which the body assigns in " + dispatchPath + "/api.documentRolePredicate"
+	cutLiteralLeaf        = "the call c.t.Format in " + dispatchPath + "/asof.Cut.String"
+	openedEventIDsRead    = "it reads the lowest event id of each ask's opening events at the cut: a select over asof.AskEventsAtCut (identity.go). " +
+		"Cut.Literal formats a time as a quoted timestamp (asof.go), and asof.sqlList quotes the event types of a slice of constants, so the " +
+		"text is a select whatever the cut"
+)
 
 // parentStatusRuleRead is why a judge's read of ParentStatusRule writes nothing.
 const parentStatusRuleRead = "ParentStatusRule is a struct of package api whose On answers its field on (parent_status_rule.go), " +
@@ -617,10 +849,68 @@ var resultOnly = map[string]string{
 	"reflect.Value.MapKeys":          reflectReason,
 	"reflect.Value.NumField":         reflectReason,
 	"reflect.Value.Type":             reflectReason,
+
+	// In-process state.
+	"sync.Map.Load":                     inProcessReason,
+	"sync.Map.LoadOrStore":              inProcessReason,
+	"sync.Once.Do":                      inProcessReason + ": it runs the function it is handed once, which the walk follows",
+	"sync.Pool.Get":                     inProcessReason,
+	"sync.WaitGroup.Add":                inProcessReason,
+	"sync.WaitGroup.Done":               inProcessReason,
+	"sync.WaitGroup.Go":                 inProcessReason + ": it runs the function it is handed, which the walk follows",
+	"sync.WaitGroup.Wait":               inProcessReason,
+	"sync/atomic.Bool.CompareAndSwap":   inProcessReason,
+	"sync/atomic.Bool.Load":             inProcessReason,
+	"sync/atomic.Int64.Add":             inProcessReason,
+	"sync/atomic.Int64.Load":            inProcessReason,
+	"sync/atomic.Int64.Store":           inProcessReason,
+	"sync/atomic.Pointer.Load":          inProcessReason,
+	"sync/atomic.Pointer.Store":         inProcessReason,
+	"sync/atomic.Uint64.Add":            inProcessReason,
+	"sync/atomic.Uint64.CompareAndSwap": inProcessReason,
+	"sync/atomic.Uint64.Load":           inProcessReason,
+	"time.NewTicker":                    inProcessReason,
+	"time.NewTimer":                     inProcessReason,
+	"time.Ticker.Stop":                  inProcessReason,
+	"time.Timer.Stop":                   inProcessReason,
+	"crypto/hmac.New":                   "it builds a keyed hash in memory",
+	"crypto/hmac.Equal":                 "it compares two MACs in constant time",
+	"crypto/cipher.AEAD.Open":           "it decrypts and authenticates its argument into its result",
+	"crypto/cipher.AEAD.Seal":           "it encrypts and authenticates its argument into its result",
+	"hash.Hash.Sum":                     "it appends the hash's digest to its argument",
+	"math/bits.OnesCount64":             "it counts its argument's set bits",
+	"net/http.ParseTime":                "it parses an HTTP date",
+	"time.Until":                        "it answers the time from the process's clock to its argument",
+	"io.LimitReader":                    "it wraps a reader, reading nothing until its result is read",
+	"io.TeeReader":                      "it wraps a reader and the writer it copies into, reading nothing until its result is read",
+	"io.ReadAll":                        "it reads the reader it is handed to its end into its result",
+	"os.Getenv":                         "it reads the process's environment",
+	"os.ReadFile":                       "it reads a file",
+	"runtime.GOMAXPROCS(0)":             "with 0 it reads the process's thread limit and sets nothing",
+	"context.AfterFunc": "an in-process registration: it runs the function it is handed, which the walk follows, once its context ends, " +
+		"and holds no state outside the process",
+	"api.parentStatusConflict.Error fmt.Fprintf": "it formats into the strings.Builder the method builds its words in (parent_status_rule.go)",
+	"specform.Message fmt.Fprintf":               "it formats into the strings.Builder specform's refusal builds its words in (message.go)",
+	"specform.ChangesReason fmt.Fprintf":         "it formats into the strings.Builder specform's refusal builds its words in (message.go)",
+	"auth.mac io.Writer.Write":                   "it writes into the HMAC the function builds (hmac.New, session.go), which hashes and stores nothing",
+	"api.boundaryMask.Write io.Writer.Write": "it writes into the digest bodyDigest wraps it around (request_keys.go), a hash of the keyed body, " +
+		"which stores nothing",
+	"api.acquireGzip compress/gzip.Writer.Reset":            "it points a pooled compressor at the response it compresses, the route's own answer",
+	"api.compressingWriter.pass compress/gzip.Writer.Write": "it compresses the route's own answer into the response",
+	"api.drainingWriter.begin io.CopyN":                     "it drains the request's own body into io.Discard (body_drain.go)",
+	"api.server.readFor net/http.NewResponseController":     "it reaches the request's own connection, to bound how long its body is read",
+	"api.server.readFor net/http.ResponseController.SetReadDeadline": "it bounds how long the request's own connection is read, " +
+		"a deadline of this process's socket",
+	"api.spillWriter.Write os.File.Write": "it writes the keyed request's body to the temporary file readKeyedBody creates for that request " +
+		"alone (os.CreateTemp, request_keys.go), which the request's keyedBody.close closes and removes",
 }
 
 // syncLockReason is why the walk passes a lock of package sync.
 const syncLockReason = "an in-process lock, no state outside the process"
+
+// inProcessReason is why the walk passes the in-process state of packages sync, sync/atomic and
+// time.
+const inProcessReason = "in-process state, no state outside the process"
 
 // reflectReason is why the walk passes a method or function of package reflect it names: each calls
 // no function of its value, so Value.Call, Value.CallSlice and every route to a Method value stay
@@ -629,7 +919,7 @@ const reflectReason = "it reads or builds a type or a value and calls no functio
 
 // thirdParty are the functions and methods of another module the walk of the capability route's
 // writes passes (Census.ThirdParty), each read against the version go.mod requires.
-var thirdParty = withGoldmarkReads(map[string]ThirdPartyRead{
+var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 	"github.com/google/uuid.Parse":       {Module: uuidModule, Version: uuidVersion, Reason: "it parses its argument"},
 	"github.com/google/uuid.UUID.String": {Module: uuidModule, Version: uuidVersion, Reason: "it renders the id"},
 	"github.com/google/uuid.NewString":   {Module: uuidModule, Version: uuidVersion, Reason: "it reads crypto/rand into a new id and writes nothing"},
@@ -637,6 +927,36 @@ var thirdParty = withGoldmarkReads(map[string]ThirdPartyRead{
 	"golang.org/x/text/cases.Upper":      {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
 	"golang.org/x/text/cases.Caser.String": {Module: textModule, Version: textVersion,
 		Reason: "it maps its argument into its result, changing only the caser the caller holds"},
+	"golang.org/x/text/cases.Fold":               {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
+	"golang.org/x/text/unicode/norm.Form.String": {Module: textModule, Version: textVersion, Reason: "it maps its argument into its normal form"},
+	"github.com/coreos/go-oidc/v3/oidc.IDToken.Claims": {Module: oidcModule, Version: oidcVersion,
+		Reason: "it decodes the claims the token holds into its argument"},
+	"authelia.com/provider/oauth2.ErrorToRFC6749Error": {Module: autheliaModule, Version: autheliaVersion,
+		Reason: "it answers its argument as an RFC 6749 error, or a new one wrapping it"},
+	"authelia.com/provider/oauth2/handler/rfc9449.ParseProof": {Module: autheliaModule, Version: autheliaVersion,
+		Reason: "it parses the proof and checks its header, key and signature, and stores nothing"},
+	"golang.org/x/oauth2.Token.Extra": {Module: oauth2Module, Version: oauth2Version, Reason: "it reads a field of the token's raw response"},
+	"authelia.com/provider/oauth2/handler/rfc9449.DefaultStrategy.ValidateResourceAccess": {Module: autheliaModule, Version: autheliaVersion,
+		Reason: "it checks the DPoP proof against the token and asks the strategy's configuration and storage, which the verifier hands it " +
+			"(ciphertoken.Options.Replay, cmd/dispatch/startup_auth.go; brokertoken.go: proofConfig, withoutNonces), whether the proof is spent",
+		Followed: []string{
+			"ciphertoken.proofConfig.GetDPoPAllowedJWSAlgorithms", "ciphertoken.proofConfig.GetDPoPClockSkew", "ciphertoken.proofConfig.GetDPoPProofLifespan",
+			"ciphertoken.proofConfig.GetDPoPNonceLifespan", "ciphertoken.withoutNonces.CreateDPoPNonce", "ciphertoken.withoutNonces.IsDPoPNonceValid",
+			"dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed",
+		}},
+	"github.com/coreos/go-oidc/v3/oidc.IDTokenVerifier.Verify": {Module: oidcModule, Version: oidcVersion,
+		Reason: "it checks the token's claims and hands its signature to the key set the module gives it (oidc.keySet, keyset.go; " +
+			"gooidc.NewVerifier in verifier.go and iap.go)",
+		Followed: []string{"oidc.keySet.VerifySignature"}},
+	"github.com/go-jose/go-jose/v4.ParseSignedCompact": {Module: joseModule, Version: joseVersion,
+		Reason: "it splits and decodes the compact serialization of a JWS it is handed into the JSONWebSignature it answers (jws.go), storing nothing"},
+	"github.com/go-jose/go-jose/v4.JSONWebSignature.Verify": {Module: joseModule, Version: joseVersion,
+		Reason: "it checks the signature against the key it is handed and answers the payload (signing.go); the key oidc.keySet hands it is a " +
+			"crypto.PublicKey that oidc.Keys selects from a parsed set (selectKey, keys.go), no module type that could call back into the module"},
+	"golang.org/x/sync/singleflight.Group.Do": {Module: syncModule, Version: syncVersion,
+		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
+	"golang.org/x/sync/singleflight.Group.DoChan": {Module: syncModule, Version: syncVersion,
+		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
 })
 
 // The modules ThirdParty's entries name, at the versions go.mod requires.
@@ -647,7 +967,50 @@ const (
 	textVersion     = "v0.45.0"
 	goldmarkModule  = "github.com/yuin/goldmark"
 	goldmarkVersion = "v1.8.6"
+	oidcModule      = "github.com/coreos/go-oidc/v3"
+	oidcVersion     = "v3.21.0"
+	autheliaModule  = "authelia.com/provider/oauth2"
+	autheliaVersion = "v0.3.3"
+	oauth2Module    = "golang.org/x/oauth2"
+	oauth2Version   = "v0.38.0"
+	syncModule      = "golang.org/x/sync"
+	syncVersion     = "v0.25.0"
+	ygoModule       = "github.com/reearth/ygo"
+	ygoVersion      = "v1.55.1-legion.26"
+	joseModule      = "github.com/go-jose/go-jose/v4"
+	joseVersion     = "v4.1.6"
 )
+
+// goldmarkChanges are goldmark's methods and functions, by their package within the module, that
+// change only the tree, the parser context or the reader the caller built, or visit a tree with
+// the walker it is handed, which the walk follows.
+var goldmarkChanges = []string{
+	"ast.BaseNode.RemoveChild", "ast.BaseNode.SetAttribute", "ast.BaseNode.SetPos", "ast.NewRawTextSegment", "ast.Node.InsertAfter",
+	"ast.Node.InsertBefore", "ast.Node.RemoveChild", "ast.Node.ReplaceChild", "ast.Node.SetAttribute", "ast.Walk", "parser.Context.Get",
+	"parser.Context.Set", "parser.NewContext", "parser.WithContext", "text.NewReader",
+}
+
+// ygoReads are ygo's methods and functions, by their package within the module, that encode or
+// decode a buffer the caller holds, or read an awareness's states under its own in-process lock.
+var ygoReads = []string{
+	"awareness.Awareness.EncodeUpdate", "awareness.Awareness.GetStates", "encoding.Decoder.ReadVarString", "encoding.Decoder.ReadVarUint",
+	"encoding.Decoder.Remaining", "encoding.EncodeBytes", "encoding.Encoder.WriteRaw", "encoding.Encoder.WriteVarString",
+	"encoding.Encoder.WriteVarUint", "encoding.NewDecoder",
+}
+
+// goldmarkParse is goldmark's parse and the parser it hands out: the parse runs every block and
+// inline parser and every transformer registered with it, which the module registers
+// (pmdoc/display.go, parse.go, table.go and its extensions), so the walk enters each method of
+// each type of the module that implements one of those interfaces.
+var goldmarkParse = map[string]ThirdPartyRead{
+	goldmarkModule + ".Markdown.Parser": {Module: goldmarkModule, Version: goldmarkVersion, Reason: "it answers the parser the Markdown was built with"},
+	goldmarkModule + "/parser.Parser.Parse": {Module: goldmarkModule, Version: goldmarkVersion,
+		Reason: "it parses the reader into a tree with the parsers and transformers registered with it",
+		FollowedInterfaces: []string{
+			goldmarkModule + "/parser.BlockParser", goldmarkModule + "/parser.InlineParser", goldmarkModule + "/parser.ASTTransformer",
+			goldmarkModule + "/parser.ParagraphTransformer",
+		}},
+}
 
 // goldmarkReads are goldmark's methods and functions, by their package within the module, that
 // read its tree, a segment of its source or a byte without changing anything.
@@ -663,12 +1026,22 @@ var goldmarkReads = []string{
 	"util.IsBlank", "util.IsPunct", "util.IsPunctRune", "util.IsSpace", "util.IsSpaceRune", "util.ToRune",
 }
 
-// withGoldmarkReads is reads with an entry for each of goldmarkReads.
-func withGoldmarkReads(reads map[string]ThirdPartyRead) map[string]ThirdPartyRead {
+// withThirdPartyLists is reads with an entry for each of goldmarkReads, goldmarkChanges and
+// ygoReads, and each of goldmarkParse.
+func withThirdPartyLists(reads map[string]ThirdPartyRead) map[string]ThirdPartyRead {
 	for _, name := range goldmarkReads {
 		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
 			Reason: "it reads goldmark's tree, a segment of its source or a byte, and changes nothing"}
 	}
+	for _, name := range goldmarkChanges {
+		reads[goldmarkModule+"/"+name] = ThirdPartyRead{Module: goldmarkModule, Version: goldmarkVersion,
+			Reason: "it changes only the tree, the parser context or the reader the caller built, or visits a tree with the walker it is handed"}
+	}
+	for _, name := range ygoReads {
+		reads[ygoModule+"/"+name] = ThirdPartyRead{Module: ygoModule, Version: ygoVersion,
+			Reason: "it encodes or decodes a buffer the caller holds, or reads an awareness's states under its in-process lock"}
+	}
+	maps.Copy(reads, goldmarkParse)
 	return reads
 }
 

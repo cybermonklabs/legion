@@ -47,6 +47,12 @@
 // and each write beneath it (writes.go), and counts each refusal its own body makes at a sink as
 // a rule all the same, since a status it writes is the answer.
 //
+// Nothing a walk cannot follow passes silently: on every walk, the pin walks beneath the stops
+// among them, a call no summary site matches, a call of an interface method whose implementations
+// the program cannot list, a call of a type parameter's method and a call through a func value the
+// walk cannot follow report at their place, as does an error type's own Is or As method whose
+// form the census cannot read (unread.go).
+//
 // The capability route itself writes nothing: the walk from its handler and from every judge
 // reports each statement off its read-only transaction that is no read, each lock and each
 // transaction's begin or end, each write that is no SQL and each call it cannot follow (writes.go).
@@ -125,6 +131,7 @@ const (
 	checkDrops  = "drops"
 	checkMatrix = "matrix"
 	checkInput  = "input"
+	checkUnread = "unread"
 	checkMap    = "mapping"
 )
 
@@ -185,6 +192,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, faults...)
 	findings = append(findings, c.readAtCalls(table.AtCalls)...)
 	r := &run{c: c, stops: resolved, beneath: map[*node][]beneathRead{}, walks: map[string]*walk{}, convertedStops: map[*node][]string{}}
+	r.readUnread(table)
 	if table.RowIndependent != nil {
 		found, faults := c.readFirst(table.RowIndependent)
 		findings = append(findings, faults...)
@@ -214,7 +222,8 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, r.layerFaults(reaches[""].layers)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
-	findings = append(findings, c.writes(table, judges)...)
+	findings = append(findings, c.writes(r, table, judges)...)
+	findings = append(findings, r.unreadFaults()...)
 	return findings, held
 }
 
@@ -432,24 +441,28 @@ func (c *checker) declaredElsewhere(name string) bool {
 	if !ok || pkg == c.pass.Pkg.Name() {
 		return false
 	}
+	return slices.ContainsFunc(c.importedNamed(pkg), func(imported *types.Package) bool { return imported.Scope().Lookup(member) != nil })
+}
+
+// importedNamed is each package of the pass's imports, theirs included, whose name is pkg.
+func (c *checker) importedNamed(pkg string) []*types.Package {
+	var named []*types.Package
 	seen := map[string]bool{}
-	var search func(imports []*types.Package) bool
-	search = func(imports []*types.Package) bool {
+	var search func(imports []*types.Package)
+	search = func(imports []*types.Package) {
 		for _, imported := range imports {
 			if seen[imported.Path()] {
 				continue
 			}
 			seen[imported.Path()] = true
-			if imported.Name() == pkg && imported.Scope().Lookup(member) != nil {
-				return true
+			if imported.Name() == pkg {
+				named = append(named, imported)
 			}
-			if search(imported.Imports()) {
-				return true
-			}
+			search(imported.Imports())
 		}
-		return false
 	}
-	return search(c.pass.Pkg.Imports())
+	search(c.pass.Pkg.Imports())
+	return named
 }
 
 // staleAt is a finding of check about a census entry that names name, a function by its package's

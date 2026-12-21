@@ -68,6 +68,8 @@ type run struct {
 	// readFirst is the read check the READ-FIRST rule finds first on each route that sets
 	// HidesRow and in the keyed layer (checker.readFirst), which Census.Held pins.
 	readFirst map[string]string
+	// unread is what the walks find of the calls they cannot follow (unread.go).
+	unread *unreading
 }
 
 // beneathRead is the makers beneath an entry for the walks that admit, of the types its calls of
@@ -102,11 +104,11 @@ type walk struct {
 	atCalls       []atCall
 	callersByName map[string][]*node
 	into          map[*node][]*node
-	// converted is each module type a function the walk ran converts to an interface (admits), and
-	// pending each call the walk met of a method of an interface declared outside the module, by
-	// each type of its callee it does not admit yet.
-	converted map[string]bool
-	pending   map[string][]edge
+	typeGate[edge]
+	// judging marks a judge's walk and pinning a stop's pin walk, which follow a func value only
+	// where they can name it (unread.go); args is what the walk keeps to follow func parameters.
+	judging, pinning bool
+	args             *walkArgs
 	// values is each function the walk did not run as a whole whose field write's value it ran
 	// (enterValue), with those values: its refusals inside them are all the walk counts of it.
 	values map[*node][]fieldValue
@@ -128,7 +130,8 @@ type atCall struct {
 }
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
-	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, converted: map[string]bool{}, pending: map[string][]edge{}, values: map[*node][]fieldValue{}}
+	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, typeGate: newTypeGate[edge](r),
+		values: map[*node][]fieldValue{}}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -211,34 +214,69 @@ func (r *run) callees(c *call) []*node {
 	return callees
 }
 
-// admits reports whether w admits a callee implementing a method of an interface declared outside
-// the module for one of types: a type that a function the walk ran, or one no route walks, or a
-// package-level declaration converts to an interface, implicitly or not (program.Converted); every
-// type while run.startup is read, and for no walk (w nil).
-func (w *walk) admits(types []string) bool {
-	if w == nil || w.run.startupTypes == nil {
+// typeGate admits a callee implementing a method of an interface declared outside the module for
+// one of its types only once the walk it gates admits one: a type that a function the walk ran, or
+// one no route walks, or a package-level declaration converts to an interface, implicitly or not
+// (program.Converted); every type while run.startup is read. converted is each module type a
+// function the walk ran converts, and pending each such call the walk met, by each type of its
+// callee not admitted yet.
+type typeGate[E any] struct {
+	run       *run
+	converted map[string]bool
+	pending   map[string][]E
+}
+
+func newTypeGate[E any](r *run) typeGate[E] {
+	return typeGate[E]{run: r, converted: map[string]bool{}, pending: map[string][]E{}}
+}
+
+func (g *typeGate[E]) admits(types []string) bool {
+	if g.run.startupTypes == nil {
 		return true
 	}
-	return slices.ContainsFunc(types, func(key string) bool { return w.run.startupTypes[key] || w.converted[key] })
+	return slices.ContainsFunc(types, func(key string) bool { return g.run.startupTypes[key] || g.converted[key] })
+}
+
+// hold keeps held, a call of a callee implementing a method for types, until one is admitted.
+func (g *typeGate[E]) hold(types []string, held E) {
+	for _, key := range types {
+		g.pending[key] = append(g.pending[key], held)
+	}
+}
+
+// convert admits each of types, and enters through enter each call held for one of them.
+func (g *typeGate[E]) convert(types []string, enter func(E)) {
+	for _, key := range types {
+		if g.converted[key] {
+			continue
+		}
+		g.converted[key] = true
+		pending := g.pending[key]
+		delete(g.pending, key)
+		for _, held := range pending {
+			enter(held)
+		}
+	}
+}
+
+// admits is the gate's admits, and true for no walk (w nil).
+func (w *walk) admits(types []string) bool {
+	if w == nil {
+		return true
+	}
+	return w.typeGate.admits(types)
 }
 
 // convert admits each type n converts (reader.convertedBy), and enters each call the walk held for
 // one of them.
 func (w *walk) convert(types []string) {
-	for _, key := range types {
-		if w.converted[key] {
-			continue
+	w.typeGate.convert(types, func(held edge) {
+		if !slices.Contains(w.edges, held) {
+			w.edges = append(w.edges, held)
+			w.argue(held)
+			w.walk(held.callee)
 		}
-		w.converted[key] = true
-		pending := w.pending[key]
-		delete(w.pending, key)
-		for _, held := range pending {
-			if !slices.Contains(w.edges, held) {
-				w.edges = append(w.edges, held)
-				w.walk(held.callee)
-			}
-		}
-	}
+	})
 }
 
 func (r *run) stopped(route string, n *node) bool {
@@ -277,10 +315,10 @@ func (w *walk) walk(n *node) {
 	w.enter(n)
 }
 
-// enter runs n, stopped or not, and walks what it calls, the literals it holds and the value of
-// each write of an error field it reads (node.values). A call of a method of an interface declared
-// outside the module enters a callee only once the walk admits a type it implements the method for
-// (admits), and holds it until then.
+// enter runs n, stopped or not, and walks what it calls (walk.callees), the literals it holds and
+// the value of each write of an error field it reads (node.values). A call of a method of an
+// interface declared outside the module enters a callee only once the walk admits a type it
+// implements the method for (admits), and holds it until then.
 func (w *walk) enter(n *node) {
 	w.visited[n] = true
 	w.convert(w.run.c.convertedBy(n))
@@ -291,7 +329,9 @@ func (w *walk) enter(n *node) {
 		w.enterCall(n, c)
 	}
 	for _, literal := range n.literals {
-		w.walk(literal)
+		if !w.judging || !w.run.handed(n, literal) {
+			w.walk(literal)
+		}
 	}
 	for _, value := range n.values {
 		w.enterValue(value)
@@ -300,15 +340,14 @@ func (w *walk) enter(n *node) {
 
 // enterCall walks what c, a call of n's, runs.
 func (w *walk) enterCall(n *node, c *call) {
-	for _, callee := range w.run.callees(c) {
+	for _, callee := range w.callees(n, c) {
 		held := edge{caller: n, call: c, callee: callee}
 		if types, ok := c.implements[callee]; ok && !w.admits(types) {
-			for _, key := range types {
-				w.pending[key] = append(w.pending[key], held)
-			}
+			w.hold(types, held)
 			continue
 		}
 		w.edges = append(w.edges, held)
+		w.argue(held)
 		w.walk(callee)
 	}
 }
@@ -400,10 +439,12 @@ func (w *walk) atCallCodes() map[string][]code {
 }
 
 // rules is every rule the walk reached: each function of package api it ran that makes a refusal
-// that is a rule, or that makes one inside a field write's value the walk ran (values), each
-// function of a Drops stop it met whose own body makes one at a sink (a Drops stop's reason is
-// that a refusal beneath it never reaches the answer, and a status it writes is the answer), and
-// each entry of another package it called from package api with a refusal beneath it.
+// that is a rule (a constructor's is its caller's, but where the walk reached it through a call
+// that does not name it, an interface's or a func value's, dispatchedTo), or that makes one inside
+// a field write's value the walk ran (values), each function of a Drops stop it met whose own body
+// makes one at a sink (a Drops stop's reason is that a refusal beneath it never reaches the
+// answer, and a status it writes is the answer), and each entry of another package it called from
+// package api with a refusal beneath it.
 func (w *walk) rules(origin string, handlers []*node) []rule {
 	tainted := map[*node]bool{}
 	for _, each := range w.edges {
@@ -426,7 +467,7 @@ func (w *walk) rules(origin string, handlers []*node) []rule {
 		}
 	}
 	for _, n := range slices.SortedFunc(maps.Keys(w.visited), func(x, y *node) int { return strings.Compare(x.name, y.name) }) {
-		if n.api && !n.inherits {
+		if n.api && (!n.inherits || w.dispatchedTo(n)) {
 			ruleOf(n, w.made(n))
 		}
 	}
@@ -813,8 +854,9 @@ func (r rule) String(c *checker) string {
 // since a route stop is a rule or an entry of the write that the step never meets, which
 // routeLayers' rules all come before; a site stop drops the refusals of its code its function
 // makes, and the walk goes on. A stop holds only what its count or Census.Held says it does, or is
-// reported (miscounted, holdings). It runs no work handed to another goroutine, but the work an
-// errgroup.Group runs, which its caller waits for and whose error the caller can answer with.
+// reported (miscounted, holdings). It runs the work a go statement or an asynchronous call (a Go
+// method, an AfterFunc) hands another goroutine as the caller's own work, and reports each call it
+// cannot follow (unread.go).
 // routeLayers is read once, since its walk is the same for every route.
 func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 	var layerRules []rule
@@ -843,13 +885,13 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]reach, []finding) {
 	var faults []finding
 	reaches := map[string]reach{}
-	step := r.walkFrom("", judgeStep)
+	step := r.judgeWalkFrom(judgeStep)
 	layers := step.reached()
 	reaches[""] = reach{layers: layers, atCall: step.atCallCodes()}
 	faults = append(faults, r.atCallFaults(step)...)
 	r.atCalled(step)
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
-		w := r.walkFrom("", judges[route].node)
+		w := r.judgeWalkFrom(judges[route].node)
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
 		faults = append(faults, r.atCallFaults(w)...)
 		r.atCalled(w)

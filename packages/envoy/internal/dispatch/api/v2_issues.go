@@ -1263,7 +1263,7 @@ func missingResultV2(id string) error {
 
 // requireReadResultV2 is the read check of a retraction of the result: one whose check is on an
 // issue of a project its caller does not read and one no row holds answer alike, as
-// requireReadMessageV2's do (requireCallerReads, rowProjectResolver, missingResultV2). The check's
+// requireReadMessageV2's do (requireCallerReads, rowProjectOf, missingResultV2). The check's
 // project decides who reads a result, whatever issue recorded it, since a check's results are read
 // with its Verification document (loadCheckResults).
 func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -1296,10 +1296,9 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	unchanged := func(standing model.CheckResultRetracted) bool {
+	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, func(standing model.CheckResultRetracted) bool {
 		return retractionChangesNothing(body, actor, standing)
-	}
-	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, unchanged); !ok {
+	}); !ok {
 		return
 	}
 	result, err := scanCheckResult(s.deps.Store.Pool.QueryRow(r.Context(),

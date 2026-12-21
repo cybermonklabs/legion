@@ -395,7 +395,7 @@ func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, cal
 	if !route.ApproveApprovalAsks || !keyed || credential == nil || !credential.ApproveOnly {
 		return true, nil
 	}
-	project, _, err := s.rowProjectResolver(projectPathAsk)(ctx, q, path)
+	project, _, err := s.rowProjectOf(ctx, q, projectPathAsk, path)
 	if err != nil {
 		return false, err
 	}

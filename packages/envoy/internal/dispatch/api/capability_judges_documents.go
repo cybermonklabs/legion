@@ -65,7 +65,7 @@ func (s *server) loadDocumentOfStep(ctx context.Context, q queryer, step ruleSte
 // summary, the writer, the document again as the write reads it, its owner, the documents the
 // request names and its question. The coverage the answer carries refuses nothing. A request over
 // documents approved at their versions opens nothing; any other is held to the form of The Spec,
-// read with no lock (unlockedSpecTerms), and to the turn of the request already open over them.
+// read with no lock (refuseSpecForm), and to the turn of the request already open over them.
 func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(approvalRequestInput)
 	if _, err := loadLiveArtifactRowByID(ctx, q, step.path.PathValue("id")); err != nil {
@@ -112,7 +112,7 @@ func (s *server) judgeApprovalRequest(ctx context.Context, q queryer, caller rul
 	if open != nil {
 		judged = renewedApprovalDocuments(open.Approval.Documents, documents)
 	}
-	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, q, judged, specform.ActRequest, unlockedSpecTerms); err != nil {
+	if _, err := s.deps.SpecForm.refuseSpecForm(ctx, q, judged, specform.ActRequest); err != nil {
 		return nil, err
 	}
 	if open != nil {
