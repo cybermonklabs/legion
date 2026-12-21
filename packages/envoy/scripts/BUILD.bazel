@@ -686,7 +686,7 @@ harness_test(
     checkout = True,
     data = [
         ":files",
-        ":forced_order_go_srcs",
+        ":forced_order_daemon_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -757,7 +757,6 @@ harness_test(
     checkout = True,
     data = [
         ":files",
-        ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",
         "//packages/envoy/cmd/listener:all_files",
@@ -799,7 +798,7 @@ harness_test(
     checkout = True,
     data = [
         ":files",
-        ":forced_order_go_srcs",
+        ":forced_order_v2_10_29_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -813,29 +812,37 @@ harness_test(
     ],
 )
 
-# The shared Go sources of the forced-order runs, with every package their tests import.
+# Each forced-order run's Go sources: the tests of the packages it runs, with every package they
+# import, so a change to a package another run compiles reaches no run that does not.
 # keep
 go_srcs(
-    name = "forced_order_go_srcs",
+    name = "forced_order_daemon_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-    ],
+    deps = ["//packages/daemon/internal/testnats:testnats_test"],
 )
 
-# The linked-server run also compiles the Legion and topology forced-order tests.
 # keep
 go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/forcedorder:forcedorder_test",
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
         "//packages/envoy/internal/topology:topology_test",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "forced_order_v2_10_29_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/consumernames:consumernames_test",
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
     ],
 )
 

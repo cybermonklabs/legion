@@ -16,8 +16,14 @@ go_analysis_test(
     name = "threadwrites_test",
     srcs = ["threadwrites_test.go"],
     data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/cmd/dispatch-seed:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/asks:go_files",  # keep
+        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
+        "//packages/envoy/internal/dispatch/graphcensus:go_files",  # keep
+        "//packages/envoy/internal/dispatch/store/storetest:send_request_key_column.go",  # keep
     ],
     embed = [":threadwrites"],
     deps = [
