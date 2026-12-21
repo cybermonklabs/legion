@@ -282,7 +282,7 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // the reconcile has recorded it.
 //
 // Each release out of held calls it after the start of the phase it releases into, as a move does
-// (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// (retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
@@ -345,12 +345,11 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 // notice here: the architect this would tell is the root's own, which the phase-finished of the
 // move out of admitted already tells (noticeFor).
 //
-// A first step whose role the engine's deployment no longer defines starts nothing: the move into
-// it (startReady) stops the task where it stands, at admitted, and holds the issue where no other
-// task of it runs (stopLostRole), whose owner the task-stopped notice tells. So a held issue is
-// told no start and logs none here, a root as well as a child. The start of a child's own
-// architect, which the gate's opening queues before the move (gateOpened), stays: that architect
-// owns the stopped child, and its next version of the plan starts the task again.
+// A first step whose role the engine's deployment no longer defines starts as every first step
+// does (design row 3): its start is queued, the notice tells of it, and its launch then fails for
+// the lost role, which tells the controller with no hold (CauseRoleUnavailable). An issue the
+// move leaves held is told no start and logs none here, a root as well as a child; the start of a
+// child's own architect, which the gate's opening queues before the move (gateOpened), stays.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err

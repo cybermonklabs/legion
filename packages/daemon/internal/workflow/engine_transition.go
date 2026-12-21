@@ -467,7 +467,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// left is the phase the issue's record stood in before this write, which holdBegan reads where
 	// the tasks put the issue in held: s's task stood where that task stood, not where the issue
 	// did, and an issue already held for another task stays held, its hold keeping the moment it
-	// began. So it is read from the record, as stopTask reads it, and only where it is read.
+	// began. So it is read from the record, as claimFailed reads it, and only where it is read.
 	var left phase.Phase
 	if at == phase.Held {
 		stood, err := e.store.Issue(ctx, tx, issue.Key)
@@ -488,10 +488,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", record.Issue{}, err
 	}
-	// Two of the four moves into held, each of which dates its hold (holdBegan), are this write
-	// where it puts the issue in held: the hold the move writes, a parent's before its retro
-	// (holdBeforeRetro), and another task's hold where the move leaves no task running, as a task's
-	// move to done does while another task stands stopped. The hold begins now, unless the issue
+	// Two of the three moves into held, each of which dates its hold (holdBegan), are this write
+	// where it puts the issue in held: a parent's hold before its retro (holdBeforeRetro), and
+	// another task's hold where the move leaves no task running, as a task's move to done does
+	// while another task stands held for a failed claim. The hold begins now, unless the issue
 	// stood held already (left): its hold keeps the moment it began. A hold the write leaves on one
 	// task alone, while another task's running phase decides where the issue stands
 	// (tasksStanding), holds no issue and dates none.

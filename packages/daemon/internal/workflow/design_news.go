@@ -164,7 +164,7 @@ const (
 	// holder works it.
 	NewsAwaitingPerson NewsState = "awaiting-person"
 	// NewsStopped is a member told nothing while it stands in held (record.UntoldHeld), whatever
-	// holds it (its stopped task, the issues beneath it or its failed worker): the release that
+	// holds it (the issues beneath it, its failed worker or an escalation): the release that
 	// moves it back into a phase carries what it is owed then.
 	NewsStopped NewsState = "stopped"
 	// NewsAwaitingChildren is a parent told nothing while it stands in awaiting_children, a

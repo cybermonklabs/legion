@@ -29,15 +29,13 @@ import (
 // reads it). Admitted is the architect's own phase, which completes nothing (handoff), and it comes
 // before every phase a worker works, so no worker's phase there is one the task moved on from:
 // the guard keeps the refusal a completion at admitted had while no role was named for that
-// phase. The two holds of an owner's plan are read where their task stands (TaskScope.standsAt),
-// so each report of a run an event ended before the hold is taken as it is without the hold. A
+// phase. The hold of an owner's plan, a parent's wait before its retro, is read where its task
+// stands (TaskScope.standsAt), so each report of a run an event ended before the hold is taken as
+// it is without the hold. A
 // parent held for its children stands at its retro: the pass of its last step moved it there in
 // place of the retro, as an approval moves an issue into accepting, so the report of the run that
-// pass ended is taken as it is there. A task its owner stopped stands at the step the stop ended:
-// the report of a run that left that phase earlier - a review the review event moved back to
-// implementing before the stop - is taken as it is there, and the report of the role that works
-// the phase it stands at is none of a phase that role has left, so it is answered as the run the
-// stop ended (pastReportOf). A task with plan rows takes it the same way, whatever step it stands
+// pass ended is taken as it is there (pastReportOf). A task with plan rows takes it the same way,
+// whatever step it stands
 // at now; the test of the run itself is ranUnreported, on row, role's row where the task stands as
 // the caller read it in this transaction.
 //

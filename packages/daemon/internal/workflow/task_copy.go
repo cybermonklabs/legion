@@ -17,16 +17,15 @@ import (
 // transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
 // first task of the generation to start, else the first give of the task's slug the generation gave
 // no task, nor, from the issue's newest next change on, a generation before that change, and the
-// issue's own branch again for the one task a later version of a plan of one gives in place of its
-// stopped task). A task whose
+// issue's own branch again for the one task a later version of a plan of one gives in place of a
+// task that never started). A task whose
 // branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
 // (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
 // task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none
 // waits for nothing: the issue_branch row its first step queues makes that branch (gateOpened). So
-// the one task of a plan of one takes legion/<KEY> and queues no row. Its callers are the two
-// starts of a task at its first step: the start of each ready task (startReady) and the start again
-// of a stopped one (startAtFirstStep). A task the plan does not hold is refused, naming it
-// (AssignTaskBranch).
+// the one task of a plan of one takes legion/<KEY> and queues no row. Its one caller is the start
+// of each ready task at its first step (startReady). A task the plan does not hold is refused,
+// naming it (AssignTaskBranch).
 //
 // The plan it reads after the give is s's plan from then on, and s's walk takes the branch the
 // plan's row of the task names (record.PlanTask.BranchOf), so the start's text names the task's

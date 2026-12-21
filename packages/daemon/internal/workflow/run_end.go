@@ -389,8 +389,8 @@ func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKi
 }
 
 // nameEnd names end as the end of the run of step, the step issue stands in, which the fact's
-// settle writes (settleRuns): a move of the table's (nameMoveEnd), and the stop of a task, which
-// ends its step as the stop says (stopTask).
+// settle writes (settleRuns): a move of the table's (nameMoveEnd), each step of a join by its own
+// report (nameJoinEnds), and a retro's end that no report makes (nameRetroEnd).
 func (e *Engine) nameEnd(ctx context.Context, issue record.Issue, step standing, end StepEnd) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
