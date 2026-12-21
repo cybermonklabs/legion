@@ -12,6 +12,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+// takes. Each fact names step, the attesting run's step record ID, and entry and attempt, its
+// entry and join attempt, zero or more. source_head is the attested task's head. read_head is the
+// head the step read, which is the pull request's head when repo and pull_request are given.
+// The verdict is pass, fail or read. report (the completion's handoff) may be left out, null
+// or empty. Optional task_block_id and attester_block_id distinguish tasks that reuse a slug.
+// repo and pull_request must appear together and extend the key. Deploy Dispatch before the
+// daemon: older readers drop task block IDs and cannot store separate verdicts for named pull requests.
 type attestationInput struct {
 	Actor           *model.Actor `json:"actor"`
 	TaskBlockID     string       `json:"task_block_id,omitempty"`
@@ -27,6 +35,9 @@ type attestationInput struct {
 	PullRequest     *int         `json:"pull_request"`
 }
 
+// write takes the issue, generation, task slugs and place from the path, and the fact and optional
+// block IDs and pull request from the body. It refuses missing required members and non-integer
+// path values. The store checks the remaining forms and ranges (workflowstore.PutAttestation).
 func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {
 	var missing []string
 	for _, member := range []struct {
@@ -66,6 +77,18 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	}, nil
 }
 
+// putIssueAttestation answers PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
+// on /api/v1 and /api/v2. It checks that the issue exists (404 ISSUE_NOT_FOUND), admits the
+// writers requireIssueDaemon allows (403 STEP_WRITER for another writer), and holds the issue
+// lock through the store write (lockRecordedIssue). Invalid input is 400 STEP_INPUT, as for a
+// step record. The reply is the held attestation, even if the submitted attempt and entry are
+// stale (workflowstore.PutAttestation).
+//
+// An issue's attestations are the verdicts its Legion daemon's testing and review steps gave on
+// the work of each task. Dispatch serves this evidence to the Legion pull request check so it
+// can tell whether the pull request contains a commit at which each task it carries was attested.
+// A write appends no issue event and does not require the issue to be open. The daemon can still
+// report the task's evidence after its merge closes the issue.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -114,6 +137,10 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, written.Record())
 }
 
+// listIssueAttestations answers GET /issues/{key}/attestations on /api/v1 and /api/v2. Project
+// readers see the evidence selected for each generation (workflowstore.IssueAttestations).
+// A missing issue is 404 ISSUE_NOT_FOUND, not the empty list a known issue with no visible
+// evidence gets.
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {

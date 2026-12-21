@@ -16,8 +16,9 @@
 // Legion takes. So a write never refuses for its order, and makes the node when none exists. A
 // run's write sets each field the node does not hold yet, but returned_to, which only the write
 // that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A higher plan version replaces the plan fact whole; an
-// equal version can fill missing task metadata without replacing recorded fields (PutPlan). The reads
+// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// A higher version replaces it whole. The same version of the same source and document can fill
+// missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
@@ -29,9 +30,11 @@
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
-// made it (Step.MadeBy), which tells the two apart. A testing or review step's attestation can
-// replace a verdict only for the same task identities and pull request, if named (PutAttestation).
-// Reads use the registered plan of each generation to select the current evidence (IssueAttestations).
+// made it (Step.MadeBy), which tells the two apart. The daemon records each attestation as one
+// KindAttestation or KindPullRequestAttestation node. A write can replace a verdict only for
+// the same task identities and pull request, if named. Named verdicts order by database time,
+// then attempt and entry. Unnamed verdicts order by attempt and entry alone (PutAttestation).
+// Reads use each generation's registered plan to select visible evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -268,7 +271,7 @@ type StepPullRequest struct {
 // Nothing moves back to the merge, the last phase, so a ReturnedTo of 0 is a return to the retro.
 // Only a retro takes a Rating. Any run takes an Experiment and a PullRequest. Answers pointing to
 // an empty list states a run whose agent made no call, which a nil Answers does not: it states
-// nothing. A commit is 40 lowercase hexadecimal digits, and only a run of kind step takes a
+// nothing. A commit is a whole commit id (commitid.Valid), and only a run of kind step takes a
 // FixCheck, which has the form of a block id.
 type StepWrite struct {
 	ID, Issue                                                                                 string

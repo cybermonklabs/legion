@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -23,14 +25,14 @@ import (
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
 // request rather than the daemon reconciling what it already knew (pullRequestNews, and the rule
 // in engine_dispatch.go's dispatchIssue). Every write of a pull request row in this package goes
-// through it but four, named below. It is written where a pull request is opened, reopened,
+// through it but five, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a merge forward's ask (mergeForward), its
 // withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and the answer to a queued pre-upgrade forward-merge read.
 // Routing them through one function is what makes forgetting it hard rather than easy.
 //
-// The four exceptions write the row through the store themselves, and each says why where it
+// The five exceptions write the row through the store themselves, and each says why where it
 // stands. The first is the listener's duplicate of a settlement the pass already built
 // (review.go's checks), which writes the fence the daemon read with record.Store.PutPullRequest and
 // decides nothing: the fence is part of the judgement, so the test below would read that write as
@@ -45,10 +47,9 @@ import (
 // record.Store.PutPullRequest and no engine at the delivered end of an ask's row, and which changes
 // the merge forward alone, a field the test below leaves out. The fourth is GitHub's draft flag
 // (writeDraft, record.Store.SetPullRequestDraft), which carries its own observation clock as its
-// fence, a column PutPullRequest neither reads nor writes. The draft flag marks no issue moved
-// on its own; settling the review round marks any resulting move (recordDraft).
-// A new write site that only records a read belongs with the first three;
-// every write that changes what the record knows of the pull request belongs here.
+// fence. The draft flag marks no issue moved on its own; settling the round marks any resulting
+// move. A close, merge or reopen of a pull request its issue left on another repository writes
+// only that row. Once the issue holds the pull request again, a fresh read applies the end in full.
 //
 // The moment is the engine's clock, as every other site's is: the fact is being applied now,
 // whatever clock GitHub stamped it with, and the mark says when the daemon saw the issue move.
@@ -73,7 +74,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	// read here, between the head recorded and the head written, and not in classify, whose head
 	// run replays its steps from an anchor at an older head. pr is passed by value, so a caller's
 	// copy of a pull request this write moved still carries the old head's notice, and a later
-	// write of that copy, at the new head, ends it again. The four writes that bypass this helper
+	// write of that copy, at the new head, ends it again. The five writes that bypass this helper
 	// move no head.
 	if notice := pr.ConflictNotice; notice != nil && (notice.Head != pr.HeadSHA || (recorded != nil && recorded.HeadSHA != pr.HeadSHA)) {
 		pr.ConflictNotice = nil
@@ -311,6 +312,9 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // task's: recorded, every later event of it would find the row by its number and act on the issue
 // with it, a merge closing an issue of one task while its own pull request is open. So it is
 // logged and records nothing, and no later event of it finds a row.
+//
+// The reopen of a row its issue left on another repository whose close was written on the row
+// alone is written so too (reopenLeftRow): open again, at the reopen's clock, and nothing more.
 func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (intake.Result, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
@@ -318,8 +322,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	linked := false
 	if issue == nil {
-		if issue, err = e.linkingIssue(ctx, tx, fact.Repo, fact.Number); err != nil || issue == nil {
+		if issue, err = e.linkingIssue(ctx, tx, fact.Repo, fact.Number); err != nil {
 			return intake.Result{}, err
+		}
+		if issue == nil {
+			if !fact.Reopened {
+				return intake.Result{}, nil
+			}
+			return intake.Result{}, e.reopenLeftRow(ctx, tx, fact)
 		}
 		linked = true
 	}
@@ -564,11 +574,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, move, cause, fact.UpdatedAt)
 }
 
-// baseEdited records the base an edit of a pull request names where it moved (GitHub's
-// pull_request action edited: a title, body or base edit, naming the base it stands on now). A
-// change of the target alone does not reset approval. An edit of a pull request the record does
-// not hold or holds merged, one that leaves the target where it was, and one older than the newest
-// lifecycle event applied (classify.LateLifecycle) record nothing.
+// A change of base alone is not a change to the code the reviewer approved.
 func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequestBaseEdited) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged || pr.Base == fact.Base || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -580,24 +586,13 @@ func (e *Engine) baseEdited(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
 }
 
-// A read is valid only for the exact move it classified. A missing or mismatched read counts as
-// new work.
+// A read is valid only for the exact move it classified.
 func newWorkOf(commits *intake.HeadCommits, from, to string) bool {
 	return commits == nil || commits.From != from || commits.To != to || commits.NewWork
 }
 
-// push records a push to the pull request's branch (classify.ApplyPushDropping) on every open pull
-// request on that branch, then hands the workflow core each pull request's change once all of them
-// are written (the widened pull_request event, cause byPush; INFRA-3570 S3, the rule sheet's row 20):
-// code on its way holds an approval, and the core alone settles the round of each task. It records
-// nothing for a push whose After is record.NoCommit: that is GitHub's deletion of the branch, which
-// names no code. intake's decodePush makes no fact of a deletion, and this test holds for a Push
-// from any other source too. It records nothing for a push to a pull request recorded merged
-// either, since the merge has landed: a push after it is not code that merged, and once the merge
-// named its head that head is final (merged). The limit is a merge that names no head, which no
-// source sends in this release (intake's decodePullRequest and daemon's mergeQueueRead both name
-// it): a push made before such a merge but delivered after it is not recorded, so it does not take
-// back an approval of the head the record holds, although it may be the code that merged.
+// The core settles the round only after every open pull request on the branch records the push.
+// A deletion names no code, in either hash format; a push after a merge cannot change what merged.
 //
 // A push to a branch that is no issue's (claim.BranchIssue) is the push of a linked pull request's
 // head (intake's decodePush), and that branch can be the base of other pull requests as well: a
@@ -606,7 +601,7 @@ func newWorkOf(commits *intake.HeadCommits, from, to string) bool {
 // (basePush), as it would be with no linked pull request on it, under the repository GitHub sent
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
-	if fact.After == record.NoCommit {
+	if commitid.Zero(fact.After) {
 		return intake.Result{}, nil
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)
@@ -908,12 +903,25 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // reviewer has completed no other fact settles the round. An approval of a head other than the
 // one the merge names ends no round: once its reviewer has completed, the round is stuck on other
 // code (stuckApprovedOtherCode), and the architect is told once.
+//
+// The merge of a row its issue left on another repository is written to that row alone
+// (writeLeftRow): merged, with the merge commit and merged_at, and nothing more.
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if pr == nil {
+		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) bool {
+			if left.State == record.PullRequestMerged {
+				return false
+			}
+			left.State, left.MergeSHA, left.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+			return true
+		})
+		if err != nil || left {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "merged")
 	}
 	if pr.State == record.PullRequestMerged {
@@ -1805,12 +1813,25 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // merged, into no other issue's branch, is the close that merge queued, which Legion makes itself
 // (closeOtherTaskPullRequests, closingMerge): no close without a merge, so it tells nobody and
 // reads no branch (closedAfterMerge).
+//
+// The close of a row its issue left on another repository is written to that row alone
+// (writeLeftRow): closed, with the close's clock where it is the later one, and nothing more.
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if pr == nil {
+		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) bool {
+			if left.State != record.PullRequestOpen || classify.LateLifecycle(fact.UpdatedAt, left.HeadUpdatedAt) {
+				return false
+			}
+			left.State, left.HeadUpdatedAt = record.PullRequestClosed, classify.LatestClock(left.HeadUpdatedAt, fact.UpdatedAt)
+			return true
+		})
+		if err != nil || left {
+			return intake.Result{}, err
+		}
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "closed")
 	}
 	if pr.State == record.PullRequestMerged || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
@@ -1866,6 +1887,80 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, e.tellOthersOpen(ctx, tx, s, prName(pr.Repo, pr.Number), others)
 	}
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
+}
+
+// writeLeftRow writes GitHub's close or merge of pull request number of repo to the row its issue
+// left on another repository (leftRow), and to that row alone: end moves the row to the state
+// GitHub ended it in, or answers false for an end the row already holds or one older than its
+// clock. It tells nobody, moves no phase, settles no round and marks no issue moved, since the pull
+// request is none of its issue's (record.HoldsPullRequest) and its end is no news of the issue's work; the
+// row's write keeps its own bookkeeping (record.Store.PutPullRequest), which names it on no run,
+// since no open run's branch is in a repository its issue left. It keeps the row from standing open
+// after GitHub ended it: a launch of the issue names each row it left open on a repository it left
+// (the daemon's RepositoryCorrection), and the daemon's start reads each such row of an issue in
+// the workflow while it is open.
+//
+// It marks the row (record.Store.MarkPullRequestEndedWhileLeft): whatever the end's clock, and
+// whenever the consumer applied it, an end written here did nothing for its issue, so a correction
+// that brings the issue back to the row's repository, however many repositories it worked on
+// between, or the issue's link of the pull request, sets the row open again and reads it, and the
+// end applies in full (reopenEndsWhileLeft, linkAdded). GitHub's reopen of the row clears the mark
+// (reopenLeftRow). An end the workflow applied in full while the pull request was its issue's
+// carries no mark, so nothing applies it twice. It answers whether the record holds such a row.
+func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, number int, end func(left *record.PullRequest) bool) (bool, error) {
+	left, issue, err := e.leftRow(ctx, tx, repo, number)
+	if err != nil || left == nil {
+		return false, err
+	}
+	if !end(left) {
+		return true, nil
+	}
+	e.logOnCommit(ctx, "workflow: GitHub ended a pull request its issue left on another repository; the record writes the end on that row alone and tells nobody",
+		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)
+	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
+		return true, err
+	}
+	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
+}
+
+// reopenLeftRow writes GitHub's reopen of pull request number of repo, which its issue left on
+// another repository (leftRow), where the workflow wrote the close it undoes on the row alone
+// (writeLeftRow, which marked it): the row stands open again at the reopen's clock, its mark
+// cleared (record.Store.ReopenPullRequestEndedWhileLeft), and the reopen tells nobody, as the close
+// told nobody. A reopen of a row still open moves only its clock, where the reopen is the later:
+// GitHub can redeliver an older close after the reopen that undid it, and that close, older than
+// the clock, then changes nothing (closed), so the row stays open as GitHub holds it. A row closed
+// in full while it was its issue's carries no mark and stays closed: a return to the row's
+// repository reads only open rows, so the start's read of the issue's task branches
+// (taskBranchesUnrecorded) finds such a reopened pull request. A merged row stays merged, since
+// GitHub never reopens a merge, and a reopen older than the close the row holds changes nothing.
+func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) error {
+	left, issue, err := e.leftRow(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || left == nil {
+		return err
+	}
+	switch left.State {
+	case record.PullRequestOpen:
+		if !fact.UpdatedAt.After(left.HeadUpdatedAt) {
+			return nil
+		}
+		left.HeadUpdatedAt = fact.UpdatedAt
+		return e.store.PutPullRequest(ctx, tx, *left)
+	case record.PullRequestClosed:
+	default:
+		return nil
+	}
+	var at *time.Time
+	if !fact.UpdatedAt.IsZero() {
+		at = &fact.UpdatedAt
+	}
+	reopened, err := e.store.ReopenPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number, at)
+	if err != nil || !reopened {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: GitHub reopened a pull request its issue left on another repository, whose close the record wrote on that row alone; it stands open again and tells nobody",
+		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number))
+	return nil
 }
 
 // closingMerge is the own pull request of the task that merges of closed's issue, merged, whose

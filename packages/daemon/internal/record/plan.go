@@ -87,7 +87,8 @@ func (state TaskState) StepsPassed() bool { return state == TaskPassed || state 
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
-// has started.
+// has started. A passed task waits for nothing but the verifying of another task
+// (StepWaitVerifying), and a running task waits for that verifying in place of its attestation.
 type StepWait string
 
 const (
@@ -102,6 +103,11 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitVerifying is a passed task, or a running task that waited for its attestation, whose
+	// rejoin or return the verifying of another task of its plan holds: nothing re-attests until
+	// that verifying ends. The core's releaseVerifying clears the wait of a passed task and
+	// restores the attestation wait of a running task so the attestation pass can rejoin it.
+	StepWaitVerifying StepWait = "verifying"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
@@ -272,7 +278,9 @@ type ReturnCounts struct {
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
-// StepWait and StepWaitSince describe a start waiting for its join or its agent.
+// StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task,
+// or a running one that waited for its attestation, waiting for the verifying of another
+// (StepWaitVerifying).
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
@@ -292,7 +300,7 @@ type PlanTask struct {
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
-	// with the block as it was given, which names none (plan.ChangedTasks).
+	// with the block as it was given, which names none (plan.CompareTasks).
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string
@@ -333,6 +341,13 @@ type PlanTask struct {
 	JoinedInputs map[string]string
 	JoinReported []int
 	JoinReturnTo int
+}
+
+// CanRemoveFromPlan reports whether a later plan version may remove this task: a waiting or a
+// stopped task, since a version changes nothing that runs or ran. Workflow refuses a version that
+// removes any other task, and keeps such a task on its held block when its block comes back.
+func (task PlanTask) CanRemoveFromPlan() bool {
+	return task.State == TaskWaiting || task.State == TaskStopped
 }
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
@@ -1694,9 +1709,8 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 }
 
 // DeleteTasks deletes each of tasks from the plan of issue at generation, with its steps: what a
-// later version that removes a task writes. Only a waiting or a stopped task is removed, since a
-// later version changes nothing that runs or ran; a name that is neither, or that the plan does not
-// hold, is refused, naming it.
+// later version that removes a task writes. Its SQL enforces the state restriction in
+// PlanTask.CanRemoveFromPlan. It refuses each name the plan does not hold in an allowed state.
 //
 // It also gives back the carry of each open reported defect the generation carries for a removed
 // task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so

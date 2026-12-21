@@ -66,8 +66,8 @@ type Engine interface {
 		owed record.ObligationRef, obligationGeneration uint64) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
-	// the phase it entered.
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
+	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// BindApproval records the approval the core selected when the task moved on.
 	BindApproval(ctx context.Context, tx pgx.Tx, issue record.Issue, binding workflow.ApprovalBinding) error
@@ -90,9 +90,8 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// PutPullRequestReview writes the review record the core keeps of the pull request repo#number
-	// (INFRA-3570 S3): the decision it holds of its own (nil for none), the newest deciding review it
-	// consumed, and its approval as the task's own (nil for none).
+	// LeftBehind excludes a pull request the issue left in a different repository.
+	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	PutPullRequestReview(ctx context.Context, tx pgx.Tx, repo string, number int, seen record.ReviewOrder, decision *record.ReviewDecision,
 		approval *record.Approval) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
@@ -201,9 +200,20 @@ func (c Core) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	return c.flow.SettleFact(ctx, tx)
 }
 
-// Runner applies each event through the owner's composed workflow step.
+// Runner applies each event through the owner's composed workflow step, under the default limits.
 func Runner(pool corerun.Pool, c Core) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: stepWorkflow})
+}
+
+// RunnerUnder is Runner with the composed step under limits in place of the default ones, which
+// the proofs hold for as they hold for every value: the daemon of a test that waits on the real
+// clock for a work point to come due gives it a shorter work limit (the daemon's
+// overrides.coreLimits).
+func RunnerUnder(pool corerun.Pool, c Core, limits composed.Limits) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
+	step := func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
+		return composed.StepWorkflow(limits, s, e)
+	}
+	return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](pool, composedCore{Core: c, step: step})
 }
 
 // DeliveredKey is the key the delivery of the task owe effect id owed is applied under.

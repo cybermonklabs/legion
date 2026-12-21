@@ -233,18 +233,26 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // contract on the tasks that merge that a stored row can break (the copy's MergeContract, which the
 // core's guarantee that a task that merges is made verifying or done only once its work is on main
 // reads): a task whose line holds the merge stored passed, or a task stored waiting for attestation
-// at its merge. Neither main's engine nor the core writes either row: each makes a task that merges
-// done past its line, never passed, and sets the attestation wait only where the task stands at a
-// step, which every move of the task ends (record.Store.MoveTask). The contract's other two parts,
-// that a merge ends its line and attests nothing, hold of every line linesOf and lineSteps build,
-// whatever the record holds.
+// or for a verifying at its merge. Neither main's engine nor the core writes any such row: each
+// makes a task that merges done past its line, never passed, sets the attestation wait only where
+// the task stands at a step, which every move of the task ends (record.Store.MoveTask), and holds
+// for a verifying only a passed task, which does not merge, or one that waits for its attestation,
+// whose release gives that wait back (the core's waitVerifying, releaseVerifying). The
+// contract's other two parts, that a merge ends its line and attests nothing, hold of every line
+// linesOf and lineSteps build, whatever the record holds.
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
 		if t.State == workflow.TaskPassed && workflow.Merges(t) {
 			return fmt.Errorf("task %s merges and is stored passed", t.ID)
 		}
-		if t.Wait == workflow.WaitAttestation && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging {
+		if t.At < 1 || t.At > int64(len(t.Line)) || t.Line[t.At-1].Phase != workflow.Merging {
+			continue
+		}
+		switch t.Wait {
+		case workflow.WaitAttestation:
 			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
+		case workflow.WaitVerifying:
+			return fmt.Errorf("task %s is stored waiting for a verifying at its merge", t.ID)
 		}
 	}
 	return nil
@@ -328,7 +336,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
+	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if len(l.task.Reruns) > 0 {
 		t.Reruns = slices.Clone(l.task.Reruns)
@@ -428,6 +436,9 @@ func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 	if pr == nil {
 		pr = reviewFallback
 	}
+	if pr != nil && c.flow.LeftBehind(&issue, pr) {
+		pr = nil
+	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
 	}
@@ -480,7 +491,7 @@ func (c Core) tree(ctx context.Context, tx pgx.Tx, issue record.Issue, s *workfl
 func evidenceOf(stored []record.Attestation) []workflow.Attestation {
 	var evidence []workflow.Attestation
 	for _, a := range stored {
-		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry,
+		evidence = append(evidence, workflow.Attestation{Task: a.Task, Attester: a.Attester, Position: int64(a.Position), Entry: a.Entry, StepID: a.Step,
 			Attempt: int64(a.Attempt), SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report})
 	}
 	slices.SortFunc(evidence, func(x, y workflow.Attestation) int {
@@ -504,22 +515,21 @@ func LoadedRead(joined map[string]string, task string) (inputs, compared []workf
 	return inputs, nil, false
 }
 
-// readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands). A read whose compared inputs the record names under its digest
-// (LoadedRead) is known with them, so the core compares them with the inputs the task needs at each
-// point of the step, a pass of the settle that moved one of those inputs among them. Any other read
-// is known only where its digest is that of the inputs an ancestry read of its head compares at load
-// (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the generation's evidence): the read
-// compared exactly those inputs. Otherwise, as for a read that compared other inputs or a record with
-// no read, they are none and false.
+// readCompared sets ReadCompared and ReadComparedKnown of each task whose read Core.task left unknown
+// (the loader's contract of the core's readStands). Core.task already names, through LoadedRead, the
+// compared inputs of a read the record names under its digest, so the core compares them with the
+// inputs the task needs at each point of the step, a pass of the settle that moved one of those inputs
+// among them. Any other read is known only where its digest is that of the inputs an ancestry read of
+// its head compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the
+// generation's evidence): the read compared exactly those inputs. Otherwise, as for a read that
+// compared other inputs or a record with no read, they stay none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
-		row, ok := stored.TaskOf(tasks[i].ID)
-		if !ok {
+		if tasks[i].ReadComparedKnown {
 			continue
 		}
-		if _, compared, known := LoadedRead(row.JoinedInputs, row.Task); known {
-			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = compared, true
+		row, ok := stored.TaskOf(tasks[i].ID)
+		if !ok {
 			continue
 		}
 		inputs, ready := stored.ReadInputs(row.Task, evidence)
@@ -758,7 +768,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		pull = int64(run.PullRequest.Number)
 	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
-		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
 		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
 		RaisedAt:   raisedAt(run), PullRequest: pull, LinkedPulls: linkedPullReads(run)}, true

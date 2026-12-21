@@ -68,9 +68,8 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 	}
 }
 
-// When a repository deletes a merged pull request's branch, GitHub sends a push from the head
-// to no commit (record.NoCommit). The deletion takes no approval back, whether it arrives
-// after the merge, before the approval, or while the pull request is still open.
+// GitHub sends a deletion as a push to the zero commit, which can be 40 or 64 zeros. Neither
+// form takes a completion-backed approval away, even when the pull request is still open.
 //
 // The record can hold a push from the head too, and what that push does to the approval is
 // classify.CodeOnItsWay's rule. The deletion a release before the deletion guard stored as a push
@@ -97,7 +96,9 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	forwardMerge := mergeOfAnotherHead
 	forwardMerge.Commits = &intake.HeadCommits{From: headOne, To: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
-	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: record.NoCommit, Pusher: "author", Sender: "author"}
+	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
+	sha256Deletion := deletion
+	sha256Deletion.After = strings.Repeat("0", 64)
 	// pushFromHead is a push from headOne to headTwo, to a branch kept in place.
 	pushFromHead := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "author", Sender: "author"}
 	// heldPush is pushFromHead as the push handler records it (classify.ApplyPushDropping): by its
@@ -106,7 +107,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	// storedDeletion is the deletion of the branch from head as the push handler stored it before
 	// the deletion guard: a push like any other, from the head to no commit.
 	storedDeletion := func(head string) []record.ClassifiedPush {
-		return []record.ClassifiedPush{{SHA: record.NoCommit, Before: head, Sender: "author"}}
+		return []record.ClassifiedPush{{SHA: strings.Repeat("0", 40), Before: head, Sender: "author"}}
 	}
 	closeUnmerged := intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: headOne}
 	for _, tc := range []struct {
@@ -126,19 +127,26 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		held []record.ClassifiedPush
 		// head is the head the record ends at, and stuckBy the summary of its one review-stuck
 		// notice; each is checked only where it is set.
-		head, stuckBy  string
+		head, stuckBy string
 		checkApproval bool
+		keepsApproval bool
 		refusesHead   bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{deletion, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}},
+			want:  phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}},
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{deletion, merge},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
+		{name: "the branch's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{deletion},
+			checkApproval: true, keepsApproval: true, want: phase.Reviewing, head: headOne},
+		{name: "a SHA-256 repository's deletion while the pull request is open", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			earlier: &completed, earlierApproval: &record.Approval{Yes: true, Head: headOne}, facts: []intake.Fact{sha256Deletion},
+			checkApproval: true, keepsApproval: true, want: phase.Reviewing, head: headOne},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{approval, deletion, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
+			want:  phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			earlier: &legacy, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
@@ -153,10 +161,10 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, held: storedDeletion(headOne), head: headOne},
 		{name: "a push from the merged head delivered before the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{approval, pushFromHead, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headOne},
+			want:  phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headOne},
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{pushFromHead, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, head: headOne},
+			want:  phase.Accepting, notices: []record.NoticeKind{"phase-finished", record.OwnerStepNotice}, head: headOne},
 		{name: "an approval of a different head after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), facts: []intake.Fact{approval}, refusesHead: true,
 			want: phase.Reviewing, held: storedDeletion(headTwo), head: headTwo},
@@ -165,10 +173,10 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			want: phase.Reviewing, notices: []record.NoticeKind{}, held: heldPush, head: headOne},
 		{name: "a push from the head, then a merge that names no head", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
+			want:  phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
 		{name: "a close without merging before the review completion", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
 			facts: []intake.Fact{closeUnmerged, noneOpenAfter(key, "sjawhar/legion", 42), approval},
-			want: phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
+			want:  phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -227,9 +235,10 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 				t.Fatalf("notices %v, want %v", got, tc.notices)
 			}
 			got := recordedPR(t, pool, "LEGION-208")
-			if tc.checkApproval && (got.Approval == nil || got.Approval.Yes != (tc.want == phase.Accepting) ||
+			wantApproval := tc.keepsApproval || tc.want == phase.Accepting
+			if tc.checkApproval && (got.Approval == nil || got.Approval.Yes != wantApproval ||
 				got.Approval.Yes && got.Approval.Head != headOne) {
-				t.Fatalf("approval after the merge = %+v, want yes %t with any standing approval bound to %s", got.Approval, tc.want == phase.Accepting, headOne)
+				t.Fatalf("approval after the event = %+v, want yes %t with any standing approval bound to %s", got.Approval, wantApproval, headOne)
 			}
 			if tc.head != "" && got.HeadSHA != tc.head {
 				t.Fatalf("the record ends at head %s, want %s", got.HeadSHA, tc.head)

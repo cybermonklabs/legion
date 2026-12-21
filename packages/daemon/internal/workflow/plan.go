@@ -51,23 +51,11 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		attestersByTask = stored.PlanAttesters()
 		attesterLists = make([][]record.PlanAttester, len(walks))
 	}
-	var blockIDs map[string]string
-	if stored != nil && len(walks) > 1 {
-		blockIDs = make(map[string]string, len(stored.Tasks))
-		for i := range stored.Tasks {
-			task := &stored.Tasks[i]
-			if _, exists := blockIDs[task.Task]; !exists {
-				blockIDs[task.Task] = task.BlockID
-			}
-		}
-	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
-		if blockIDs != nil {
-			node.Tasks[i].BlockID = blockIDs[w.Task]
-		} else if task, ok := stored.TaskOf(w.Task); ok {
+		if task, ok := stored.TaskOf(w.Task); ok {
 			node.Tasks[i].BlockID = task.BlockID
 		}
 		if attesterLists != nil {
@@ -449,11 +437,18 @@ func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating r
 	if err != nil {
 		return err
 	}
+	return e.rateRunOf(ctx, tx, issue, step, latest, rating)
+}
+
+// rateRunOf writes rating onto the record of run, a run of step of issue's run: a step record row
+// whose id is the run's (StepID, from its count of starts), carrying the identity fields rateRetro
+// names and the rating, and no moment and no result.
+func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, run record.Run, rating record.PlanRating) error {
 	drawn, err := e.variantOf(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
-	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(latest.Claim), latest.Ref.Starts())
+	write := stepWrite(issue, drawn, step.place, step.role, step.typ, string(run.Claim), run.Ref.Starts())
 	write.PlanRating = &rating
 	return e.enqueue(ctx, tx, issue.Key, write)
 }

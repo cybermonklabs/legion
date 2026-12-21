@@ -68,6 +68,8 @@ structure Attestation where
   attester : String
   position : Int64
   entry : Int64
+  /-- The step record ID of the run that supplied this evidence. -/
+  stepID : String := ""
   attempt : Int64
   sourceHead : String
   readHead : String
@@ -256,12 +258,16 @@ structure Run where
   role : String
   claim : String
   entry : Int64
+  /-- The run's step record ID; empty until the store starts the run. -/
+  stepID : String := ""
   movedBack : Bool
   given : Bool
   reviewed : String
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  raisedAt : Core.Time := 0
+  pullRequest : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/

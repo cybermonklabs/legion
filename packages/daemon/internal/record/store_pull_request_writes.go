@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -245,16 +246,24 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 }
 
 // MovePullRequest writes to as the repository of the pull request number of repo, repo compared
-// without case, and as the repository each run of its issue names it by (Run.PullRequest), in the
-// same statement, so a run names the pull request it named under its new name. It names the pull
-// request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
-// the record holds no row of moves nothing, and keeps no mark.
+// without case. The run's stored selection and queued attestations follow the pull request's name
+// in the same transaction. The write names the pull request's issue among the writes of ctx only
+// where a row matched (fact_writes.go).
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
-		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
-		named as (update step_starts s set pr_repo = $3 from moved
-			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
-		select issue from moved`, repo, number, to)
+	var issue string
+	err := tx.QueryRow(ctx, `update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue`,
+		repo, number, to).Scan(&issue)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("move pull request %s#%d to %s: %w", repo, number, to, err)
+	}
+	if _, err := renamePullReferences(ctx, tx, issue, repo, to, number); err != nil {
+		return err
+	}
+	noteIssueWrite(ctx, issue)
+	return nil
 }
 
 // DeletePullRequest deletes the pull request number of repo, repo compared without case. It names
@@ -302,4 +311,64 @@ func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo
 		return fmt.Errorf("put the conflict notice of %s's pull request %s#%d: head %s is no longer recorded", issue, repo, number, notice.Head)
 	}
 	return nil
+}
+
+// MarkPullRequestEndedWhileLeft is Store.MarkPullRequestEndedWhileLeft: it marks the row of repo's
+// pull request number as ended by a close or a merge the workflow wrote on the row alone while the
+// row's issue worked on another repository.
+func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set ended_while_left = true where lower(repo) = lower($1) and number = $2`, repo, number)
+	if err != nil {
+		return fmt.Errorf("mark pull request %s#%d as ended while its issue worked on another repository: %w", repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+// ReopenPullRequestsEndedWhileLeft is Store.ReopenPullRequestsEndedWhileLeft: each row of issue's
+// pull requests in repo that the issue does not link and that carries the mark
+// (MarkPullRequestEndedWhileLeft) stands open again, its merge taken back and its mark cleared, and
+// their numbers are answered in order (reopened), with the numbers of every row of issue's pull
+// requests in repo that the issue does not link and that stands open after it (open).
+func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
+	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
+	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
+		where issue = $1 and lower(repo) = lower($2) and ended_while_left and not `+pullRequestLinked+`
+		returning number`, issue, repo, PullRequestOpen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	if reopened, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRowsWritten(ctx, rows.CommandTag())
+	slices.Sort(reopened)
+	rows, err = tx.Query(ctx, `select number from pull_requests
+		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
+	}
+	if open, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
+		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
+	}
+	return reopened, open, nil
+}
+
+// ReopenPullRequestEndedWhileLeft is Store.ReopenPullRequestEndedWhileLeft: the row of repo's pull
+// request number stands open again, its merge taken back and its mark cleared, where it carries the
+// mark, and it answers whether it did. A reopen GitHub made at reopenedAt (not nil) reopens only a
+// row whose clock is no later than reopenedAt, and moves the clock there: a reopen older than the
+// close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
+// reopenLeftRow), since GitHub never reopens a merge.
+func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+		head_updated_at = greatest(head_updated_at, $4)
+		where lower(repo) = lower($1) and number = $2 and ended_while_left
+		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
+		repo, number, PullRequestOpen, reopenedAt)
+	if err != nil {
+		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() > 0, nil
 }

@@ -651,7 +651,12 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 		if input.PassedHead == "" || id != t.ID && !stepsPassed(input) || !constructed && !read {
 			return false
 		}
-		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry,
+		stepID := entry.StepID
+		if read {
+			// A launch on a different profile can create another run of the same entry.
+			stepID = a.StepID
+		}
+		approvals = append(approvals, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry, StepID: stepID,
 			Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictPass, Report: row.Record})
 	}
 	for _, a := range approvals {
@@ -706,7 +711,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if onMainFailure(st.s, []string{input.ID}) {
 		return false
 	}
-	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
+	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry, StepID: entry.StepID,
 		Attempt: t.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: VerdictFail, Report: row.Record})
 	return true
 }

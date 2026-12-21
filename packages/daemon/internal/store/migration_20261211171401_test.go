@@ -32,6 +32,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
+	// Seed before the snapshot migration, but give the current record readers the columns they need.
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, pullRequestApprovalVersion)
 	applyVersion(t, st, AttestationPullsVersion)

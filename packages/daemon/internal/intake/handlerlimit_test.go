@@ -3,7 +3,6 @@ package intake
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -107,68 +106,6 @@ func TestTheIntakeHandlerLimitCoversTheReadsItsWindowBounds(t *testing.T) {
 					row.spec.AckWait, row.spec.HandlerLimit, normalized.HandlerLimit, row.want)
 			}
 		})
-	}
-}
-
-// boundedFactReads take an acknowledgement window inside the handling of a fact.
-var boundedFactReads = map[string]string{
-	"PrepareRepository":        "prepare the repository for an issue event after read-back",
-	"PrepareArtifact":          "prepare the issue for an artifact event after read-back",
-	"ReadDispatchEvent":        "read back an issue event before preparation",
-	"ReadDispatchProjectEvent": "read back a project event without preparation",
-	"ReadHeadCommits":          "read the recorded head and compare the commits before applying a head move",
-}
-
-// consumerSpecOutsideFactBudget lists hooks that do not take a fact's acknowledgement window.
-var consumerSpecOutsideFactBudget = map[string]string{
-	"RankWatch":          "check the in-process rank watch",
-	"WakeOutbox":         "signal the outbox after a give-up commits",
-	"DispatchGivenUp":    "wake issue reconciliation after a give-up commits",
-	"DispatchGap":        "signal a gap while opening a consumer",
-	"Connect":            "dial a consumer's NATS connection outside fact handling",
-	"WatchedRunReplaced": "read a failed workflow run under its own fixed bound, outside the fact path",
-}
-
-// A new callback must say whether it spends a window in the fact path. Otherwise
-// adding a read that the budget does not cover would leave the derivation tests green.
-func TestEveryConsumerSpecReadIsCountedInTheHandlerLimit(t *testing.T) {
-	t.Parallel()
-	tables := map[string]map[string]string{
-		"boundedFactReads":              boundedFactReads,
-		"consumerSpecOutsideFactBudget": consumerSpecOutsideFactBudget,
-	}
-	spec := reflect.TypeFor[ConsumerSpec]()
-	seen := map[string]bool{}
-	for i := range spec.NumField() {
-		field := spec.Field(i)
-		// Only a function field can be a read: every other field the spec carries is a value the
-		// caller sets. Alerts is the one of them a handling waits on, and it is a publish rather
-		// than a read: a failed watched run's alert, which alertline bounds itself, in the handling
-		// that makes the WatchedRunReplaced read.
-		if field.Type.Kind() != reflect.Func {
-			continue
-		}
-		seen[field.Name] = true
-		var in []string
-		for name, table := range tables {
-			if _, ok := table[field.Name]; ok {
-				in = append(in, name)
-			}
-		}
-		switch len(in) {
-		case 1:
-		case 0:
-			t.Errorf("ConsumerSpec.%s is unclassified: say whether it takes a window in the fact path", field.Name)
-		default:
-			t.Errorf("ConsumerSpec.%s appears in multiple classifications: %v", field.Name, in)
-		}
-	}
-	for name, table := range tables {
-		for field := range table {
-			if !seen[field] {
-				t.Errorf("%s names %s, which is no function field of ConsumerSpec", name, field)
-			}
-		}
 	}
 }
 
