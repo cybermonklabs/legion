@@ -15,7 +15,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.recordGoalLocalEnd, Body: requestBody{Kind: bodyJSON, Type: goalLocalEndInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.GoalLocalEnd{}},
 		Scope: scopeProject, ProjectOf: projectPathGoal,
-		IDs:       &idRoute{Reason: "a report must name the host's exact Dispatch goal UUID"},
 		NoCommand: "The host records its local goal end through this route.",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

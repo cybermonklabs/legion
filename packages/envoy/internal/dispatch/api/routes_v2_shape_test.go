@@ -72,6 +72,9 @@ func newShapeTable(routes []apiRoute) shapeTable {
 	// Dispatch addresses a GitHub repository by owner and name. No route declares its key
 	// because Dispatch serves neither the repository collection nor a repository item.
 	table.keys["repositories"] = map[string]bool{"{owner}/{repo}": true}
+	// These parents are addressed only through their child routes.
+	table.keys["goals"] = map[string]bool{"{goal_id}": true}
+	table.keys["sessions"] = map[string]bool{"{id}": true}
 	for _, route := range routes {
 		if route.Key != "" {
 			if table.keys[route.Resource] == nil {
