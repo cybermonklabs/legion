@@ -115,6 +115,31 @@ func TestASessionCannotCancelAnotherSessionsRequestOfOneSignIn(t *testing.T) {
 	}
 }
 
+func TestCancelRejectsInvalidBodiesWithoutEndingTheRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body any
+		code string
+	}{
+		{"whitespace in session id", map[string]string{"session_id": "session a"}, "SESSION_ID_INPUT"},
+		{"control character in session id", map[string]string{"session_id": "session\x00a"}, "SESSION_ID_INPUT"},
+		{"129 runes in session id", map[string]string{"session_id": strings.Repeat("é", 129)}, "SESSION_ID_INPUT"},
+		{"body is not an object", []string{"session-a"}, "INVALID_CANCEL"},
+		{"unknown field", map[string]any{"session_id": "session-a", "unknown": true}, "INVALID_CANCEL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts, a, _, requestID := twoSessionsOfOneSignIn(t)
+			status, body := ts.session(t, a.key, a.id, http.MethodPost, "/v1/requests/"+requestID+"/cancel", tc.body)
+			if status != http.StatusBadRequest || decode[wireError](t, body).Code != tc.code {
+				t.Errorf("cancel = %d %s, want 400 %s", status, body, tc.code)
+			}
+			ts.wantState(t, a.enrolled, requestID, "pending")
+		})
+	}
+}
+
 // TestRequestPendingNamesWhoseRequestIsWaiting: session B asking for the name of session A's
 // waiting request for another lifetime is refused 409 REQUEST_PENDING naming A's request, session
 // A, its title and its reason, and calling it no request of this session's; A asking again for

@@ -553,11 +553,11 @@ type Machine struct {
 	// person's pod of a role namespace (enrolled under podperson.LoginService), the person the
 	// enrollment records while that namespace's roster group lists them. A pod enrollment's
 	// operator is the person its pod acts for only while that answer still names that person
-	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and its
-	// requests are that person's to read and cancel (owner). It is read on every request,
-	// decision, release, read of a request and cancel, as ServicesByAccount is, and an enrolled
-	// pod's calls prove its enrollment key and never its login, so this is where a change of the
-	// settings or of the roster reaches a pod already enrolled: at its next call it acts as its
+	// (unmappedPersonPod). While it does, the pod asks as that person (requester), and the person
+	// may read its requests (owner). Cancellation also checks the requesting session (Machine.Cancel).
+	// The mapping is read on every request, decision, release, request read and cancel, as
+	// ServicesByAccount is. An enrolled pod proves its key, not its login, so a change to the
+	// settings or roster reaches it at its next call. If it no longer acts for its person, it acts as its
 	// account's own, and from then on its requests are its own enrollment's alone. Nil maps no pod
 	// to a person.
 	Persons *enroll.Service
@@ -3969,7 +3969,7 @@ func (m *Machine) rosterOf(e enrollmentRow) (podperson.RosterSnapshot, bool) {
 // that same person, both compared through record.CanonicalLogin; BROKER_POD_OPERATORS' accounts
 // are read there and ask no roster. Otherwise the pod acts for no person. It is false for every
 // other enrollment. requester and owner both read this one test, so the person a pod asks as and
-// the person whose requests it reads and cancels cannot differ.
+// the person whose requests it reads cannot differ. Machine.Cancel also checks the session.
 func (m *Machine) unmappedPersonPod(enr enrollmentRow) bool {
 	if !personPodGrant(enr) {
 		return false

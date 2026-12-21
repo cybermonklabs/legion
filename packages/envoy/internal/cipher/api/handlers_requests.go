@@ -276,7 +276,8 @@ type createRequestResponse struct {
 	// its own, which equals the one asked for. A client that asked for a lifetime and reads null,
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
-	// True when the request joined an identical one this session already had pending.
+	// True when the request joined an identical pending request of the same enrollment, which
+	// may have been made by another session of the same sign-in.
 	Coalesced bool `json:"coalesced,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null

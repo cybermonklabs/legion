@@ -1381,10 +1381,11 @@ const claimOwnerPrefix = "claim:"
 //   - a pod that states no claim is its own pod's, machine:<service>/<pod uid>, and a slot of it
 //     is that slot's, machine:<service>/<pod uid>/<slot>. Every claim's process of an issue pod
 //     enrols under the pod's one uid in a slot of its own (<agent>-g<generation>, so two claims
-//     of one role are two slots), so without the slot one claim would read and cancel another's
-//     requests, which each slot holds alone. A slot holds no slash (record.ValidSlot), and a
-//     machine's subject holds a '#' before its key's thumbprint (the google provider's
-//     MachineSubject), which neither a pod uid nor a slot holds, so no two of these spell one owner.
+//     of one role are two slots), so without the slot one claim would read another's requests.
+//     Cancellation also checks the session (requests.Machine.Cancel). A slot holds no slash
+//     (record.ValidSlot), and a machine's subject holds a '#' before its key's thumbprint (the
+//     Google provider's MachineSubject), which neither a pod uid nor a slot holds. No two of
+//     these spell one owner.
 //
 // Anything else, and every row from before migration 0035, records none, and a request of an
 // enrollment with no owner is that enrollment's alone. Unlike carryPrincipal, an owner needs no
