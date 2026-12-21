@@ -21,6 +21,7 @@
       "status": "Invalid HTTP Response: 503",
       "status_code": 503
     },
+    "last_attempt_at": "2026-01-15T10:00:30Z",
     "pending": "pending.20260115.10.02.10000000-0000-4000-8000-000000000001",
     "refusals": 0,
     "seen": 3844000000000000017
