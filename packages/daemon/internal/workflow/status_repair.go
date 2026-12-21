@@ -114,7 +114,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 	passedOver, pending, accepting, seeding := []string{}, []string{}, []string{}, []string{}
 	queued := 0
 	for _, issue := range issues {
-		if !record.InWorkflow(issue) {
+		if !record.WantsAgents(issue) {
 			continue
 		}
 		want := PhaseStatus(issue.Phase)

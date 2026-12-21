@@ -141,7 +141,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	} else {
 		// A child's own record does not say whether its tree lingers: the close arms the linger on
 		// the root alone (record.TreeLingers).
-		if !record.InWorkflow(*issue) {
+		if !record.WantsAgents(*issue) {
 			return intake.Result{}, nil
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -674,7 +674,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 			listed.Parent = *member.Parent
 		}
 		catchUp.Issues = append(catchUp.Issues, listed)
-		if !record.InWorkflow(member) {
+		if !record.WantsAgents(member) {
 			continue
 		}
 		if member.Phase == phase.Accepting {

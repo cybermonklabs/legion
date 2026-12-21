@@ -51,7 +51,7 @@ func restingRoots(gates []DesignGate, rootOf func(key string) (*Issue, error)) (
 			if err != nil {
 				return nil, err
 			}
-			if live = root != nil && InWorkflow(*root); live {
+			if live = root != nil && WantsAgents(*root); live {
 				roots = append(roots, RestingRoot{Key: root.Key, Phase: root.Phase})
 			}
 		}

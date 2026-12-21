@@ -2,6 +2,7 @@ package record
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
@@ -51,5 +52,44 @@ func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 	held.SlotBinding = binding
 	if MainRule.KeepsSlotAt(held, StandsAt(held)) {
 		t.Error("main keeps the slot of a bound parent held before its retro")
+	}
+}
+
+// Dispatch backlog cancels eligibility, not the workflow: an issue parked in backlog, itself or
+// through an ancestor, stays in the workflow and its work has not stopped (Stopped), so its claim
+// and its evidence stand, but it takes no agents (WantsAgents) and keeps no slot (KeepsSlot) where
+// its phase keeps one. Once Dispatch parks it no longer, the stop episode admission has still to
+// return (Issue.BacklogAt) does not count against it: the line offers it its slot back, and the
+// grant judges that by KeepsSlot.
+func TestABackloggedIssueStaysInTheWorkflowAndKeepsNoSlot(t *testing.T) {
+	t.Parallel()
+	running := Issue{Key: "ACME-1", Tree: "ACME-1", Generation: 1, Phase: phase.Implementing, Status: "in_progress",
+		DispatchStatus: "in_progress"}
+	parked := running
+	parked.DispatchStatus = "backlog"
+	underParked := running
+	underParked.AncestorInBacklog = true
+	stoppedAt := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	returning := running
+	returning.DispatchStatus, returning.BacklogAt, returning.BacklogStopped = "todo", &stoppedAt, true
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		wants bool
+	}{
+		{"at work", running, true},
+		{"parked in backlog", parked, false},
+		{"under an ancestor parked in backlog", underParked, false},
+		{"returned to todo, its return not yet run", returning, true},
+	} {
+		if !InWorkflow(tc.issue) || Stopped(tc.issue) {
+			t.Errorf("%s: InWorkflow %t, Stopped %t, want it in the workflow with its work not stopped", tc.name, InWorkflow(tc.issue), Stopped(tc.issue))
+		}
+		if got := WantsAgents(tc.issue); got != tc.wants {
+			t.Errorf("%s: WantsAgents = %t, want %t", tc.name, got, tc.wants)
+		}
+		if got := MainRule.KeepsSlot(tc.issue); got != tc.wants {
+			t.Errorf("%s: KeepsSlot = %t, want %t", tc.name, got, tc.wants)
+		}
 	}
 }

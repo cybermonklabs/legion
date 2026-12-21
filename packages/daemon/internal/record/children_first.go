@@ -38,7 +38,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 		// todo (Store.LiveIssues) — so an unrecorded root is a tree that has gone, and reading
 		// the zero record's linger would answer false for exactly the case this test is for.
 		root, recorded := byKey[issue.Tree]
-		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
+		if issue.Phase != phase.Admitted || !WantsAgents(issue) || !recorded || root.Lingers() {
 			continue
 		}
 		if !gates[issue.Tree].Open() {
@@ -68,7 +68,7 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 func StartedParents(issues []Issue, owed map[string]OwedStart) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		if !InWorkflow(issue) {
+		if !WantsAgents(issue) {
 			continue
 		}
 		_, owes := owed[issue.Key]
@@ -150,7 +150,7 @@ func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string,
 func RetroHeldParents(issues []Issue) []string {
 	var keys []string
 	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
+		if WantsAgents(issue) && HeldForChildren(issue) {
 			keys = append(keys, issue.Key)
 		}
 	}
@@ -306,7 +306,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 		return false
 	}
 	if recorded != nil && (recorded.HandedOverFrom != "" || claim.IsTreeRoot(recorded.Key, recorded.Tree)) {
-		return InWorkflow(*recorded)
+		return WantsAgents(*recorded)
 	}
 	if recorded != nil && recorded.Status == DoneStatus && child.Seq > 0 {
 		if child.Status == "todo" {
@@ -316,7 +316,7 @@ func ChildOpen(child DispatchIssueRow, recorded *Issue) bool {
 	}
 	switch child.Status {
 	case "backlog", "triage":
-		return recorded == nil || InWorkflow(*recorded)
+		return recorded == nil || WantsAgents(*recorded)
 	default:
 		return true
 	}
@@ -402,7 +402,7 @@ func childWaits(pass *passChain, children map[string][]DispatchIssueRow, records
 			if closedByRecord(row, child) || !ChildOpen(row, child) {
 				continue
 			}
-			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && InWorkflow(*child),
+			open = append(open, OpenChild{Key: row.Key, Status: row.Status, Released: child != nil && WantsAgents(*child),
 				Cycle: cycleAncestor(row, parent, chain)})
 		}
 		if len(open) > 0 {

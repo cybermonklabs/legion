@@ -104,7 +104,7 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	if run.Ref.Generation() != issue.Generation {
 		return "new generation", nil
 	}
-	if !InWorkflow(issue) {
+	if !WantsAgents(issue) {
 		return "left the workflow", nil
 	}
 	root := &issue

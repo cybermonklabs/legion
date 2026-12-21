@@ -132,7 +132,7 @@ func (e *Engine) openChildren(ctx context.Context, tx pgx.Tx, children []dispatc
 		if !record.ChildOpen(record.DispatchIssueRow{Key: child.Key, Status: child.Status}, recorded) {
 			continue
 		}
-		if beneath && record.InWorkflow(member) {
+		if beneath && record.WantsAgents(member) {
 			continue
 		}
 		open = append(open, child.Key)

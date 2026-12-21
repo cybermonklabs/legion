@@ -45,7 +45,7 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 // conflictNoticeOwed says whether pr's confirmed conflict is owed a notice at the phase it is told
 // at (conflictAt): no merge forward owed there stands open.
 func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
+	if pr == nil || pr.State != record.PullRequestOpen || !record.WantsAgents(s.issue) || !classify.ConflictRound(*pr) {
 		return false
 	}
 	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
@@ -154,7 +154,7 @@ func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key 
 			return nil, nil, err
 		}
 	}
-	if !record.InWorkflow(s.issue) || conflictAt(s) != notice.Phase ||
+	if !record.WantsAgents(s.issue) || conflictAt(s) != notice.Phase ||
 		!conflictNoticeOwed(s, pr) || !matchesConflictNotice(pr, notice, token) {
 		return nil, nil, err
 	}
@@ -200,7 +200,7 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, s T
 func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, stored *record.StoredPlan, fact intake.ClaimReady,
 	token claim.Token,
 ) error {
-	if fact.Launch == 0 || !record.InWorkflow(owner) {
+	if fact.Launch == 0 || !record.WantsAgents(owner) {
 		return nil
 	}
 	if token == "" {
@@ -257,7 +257,7 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	}
 	keys := make([]string, 0, len(members))
 	for _, issue := range members {
-		if record.InWorkflow(issue) {
+		if record.WantsAgents(issue) {
 			keys = append(keys, issue.Key)
 		}
 	}

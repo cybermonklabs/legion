@@ -95,6 +95,12 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	heldForChildren.Hold.Reason = HoldForChildren
 	heldEscalated := heldFrom(phase.Merging, "retro", 2)
 	heldEscalated.Hold.Reason = HoldEscalated
+	// A backlog in Dispatch, of the issue or of an ancestor, keeps its place and its record's status:
+	// the issue stays in the workflow (InWorkflow), so its retro is judged where it stands.
+	parked := func(issue Issue) Issue {
+		issue.DispatchStatus, issue.AncestorInBacklog = "backlog", true
+		return issue
+	}
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -111,6 +117,9 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 		{"held from merging at a later run", heldFrom(phase.Merging, "retro", 3), false},
 		{"held from implementing", heldFrom(phase.Implementing, "in_progress", 2), false},
 		{"sent back to implementing", issue(phase.Implementing, "in_progress", 2), false},
+		{"in implementing while Dispatch parks it in backlog", parked(issue(phase.Implementing, "in_progress", 2)), false},
+		{"in merging at the retro's run while Dispatch parks it in backlog", parked(issue(phase.Merging, "retro", 2)), true},
+		{"in merging at a later run while Dispatch parks it in backlog", parked(issue(phase.Merging, "retro", 3)), false},
 		{"in the retro phase of the release before", issue(phase.Retro, "retro", 2), false},
 	} {
 		if got := RetroTaskHolds(tc.issue, 2); got != tc.holds {
@@ -131,6 +140,8 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 		want  string
 	}{
 		{"in merging at the retro's run", Issue{Key: "LEGION-208", Phase: phase.Merging, Status: "retro", Generation: 1}, "retro beside the merge"},
+		{"in merging at the retro's run while Dispatch parks it in backlog",
+			Issue{Key: "LEGION-208", Phase: phase.Merging, Status: "retro", DispatchStatus: "backlog", Generation: 1}, "retro beside the merge"},
 		{"closed at the retro's run", Issue{Key: "LEGION-208", Phase: phase.Done, Status: DoneStatus, Generation: 1}, "retro after the close"},
 		{"in the workflow at a later run, after a todo", Issue{Key: "LEGION-208", Phase: phase.Admitted, Status: "todo", Generation: 2}, "retro of no phase"},
 		{"closed at a later run", Issue{Key: "LEGION-208", Phase: phase.Done, Status: DoneStatus, Generation: 2}, "retro of no phase"},

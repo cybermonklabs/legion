@@ -51,7 +51,7 @@ import (
 // refuses an acceptance with no key or another key), and a run with no plan rows walks the default
 // steps, whose acceptance is the owner's too.
 func ownersAcceptance(s TaskScope) (standing, bool) {
-	if at, hold := s.standing(); at != phase.Accepting || hold != nil || !record.InWorkflow(s.issue) {
+	if at, hold := s.standing(); at != phase.Accepting || hold != nil || !record.WantsAgents(s.issue) {
 		return standing{}, false
 	}
 	step, ok := standingStep(s)
@@ -119,7 +119,7 @@ type owedStep struct {
 // owner-step can commit between the two reads, and the run the first read returned then lacks
 // the end of its notice that finish wrote, so the owner would be told again at once.
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
-	if !record.InWorkflow(issue) {
+	if !record.WantsAgents(issue) {
 		return owedStep{}, false, nil
 	}
 	s, err := e.standingScope(ctx, tx, issue)
@@ -133,7 +133,7 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 // each task of its run that stands at the owner's acceptance, in task id order, whatever task the
 // issue's own standing names: the silence pass tells each (ownerSilent).
 func (e *Engine) owedOwnersSteps(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]owedStep, error) {
-	if !record.InWorkflow(issue) {
+	if !record.WantsAgents(issue) {
 		return nil, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
@@ -382,7 +382,7 @@ const (
 // The supervisor's retry budget applies to each restart.
 // Where the failure persists, a person or the project controller can put the issue in backlog.
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
-	if !record.InWorkflow(issue) {
+	if !record.WantsAgents(issue) {
 		return ownerLeft, nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -477,7 +477,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, issue := range issues {
-		if !record.InWorkflow(issue) {
+		if !record.WantsAgents(issue) {
 			continue
 		}
 		s, err := e.standingScope(ctx, tx, issue)

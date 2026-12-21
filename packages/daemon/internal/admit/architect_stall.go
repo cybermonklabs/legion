@@ -508,7 +508,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // whatever this pass writes — and its reason says the start was written, rather than that none
 // waits.
 func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run record.RoleRun, sent bool, floor stallFloor, now time.Time) string {
-	if !record.InWorkflow(root) {
+	if !record.WantsAgents(root) {
 		return ""
 	}
 	held := run.Claim

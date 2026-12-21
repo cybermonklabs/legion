@@ -147,10 +147,11 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 }
 
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
-// daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, where
-// r keeps a slot (KeepsSlotAt). A failed claim's hold stands at the phase it failed in.
+// daemon's own: issue may take agents (WantsAgents: in the workflow and not parked in Dispatch
+// backlog) and stands, as StandsAt reads it, where r keeps a slot (KeepsSlotAt). A failed claim's
+// hold stands at the phase it failed in.
 func (r SlotRule) KeepsSlot(issue Issue) bool {
-	return InWorkflow(issue) && r.KeepsSlotAt(issue, StandsAt(issue))
+	return WantsAgents(issue) && r.KeepsSlotAt(issue, StandsAt(issue))
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's

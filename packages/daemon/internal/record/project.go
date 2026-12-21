@@ -143,14 +143,38 @@ const StatusNotTakenYet = "A status that you wrote and that the daemon has not t
 // The rule itself is pods.Standing.InWorkflow, which the pod gate reads with the issue's linger
 // (pods.InWorkflowNotLingering) and this reads without it: one statement, so a terminal phase
 // added to it moves admission, the linger, the production check and the release gate together.
+//
+// An issue Dispatch parks in backlog, itself or through an ancestor, stays in the workflow: the
+// backlog keeps its place, its claims and its evidence, and its record keeps the status of its
+// phase. Whether it may take agents meanwhile is WantsAgents.
 func InWorkflow(issue Issue) bool {
-	return !issue.WantsBacklogStop() && issue.Standing().InWorkflow(OutOfWorkflow)
+	return issue.Standing().InWorkflow(OutOfWorkflow)
 }
 
+// WantsAgents says whether an issue's work may take agents: it is in the workflow (InWorkflow),
+// and Dispatch parks it neither itself nor through an ancestor in backlog (WantsBacklogStop). It
+// is the one statement of what Dispatch backlog cancels: eligibility, not ownership, work or
+// evidence. Every judgement that admits an issue, keeps or grants it a slot, starts, wakes or
+// tells one of its roles, repairs its status, measures it for a stall, or holds another issue on
+// it reads this; a judgement of whether its work is open, closed or named, and the reads of its
+// evidence, read InWorkflow.
+//
+// A stop episode that Dispatch no longer asks for but whose return admission has not run
+// (Issue.BacklogAt) does not count here: the line offers such an issue its slot back
+// (LineReturning, which the grant judges by KeepsSlot), and the starts that must wait for that
+// return read BacklogAt themselves.
+func WantsAgents(issue Issue) bool {
+	return InWorkflow(issue) && !issue.WantsBacklogStop()
+}
+
+// WantsBacklogStop says whether Dispatch parks the issue in backlog, itself or through an
+// ancestor.
 func (issue Issue) WantsBacklogStop() bool {
 	return issue.DispatchStatus == "backlog" || issue.AncestorInBacklog
 }
 
+// ReturnsFromBacklog says whether a stopped backlog episode of the issue ends: its writers have
+// stopped, and Dispatch parks it no longer and shows it at a status in the workflow.
 func (issue Issue) ReturnsFromBacklog() bool {
 	return issue.BacklogAt != nil && issue.BacklogStopped && !issue.WantsBacklogStop() &&
 		!OutOfWorkflow(issue.DispatchStatus)
@@ -217,7 +241,7 @@ func CarriedNow(defect Defect, issue Issue) bool {
 // Stopped is whether the issue's own record says its work has stopped: it is out of the
 // workflow, or its tree lingers. It is the one statement of that rule, and the readers that
 // must agree — the boot's claim release pass and the row it queues — both call it.
-func Stopped(issue Issue) bool { return !issue.Standing().InWorkflow(OutOfWorkflow) || issue.Lingers() }
+func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
 
 // StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
 // is phase.Held and the record names the phase the hold came from, that phase (Hold.From). A
@@ -1640,7 +1664,7 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 // row itself. The wait it starts keeps that row, since an issue in awaiting_person is an issue
 // the daemon has started (KeepsSlot).
 func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
-	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
+	return slotted && root.Phase == phase.Admitted && !root.Lingers() && WantsAgents(root) && AtWork(root, gate)
 }
 
 // CatchesUp says whether a boot's catch-up reads issue: a tree root, which the records it is read

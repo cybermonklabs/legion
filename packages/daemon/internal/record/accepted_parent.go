@@ -93,7 +93,7 @@ func OpenBeneath(issue Issue, members []Issue) []string {
 	records := byKey(members)
 	open := []string{}
 	for _, member := range Beneath(issue, members) {
-		if !InWorkflow(member) || HeldUnderAccepted(member, records) {
+		if !WantsAgents(member) || HeldUnderAccepted(member, records) {
 			continue
 		}
 		open = append(open, member.Key)

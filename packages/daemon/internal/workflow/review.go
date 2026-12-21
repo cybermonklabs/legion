@@ -2139,7 +2139,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		return false, nil, err
 	}
 	issue := &s.issue
-	if !record.InWorkflow(*issue) {
+	if !record.WantsAgents(*issue) {
 		return false, issue, nil
 	}
 	if cause == causeMove {

@@ -87,7 +87,7 @@ func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReaso
 	switch {
 	case root.Lingers():
 		return record.TakenTreeLingers
-	case !running || !record.InWorkflow(issue):
+	case !running || !record.WantsAgents(issue):
 		return record.TakenOutOfWork
 	case record.StandsAt(issue) == phase.AwaitingChildren:
 		return record.TakenChildrenWait
