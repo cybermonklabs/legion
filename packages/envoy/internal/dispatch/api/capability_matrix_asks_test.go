@@ -55,6 +55,7 @@ const (
 	matrixAskOnClosed      = "Which ask stands on the closed issue?"
 	matrixAskOnDeleted     = "Which ask stands on the deleted document?"
 	matrixAskOnPrivate     = "Which ask stands on the private project?"
+	matrixAskBlockNoPlace  = "Which ask names a block no document holds?"
 )
 
 // matrixAskNearBound opens the question of an ask whose wording stands ten units inside
@@ -67,6 +68,12 @@ const matrixAskResolvedReason = "The matrix settled this elsewhere."
 // matrixAskBlockID is the block of the `:::ask` the fill writes into matrixAskHolder's spec, whose
 // ask a resolve writes its state back into (blockStateAtCall).
 const matrixAskBlockID = "matrix-resolved-block"
+
+// matrixAskUnplacedBlockID is the block id the fill writes on matrixAskBlockNoPlace's ask, which it
+// opened with no block, so the ask names a block and no document that holds it: a row the schema
+// allows and no write of the server makes (docs.createAskBlock and docs.issueRestore.moveRows
+// write both columns), whose block document docs.BlockDocumentOf answers it has none.
+const matrixAskUnplacedBlockID = "matrix-unplaced-block"
 
 // The project documents of matrixAsks the fill writes: one the creates ask on, and one an earlier
 // build's delete marked, with an ask on it.
@@ -107,11 +114,12 @@ func TestCapabilityMatrixAsks(t *testing.T) {
 }
 
 // fillCapabilityMatrixAsks files the asks family's states: its projects and issues, the asks the
-// cases target, one answered, two resolved by brokerTestPerson and one brokerTestSession follows,
-// the approval request a session opens on a document of matrixAskHolder, the project documents,
-// the delete mark of one of them, the block ask written into matrixAskHolder's spec once its
-// settlement indexes it, matrixAskClosedIssue closed and matrixAsksPrivate made private, and then
-// each case's lookup read once, so a lookup that finds no row fails here.
+// cases target, one answered, two resolved by brokerTestPerson, one brokerTestSession follows and
+// one given a block id and no block document, the approval request a session opens on a document
+// of matrixAskHolder, the project documents, the delete mark of one of them, the block ask written
+// into matrixAskHolder's spec once its settlement indexes it, matrixAskClosedIssue closed and
+// matrixAsksPrivate made private, and then each case's lookup read once, so a lookup that finds no
+// row fails here.
 func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixAsks, matrixAsksPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -142,7 +150,7 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	for _, question := range []string{
 		matrixAskReword, matrixAskEditActor, matrixAskAnswered, matrixAskResolveOpen, matrixAskResolveActor,
 		matrixAskResolveBlank, matrixAskRepeated, matrixAskReasonLeftOut, matrixAskFollow, matrixAskFollowActor,
-		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor,
+		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor, matrixAskBlockNoPlace,
 		matrixAskNearBound + strings.Repeat("w", contracts.DispatchEventBodyMax-10-len(matrixAskNearBound)),
 	} {
 		asks[question] = open("/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", question)
@@ -158,6 +166,10 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 		}), http.StatusOK)
 	}
 	requireTaken(t, "follow "+matrixAskFollowed, fill.asPerson(t, http.MethodPut, "/api/v1/asks/"+asks[matrixAskFollowed]+"/followers/"+brokerTestSession, nil), http.StatusNoContent)
+	if err := fill.exec("the block id of "+matrixAskBlockNoPlace, `update asks set block_id = $2 where id = $1::uuid`,
+		asks[matrixAskBlockNoPlace], matrixAskUnplacedBlockID); err != nil {
+		return err
+	}
 	approved := createIssueDocument(t, fill.handler, matrixAskIssue(matrixAskHolder), "matrix-approval.md", "# Approval\n\nA passage the person approves.\n")
 	requestApproval(t, fill.handler, approved.ID)
 	createProjectDocument(t, fill.handler, matrixAsks, matrixAskedDocument, "# Asked\n\nA document the matrix asks on.\n")
@@ -319,6 +331,12 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_resolve_ask", state: "block-ask",
 		lookup: matrixAskOfBlock, policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
+		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	// The judge reads no block document for an ask whose block names none (docs.BlockDocumentOf)
+	// and answers the block's write at call. The call settles the block's copies first, which
+	// refuses such an ask (docs.blockAskDocument), so the want holds the step alone.
+	{tool: "dispatch_resolve_ask", state: "block-id-with-no-block-document",
+		lookup: matrixAskBy(matrixAskBlockNoPlace), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the unplaced block."},
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
 	{tool: "dispatch_resolve_ask", state: "actor-of-another-session",
 		lookup: matrixAskBy(matrixAskResolveActor), policy: map[string]any{"kind": "retracted", "reason": "Asked in error.", "actor": matrixOtherSession},
