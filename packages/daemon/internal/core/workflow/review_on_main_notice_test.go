@@ -29,3 +29,52 @@ func TestARecordedReviewFailureOnMainSendsAnInformationalNotice(t *testing.T) {
 		t.Errorf("repeated observation sent more effects: %v", effectKinds(again))
 	}
 }
+
+func TestAReviewFailureOnMainDoesNotRejoinItsAttester(t *testing.T) {
+	t.Parallel()
+	start := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	start.PullRequest.State = PullRequestMerged
+	start.Tasks[1].PullState = PullRequestMerged
+	report := msReviewerReport("c", "c1", "failed-merged-review", VerdictFail)
+	report.FailedTasks = []string{"a"}
+	next, effects := Step(start, NewReport(300, report))
+	if a := taskIn(t, next, "a"); a.State != TaskPassed || a.Pass != 0 {
+		t.Errorf("input returned after a failure on main: %+v", a)
+	}
+	if c := taskIn(t, next, "c"); c.Wait != WaitAttestation || c.At != 1 || c.JoinAttempt != 1 || c.Pass != 0 {
+		t.Errorf("attester on main = %+v; want it still at its merge gate without another pass or join", c)
+	}
+	if row := rowAt(next.Rows, "c", 1, Reviewer); row.Completed == 0 || row.Commit != "c1" || row.Verdict != VerdictFail ||
+		row.Decision.State != DecisionChangesRequested {
+		t.Errorf("review row = %+v; want the completed failure at c1", row)
+	}
+	if len(next.Evidence) != 0 || slices.Contains(effectKinds(effects), EffectJoin) {
+		t.Errorf("failure on main changed attestation evidence or started a join: evidence=%+v, effects=%v", next.Evidence, effectKinds(effects))
+	}
+}
+
+func TestAnAttesterThatReturnedAnInputCanRejoinAfterMerging(t *testing.T) {
+	t.Parallel()
+	start := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
+	report := msReviewerReport("c", "c1", "failed-open-review", VerdictFail)
+	report.FailedTasks = []string{"a"}
+	waiting, effects := Step(start, NewReport(300, report))
+	i := slices.IndexFunc(effects, func(e Effect) bool { return e.Kind == EffectOweTask && e.Owe.Task == "a" })
+	if i < 0 || taskIn(t, waiting, "c").Wait != WaitAttestation {
+		t.Fatalf("the open review did not return a and leave c waiting: %v", effectKinds(effects))
+	}
+	waiting.Tasks[1].PullState = PullRequestMerged
+	waiting.PullRequest = msOwnPull(PullRequestOpen, "a", "a1")
+	owe := effects[i].Owe
+	repair := Report{Key: "a-reported-again", Task: "a", Claim: owe.Claim, Role: Implementer, Generation: 3, Serving: 3,
+		Entry: owe.Entry, Commit: "a1", Body: implBody, Record: "rec-a", Version: 1, Session: "s-impl-a"}
+	next, effects := Step(waiting, NewReport(400, repair))
+	if a := taskIn(t, next, "a"); a.State != TaskPassed || a.PassedHead != "a1" {
+		t.Fatalf("input a did not pass again at the same head: %+v", a)
+	}
+	if !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectJoin && e.Join.Task == "c" && e.Join.Attempt == 2
+	}) {
+		t.Errorf("c did not rejoin the input that it had already sent back before merging: %v", effectKinds(effects))
+	}
+}

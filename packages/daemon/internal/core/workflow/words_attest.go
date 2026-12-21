@@ -37,8 +37,8 @@ func ownOnMainWords(task string) string {
 }
 
 func failureOnMainWords(pull, head, task string, failed []string) string {
-	return fmt.Sprintf("Your review of %s at head %s recorded a failure in task %s's step. The failed tasks %v are already on main, so no work was sent back. "+
-		"Tell the architect what failed on main.", pull, head, task, failed)
+	return fmt.Sprintf("Your review of %s at head %s recorded a failure in task %s's step. For tasks %v, the failure is main's. "+
+		"Nothing was sent back. Tell the architect what failed on main.", pull, head, task, failed)
 }
 
 // linkedUndecidedWords is the words told the reviewer of task where a review of the linked pull

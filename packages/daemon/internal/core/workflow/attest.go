@@ -1021,26 +1021,8 @@ func (st *stepping) settleAttestations() {
 	}
 }
 
-// settlePass is one whole pass of the settle: tasks whose attestation is complete are done
-// (finishAttested); a task that only attests and whose join is no longer current, or that waits for
-// attestation at a step whose work stands and failed or requested changes, reads its inputs again
-// (rejoinAttester), whether or not its own work is on main, as main's settle does (6ad3bb3e
-// workflow/attestation.go:672-677 and :719; LEGION 2026-12-18 20:16Z, which LEGION extended to the
-// wait on 2026-12-19 02:28:59Z): the rejoin sends none of its merged work back, since it implements
-// nothing; and a task that waits for attestation at a step whose work stands passes it, at reviewing
-// on a person's approval only where its reviewer's row holds a report, a Commit or a Record, as the
-// round reads a person's approval (pullRound): the rejoin keeps of the row's report only what this
-// settle's rejoin reads (rejoinedRow), so the report of the round before it passes nothing. The wait of
-// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
-// task that has not started (At 0, its first step not yet entered), passed or running, is not
-// rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
-// start back that never ran (the copy's FirstStartRejoin).
-//
-// Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
-// (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
-// (moveOn) opens what the entry of its next place opens (the step obligation of the task it owes
-// there, or the start obligation of a busy agent's held start) and withdraws what that entry
-// supersedes. Making a task done opens, closes and withdraws none.
+// An attester can need to read corrected inputs even after its own work merged. A task that has
+// not started has no existing join to replace.
 func (st *stepping) settlePass() {
 	if !st.s.Attests || st.s.Lingers {
 		return
@@ -1060,16 +1042,24 @@ func (st *stepping) settlePass() {
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
 		}
-		// Attestation can release a wait only after the reporting step completed.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		if row.Completed == 0 {
 			continue
 		}
-		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
-		// A report on a superseded join is not a report on the next join.
-		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
-			st.rejoinAttester(ti)
-			continue
+		if !implements(t) {
+			rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
+			if rejected && step.Phase == Reviewing && onMain(t) && completionDecided(row, row.Decision) {
+				// A failure recorded on main starts no rework. An input already revoked before the
+				// merge still needs to be read again when it passes.
+				rejected = slices.ContainsFunc(settled.Evidence, func(a Attestation) bool {
+					return a.Attester == t.ID && a.Position == t.At && a.Entry == row.Decision.Entry &&
+						a.Attempt == t.JoinAttempt && a.Verdict == VerdictFail
+				})
+			}
+			if rejected || unreported(row) || !joinedCurrent(settled.Tasks, t) {
+				st.rejoinAttester(ti)
+				continue
+			}
 		}
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		approved := step.Phase == Reviewing && ran && row.Decision.Entry == entry.Entry &&
@@ -1084,9 +1074,7 @@ func (st *stepping) settlePass() {
 				continue
 			}
 		}
-		// S3: a task does not leave its merge while a stale step still has to pass again, here as at
-		// its entry (takesMergeNow) and at a return (clearReruns): LEGION 2026-12-18 16:27Z, "the take
-		// waits until every owed rerun has passed again"; A8; R24's order.
+		// Taking the merge here would skip still-owed work at the changed head.
 		if step.Phase == Merging && len(t.Reruns) > 0 {
 			continue
 		}
