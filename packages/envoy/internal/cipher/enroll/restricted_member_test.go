@@ -79,35 +79,33 @@ func TestARestrictedMembersLauncherEnrollsNothing(t *testing.T) {
 		}
 	})
 
-	for _, schema := range personPodSchemas() {
-		t.Run("on "+schema.name+" a restricted member's pod login enrolls nothing, naming a project or not, and a full member's enrolls", func(t *testing.T) {
-			for _, row := range []struct {
-				kind     string
-				projects []string
-				want     error
-			}{
-				{projectaccess.MemberFull, nil, nil},
-				{projectaccess.MemberRestricted, nil, ErrRestrictedMember},
-				{projectaccess.MemberRestricted, []string{"PRIV"}, ErrRestrictedMember},
-			} {
-				r := newPersonPodRig(t, schema)
-				stand := projectaccesstest.NewServer(t, nil, map[string]string{adaPerson: row.kind})
-				r.svc.Projects = projectaccess.New(stand.URL, stand.Account, nil)
-				cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
-				if !r.svc.PersonPodLogin(cred) {
-					t.Fatalf("%s's pod login = %+v, want a person's pod login", adaPerson, cred)
-				}
-				_, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", row.projects...)
-				n := enrolled(t, r.svc, cred)
-				switch {
-				case row.want == nil && (err != nil || n != 1):
-					t.Fatalf("Create(ada's pod) under the pod login of %s, a %s member, = %v with %d enrollments, want one enrollment", adaPerson, row.kind, err, n)
-				case row.want != nil && (!errors.Is(err, row.want) || errors.Is(err, ErrProjectsRequired) || n != 0):
-					t.Fatalf("Create(ada's pod) naming %v under the pod login of %s, a %s member, = %v with %d enrollments, want ErrRestrictedMember and none", row.projects, adaPerson, row.kind, err, n)
-				}
+	t.Run("a restricted member's pod login enrolls nothing, naming a project or not, and a full member's enrolls", func(t *testing.T) {
+		for _, row := range []struct {
+			kind     string
+			projects []string
+			want     error
+		}{
+			{projectaccess.MemberFull, nil, nil},
+			{projectaccess.MemberRestricted, nil, ErrRestrictedMember},
+			{projectaccess.MemberRestricted, []string{"PRIV"}, ErrRestrictedMember},
+		} {
+			r := newPersonPodRig(t)
+			stand := projectaccesstest.NewServer(t, nil, map[string]string{adaPerson: row.kind})
+			r.svc.Projects = projectaccess.New(stand.URL, stand.Account, nil)
+			cred := personLogin(t, r, adaPodAccount, "pod-uid-ada", adaPerson)
+			if !r.svc.PersonPodLogin(cred) {
+				t.Fatalf("%s's pod login = %+v, want a person's pod login", adaPerson, cred)
 			}
-		})
-	}
+			_, err := r.enrollNaming(t, cred, adaPodAccount, "pod-uid-ada", row.projects...)
+			n := enrolled(t, r.svc, cred)
+			switch {
+			case row.want == nil && (err != nil || n != 1):
+				t.Fatalf("Create(ada's pod) under the pod login of %s, a %s member, = %v with %d enrollments, want one enrollment", adaPerson, row.kind, err, n)
+			case row.want != nil && (!errors.Is(err, row.want) || errors.Is(err, ErrProjectsRequired) || n != 0):
+				t.Fatalf("Create(ada's pod) naming %v under the pod login of %s, a %s member, = %v with %d enrollments, want ErrRestrictedMember and none", row.projects, adaPerson, row.kind, err, n)
+			}
+		}
+	})
 
 	t.Run("while Dispatch cannot be asked an operator's login enrolls nothing", func(t *testing.T) {
 		dispatch.SetDown(true)

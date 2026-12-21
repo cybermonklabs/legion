@@ -14,9 +14,9 @@ const paneEnvironmentStateDir = "/var/lib/legion"
 
 // paneEnvironmentKept is the daemon's environment a pane keeps whole: the operator's own
 // variables, which Legion neither reads nor needs (ERRANDS_HOME), the XDG base directories the
-// operator set, which the runtime no longer moves, the daemon's own account and locale, and
-// PATH, which the runtime no longer prepends its launcher directory to: the operator puts it
-// first, and boot refuses a PATH that does not.
+// operator set, which the runtime no longer moves, the daemon's own account and locale, and PATH,
+// which the runtime no longer prepends its launcher directory to (the operator puts it first,
+// and boot refuses a PATH that does not).
 var paneEnvironmentKept = map[string]string{
 	"ERRANDS_HOME":    "/home/operator/errands",
 	"XDG_CONFIG_HOME": "/home/operator/.config",
@@ -37,8 +37,14 @@ func paneEnvironmentDropped(t *testing.T) map[string]string {
 		// Credential-shaped, by name and by pointer (runtime.IsSecretLikeName).
 		"ERRANDS_TOKEN":    "hunter2",
 		"ERRANDS_KEY_FILE": "/etc/errands/key",
-		// A value that is a URL carrying a password (runtime.PaneVariableRefusal's urlPassword).
+		// A value that is a URL carrying a password (runtime.PaneVariableRefusal's urlPassword),
+		// a proxy's among them, and the secrets broker's airlock proxy that `agent-secrets NAME --
+		// command` sets too, whose password is the grant: a pane's agent is given it as a file
+		// (runtime.AirlockProxy, config.MaterializeProviderKeys).
 		"ERRANDS_LEDGER_URL": "https://u:p@h",
+		"HTTP_PROXY":         "http://acme:p@proxy.internal.example:3128",
+		"HTTPS_PROXY":        "http://agent-secrets:grant-password@127.0.0.1:43821",
+		"https_proxy":        "http://agent-secrets:grant-password@127.0.0.1:43821",
 		// Every LEGION_* name, whether or not the runtime sets it itself.
 		"LEGION_FOO": "anything",
 		// The private server the daemon's own tmux client talks to, and the pane it runs in.
@@ -106,5 +112,49 @@ func TestThePaneEnvironmentIsTheDaemonsLessWhatLegionOwns(t *testing.T) {
 			}
 		}
 		t.Fatalf("PaneEnvironment =\n%v\nwant\n%v", got, paneEnvironmentKept)
+	}
+}
+
+// Where the daemon's own environment holds the secrets broker's airlock proxy, which every pane's
+// agent is given as a file, a pane also has its model endpoint's host in NO_PROXY and no_proxy,
+// after what was there, so its model calls do not go to the airlock, which opens no tunnel to a
+// host its grant does not name. pane_env's ANTHROPIC_BASE_URL outranks the daemon's own.
+// Controls: with no airlock proxy, or a proxy that is not the airlock, NO_PROXY is left as it
+// was; a host already there is not added again.
+func TestAPaneOfADaemonWithTheAirlockProxyReachesItsModelEndpointDirectly(t *testing.T) {
+	const airlock = "http://agent-secrets:grant-password@127.0.0.1:43821"
+	for _, tc := range []struct {
+		name          string
+		environ       []string
+		env, operator map[string]string
+		want          string
+	}{
+		{"the airlock and pane_env's endpoint", []string{"HTTPS_PROXY=" + airlock},
+			map[string]string{"NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1", "ANTHROPIC_BASE_URL": "https://daemon.example"},
+			map[string]string{"ANTHROPIC_BASE_URL": "https://model-gateway.internal.example:8443/v1"},
+			"localhost,127.0.0.1,model-gateway.internal.example"},
+		{"the airlock and the daemon's own endpoint, no NO_PROXY yet", []string{"https_proxy=" + airlock},
+			map[string]string{"ANTHROPIC_BASE_URL": "https://model-gateway.internal.example"},
+			nil, "model-gateway.internal.example"},
+		{"a host already there", []string{"HTTPS_PROXY=" + airlock},
+			map[string]string{"NO_PROXY": "model-gateway.internal.example", "no_proxy": "model-gateway.internal.example"},
+			map[string]string{"ANTHROPIC_BASE_URL": "https://model-gateway.internal.example"},
+			"model-gateway.internal.example"},
+		{"no airlock proxy", nil,
+			map[string]string{"NO_PROXY": "localhost", "no_proxy": "localhost"},
+			map[string]string{"ANTHROPIC_BASE_URL": "https://model-gateway.internal.example"},
+			"localhost"},
+		{"a proxy that is not the airlock", []string{"HTTPS_PROXY=http://proxy.internal.example:3128"},
+			map[string]string{"HTTPS_PROXY": "http://proxy.internal.example:3128", "NO_PROXY": "localhost", "no_proxy": "localhost"},
+			map[string]string{"ANTHROPIC_BASE_URL": "https://model-gateway.internal.example"},
+			"localhost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := maps.Clone(tc.env)
+			modelHostsPastTheAirlock(env, tc.operator, tc.environ)
+			if env["NO_PROXY"] != tc.want || env["no_proxy"] != tc.want {
+				t.Errorf("NO_PROXY = %q, no_proxy = %q, want both %q", env["NO_PROXY"], env["no_proxy"], tc.want)
+			}
+		})
 	}
 }
