@@ -309,8 +309,13 @@ func testGitHubReadinessCoverage(t *testing.T) {
 				if err := UpsertPullRequestHead(ctx, r.pool, nil, head); err != nil {
 					t.Fatal(err)
 				}
-				if got := windowFactsOf(t, r, 7).Facts; got == nil || got.GitHubReadiness != nil {
-					t.Fatalf("the observation of head-7 survived the head move: %+v", got)
+				s, err := NewAttributor().LoadEveryWindowSnapshot(ctx, r.pool, head.Repo, r.clock.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(s.PullRequests) != 1 || s.PullRequests[0].Head != head.HeadSHA ||
+					s.PullRequests[0].GitHubReadiness != nil {
+					t.Fatalf("snapshot did not read the new head without reusing head-7's observation: %+v", s.PullRequests)
 				}
 				return
 			case "incomplete_page":
@@ -431,7 +436,7 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, more, err := r.windowRepairsDue(ctx, repo, false)
+	due, more, err := r.windowRepairsDue(ctx, repo)
 	if err != nil || more || len(due) != 0 {
 		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
 	}

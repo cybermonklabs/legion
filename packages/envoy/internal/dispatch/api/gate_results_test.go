@@ -167,7 +167,11 @@ func botReadiness(issue, head string, number int, results mergebot.IssueResults)
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue,
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
-	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
+	pr.GitHubReadiness = &mergewindow.GitHubReadiness{
+		Head: head, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: mergewindow.MergeableYes,
+		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}},
+	}
+	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, "main", "base")
 }
 
 // TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
@@ -471,7 +475,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	r := newPartCIGateRig(t)
 	snapshot := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
 	before := len(r.gitHubRequests())
-	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil); err != nil {
+	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil, &gateOpenHeads{repo: r.repo, number: 70}); err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
 	afterHead := r.gitHubRequests()

@@ -144,6 +144,9 @@ type Evaluator struct {
 	// OnPass records lease activity for each repository, even when its input is
 	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
 	OnPass func(ctx context.Context, repo string)
+	// OnReadinessConfirmed renews coverage for an already judged, unchanged input.
+	// The consumer must match the fingerprint before using the sweep's start.
+	OnReadinessConfirmed func(repo, input string, started time.Time)
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
@@ -677,6 +680,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		}
 	}
 	m.state = state
+	if e.OnReadinessConfirmed != nil && m.class == classCurrent &&
+		(state.pending == "" || state.pending == m.fingerprint) && s.ReadinessCurrent(m.now) {
+		e.OnReadinessConfirmed(m.repo, m.fingerprint, *s.GitHubReadinessCompleteAt)
+	}
 }
 
 // judge judges m's repository, which classify found due or held, a held one as if its retry time
@@ -825,6 +832,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
 	s.readAt = nil
+	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
 	} else {
@@ -837,6 +845,16 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := *observation
+			observed.ReadAt = time.Time{}
+			if observed.Rules != nil {
+				rules := *observed.Rules
+				rules.ReadAt = time.Time{}
+				observed.Rules = &rules
+			}
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string

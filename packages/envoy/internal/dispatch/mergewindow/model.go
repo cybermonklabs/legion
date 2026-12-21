@@ -17,13 +17,11 @@ import (
 // run from the CI runs of a head.
 const CheckRunName = contracts.MergeWindowCheck
 
-// BotCheckRunName is excluded from required-check readiness in the window and bot.
-// Requiring this check would make readiness circular.
+// BotCheckRunName is the context the Legion bot publishes and omits from its own admission.
 const BotCheckRunName = contracts.MergeBotCheck
 
-// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
-// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
-// circular.
+// OrderCheckRunName is the context for the window writer's rename. Only the
+// configured writer's name is exempt from admission.
 const OrderCheckRunName = "Legion merge order"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
@@ -161,23 +159,11 @@ type StackPlace struct {
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
 // FactsHead the head its recorded facts were read at. StoredHeadRef is the actual head branch;
-// HeadRef names only the selected stack layer. Approvals are the approval evidence of a
-// repository in review mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest
-// run of the configured approval check by the trusted App at Head, the head row's head, as the
-// loader's last read there found it. It is nil where that read found none, and also where the
-// check is unread (Unread holds UnreadApprovalCheck) and in review mode, where the loader reads
-// none. Each mode reads only its own evidence.
-// FailedChecks are every failed check name at ChecksHead, PassedChecks every name whose every
-// check run and commit status there passed, and RunningChecks every name with a check run or a
-// status there still running and none failed: delivery derives the three from one view of the
-// head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
-// GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
-// whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
-// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
-// says the stack was read at Head and
-// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// HeadRef names only the selected stack layer. GitHubReadiness supplies admission evidence.
+// FailedChecks, PassedChecks, RunningChecks and SuccessfulChecks describe the independent
+// CI settlement at ChecksHead for direct issue results. StatusContexts and CheckRuns preserve
+// the sources of that settlement. StackKnown says the stack was read at Head and
+// BaseRef. A nil Stack then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:

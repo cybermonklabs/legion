@@ -41,6 +41,7 @@ type GitHubReads interface {
 type PullRequestState struct {
 	Head        string
 	Base        string
+	BaseSHA     string
 	Merged      bool
 	Closed      bool
 	MergedAt    time.Time
@@ -164,6 +165,7 @@ type Bot struct {
 	// pending keeps every judged evaluation in order until its group record succeeds.
 	pending        map[string][]evaluated
 	passes         map[string]time.Time
+	confirmed      map[string]readinessConfirmation
 	dropped        map[string]int
 	nextEvaluation uint64
 
@@ -234,11 +236,17 @@ type evaluated struct {
 	evaluation mergewindow.Evaluation
 }
 
+type readinessConfirmation struct {
+	input   string
+	started time.Time
+}
+
 func (b *Bot) init() {
 	b.once.Do(func() {
 		b.wake = make(chan struct{}, 1)
 		b.pending = map[string][]evaluated{}
 		b.passes = map[string]time.Time{}
+		b.confirmed = map[string]readinessConfirmation{}
 		b.lastSeen, b.latest, b.outcomes = map[string]time.Time{}, map[string]evaluated{}, map[string]*outcomeState{}
 	})
 }
@@ -303,6 +311,42 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Lock()
 	b.passes[repo] = at
 	b.mu.Unlock()
+}
+
+// OnReadinessConfirmed records the coverage of an unchanged evaluation without
+// refreshing an evaluation made from different inputs. It performs no I/O.
+func (b *Bot) OnReadinessConfirmed(repo, input string, started time.Time) {
+	if b.Modes.Of(repo) == ModeOff || input == "" || started.IsZero() {
+		return
+	}
+	b.init()
+	b.mu.Lock()
+	prev := b.confirmed[repo]
+	if prev.started.After(started) || prev.started.Equal(started) && prev.input == input {
+		b.mu.Unlock()
+		return
+	}
+	b.confirmed[repo] = readinessConfirmation{input: input, started: started}
+	b.mu.Unlock()
+	select {
+	case b.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *Bot) readinessCurrent(repo string, seen *evaluated) bool {
+	now := b.now()
+	if seen.snapshot.ReadinessCurrent(now) {
+		return true
+	}
+	if seen.snapshot.Unread != "" || seen.evaluation.InputFingerprint == "" {
+		return false
+	}
+	b.mu.Lock()
+	confirmed := b.confirmed[repo]
+	b.mu.Unlock()
+	return confirmed.input == seen.evaluation.InputFingerprint &&
+		now.Sub(confirmed.started) <= mergewindow.GitHubReadBound
 }
 
 // Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
@@ -417,7 +461,8 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	// allocation failure supersedes this process's previous snapshot but contributes no record of
 	// its own. Keeping it as latest prevents an old local judgement from being reused on the next
 	// recheck.
-	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() ||
+		!b.readinessCurrent(repo, &seen) {
 		return true
 	}
 	log := b.log().With("repo", repo)
@@ -429,10 +474,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
-	// The window judges every open pull request of a bot repository (spec R12); the group is
-	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
-	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
-	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
@@ -468,6 +509,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		}
 		return false, "", false
 	}
+	if !b.readinessCurrent(repo, &seen) {
+		return true
+	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -492,23 +536,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	return true
 }
 
-// approvalSubjects is each of admissions whose pull request is an approval subject of s
-// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
-// unchanged.
-func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
-	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
-	for _, p := range s.PullRequests {
-		prs[p.Number] = p
-	}
-	kept := make([]mergewindow.Admission, 0, len(admissions))
-	for _, a := range admissions {
-		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
-			kept = append(kept, a)
-		}
-	}
-	return kept
-}
-
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
 // pull request's are read. In stage and land mode, while the ruleset does not require Legion
@@ -527,7 +554,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
 			admission.Kind = mergewindow.Free
 		}
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.DefaultBranch, bases[pr.BaseRef]).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])

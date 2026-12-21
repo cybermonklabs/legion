@@ -261,6 +261,9 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 // own context (unitContext), with its merge's credential minted before its journal row and its
 // posts (PrepareMerge).
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Member, mainAt string, first bool) (bool, string, error) {
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", nil
+	}
 	// The change lists are read first, so the reads of main and of the members below are the last
 	// reads before the post and the merge. A unit whose change list cannot be read writes nothing
 	// and waits for a later step: no merge takes a profile its read did not decide.
@@ -291,18 +294,16 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		if pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
 			return false, "", l.failFor(ctx, m, "member head, state or base changed")
 		}
+		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
+			return false, "", nil
+		}
 	}
-	// Facts can change while GitHub merges the unit before.
-	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
-	if err != nil || input != seen.evaluation.InputFingerprint {
-		return false, "", err
-	}
+	var unready Member
+	var readinessErr error
 	for _, m := range rest {
 		if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-			if errors.Is(err, errLandingWaits) {
-				return false, "", nil
-			}
-			return false, "", l.failFor(ctx, m, err.Error())
+			unready, readinessErr = m, err
+			break
 		}
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
@@ -319,6 +320,21 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 		}
 		mainAt = head
 	}
+	// The tested tree may still be valid after a base move, but the observations on
+	// the old base are not. Wait for a new evaluation before posting any success.
+	if head != seen.snapshot.BaseSHA {
+		return false, "", nil
+	}
+	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
+	if err != nil || input != seen.evaluation.InputFingerprint {
+		return false, "", err
+	}
+	if readinessErr != nil {
+		if errors.Is(readinessErr, errLandingWaits) {
+			return false, "", nil
+		}
+		return false, "", l.failFor(ctx, unready, readinessErr.Error())
+	}
 	if !leaseLeft(ctx, landUnitBudget) {
 		return false, "", nil
 	}
@@ -327,11 +343,17 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	if ctx, err = l.writes.PrepareMerge(ctx, l.s.Repo, workflows); err != nil {
 		return false, "", err
 	}
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", nil
+	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
 	if err != nil {
 		return false, "", err
 	}
 	for _, m := range unit {
+		if !l.b.readinessCurrent(l.s.Repo, &seen) {
+			return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
+		}
 		// A sweep's later read of this head must not take it as clear on what it read before.
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, "")); err != nil {
@@ -340,6 +362,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit, rest []Me
 	}
 	if err := l.store.PostedSuccess(ctx, id); err != nil {
 		return false, "", l.revokeAfter(ctx, id, "the merge bot stopped before the merge", err)
+	}
+	if !l.b.readinessCurrent(l.s.Repo, &seen) {
+		return false, "", l.revokeAfter(ctx, id, "GitHub readiness coverage expired", nil)
 	}
 	if stack {
 		return l.mergeStack(ctx, unit, id, mainAt, workflows)

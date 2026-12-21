@@ -1,20 +1,16 @@
 package main
 
 import (
-	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -38,16 +34,18 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 		t.Fatal("the boot requests bot judgements outside configured print mode")
 	}
 	head := strings.Repeat("1", 40)
+	base := strings.Repeat("b", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
 		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
 		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&pr, base)
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
 	}
 	for _, repo := range repos {
-		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("b", 40),
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			Admissions: []mergewindow.Admission{{Number: 7, Head: head, Kind: mergewindow.Free}}})
 	}
 
@@ -86,83 +84,6 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
 			if starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
-			}
-		})
-	}
-}
-
-type mergeableBootTransport struct {
-	graphQL atomic.Int32
-	base    *http.Transport
-}
-
-func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
-	t.Helper()
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(base.CloseIdleConnections)
-	return &mergeableBootTransport{base: base}
-}
-
-func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.Path == "/graphql" {
-		r.graphQL.Add(1)
-	}
-	return r.base.RoundTrip(req)
-}
-
-func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		modes   mergebot.Modes
-		barrier bool
-	}{
-		{"default off", nil, false},
-		{"every repository off", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeOff, "o/other": mergebot.ModeOff}, false},
-		{"one repository print", mergebot.Modes{mergewindowtest.Repo: mergebot.ModePrint, "o/other": mergebot.ModeOff}, true},
-		{"one repository stage", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage, "o/other": mergebot.ModeOff}, true},
-		{"one repository land", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeLand, "o/other": mergebot.ModeOff}, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			h := mergewindowtest.NewHarness(t, database)
-			head := h.Commit(h.Origin.SHA("main"), "approved head", map[string]string{"p.txt": "p\n"})
-			h.Issue("ACME-1", "ACME", 2, "M")
-			h.Open(1, "ACME-1", head, "b1", "main")
-			h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
-			h.Approve(1, head)
-			h.Settle(1, head)
-			h.Reconcile()
-			repos := []string{mergewindowtest.Repo, "o/other"}
-			since, err := mergeBotReadSince(t.Context(), database.Pool, repos, row.modes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			attributor := delivery.NewAttributor().WithMergeWindow(repos).WithMergeableReadSince(since)
-			before, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
-			if err != nil || len(before.PullRequests) != 1 {
-				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)
-			}
-			transport := newMergeableBootTransport(t)
-			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
-			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
-			if err := reconcile.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			after, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
-			if err != nil || len(after.PullRequests) != 1 {
-				t.Fatalf("after refresh: snapshot=%+v error=%v", after, err)
-			}
-			reads := transport.graphQL.Load()
-			wantBefore, wantReads := mergewindow.MergeableYes, int32(0)
-			if row.barrier {
-				wantBefore, wantReads = mergewindow.MergeableUnknown, 1
-			}
-			if before.PullRequests[0].Mergeable != wantBefore || after.PullRequests[0].Mergeable != mergewindow.MergeableYes ||
-				reads != wantReads || since.IsZero() == row.barrier {
-				t.Fatalf("barrier=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
-					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
 	}

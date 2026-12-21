@@ -451,7 +451,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
+			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": h.pullBody(number), "updated_at": h.day, "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": h.pullHeadRef(number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -498,7 +498,30 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 		}
 		suite := map[string]any{"app": map[string]any{"databaseId": mergebot.MergeBotApp}, "commit": map[string]any{"oid": p.Head}, "checkRuns": map[string]any{"pageInfo": page, "nodes": runs}}
 		commits := map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head, "checkSuites": map[string]any{"pageInfo": page, "nodes": []any{suite}}}}}}
-		return map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": fmt.Sprintf("feature-%d", p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		out := map[string]any{"id": fmt.Sprintf("PR_%d", p.Number), "number": p.Number, "state": state, "merged": p.Merged, "updatedAt": h.day, "headRefOid": p.Head, "headRefName": h.pullHeadRef(p.Number), "baseRefName": p.BaseRef, "isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "reviewDecision": "APPROVED", "reviews": map[string]any{"pageInfo": page, "nodes": []any{review}}, "labels": map[string]any{"nodes": []any{}}, "commits": commits}
+		if base := h.pullBaseSHA(p); base != "" {
+			out["baseRef"] = map[string]any{"target": map[string]string{"oid": base}}
+			if strings.Contains(request.Query, "statusCheckRollup") {
+				contexts := make([]any, 0, 2)
+				for i, name := range []string{"ci-ok", "pr-title"} {
+					conclusion := "SUCCESS"
+					if name == "pr-title" && p.Number == h.scenario.FailedTitle {
+						conclusion = "FAILURE"
+					}
+					contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
+						"databaseId": p.Number*10 + i, "status": "COMPLETED", "conclusion": conclusion,
+						"checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}})
+				}
+				out["readinessHead"] = map[string]any{"commit": map[string]string{"oid": p.Head},
+					"contexts": map[string]any{"pageInfo": page, "totalCount": len(contexts), "nodes": contexts}}
+				// No required context has run on the simulated test merge. Its parents
+				// bind the otherwise empty rollup to the immediate target and head.
+				testMerge := fmt.Sprintf("%x", sha256.Sum256([]byte(base+p.Head)))[:40]
+				out["potentialMergeCommit"] = map[string]any{"oid": testMerge, "parents": map[string]any{
+					"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}, "readinessMerge": nil}
+			}
+		}
+		return out
 	}
 	switch {
 	case strings.Contains(request.Query, "mergeQueue"):
@@ -516,7 +539,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 				nodes = append(nodes, pull(p))
 			}
 		}
-		repository["pullRequests"] = map[string]any{"pageInfo": page, "nodes": nodes}
+		repository["pullRequests"] = map[string]any{"totalCount": len(nodes), "pageInfo": page, "nodes": nodes}
 	case strings.Contains(request.Query, "pullRequest("):
 		for key, value := range request.Variables {
 			number, ok := value.(float64)
@@ -536,6 +559,26 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"data": data})
 	return 200, b
+}
+
+func (h *mergeBotRuntime) pullHeadRef(number int) string {
+	if h.scenario.Gates != nil {
+		return fmt.Sprintf("legion/ACME-%d", number)
+	}
+	return fmt.Sprintf("feature-%d", number)
+}
+
+func (h *mergeBotRuntime) pullBaseSHA(p runtimePull) string {
+	if p.BaseRef == "main" {
+		sha, _ := h.bareGit("rev-parse", "refs/heads/main")
+		return sha
+	}
+	for _, lower := range h.pulls {
+		if p.BaseRef == h.pullHeadRef(lower.Number) {
+			return lower.Head
+		}
+	}
+	return ""
 }
 
 // bareGit runs git on the stand-in's origin, committing as the stand-in, and answers its output
@@ -650,6 +693,18 @@ func (h *mergeBotRuntime) squash(i int) (string, int, string) {
 		return "", http.StatusInternalServerError, "move main: " + err.Error()
 	}
 	h.pulls[i].Merged, h.pulls[i].MergeCommit, h.pulls[i].MergedAt = true, commit, time.Now().UTC().Truncate(time.Second)
+	owner, name, _ := strings.Cut(h.repo(), "/")
+	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
+	h.publish("pull_request", map[string]any{"action": "closed", "number": p.Number, "repository": repo,
+		"pull_request": map[string]any{"number": p.Number, "state": "closed", "merged": true,
+			"merge_commit_sha": commit, "merged_at": h.pulls[i].MergedAt, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", h.repo(), p.Number),
+			"head": map[string]any{"sha": p.Head, "ref": h.pullHeadRef(p.Number), "repo": repo},
+			"base": map[string]any{"sha": h.pullBaseSHA(p), "ref": p.BaseRef, "repo": repo},
+		}})
+	h.publish("push", map[string]any{
+		"ref": "refs/heads/main", "before": main, "after": commit,
+		"repository": repo,
+	})
 	return commit, 0, ""
 }
 
@@ -663,7 +718,7 @@ func (h *mergeBotRuntime) stackLayers(top int) []int {
 	}
 	layers := []int{i}
 	for base := h.pulls[i].BaseRef; base != "main"; base = h.pulls[i].BaseRef {
-		i = slices.IndexFunc(h.pulls[:min(h.visible, len(h.pulls))], func(p runtimePull) bool { return fmt.Sprintf("feature-%d", p.Number) == base })
+		i = slices.IndexFunc(h.pulls[:min(h.visible, len(h.pulls))], func(p runtimePull) bool { return h.pullHeadRef(p.Number) == base })
 		if i < 0 || slices.Contains(layers, i) {
 			return nil
 		}

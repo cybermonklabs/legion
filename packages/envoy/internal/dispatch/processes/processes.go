@@ -126,9 +126,6 @@ type Instance struct {
 	EmbedderIdentity string
 	// FileStore is whether the process stores uploaded files in a bucket.
 	FileStore bool
-	// MergeableReadSince is this print process's database-clock boot cutoff. Zero registers no
-	// mergeability barrier. It is retained across re-admission but is not a liveness clock.
-	MergeableReadSince time.Time
 	// Clock is the clock Register's wait between two admissions and the heartbeat's ticks run on;
 	// nil means clock.Real(). Which rows are live is measured on the database's clock whatever it
 	// is, so a test hands a clocktest.Fake and moves it past Register's give-up while a live peer
@@ -549,11 +546,9 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors, and
+// server_process_excerpts_owed_by_document. Feature tables avoid locking the registry that every
+// page reads. The old mergeability barrier table stays for rollback.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -568,10 +563,6 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	var mergeableReadSince *time.Time
-	if !instance.MergeableReadSince.IsZero() {
-		mergeableReadSince = &instance.MergeableReadSince
-	}
 	if _, err := tx.Exec(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
@@ -582,23 +573,19 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
+			select instance, $12::integer from registered
 			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $11::integer from registered
 			on conflict (instance) do nothing
-		), excerpts as (
-			insert into server_process_excerpts_owed_by_document (instance)
-			select instance from registered
-			on conflict (instance) do nothing
 		)
-		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $12::timestamptz from registered where $12::timestamptz is not null
-		on conflict (instance) do update set read_since = excluded.read_since`,
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, RankLockOrder); err != nil {
 		return nil, err
 	}
 	return nil, nil

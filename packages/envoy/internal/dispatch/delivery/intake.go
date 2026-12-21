@@ -307,9 +307,8 @@ func (in *Intake) Run(ctx context.Context) {
 //
 // Every envelope is then handed to the merge window (applyWindow), which records a pull request's,
 // a push's, a review's, a checks settlement's, a merge group's and a merge_conflict's facts for its
-// repositories (windowRepos), from GitHub's body where the envelope carries one, with the approval
-// check of the intake's Attributor (WithApprovalCheck), whose run a settlement may ask the window's
-// reconcile to read, and ignores every other kind and repository. It comes after the handler, so
+// repositories (windowRepos), using GitHub's body where the envelope carries one.
+// A relevant event invalidates observed readiness separately. It comes after the handler, so
 // the head row the window reads is this event's. None of its facts is a delivery fact, so a review,
 // a settlement and a merge group are answered not handled. The window's facts, its journal's rows
 // (with the base branch the facts held before the envelope's, windowFormerBase, and, for a queue

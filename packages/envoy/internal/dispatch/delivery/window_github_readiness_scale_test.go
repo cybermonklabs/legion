@@ -193,19 +193,26 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	}
 }
 
-func TestGitHubReadinessLeavesLegacyRepositoryQueriesUnchanged(t *testing.T) {
+func TestGitHubReadinessDoesNotExpandTheOtherRepositoryCensus(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t, "acme/widgets", "acme/legacy")
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	seedWindowHead(t, ctx, r.pool, "acme/legacy", 7, "main")
+	var ordinaryLists atomic.Int64
 	fake.readinessQueryTime = func(repo, query string) {
-		if repo == "acme/legacy" && strings.Contains(query, "pullRequests(states:OPEN") &&
-			(!strings.Contains(query, "first:100") || !strings.Contains(query, "latestOpinionatedReviews") ||
-				strings.Contains(query, "statusCheckRollup") || strings.Contains(query, "potentialMergeCommit")) {
-			t.Errorf("legacy repository received an expanded census: %s", query)
+		if repo != "acme/legacy" || !strings.Contains(query, "pullRequests(states:OPEN") {
+			return
+		}
+		ordinaryLists.Add(1)
+		if !strings.Contains(query, "first:100") || strings.Contains(query, "latestOpinionatedReviews") ||
+			strings.Contains(query, "statusCheckRollup") || strings.Contains(query, "potentialMergeCommit") {
+			t.Errorf("the repository outside readiness scope received an expanded census: %s", query)
 		}
 	}
 	primeReadiness(t, r)
+	if ordinaryLists.Load() == 0 {
+		t.Fatal("the ordinary census never read the repository outside readiness scope")
+	}
 	var ready, legacy int
 	if err := r.pool.QueryRow(ctx, `select count(*) filter (where repo='acme/widgets'),
 		count(*) filter (where repo='acme/legacy') from pull_request_window_facts

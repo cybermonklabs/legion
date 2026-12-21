@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -56,14 +55,12 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
-	mergeWindow        []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	attributor         *delivery.Attributor
-	webDistDir         string
-	dashboardBuild     dashboard.Published
-	fileStore          files.Store
+	database       *store.Store
+	mergeWindow    []string
+	attributor     *delivery.Attributor
+	webDistDir     string
+	dashboardBuild dashboard.Published
+	fileStore      files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool

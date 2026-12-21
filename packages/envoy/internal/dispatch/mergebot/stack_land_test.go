@@ -207,9 +207,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 func landStack(t *testing.T, r *stagingRig, g *landingGitHub) {
 	t.Helper()
 	g.pending = 1
-	for range 3 {
-		r.step(t)
-	}
+	r.landSteps(t, g, 4)
 }
 
 // oneBody is the body of the one merge-async call the landing made.

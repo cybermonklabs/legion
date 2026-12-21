@@ -34,9 +34,7 @@ type botWindow struct {
 	asked   int
 }
 
-// newBotWindow is botWindow with the bot in mode. The head's first record holds no run of each
-// check lacks names: the window's view keeps a run it saw, so a later record cannot take it away.
-func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
+func newBotWindow(t *testing.T, mode string) *botWindow {
 	t.Helper()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
@@ -48,13 +46,7 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
-	h.CI.Failed(w.head, "pr-title", "private-names")
-	if len(lacks) > 0 {
-		h.CI.Lacks(w.head, lacks...)
-		h.SettleAsRecorded(1, w.head)
-	} else {
-		h.Settle(1, w.head)
-	}
+	h.Settle(1, w.head)
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string, _ int, _ mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
@@ -68,6 +60,7 @@ func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement
+	h.Evaluator.OnReadinessConfirmed = w.bot.OnReadinessConfirmed
 	h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 		w.hooked.Add(1)
 		w.bot.OnEvaluation(ctx, repo, s, e)

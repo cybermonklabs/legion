@@ -106,6 +106,8 @@ func TestMergeBotOrderLeavesOutWhatTheWindowHolds(t *testing.T) {
 // GitHub's stack read gives it (mergewindow.PullRequest.Stack).
 func stackedOn(p mergewindow.PullRequest, lower mergewindow.PullRequest) mergewindow.PullRequest {
 	p.BaseRef, p.Stack, p.StackKnown = lower.HeadRef, &mergewindow.StackPlace{Number: 7, Trunk: botBranch}, true
+	setStagingGitHubInputs(&p, lower.Head)
+	p.GitHubReadiness.Rules.Ref = botBranch
 	return p
 }
 
@@ -132,8 +134,8 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 
 	t.Run("the window's queue cap makes the top wait for a bottom it cannot free", func(t *testing.T) {
 		t.Parallel()
-		unapproved := bottom
-		unapproved.Approvals = nil
+		unapproved := stackBottom(readyPull(30, 2))
+		unapproved.GitHubReadiness.Review = "REVIEW_REQUIRED"
 		s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 			QueueCap: 5, PullRequests: []mergewindow.PullRequest{unapproved, top, other}}
 		// The conflict worker answers every question the verdict asks clean, so only the cap and
@@ -157,8 +159,9 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 
 	t.Run("the bot's readiness leaves out a bottom the window frees", func(t *testing.T) {
 		t.Parallel()
-		running := bottom
-		running.SuccessfulChecks = []string{"pr-title", "legion-verdict"}
+		running := stackBottom(readyPull(30, 2))
+		check := observedCheck(&running, mergebot.CIOKCheck)
+		check.State, check.Conclusion = "IN_PROGRESS", ""
 		g := mergebot.Build(botInput([]mergewindow.PullRequest{running, top, other}, 50))
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v: the top has no bottom to stand on", botMembers(g), want)
@@ -199,11 +202,13 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 		t.Parallel()
 		lost := top
 		lost.BaseRef = "branch-gone"
+		setStagingGitHubInputs(&lost, "the-head-of-branch-gone")
+		lost.GitHubReadiness.Rules.Ref = botBranch
 		g := mergebot.Build(botInput([]mergewindow.PullRequest{lost, other}, 50))
 		if want := []int{40}; !slices.Equal(botMembers(g), want) {
 			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
 		}
-		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactStack}}
+		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactState}}
 		if !leftOutEqual(g.LeftOut, want) {
 			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
 		}

@@ -182,6 +182,7 @@ type mergeBotRuntime struct {
 	pushBranches                                                           []string          // the branch patterns ci.yaml's push trigger names
 	ciComplete                                                             bool
 	sequence                                                               int
+	publishMu                                                              sync.Mutex
 	lastPublished                                                          uint64
 	ready                                                                  chan struct{}
 	commands                                                               []map[string]any
@@ -330,7 +331,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
-			parent, baseRef = h.pulls[0].Head, "feature-1"
+			parent, baseRef = h.pulls[0].Head, h.pullHeadRef(1)
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
@@ -382,7 +383,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, AppID: "15368", CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -484,7 +485,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		if err != nil {
 			return err.Error(), false
 		}
-		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, h.lastPublished), info.AckFloor.Stream >= h.lastPublished
+		h.publishMu.Lock()
+		last := h.lastPublished
+		h.publishMu.Unlock()
+		return fmt.Sprintf("ack=%d want=%d", info.AckFloor.Stream, last), info.AckFloor.Stream >= last
 	})
 	close(h.ready)
 	return h
@@ -586,14 +590,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 	owner, name, _ := strings.Cut(h.repo(), "/")
 	repo := map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}}
-	base := h.base
-	for _, lower := range h.pulls {
-		if p.BaseRef == fmt.Sprintf("feature-%d", lower.Number) {
-			base = lower.Head
-			break
-		}
-	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.pullHeadRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": h.pullBaseSHA(p), "repo": repo}}})
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -605,7 +602,7 @@ func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 	h.publish("pull_request_review", map[string]any{
 		"action": "submitted", "repository": map[string]any{"full_name": h.repo(), "name": name, "owner": map[string]any{"login": owner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.pullHeadRef(p.Number)}, "base": map[string]any{"ref": p.BaseRef}},
 	})
 }
 
@@ -657,6 +654,8 @@ func (h *mergeBotRuntime) listings() int {
 }
 
 func (h *mergeBotRuntime) publish(event string, body map[string]any) {
+	h.publishMu.Lock()
+	defer h.publishMu.Unlock()
 	h.sequence++
 	id := fmt.Sprintf("runtime-%s-%d", event, h.sequence)
 	// Match the JSON-decoded webhook objects the listener's normalizer receives.

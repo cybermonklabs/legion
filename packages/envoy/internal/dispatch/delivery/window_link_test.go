@@ -776,13 +776,12 @@ func linkReadOwed(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 	return owed
 }
 
-// seedWindowRepository records the window's last complete read of acme/widgets as just now, at
-// main's head "base", with ci-ok required.
+// seedWindowRepository supplies the coverage of a complete sweep at the fixture's base.
 func seedWindowRepository(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok}', now())`); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+		values ('acme/widgets', 'main', 'base', '{ci-ok}', now(), clock_timestamp())`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -795,24 +794,17 @@ func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank
 	}
 }
 
-// seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
-// head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a settlement of its checks there in which each check the
-// window's repository requires passed (recordGreenSettlement).
+// seedReadyPull writes a current observation independently of CI settlement.
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)
 	seedReadHead(t, ctx, pool, "acme/widgets", number, "open", issue)
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number), "head_sha": head, "base_ref": "main", "draft": "false"})
-	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	seedWindowObservation(t, ctx, pool, number, head)
 	recordGreenSettlement(t, ctx, pool, number, head)
 }
 
-// windowSnapshotNow is the moment a test hands LoadWindowSnapshot: the database's clock, which
-// stamps the repository's last complete read (merge_window_repositories.read_at,
-// seedWindowRepository and the pass's windowClock), so the snapshot's bound on that read's age
-// (mergewindow.GitHubReadBound) compares two readings of one clock, never the process's clock
-// against the database's.
+// windowSnapshotNow reads the same clock that seeded the sweep's timestamp.
 func windowSnapshotNow(t testing.TB, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
