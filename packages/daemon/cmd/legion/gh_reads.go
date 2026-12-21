@@ -28,12 +28,10 @@ const ghNoRulesVisibility = "no-rules"
 // `legion`, replaces with its stand-in check's (TestMain, testProvenCheckEnv).
 var ghProvenCheckSHA256 = ghroute.ReadsProvenCheckSHA256
 
-// leakguardCurl is the curl of the leak guard's curl reads in the guards that `legion gh`, `legion
-// leak-check` and `legion git-credential` build (leakguard.Options.Curl): `legion gh`'s, that
-// command's answer to the shared check's own visibility read (answerVisibilityRead), `legion
-// leak-check`'s, and the credential helper's fork read (readForkUpstream). It is empty in the
-// binary, where the guard then runs /usr/bin/curl; only tests set it, as they set
-// ghProvenCheckSHA256 (TestMain).
+// leakguardCurl is the curl of the leak guard's curl reads (leakguard.Options.Curl) in each guard
+// of `legion gh`, `legion leak-check` and `legion git-credential`, which leakguardOptions builds.
+// It is empty in the binary, where the guard then runs /usr/bin/curl; only tests set it, as they
+// set ghProvenCheckSHA256 (TestMain).
 var leakguardCurl string
 
 // leakguardLsRemoteOrigin is the origin of the reads with no credential in those same guards
