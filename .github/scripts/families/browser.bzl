@@ -9,9 +9,11 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 def browser_targets():
     """Declares the targets."""
     # Job test-arm64: the browser lane's run reads. Its negative control traces the read with the
-    # declared strace (ptrace), its stand-in gh kills the script's wrapper, its own grandparent,
-    # through /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel
-    # runs it alone. The reads and the stand-in read JSON with the declared jq.
+    # declared strace, which traces only the drive it starts and that drive's children, and its
+    # stand-in timeout kills the script's wrapper, its own parent, through $PPID: neither reaches
+    # past the sandbox, and no case reaches the network. A rate-limit case reads the clock to set a
+    # reset time and checks the wait the script asks for: exclusive, so Bazel runs it alone. The
+    # reads and the stand-in gh read JSON with the declared jq.
     tool_harness_test(
         name = "dispatch_browser_run_reads_test",
         src = "dispatch-browser-run-reads.test.sh",
@@ -22,10 +24,7 @@ def browser_targets():
             "testdata/gh-read/api-404.stderr",
             "testdata/gh-read/pages-json-404-slurp.stderr",
         ],
-        tags = [
-            "exclusive",
-            "no-sandbox",
-        ],
+        tags = ["exclusive"],
         tools = [
             "jq",
             "strace",
