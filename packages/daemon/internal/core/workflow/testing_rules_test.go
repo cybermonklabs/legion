@@ -386,6 +386,8 @@ func testingSequences() []sequence {
 
 	joinWaits := with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitJoin })
 	agentWaits := with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitAgent })
+	verifyingWaits := pending(with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitVerifying }), waitOf(3))
+	waitsOnNothing := pending(waitingOn(statesTesting(allYes), r3, "h2", 2), waitOf(3))
 	returned := returnedTo(waitingOn(statesTesting(unitFails), r3, "h2", 0), 200, 2, 1)
 
 	cFenceStart := with(attesting(), func(s *State) { s.Tested = []TestedStates{statesHeld("c", "c1", false, nil)} })
@@ -705,6 +707,24 @@ func testingSequences() []sequence {
 			control: "waitingTester takes a task that waits on anything but its attestation",
 			start:   agentWaits,
 			steps:   []step{{stateEvent(300), agentWaits, nil}, {NewTesting(310, CauseHeadMove, TestingWait{}), agentWaits, nil}},
+		},
+		{
+			name: "a tester's report of a task that waits on a verifying is no standing report: no state event or head move decides it, " +
+				"and its bound tells nothing and only stops being pending",
+			control: "standingTester takes a task that waits on a verifying, so its bound tells the owner what the task waits for",
+			start:   verifyingWaits,
+			steps: []step{
+				{stateEvent(300), verifyingWaits, nil},
+				{NewTesting(310, CauseHeadMove, TestingWait{}), verifyingWaits, nil},
+				{boundEvent(320, waitOf(3)), fired(verifyingWaits), nil},
+				{stateEvent(330), fired(verifyingWaits), nil},
+			},
+		},
+		{
+			name:    "the same report stands again once its task waits on nothing, and the states held decide it",
+			control: "standingTester refuses a report whose task waits on nothing, as it refuses one that waits on a verifying",
+			start:   waitsOnNothing,
+			steps:   []step{{stateEvent(300), movedOn(waitsOnNothing, 300, 3), statesPassed(3, passHandoff)}},
 		},
 		{
 			name:    "a testing event after a states fail returned the task changes nothing",
