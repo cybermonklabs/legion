@@ -10,7 +10,7 @@ import (
 
 func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 	t.Parallel()
-	const migration = 20261221081849
+	const migration = 20261221215755
 	ctx := t.Context()
 	st := emptyStore(t)
 	migrateThrough(t, st, migration-1)
@@ -23,12 +23,15 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 		('LEGION-826', 'LEGION-826', 'LEGION', 'Still waiting for its design gate', 'admitted', 1, 'in_progress', 'F', 1),
 		('LEGION-827', 'LEGION-827', 'LEGION', 'Readmitted after an older task start', 'admitted', 2, 'in_progress', 'G', 1),
 		('LEGION-828', 'LEGION-828', 'LEGION', 'Readmitted after an older run', 'admitted', 2, 'in_progress', 'H', 1)`,
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, next_change) values
+		('LEGION-831', 'LEGION-831', 'LEGION', 'Earlier run started before this next change', 'admitted', 2, 'in_progress', 'K', 1, 2)`,
 		`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, role, entry, branch)
 		values ('LEGION-822', 2, 'default', 'step', 1, 1, 'legion-legion-legion-822-planner', now(), 'ended', 'planner', 1, 'legion/LEGION-822'),
 		('LEGION-827', 1, 'default', 'step', 1, 1, 'legion-legion-legion-827-planner', now(), 'ended', 'planner', 1, 'legion/LEGION-827')`,
 		`insert into run_retros (issue, generation, tree, started_at) values
 		('LEGION-824', 1, 'LEGION-824', now()),
-		('LEGION-828', 1, 'LEGION-828', now())`,
+		('LEGION-828', 1, 'LEGION-828', now()),
+		('LEGION-831', 1, 'LEGION-831', now())`,
 		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, ever_opened) values
 		('LEGION-825', 'spec', 'doc-825', 1, 1, true),
 		('LEGION-826', 'spec', 'doc-826', 1, 1, true),
@@ -37,7 +40,7 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	const marked = `select key from issues where work_start is not null order by key`
-	if got, want := rowsAsText(t, st, marked), []string{"LEGION-821", "LEGION-822", "LEGION-824"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, st, marked), []string{"LEGION-821", "LEGION-822", "LEGION-824", "LEGION-831"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("work started for %q, want %q", got, want)
 	}
 
@@ -49,8 +52,20 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 		t.Errorf("a gate opened after the upgrade: %q took a legacy receipt", got)
 	}
 
-	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ('supervise', 'LEGION-825', '{"op":"start","role":"architect","childDesign":true}', 0, now(), ''),
+	execAll(t, st, `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-829', 'LEGION-825', 'LEGION', 'Design start queued', 'LEGION-825', 'admitted', 1, 'in_progress', 'I', 1),
+		('LEGION-830', 'LEGION-825', 'LEGION', 'Design task delivered', 'LEGION-825', 'admitted', 1, 'in_progress', 'J', 1)`,
+		`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
+		('legion-legion-legion-830-architect', 'legion', 'LEGION-825', 'LEGION-830', 'architect', 1, 'ses_child', '', 'ready', 0, 0, 0, 0),
+		('legion-legion-legion-825-architect', 'legion', 'LEGION-825', 'LEGION-825', 'architect', 1, 'ses_root', '', 'ready', 0, 0, 0, 0)`,
+		`insert into pending_task_deliveries (claim_token, delivery_id, task, generation, queued_at, delivered_at, role) values
+		('legion-legion-legion-830-architect', 'child-design:outbox:17',
+			'Design report: Own the design of LEGION-830. Report the completed design with handoff_complete and design_complete: true.', 1, now(), now(), 'architect'),
+		('legion-legion-legion-825-architect', 'outbox:18', 'Continue the existing task.', 1, now(), now(), 'architect')`,
+		`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('supervise', 'LEGION-829', '{"op":"start","tree":"LEGION-825","role":"architect","generation":1,"childDesign":true,"task":"Design report: Own the design of LEGION-829. Report the completed design with handoff_complete and design_complete: true."}', 0, now(), ''),
+		('supervise', 'LEGION-825', '{"op":"start","tree":"LEGION-825","role":"architect","generation":1}', 0, now(), ''),
 		('notice', 'LEGION-825', '{"kind":"design-report-needed"}', 0, now(), ''),
 		('notice', 'LEGION-825', '{"kind":"phase-finished"}', 0, now(), '')`,
 		`insert into processed_events (source, event_id) values
@@ -68,10 +83,22 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 	)`).Scan(&hasReceiptColumn); err != nil || hasReceiptColumn {
 		t.Fatalf("work-start column after rollback = %t (%v), want absent", hasReceiptColumn, err)
 	}
+	if got := rowsAsText(t, st, `select payload::text from outbox where kind = 'supervise' and issue = 'LEGION-829'`); len(got) != 0 {
+		t.Errorf("rollback left a design-only start queued: %q", got)
+	}
 	var keptStart bool
-	if err := st.Pool().QueryRow(ctx, `select payload = '{"op":"start","role":"architect"}'::jsonb
+	if err := st.Pool().QueryRow(ctx, `select payload = '{"op":"start","tree":"LEGION-825","role":"architect","generation":1}'::jsonb
 		from outbox where kind = 'supervise' and issue = 'LEGION-825'`).Scan(&keptStart); err != nil || !keptStart {
-		t.Errorf("rollback kept the queued supervise start without childDesign = %t (%v), want true", keptStart, err)
+		t.Errorf("rollback kept the compatible queued supervise start = %t (%v), want true", keptStart, err)
+	}
+	const pending = `select concat_ws('|', d.delivery_id, c.session, d.task,
+		(d.delivered_at is not null)::text, (d.confirmed_at is null)::text)
+		from pending_task_deliveries d join claims c on c.token = d.claim_token order by d.delivery_id`
+	if got, want := rowsAsText(t, st, pending), []string{
+		"child-design:outbox:17|ses_child||true|true",
+		"outbox:18|ses_root|Continue the existing task.|true|true",
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("rollback left pending deliveries %q, want %q", got, want)
 	}
 	if got, want := rowsAsText(t, st, `select payload->>'kind' from outbox where kind = 'notice' and issue = 'LEGION-825' order by id`), []string{"phase-finished"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rollback leaves notices %q, want only %q", got, want)
@@ -84,14 +111,14 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := rowsAsText(t, st, marked), []string{"LEGION-821", "LEGION-822", "LEGION-823", "LEGION-824"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, st, marked), []string{"LEGION-821", "LEGION-822", "LEGION-823", "LEGION-824", "LEGION-831"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("work started before the second upgrade for %q, want %q", got, want)
 	}
 }
 
 func TestWorkStartUpgradeReadsLegacyStepGenerations(t *testing.T) {
 	t.Parallel()
-	const version = 20261221081849
+	const version = 20261221215755
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)

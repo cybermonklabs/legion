@@ -298,12 +298,50 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
-// noReaderNoticeEnded writes how the notice row row of a pod no path can read ended for recipient,
+// The finish clears this mark under the row's lease. Clearing it before deleting the row
+// would let admission queue a second ask while the first could still run.
+type undeliveredDesignReport struct {
+	generation uint64
+	rehold     string
+}
+
+func (undeliveredDesignReport) Error() string {
+	return "design report request finished undelivered"
+}
+
+func designReportUndelivered(row record.OutboxRow, notice record.Notice) undeliveredDesignReport {
+	key := record.OutboxKey(cmp.Or(notice.ResendOf, row.ID))
+	return undeliveredDesignReport{generation: notice.DesignReportGeneration, rehold: reholdMark(key, notice.Resends)}
+}
+
+func (end undeliveredDesignReport) forget(ctx context.Context, tx pgx.Tx, records record.Store, issue string) error {
+	// A late forward failure for this attempt must not requeue it or release a newer ask's mark.
+	fresh, err := records.MarkProcessed(ctx, tx, reholdMarks, end.rehold)
+	if err != nil || !fresh {
+		return err
+	}
+	return record.NewStore().ForgetProcessed(ctx, tx, string(record.DesignReportNeededNotice), record.DesignReportNoticeKey(issue, end.generation))
+}
+
+func (r *outbox) noticeReholdEnded(ctx context.Context, reported reportedNotice, observed int64, mark, outcome string) error {
+	if reported.notice.Kind != record.DesignReportNeededNotice {
+		return r.noReaderRecordEnded(ctx, reported.issue, observed, reported.notice, store.NoReaderArchitect, mark, outcome)
+	}
+	end := undeliveredDesignReport{generation: reported.notice.DesignReportGeneration, rehold: mark}
+	if reported.claims != 0 {
+		return end
+	}
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return end.forget(ctx, tx, r.records, reported.issue)
+	})
+}
+
+// noReaderNoticeEnded writes how a notice of a pod no path can read ended for recipient,
 // on the store's record of that read (store.EndNoReaderNoticeTx): outcome is store.NoReaderDelivered
 // where the listener took the controller's publish, at this run's moment, or the reason the row
 // ended undelivered. The architect's delivery is noReaderNoticeDelivered's, which a re-hold's
-// report of the same publish fences. A notice of any other kind writes nothing. The record names
-// the row the store queued with it, so a copy the re-hold queued (record.Notice.ResendOf) writes
+// report of the same publish fences. A design-report request instead releases its mark at the finish.
+// The record names the row the store queued with it, so a copy (record.Notice.ResendOf) writes
 // the record of the row it copies. The outbox deletes a row it finishes, so this record is the one
 // word of how the notice ended that stays; a write that fails fails the run, and the row runs
 // again. A row that waits writes nothing. A row whose copy is queued in its place, or that a
@@ -313,6 +351,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 // message itself writes its record in its refused finish's own transaction instead
 // (refusedNoReaderEnd).
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
+	if notice.Kind == record.DesignReportNeededNotice {
+		return designReportUndelivered(row, notice)
+	}
 	return r.noReaderRecordEnded(ctx, row.Issue, row.ID, notice, recipient, "", outcome)
 }
 
@@ -330,13 +371,9 @@ func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 // itself; the refusal, as the row keeps it, follows it.
 const refusedNoReaderOutcome = "not delivered: the listener refused the message itself: "
 
-// refusedNoReaderEnd selects the record write for a row whose message the listener refused
-// (messageRefused, finishRefused). Only architect and controller notices are decoded.
-// noReaderNoticeRow selects the original row, and noReaderRecordEndedTx writes the end for that
-// row's recipient, as it does for ordinary endings. The outcome includes the refusal as the row
-// and its ERROR line keep it (kept), with no moment of delivery. endRefused runs the write before
-// the delete in the finish's own transaction, so both commit together or neither does. Other rows
-// return no write.
+// refusedNoReaderEnd supplies the record write to run in the same transaction as the delete.
+// A refused design-report request releases its mark. A refused notice of a pod no path can
+// read records the failure against the original row and the recipient.
 func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(context.Context, pgx.Tx) error, error) {
 	recipient := store.NoReaderArchitect
 	switch row.Kind {
@@ -356,6 +393,10 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 		notice = value
 	case record.ControllerNotice:
 		notice = record.Notice(value)
+	}
+	if notice.Kind == record.DesignReportNeededNotice {
+		end := designReportUndelivered(row, notice)
+		return func(ctx context.Context, tx pgx.Tx) error { return end.forget(ctx, tx, r.records, row.Issue) }, nil
 	}
 	observed, ok := noReaderNoticeRow(row.ID, notice)
 	if !ok {
@@ -558,7 +599,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",
 				"issue", issue, "kind", notice.Kind, "topic", topic, "key", key, "reason", reason, "state", held.State, "stopping", held.Stopping)
-			return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark, "not delivered: its architect stopped with its finished tree")
+			return r.noticeReholdEnded(ctx, reported, observed, mark, "not delivered: its architect stopped with its finished tree")
 		}
 	}
 	if notice.Resends >= len(noticeReholdDelays) {
@@ -572,7 +613,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
 			return r.spentKept(ctx, issue, reported.claims, key)
 		}
-		return r.noReaderRecordEnded(ctx, issue, observed, notice, store.NoReaderArchitect, mark,
+		return r.noticeReholdEnded(ctx, reported, observed, mark,
 			fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason))
 	}
 	due := r.now().Add(noticeReholdDelays[notice.Resends])

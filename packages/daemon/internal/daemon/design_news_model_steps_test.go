@@ -493,8 +493,8 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 
 // reenterChild is a person setting the child back to todo while its tree runs: its run starts
 // again as its next generation (workflow's ReenterChild), and the claims of its roles are kept with
-// whatever they hold. The gate stands open, so the child's first phase starts at once. The clear
-// left no record, so its agent's entry writes its record at the approved version, and each later
+// whatever they hold. The open gate lets the child's first phase start on its design report.
+// The clear left no record, so its agent's entry writes its record at the approved version, and each later
 // entry of the run writes its agent's record from the record of the agent before it, at that
 // version too (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the
 // child's own status before the todo, as the daemon's status write makes it: a todo that only
@@ -510,6 +510,7 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 		m.r.statusEvent(pathChild, child.Status)
 	}
 	m.r.reenter(pathChild)
+	reportDesign(m.t, m.r.pool, pathChild, m.r.engine, m.r.admission)
 	m.childGen++
 	m.clear(m.child)
 	for range 3 {
