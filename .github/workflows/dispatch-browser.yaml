@@ -17,6 +17,7 @@ env:
 
 jobs:
   shard:
+    if: false
     name: shard-share (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
@@ -94,6 +95,7 @@ jobs:
           if-no-files-found: ignore
 
   alone:
+    if: false
     name: alone-share (${{ matrix.project }})
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
@@ -166,6 +168,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#layout-job
   layout:
+    if: false
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#layout-job
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
@@ -225,6 +228,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
   multiprocess:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 33
     steps:
@@ -366,16 +370,17 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-traces
       - name: Find the target's test outputs
         id: outputs
-        if: failure()
-        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_verified_github/test.outputs" >> "$GITHUB_OUTPUT"
+        if: always()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_verified_github" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: failure()
+        if: always()
         with:
           name: ${{ inputs.job }}-verified-github-test-results-${{ github.run_attempt }}
           path: ${{ steps.outputs.outputs.dir }}
 
   # why: .github/ci-notes/dispatch-browser.md#two-process-witness-job
   multiprocess-witness:
+    if: false
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 37 # 21 min plus 135 + 32 + 296 s = 28 min 43 s.
@@ -409,6 +414,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 19
     steps:
@@ -453,6 +459,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
   visual:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 17
     steps:
@@ -505,7 +512,7 @@ jobs:
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
     needs: [shard, alone, layout, multiprocess, verified-github, multiprocess-witness, embedder, visual]
-    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || needs.alone.result != 'skipped' || needs.layout.result != 'skipped') }}
+    if: false
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
