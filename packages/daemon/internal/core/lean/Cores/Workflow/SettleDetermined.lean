@@ -259,21 +259,24 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.attests = next.attests :=
     fun ho => by rw [ho.1]
+  have hG := SettleAttest.entry_group_attests h
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact (hout (h3 hh hc ha)).trans rfl
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => (hout ho).trans rfl) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
+    · cases hg : (grouped T' && isStepPlace T' T'.«at»)
+      · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+        · exact (hout (h3 hh hc hg ha)).trans rfl
+        · refine SettleAttest.by_prop (h4 hh hc hg ha)
+            (fun hb => And.intro (h5 hh hc hg ha hb) (And.intro (h6 hh hc hg ha hb) (h7 hh hc hg ha hb)))
+            (fun ho => (hout ho).trans rfl) (fun hr => ?_)
+          obtain ⟨i5, i6, i7⟩ := hr
+          refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
+            (fun hr => ?_)
+          obtain ⟨j6, j7⟩ := hr
+          exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
+      · exact hG hh hc hg
     · exact (hout (h2 hh hc)).trans rfl
   · exact (hout (h1 hh)).trans rfl
 
@@ -935,7 +938,7 @@ theorem retro_movesFrom :
   dsimp only
   refine ⟨fun _ => ?_, fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
     fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
-    fun h => absurd h (by decide +kernel)⟩
+    fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel)⟩
   exact ⟨by decide +kernel, by decide +kernel⟩
 
 theorem retro_settled : OldSettled retroCase holdOut :=

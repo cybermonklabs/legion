@@ -135,6 +135,24 @@ close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlo
 def HeldBlocked (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
+/-- **A group whose first member waits for its agent** (INFRA-3570 joins, the one named proof exception of guarantee 1;
+CHECK 2026-12-21 04:30Z): `t` stands at a group of joined steps (`memberStanding`: it runs, waits for nothing, and its
+place is its group's first member), and the start of its member at `t`'s own place is held in the agent queue
+(`HeldStart`; Go's `waitMember`, `core/workflow/group.go:228-243`), whoever holds the agent. `t` waits for nothing, so
+`IdleCarried` finds no owed start or open run at `t.«at»`, and `NextMove`, which reads `t`'s own place, sees none of
+its other members' runs. The proof splits on the group's branches where the core enters, hands off or settles a
+group, and those branches are `sorry`s under `PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups` (`README.md`
+lists them); INFRA-6532's plan task t-progress-groups proves the family on a branch stacked on this one, with a
+`NextMove` and a `Carried` that read a group's members. `ProgressHeldChain.lean`'s `GH` reaches this state, gives a
+task outside it its move, and records the state a `Carried` widened to admit it reaches with no `NextMove` (`GH.cycle`):
+why the widening alone was dropped. -/
+def GroupHeadWaits (s : State) (t : Task) : Prop :=
+  memberStanding t t.«at» = true ∧ ∃ i, HeldStart s t i
+
+instance (s : State) (t : Task) : Decidable (GroupHeadWaits s t) :=
+  decidable_of_iff (memberStanding t t.«at» = true ∧ ∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨h, i, _, hi⟩ => ⟨h, i, hi⟩, fun ⟨h, i, hi⟩ => ⟨h, i, hi.1, hi⟩⟩
+
 /-! ## M6: what an attesting task waits for in another task -/
 
 /-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
@@ -235,8 +253,9 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   starts it before the next one), and each task that holds it can move. The blockers are well founded: an earlier held
   start that blocks `t` stands at a lower index (`EarlierHolds`: `j < i`), and its task's move is a smaller `NextMove`
   (the type is inductive), so every chain of held starts blocking each other is finite and ends in a held start a
-  running step blocks, whose task moves (`HeldChain.chain_ends`); no held start blocks itself through a chain
-  (`HeldChain.earlier_wf`, `ProgressHeldChain.lean`). -/
+  running step blocks, or in a joined step's own wait (`MemberWait`), whose task moves (`HeldChain.chain_ends`,
+  `HeldChain.memberWait_moves`); no held start blocks itself through a chain (`HeldChain.earlier_wf`,
+  `ProgressHeldChain.lean`). -/
   | held {t : Task} (i : Nat) : t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → Blocked s i →
       (∀ a, OccupantHolds s i a → ∃ u ∈ s.tasks, u.id = a.task) →
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
