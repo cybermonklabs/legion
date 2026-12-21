@@ -3184,6 +3184,25 @@ func checkAcceptanceReportRefused(t *testing.T, states []workflow.State, effects
 	}
 }
 
+// checkReportRefusedUnchanged holds that a case's one report, of key, is refused 409 with code and spent, and that it
+// leaves the tasks, runs and rows of the state start builds as they were.
+func checkReportRefusedUnchanged(start func() workflow.State, key, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		t.Helper()
+		wantKinds(t, "the report", effects[0], workflow.EffectRefuse)
+		if f := effects[0][0]; f.Refuse.Code != code || f.Refuse.Status != 409 {
+			t.Fatalf("the report answered %+v, want 409 %s", f.Refuse, code)
+		}
+		got, want := states[0], start()
+		if len(got.Applied) != len(want.Applied)+1 || !slices.ContainsFunc(got.Applied, func(a workflow.Applied) bool { return a.Key == key }) {
+			t.Fatalf("the report left applied %+v, want it spent", got.Applied)
+		}
+		if !reflect.DeepEqual(got.Tasks, want.Tasks) || !reflect.DeepEqual(got.Runs, want.Runs) || !reflect.DeepEqual(got.Rows, want.Rows) {
+			t.Fatalf("the refused report changed the tasks, runs or rows:\ntasks %+v\nruns %+v\nrows %+v", got.Tasks, got.Runs, got.Rows)
+		}
+	}
+}
+
 // takeOwnStart is the one-merge trace of Faults/MergeTakenOffMain.lean (oneMerge): m, the one task that
 // merges, needs x and waits at its merge's gate; x runs at its implementation step. x's own pull
 // request #31 is in state xPull, and the loader gives the state #31 for x's report; m's own #32 is in
@@ -3324,6 +3343,12 @@ func stepCases() []stepCase {
 
 	testingOpen := caseAt(3, false)
 	testingOpen.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+	// ungivenAcceptance is caseWorkerAcceptance with task b, a's acceptance run never given.
+	ungivenAcceptance := func() workflow.State {
+		s := caseWorkerAcceptance(true)
+		s.Runs[1].Given = false
+		return s
+	}
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
@@ -4483,6 +4508,67 @@ func stepCases() []stepCase {
 			start:  caseWorkerAcceptance(true),
 			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(true))},
 			check:  checkAcceptanceReportRefused,
+		},
+		{
+			// Rule 10a comes before rule 11: worker_report_to_own_acceptance_refused on a tree that lingers is still
+			// refused ACCEPTANCE_IS_SIGN_OFF. Were 10a read after the lingering tree's refusal, the report would be
+			// answered TREE_LINGERING.
+			name: "worker_report_to_own_acceptance_refused_lingering",
+			start: func() workflow.State {
+				s := caseWorkerAcceptance(false)
+				s.Lingers = true
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(false))},
+			check:  checkAcceptanceReportRefused,
+		},
+		{
+			// Rule 10 comes before rule 10a: worker_report_to_other_acceptance_refused with a's acceptance run never
+			// given. b's report resolves through the role's highest-entry run to a's acceptance, whose phase it reads, not
+			// b's implementing; such a report has left its phase only where it ran unreported, which a run never given
+			// did not, so rule 10 refuses it HANDOFF_NOT_CURRENT_PHASE, spent. Were 10a read before rule 10, the report
+			// would be answered ACCEPTANCE_IS_SIGN_OFF.
+			name:   "worker_report_to_other_acceptance_not_left",
+			start:  ungivenAcceptance(),
+			events: []workflow.Event{workflow.NewReport(300, caseWorkerAcceptanceReport(true))},
+			check:  checkReportRefusedUnchanged(ungivenAcceptance, "worker-acceptance", "HANDOFF_NOT_CURRENT_PHASE"),
+		},
+		{
+			// The entry into an owner's acceptance clears the completion of an earlier visit before holdsStart reads the
+			// move (enter), so it clears it where an open child holds the start too (childrenHold): task a, on the
+			// default line with the owner's acceptance after its tester (place 4), signed that acceptance off at 150 on an
+			// earlier visit, and its tester's pass moves it into the acceptance while the issue's child LEG-8 is open. a
+			// waits there for the children, and the acceptance's row holds no completion, so no settle after the wait
+			// reads the earlier sign-off as this visit's. Were the clear made after holdsStart, or only where it holds
+			// no start, the row would keep its completion of 150.
+			name: "children_hold_clears_stale_acceptance",
+			start: func() workflow.State {
+				s := caseAt(3, false)
+				s.Tasks[0].Line = slices.Insert(s.Tasks[0].Line, 3,
+					workflow.LineStep{Phase: workflow.Accepting, Role: workflow.Architect, Claim: genOwner, Type: "acceptance", Owner: true})
+				s.MovedAt = 160
+				s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+				s.Runs = append(s.Runs, workflow.Run{Task: "a", Place: 4, Role: workflow.Architect, Claim: genOwner})
+				s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Architect, Completed: 150})
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewReport(200, testerPass)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the tester's pass into an acceptance an open child holds", effects[0], workflow.EffectAwaitChildren,
+					workflow.EffectNotice, workflow.EffectEndStep)
+				s := states[0]
+				if a := s.Tasks[0]; a.At != 4 || a.State != workflow.TaskAwaitingChildren || s.ChildrenWait.Start != workflow.Accepting {
+					t.Fatalf("the pass left task a at %d (%s), the wait %+v; want it awaiting its children at its acceptance, 4",
+						a.At, a.State, s.ChildrenWait)
+				}
+				i := slices.IndexFunc(s.Rows, func(row workflow.Row) bool {
+					return row.Task == "a" && row.Place == 4 && row.Role == workflow.Architect
+				})
+				if i < 0 || s.Rows[i].Completed != 0 {
+					t.Fatalf("the acceptance's rows after the held entry are %+v, want a's row at 4 kept with its earlier sign-off cleared",
+						s.Rows)
+				}
+			},
 		},
 		{
 			// api's TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting, in the core: task a stands
@@ -5942,30 +6028,67 @@ func TestStepAgreesWithLean(t *testing.T) {
 // parity: 1797853764, where the settle's round runs the owner's sign-off pass first, so s's retro is owed and d waits
 // for its agent; and 1797854307, where the entry into an acceptance clears the completion of an earlier visit (enter's
 // visit guard). That lane's generator is not this tree's, so each seed is held as its recorded step,
-// testdata/s4_seed_<seed>.json (the state before it and its event, as encoding/json wrote them), and Go and the copy
-// must agree on it.
+// testdata/s4_seed_<seed>.json: the state before it and its event as that lane recorded them, and Go's answer to them on
+// this tree, the state after and the effects, each as encoding/json wrote it. Go must still give that answer
+// (recordedS4Seed), and the copy must agree with Go on the step.
 var s4Seeds = []uint64{1797853764, 1797854307}
+
+// s4SeedStep is a recorded step of s4Seeds, its answer kept as the encoding the record holds.
+type s4SeedStep struct {
+	Before  workflow.State
+	Event   workflow.Event
+	After   json.RawMessage
+	Effects json.RawMessage
+}
+
+// recordedS4Seed reads seed's recorded step and holds Go's Step to its answer: Step's state after the event and its
+// effects, as encoding/json encodes them, are the recorded after and effects, compacted, byte for byte. So a change
+// of Go's answer on the seed fails here, whether or not the copy changes with it; where the change is meant, the
+// fixture's after and effects are rewritten as Step's encodings, its before and event kept.
+func recordedS4Seed(t *testing.T, seed uint64) s4SeedStep {
+	t.Helper()
+	raw, err := os.ReadFile(fmt.Sprintf("testdata/s4_seed_%d.json", seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded s4SeedStep
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatalf("seed %d: decode the recorded step: %v", seed, err)
+	}
+	if len(recorded.Before.Tasks) == 0 || recorded.Event.Kind == "" {
+		t.Fatalf("seed %d: the recorded step holds no task or no event: this case proves nothing", seed)
+	}
+	after, effects := workflow.Step(recorded.Before, recorded.Event)
+	for _, answer := range []struct {
+		name     string
+		got      any
+		recorded json.RawMessage
+	}{{"after", after, recorded.After}, {"effects", effects, recorded.Effects}} {
+		got, err := json.Marshal(answer.got)
+		if err != nil {
+			t.Fatalf("seed %d: encode Go's %s: %v", seed, answer.name, err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, answer.recorded); err != nil {
+			t.Fatalf("seed %d: the recorded step's %s: %v", seed, answer.name, err)
+		}
+		if want := compact.Bytes(); !bytes.Equal(got, want) {
+			at := 0
+			for at < len(got) && at < len(want) && got[at] == want[at] {
+				at++
+			}
+			t.Errorf("seed %d: Go's %s differs from the recorded one from byte %d: Go has …%s…, the record …%s…", seed,
+				answer.name, at, got[max(at-60, 0):min(at+60, len(got))], want[max(at-60, 0):min(at+60, len(want))])
+		}
+	}
+	return recorded
+}
 
 func TestS4SeedsAgreeWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
 	for _, seed := range s4Seeds {
-		raw, err := os.ReadFile(fmt.Sprintf("testdata/s4_seed_%d.json", seed))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var recorded struct {
-			Before  workflow.State
-			Event   workflow.Event
-			After   workflow.State
-			Effects []workflow.Effect
-		}
-		if err := json.Unmarshal(raw, &recorded); err != nil {
-			t.Fatalf("seed %d: decode the recorded step: %v", seed, err)
-		}
-		if len(recorded.Before.Tasks) == 0 || recorded.Event.Kind == "" {
-			t.Fatalf("seed %d: the recorded step holds no task or no event: this case proves nothing", seed)
-		}
+		recorded := recordedS4Seed(t, seed)
 		d, err := compareWithLean(leancopy.Copy, goWorkflow, recorded.Before, []workflow.Event{recorded.Event}, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)

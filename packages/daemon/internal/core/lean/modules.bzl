@@ -1544,8 +1544,7 @@ MODULES = {
     ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
-        "Cores.Workflow.SettleFixpoint",
-        "Cores.Workflow.SignOffRules",
+        "Cores.Workflow.SettlePasses",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",

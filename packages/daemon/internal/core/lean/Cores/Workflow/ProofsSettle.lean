@@ -13,7 +13,7 @@ nothing or stood at its owner's acceptance waiting for nothing, held waiting for
 `end_step` or a `join` of its id. One pass of the attestation settle (`settlePass`) does so with no acceptance case
 (`settled_pass`), the owner's sign-off pass (`settleSignOffs`) moves only a task that stands at its acceptance and
 ends its step (`settled_signOffs`), and what each does composes (`SettledR.trans`), so the settle, its round (the
-pass, then the sign-off pass) repeated until a round changes nothing, does so too (`settled_settle`). What the rule
+sign-off pass, then the pass) repeated until a round changes nothing, does so too (`settled_settle`). What the rule
 makes each pass do, `settle_moves`, is in `SettleAttest.lean`.
 
 The settle finds a task by its id (`taskIndex` answers the first task of that id), so where two
@@ -1352,7 +1352,7 @@ theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved s
   · exact Or.inr (Or.inr ⟨hp, Or.inl hw⟩)
   · exact Or.inr (Or.inr ⟨hp, Or.inr hf⟩)
 
-/-- What the settle, its round the pass and then the owner's sign-off pass, may have done by `x` to task `j` of
+/-- What the settle, its round the owner's sign-off pass and then the pass, may have done by `x` to task `j` of
 `st0`: what a pass may do (`Moved`), or, where the task stood at its owner's acceptance waiting for nothing, its
 sign-off's move, which ends its step or holds it waiting for its attestation at the merge's gate. -/
 def MovedR (st0 x : Stepping) (m : List Effect) (j : Nat) : Prop :=
@@ -1463,7 +1463,7 @@ theorem settled_signOffs (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     (fun _ _ _ hb hlt hNb hcur hs => hb.trans (settled_signOffMove hlt hNb hcur hs _ _ (endingOf_task _ _ _ _ _) _))
     st hN (SettledR.refl st)
 
-/-- The settle, its round (the pass, then the owner's sign-off pass) repeated until a round changes nothing, meets
+/-- The settle, its round (the owner's sign-off pass, then the pass) repeated until a round changes nothing, meets
 `SettledR`. -/
 theorem settled_settle (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     SettledR st (settleAttestations st) :=
@@ -1516,7 +1516,7 @@ only adds effects `m`, and leaves each task as it was, or made done with its wai
 reads no wait), or, only where the task waited for its attestation, implements nothing, or stood at its owner's
 acceptance waiting for nothing (`AtAcceptance`, where the sign-off pass reads a sign-off), waiting for its attestation,
 or ended (`end_step`) or asked to rejoin (`join`) by an effect of `m` that names it. The settle repeats its round (the
-pass, then the owner's sign-off pass) until a round changes nothing; each pass so moves (`pass_moves_frame`), with no
+owner's sign-off pass, then the pass) until a round changes nothing; each pass so moves (`pass_moves_frame`), with no
 acceptance case, and the sign-off pass moves only a task at its acceptance and ends its step or holds it waiting
 (`settled_signOffs`), so the settle does. `settle_moves` in `SettleAttest.lean` adds what the rule makes each pass do.
 `hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the

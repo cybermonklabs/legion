@@ -7,8 +7,8 @@ import Cores.Workflow.SettleRepeat
 # The owner's sign-off pass, and the settle's rounds over it (INFRA-6532 S4)
 
 Go's `settleSignOffs` (`core/workflow/settle.go`) is the owner's sign-off pass: one loop over the tasks that moves each
-task signed off at its acceptance. Each round of Go's `settleAttestations` (`core/workflow/attest.go`) is the pass of
-the attestation settle, then this pass (`attestRound`, `Step.lean`), until a round changes nothing.
+task signed off at its acceptance. Each round of Go's `settleAttestations` (`core/workflow/attest.go`) is this pass,
+then the pass of the attestation settle (`attestRound`, `Step.lean`), until a round changes nothing.
 
 Every proof that a property survives the sign-off pass, the attestation pass or the settle reads it here, once:
 
