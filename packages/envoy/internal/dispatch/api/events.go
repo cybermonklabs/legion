@@ -62,8 +62,7 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is also read as the acting person (refs.QueueBacklinkCounts, which drops an edge whose
-//     source that person may not see), while this key names no person, so the kept bytes carry
+//     is also read as the acting person, while this key names no person, so the kept bytes carry
 //     the count the reader that filled them was given. Every node Dispatch writes today is
 //     visible to everyone who may read its project (refs/visibility.go), so the two readings
 //     are one; a node kind reserved for its author would have to be named in this key.

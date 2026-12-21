@@ -218,6 +218,7 @@ var checkKinds = map[string]checkClass{
 	"asks.asks_resolution_state_check":                                                rowInvariant,
 	"ask_rewrites.ask_rewrites_finished":                                              rowInvariant,
 	"ask_blocks.ask_blocks_check":                                                     rowInvariant,
+	"backlink_count_epochs.backlink_count_epochs_id_check":                            singleton,
 	"block_grammar_owed.block_grammar_owed_kind_check":                                onlySQL("migrations seed this queue; Go drains it but does not choose its stored kinds"),
 	"broker_revocations.broker_revocations_check":                                     rowInvariant,
 	"broker_revocations.broker_revocations_email_check":                               canonicalText,
