@@ -752,9 +752,10 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's.
+# apply-order test pairs the head's, and the rows of .github/ci-images.yaml whose base digest
+# //.github/scripts:check_ci_images_package admits for a row only main builds.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -765,6 +766,11 @@ change_base(
 change_base(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+)
+
+change_base(
+    name = "ci_images_base",
+    paths = [".github/ci-images.yaml"],
 )
 
 # The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
