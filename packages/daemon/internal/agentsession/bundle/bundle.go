@@ -270,17 +270,24 @@ func index(files fs.FS, b Bundle, problem *LoadError) (skills []agentdef.Skill, 
 				d.Name = strings.TrimSuffix(name, ".md")
 			}
 			d.Name = b.Name + ":" + d.Name
-			var agentProblem LoadError
-			definitionParts(d, false, &agentProblem)
-			for _, part := range agentProblem.Parts {
-				problem.add(path, part)
+			// Claude Code does not apply these keys to plugin agents. Refuse rather than
+			// silently dropping a guard or a server the author expects to use.
+			if d.Hooks != nil {
+				problem.add(path, "hooks is not supported in a bundle agent")
+			}
+			if d.MCPServers != nil {
+				problem.add(path, "mcpServers is not supported in a bundle agent")
 			}
 			if seen[d.Name] {
 				problem.add(path, "duplicate agent "+d.Name)
 				continue
 			}
 			seen[d.Name] = true
-			d.Path = filepath.Join(b.Root, filepath.FromSlash(path))
+			d.Path, err = realPath(filepath.Join(b.Root, filepath.FromSlash(path)))
+			if err != nil {
+				problem.add(path, err.Error())
+				continue
+			}
 			agents = append(agents, d)
 		}
 	}

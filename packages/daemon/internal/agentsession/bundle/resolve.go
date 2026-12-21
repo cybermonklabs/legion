@@ -32,13 +32,13 @@ func Resolve(root agentdef.Definition, clientSupplied bool, c Config, bundles []
 		if err != nil {
 			return Extensions{}, fmt.Errorf("workspace %s: %w", workspace, err)
 		}
-		paths := append([]string{c.Path, root.Path}, c.Bundles...)
+		paths := []string{c.Path, root.Path}
 		for _, b := range bundles {
 			paths = append(paths, b.Root)
 		}
 		for _, path := range paths {
 			if path != "" {
-				if _, err := outsideWorkspace(path, realWorkspace); err != nil {
+				if err := outsideWorkspace(path, realWorkspace); err != nil {
 					return Extensions{}, err
 				}
 			}
@@ -134,29 +134,31 @@ func checkServerNames(specs []mcpclient.ServerSpec) error {
 // CheckSource returns the source's real path, refusing a source inside the workspace. Call it
 // before reading a source when the workspace is already known, not just after loading it.
 func CheckSource(path, workspace string) (string, error) {
-	if workspace == "" {
-		return realPath(path)
+	source, err := realPath(path)
+	if err != nil || workspace == "" {
+		return source, err
 	}
 	realWorkspace, err := workspacePath(workspace)
 	if err != nil {
 		return "", fmt.Errorf("workspace %s: %w", workspace, err)
 	}
-	return outsideWorkspace(path, realWorkspace)
-}
-
-func outsideWorkspace(path, realWorkspace string) (string, error) {
-	resolved, err := realPath(path)
-	if err != nil {
-		return "", fmt.Errorf("extension source %s: %w", path, err)
-	}
-	rel, err := filepath.Rel(realWorkspace, resolved)
-	if err != nil {
+	if err := outsideWorkspace(source, realWorkspace); err != nil {
 		return "", err
 	}
-	if filepath.IsLocal(rel) {
-		return "", fmt.Errorf("extension source %s is inside workspace %s", resolved, realWorkspace)
+	return source, nil
+}
+
+// Loaded sources may have been replaced by the time a session starts. Compare the
+// recorded real path rather than looking up the file as it exists now.
+func outsideWorkspace(source, realWorkspace string) error {
+	rel, err := filepath.Rel(realWorkspace, source)
+	if err != nil {
+		return err
 	}
-	return resolved, nil
+	if filepath.IsLocal(rel) {
+		return fmt.Errorf("extension source %s is inside workspace %s", source, realWorkspace)
+	}
+	return nil
 }
 
 func realPath(path string) (string, error) {

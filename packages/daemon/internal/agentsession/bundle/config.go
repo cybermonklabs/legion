@@ -17,7 +17,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config is harness.extensions. Path identifies the file it came from; it is not a YAML setting.
+// Config is harness.extensions. Path is the real path of the file read at load time,
+// not a YAML setting.
 type Config struct {
 	Path            string         `yaml:"-"`
 	Hooks           map[string]any `yaml:"hooks"`
@@ -110,24 +111,37 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 	if raw == nil {
 		return nil
 	}
+	object := decodeObject(raw, where, problem)
+	if object == nil {
+		return nil
+	}
+	var rep *strings.Replacer
 	if src.Kind == hooks.SourceBundle {
-		// Replace decoded strings rather than substituting into JSON: a path may contain a quote.
-		object := decodeObject(raw, where, problem)
-		if object == nil {
-			return nil
-		}
-		rep := replacePluginPaths(src)
-		for _, value := range object {
-			groups, _ := value.([]any)
-			for _, group := range groups {
-				matcher, _ := group.(map[string]any)
-				handlers, _ := matcher["hooks"].([]any)
-				for _, handler := range handlers {
-					h, _ := handler.(map[string]any)
+		rep = replacePluginPaths(src)
+	}
+	for _, event := range slices.Sorted(maps.Keys(object)) {
+		groups, _ := object[event].([]any)
+		for gi, group := range groups {
+			matcher, _ := group.(map[string]any)
+			handlers, _ := matcher["hooks"].([]any)
+			for hi, handler := range handlers {
+				h, _ := handler.(map[string]any)
+				if rep != nil {
 					expandCommand(h, rep.Replace)
+					continue
+				}
+				at := fmt.Sprintf("%s[%d].hooks[%d]", event, gi, hi)
+				command, _ := h["command"].(string)
+				refuseHookPluginPath(command, at+".command", where, problem)
+				args, _ := h["args"].([]any)
+				for i, arg := range args {
+					s, _ := arg.(string)
+					refuseHookPluginPath(s, fmt.Sprintf("%s.args[%d]", at, i), where, problem)
 				}
 			}
 		}
+	}
+	if rep != nil {
 		raw = jsonObject(object, where, problem)
 	}
 	specs, err := hooks.ParseHooks(src, raw)
@@ -141,6 +155,14 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
 		problem.add(where, err.Error())
 	}
 	return specs
+}
+
+func refuseHookPluginPath(s, field, where string, problem *LoadError) {
+	for _, key := range []string{"${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"} {
+		if strings.Contains(s, key) {
+			problem.add(where, fmt.Sprintf("%s: unsupported placeholder %s outside a bundle", field, key))
+		}
+	}
 }
 
 func expandCommand(object map[string]any, expand func(string) string) {

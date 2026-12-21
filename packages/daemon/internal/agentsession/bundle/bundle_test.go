@@ -121,8 +121,8 @@ mcpServers: {srv: {command: "${UNSUPPORTED}/srv"}}
 Run the guard.
 `)
 			want := []string{
-				"agents/guarded.md: hooks: event UserPromptSubmit",
-				"agents/guarded.md: mcpServers: srv.command: unsupported placeholder ${UNSUPPORTED}",
+				"agents/guarded.md: hooks is not supported in a bundle agent",
+				"agents/guarded.md: mcpServers is not supported in a bundle agent",
 			}
 			if otherHook {
 				write(t, dir, "hooks/hooks.json", `{"hooks":{"PermissionRequest":[]}}`)
@@ -140,6 +140,51 @@ Run the guard.
 			}
 		})
 	}
+}
+
+func TestUnsupportedHookSources(t *testing.T) {
+	t.Run("skill", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, ".claude-plugin/plugin.json", `{"name":"skillhooks"}`)
+		write(t, dir, "skills/guard/SKILL.md", "---\ndescription: Guard a tool.\nhooks: {PreToolUse: [{hooks: [{type: command, command: 'true'}]}]}\n---\nGuard a tool.\n")
+		_, err := LoadBundle(dir, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "skills/guard/SKILL.md") || !strings.Contains(err.Error(), "hooks in a skill") {
+			t.Fatalf("LoadBundle = %v; want the skill's hooks refused", err)
+		}
+	})
+	t.Run("bundle agent", func(t *testing.T) {
+		dir := t.TempDir()
+		write(t, dir, ".claude-plugin/plugin.json", `{"name":"agenthooks"}`)
+		write(t, dir, "agents/guarded.md", `---
+name: guarded
+model: demo/model
+hooks: {PreToolUse: [{hooks: [{type: command, command: "${CLAUDE_PLUGIN_ROOT}/guard"}]}]}
+mcpServers: {srv: {url: "https://example.invalid/mcp"}}
+---
+Guard a tool.
+`)
+		_, err := LoadBundle(dir, t.TempDir())
+		var refusal *LoadError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("LoadBundle = %v; want bundle-agent extensions refused", err)
+		}
+		for _, field := range []string{"hooks", "mcpServers"} {
+			if !slices.Contains(refusal.Parts, "agents/guarded.md: "+field+" is not supported in a bundle agent") {
+				t.Errorf("bundle-agent refusal omitted %s: %v", field, refusal.Parts)
+			}
+		}
+	})
+	t.Run("outside a bundle", func(t *testing.T) {
+		def := definition(t, `hooks: {PreToolUse: [{hooks: [{type: command, command: "${CLAUDE_PLUGIN_ROOT}/guard", args: ["${CLAUDE_PLUGIN_DATA}"]}]}]}`)
+		_, defErr := Resolve(def, false, Config{}, nil, "")
+		_, _, _, configErr := LoadConfig(Config{Hooks: def.Hooks}, t.TempDir())
+		for _, err := range []error{defErr, configErr} {
+			if err == nil || !strings.Contains(err.Error(), "command: unsupported placeholder ${CLAUDE_PLUGIN_ROOT}") ||
+				!strings.Contains(err.Error(), "args[0]: unsupported placeholder ${CLAUDE_PLUGIN_DATA}") {
+				t.Errorf("got %v; want both plugin placeholders refused outside a bundle", err)
+			}
+		}
+	})
 }
 
 func TestClientDefinitionRefused(t *testing.T) {
@@ -199,8 +244,6 @@ func TestResolveRefusesWorkspaceSources(t *testing.T) {
 		def        agentdef.Definition
 		cfg        Config
 	}{
-		{name: "bundle", path: inside, cfg: Config{Bundles: []string{inside}}},
-		{name: "bundle symlink", path: inside, cfg: Config{Bundles: []string{link}}},
 		{name: "configuration", path: config, cfg: Config{Path: config}},
 		{name: "definition", path: defPath, def: def},
 	} {
@@ -210,6 +253,11 @@ func TestResolveRefusesWorkspaceSources(t *testing.T) {
 				t.Fatalf("got %v; want refusal naming real path %s", err, tc.path)
 			}
 		})
+	}
+	for _, path := range []string{inside, link} {
+		if _, err := CheckSource(path, workspace); err == nil || !strings.Contains(err.Error(), inside) {
+			t.Fatalf("preflight of %s did not refuse its real path %s: %v", path, inside, err)
+		}
 	}
 	b, err := LoadBundle(link, t.TempDir())
 	if err != nil {
@@ -231,6 +279,33 @@ func TestResolveRefusesWorkspaceSources(t *testing.T) {
 			t.Fatalf("extensions outside an executor-only workspace were refused: %+v, %v", ext, err)
 		}
 	})
+}
+
+func TestResolveKeepsLoadedSourceProvenance(t *testing.T) {
+	base := t.TempDir()
+	workspace := filepath.Join(base, "work")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(base, "config-revision")
+	config := write(t, old, "harness.yaml", "{}")
+	defPath := write(t, old, "agent.md", "---\nname: lead\nmodel: demo/model\n---\nPrompt\n")
+	plugin := filepath.Join(old, "plugin")
+	write(t, plugin, ".claude-plugin/plugin.json", `{"name":"pinned"}`)
+	def, err := agentdef.Load(defPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := LoadBundle(plugin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, filepath.Join(base, "retired-revision")); err != nil {
+		t.Fatal(err)
+	}
+	if ext, err := Resolve(def, false, Config{Path: config}, []Bundle{b}, workspace); err != nil || ext.Digest == "" {
+		t.Fatalf("the disappearance of a loaded revision invalidated its provenance: %+v, %v", ext, err)
+	}
 }
 
 func TestResolveMerge(t *testing.T) {

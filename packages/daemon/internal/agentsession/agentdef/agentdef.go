@@ -466,5 +466,8 @@ func ParseSkill(name, path string, data []byte) (Skill, error) {
 	if err != nil {
 		return Skill{}, fmt.Errorf("skill %s: %w", path, err)
 	}
+	if fm.Hooks != nil {
+		return Skill{}, fmt.Errorf("skill %s: hooks in a skill are not supported; declare them in hooks/hooks.json or in an agent definition", path)
+	}
 	return Skill{Name: name, Description: strings.TrimSpace(fm.Description), Path: path}, nil
 }
