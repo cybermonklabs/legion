@@ -832,24 +832,11 @@ jobs:
         if: steps.restores.outputs.dispatch-build-cache == 'true'
         id: builds
         run: |
-          for build in previous first-rollout base retry-rollback rank-first; do
+          for build in previous first-rollout; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
-          echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout:$RUNNER_TEMP/dispatch-base:$RUNNER_TEMP/dispatch-retry-rollback:$RUNNER_TEMP/dispatch-rank-first" >> "$GITHUB_ENV"
-      # Restored only: ci-caches.yaml's dispatch-builds job fills each on main. The keyed-write
-      # rollback build shares the previous build's family and path, since a cache entry's version
-      # includes its path, so it is restored first and moved aside; where the previous release is
-      # that commit, the previous build's entry serves both.
-      - id: retry-rollback
-        if: steps.restores.outputs.dispatch-build-cache == 'true' && steps.builds.outputs.previous != steps.builds.outputs.retry-rollback
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.retry-rollback }}
-      - name: Keep the restored rollback build apart from the previous release
-        if: steps.retry-rollback.outputs.cache-hit == 'true'
-        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
+          echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout" >> "$GITHUB_ENV"
+      # Restored only: ci-caches.yaml's dispatch-builds job fills each on main.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.restores.outputs.dispatch-build-cache == 'true'
         with:
@@ -862,18 +849,6 @@ jobs:
           path: |
             ${{ runner.temp }}/dispatch-first-rollout
           key: dispatch-first-rollout-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.first-rollout }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-base
-          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.base }}
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.restores.outputs.dispatch-build-cache == 'true'
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-rank-first
-          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
       - *setup-bun
       # The docs site's build runs on Node 24.
       - if: steps.restores.outputs.empty != 'true'

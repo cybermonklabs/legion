@@ -51,14 +51,24 @@
 #
 # To add an image this repository builds rather than copies, or to change one, push its build
 # recipe first, then dispatch image-publish.yaml on that branch. Rule 10 of check-ci-images.sh
-# says what the recipe holds. The workflow builds the image and pushes it into the package.
-# A later push adds the row, or moves its `digest:` and each pin that must run the new image,
-# onto what that build pushed. No gate moves a pin with its row: the browser image's
-# `container:` jobs of .github/workflows/ci.yaml and .github/workflows/dispatch-browser.yaml,
-# and the services and scripts that run pgvector-textsearch, move in that push or stay where
-# they are. A row whose image a loader of //bazel/images loads is different: its oci.pull in
-# MODULE.bazel, its tag in bazel/images/tags.bzl and the test constant its test holds that tag
-# to (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) move in the same push, because
+# says what the recipe holds. The workflow builds the image, pushes it into the package and
+# attests it. A later push adds the row by hand, or, for a row that exists, moves it with
+# `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`: that command reads each
+# registered platform's recipe label and runs `gh attestation verify` on the digest the build
+# printed, refuses a digest of another recipe, another image, or another signer than this
+# repository's ci-image-build.yaml on a GitHub-hosted runner, at any ref for the browser and
+# pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
+# `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
+# snapshots and history as they were. A pin that names neither, such as one written as another
+# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# provenance names the ref and commit that built it, which need not be on main. The tar-build row
+# is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
+# at the digest the change base pins; after that change merges, a change of its own runs pin-built
+# on the digest the push to main printed. A dispatch of image-publish.yaml on main publishes the
+# tar-build image even with its recipe unchanged, for a pin that main did not build.
+# A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
+# its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
 # rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
@@ -327,5 +337,5 @@ images:
   # Nothing copies it. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c
   # in it, as the tar stage does.
   - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build-416421b7
-    digest: sha256:416421b796e1bab111bda40ce6763e0f10a92f45804f71655d87bef2b3740f58
+    tag: tar-build-47667228
+    digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700

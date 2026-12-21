@@ -570,9 +570,6 @@ jobs:
       # The keys dispatch-builds-superseded keeps.
       previous: ${{ steps.dispatch-previous.outputs.cache-primary-key }}
       first-rollout: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
-      base: ${{ steps.dispatch-base.outputs.cache-primary-key }}
-      retry-rollback: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
-      rank-first: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
     steps:
       # build-dispatch-build.sh resolves the release from the history and tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -593,36 +590,9 @@ jobs:
       - name: Resolve the earlier Dispatch builds
         id: builds
         run: |
-          for build in previous first-rollout base retry-rollback rank-first; do
+          for build in previous first-rollout; do
             echo "$build=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve "$build")" >> "$GITHUB_OUTPUT"
           done
-
-      # The keyed-write rollback build uses the previous-build family and path, because a cache
-      # entry's version includes its path, so its key is the one ci.yaml's test-x86_64 legs restore.
-      - id: dispatch-retry-rollback
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.retry-rollback }}
-          lookup-only: true
-
-      - name: Build the keyed-write rollback build
-        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
-        env:
-          RETRY_ROLLBACK_COMMIT: ${{ steps.builds.outputs.retry-rollback }}
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RETRY_ROLLBACK_COMMIT" --out "$RUNNER_TEMP/dispatch-previous"
-
-      - if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: ${{ steps.dispatch-retry-rollback.outputs.cache-primary-key }}
-
-      - name: Move the rollback build aside
-        if: steps.dispatch-retry-rollback.outputs.cache-hit != 'true'
-        run: mv "$RUNNER_TEMP/dispatch-previous" "$RUNNER_TEMP/dispatch-retry-rollback"
 
       - id: dispatch-previous
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -668,48 +638,6 @@ jobs:
             ${{ runner.temp }}/dispatch-first-rollout
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
-      - id: dispatch-base
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-base
-          key: dispatch-base-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.base }}
-          lookup-only: true
-
-      - name: Build the base release
-        if: steps.dispatch-base.outputs.cache-hit != 'true'
-        env:
-          BASE_COMMIT: ${{ steps.builds.outputs.base }}
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$BASE_COMMIT" --out "$RUNNER_TEMP/dispatch-base"
-
-      - if: steps.dispatch-base.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-base
-          key: ${{ steps.dispatch-base.outputs.cache-primary-key }}
-
-      - id: dispatch-rank-first
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-rank-first
-          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.rank-first }}
-          lookup-only: true
-
-      - name: Build the rank-first release
-        if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
-        env:
-          RANK_FIRST_COMMIT: ${{ steps.builds.outputs.rank-first }}
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RANK_FIRST_COMMIT" --out "$RUNNER_TEMP/dispatch-rank-first"
-
-      - if: steps.dispatch-rank-first.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-rank-first
-          key: ${{ steps.dispatch-rank-first.outputs.cache-primary-key }}
-
   # The entries of the Dispatch builds this repository keeps no more.
   dispatch-builds-superseded:
     needs: dispatch-builds
@@ -717,7 +645,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [previous, first-rollout, base, rank-first]
+        build: [previous, first-rollout]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:
@@ -738,7 +666,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KEEP: ${{ needs.dispatch-builds.outputs[matrix.build] }}
-          ROLLBACK_KEEP: ${{ needs.dispatch-builds.outputs.retry-rollback }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build

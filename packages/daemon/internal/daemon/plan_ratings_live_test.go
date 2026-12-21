@@ -37,6 +37,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -328,20 +330,28 @@ func (l *planRatingsLive) readScript(issue string) (string, int) {
 }
 
 // personsDispatchPATH writes the `dispatch` command of the person's shell into the bin directory
-// of cliHome: root's CLI run under bun, as the installed command runs it. It writes it with
+// of cliHome: root's CLI run under bun, as the installed command runs it. The command names bun
+// by the path hosttool reads under the test's own HOME, since the shell runs it under the
+// person's home, where a version manager's shim of bun finds no version. It writes it with
 // execfile.Write, since the daemon forks panes while the shell runs it. It answers the PATH
 // setting that finds that command first.
 func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	t.Helper()
 	cli := dispatchCLI(root)
-	if strings.Contains(cli, "'") {
-		t.Fatalf("the checkout's path %s holds a quotation mark the dispatch wrapper cannot quote", root)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the dispatch command of the person's shell runs under bun: %v", err)
+	}
+	for _, path := range []string{cli, bun} {
+		if strings.Contains(path, "'") {
+			t.Fatalf("%s holds a quotation mark the dispatch wrapper cannot quote", path)
+		}
 	}
 	bin := filepath.Join(cliHome, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec bun '"+cli+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec '"+bun+"' '"+cli+"' \"$@\"\n"), 0o700); err != nil {
 		t.Fatalf("write the dispatch command of the person's shell: %v", err)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
