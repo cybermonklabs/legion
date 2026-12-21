@@ -11,8 +11,19 @@
 -- resumes on roll-forward. Re-arm only this migration, to visit new obsolete holds written meanwhile.
 -- The two retired queued notices are not recreated on rollback. If the old release queues either
 -- again, roll-forward retires it without changing any normal pending start or other notice.
+-- This release counts a step's return to itself as a move (phase.SameStepPhases): a hook prompt
+-- (outbox kind hook_prompt) can name implementing-implementing, testing-testing or
+-- reviewing-reviewing. The preceding release refuses such a row at every attempt (its
+-- phase.IsMovePair) and retries it until the roll-forward, so the way back deletes each one still
+-- queued: a delivered prompt has left the outbox already, and with every daemon stopped a lease
+-- is no delivery in flight. The prompt is advisory and its words reach nobody. Every other row
+-- stays. Before the rollback, drop each such pair from every hook's `moves` in the deployment's
+-- configuration, which the preceding release's loader refuses
+-- (docs/rollbacks/20261221162813_obsolete_holds.md).
 --
 -- begin;
+-- delete from outbox where kind = 'hook_prompt' and payload->>'from' = payload->>'to'
+--   and payload->>'to' in ('implementing', 'testing', 'reviewing');
 -- delete from schema_version where version = 20261221162813;
 -- commit;
 
@@ -190,6 +201,8 @@ begin
       -- A technical handoff is not the review round's outcome. Only the ordinary round judge
       -- can decide whether an open reviewer still has work; a joined report already taken is
       -- excluded above by its member position.
+      -- phases.completed_at is never null: a row not yet completed holds the zero time
+      -- (migration 0026_phase_completed_at), so only a later time is a completion.
       if not v_rejudge_review and (v_has_run or w.running_kind='step') and exists (
         select 1 from phases p where (p.issue,p.step_task,p.step_place,p.role) = (w.issue,w.task,m.position,m.role)
           and p.completed_at > '0001-01-01 00:00:00+00') then
@@ -201,8 +214,6 @@ begin
       end if;
       if w.running_kind = 'retro' and w.beside_merge then
         raise exception 'obsolete hold names a retro beside its merge at a serial place: issue %, generation %, task %',
-      -- phases.completed_at is never null: a row not yet completed holds the zero time
-      -- (migration 0026_phase_completed_at), so only a later time is a completion.
           w.issue, w.generation, w.task;
       end if;
       if not v_has_run and w.running_kind in ('merge','retro') and w.step_wait <> 'agent' then
