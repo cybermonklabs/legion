@@ -108,9 +108,6 @@ func itemTokens(items []event.Item, kind agentloop.Kind) int {
 				if p.ImageURL != "" {
 					n += imageTokens(p.ImageURL, p.Detail, kind)
 				}
-				if p.FileData != "" {
-					n += len(p.FileData) * 3 / 4 / 4
-				}
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -151,6 +153,8 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 		r.startAll()
 		c := r.dial()
 		uri := "https://example.invalid/image.png"
+		// A 1×1 PNG.
+		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
 		for _, tc := range []struct {
 			name  string
 			block acp.ContentBlock
@@ -161,6 +165,11 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 			{"URI image", acp.ContentBlock{Image: &acp.ContentBlockImage{
 				Type: "image", Uri: &uri, MimeType: "image/png",
 			}}},
+			{"file media type", acp.ImageBlock(png, "application/zip")},
+			{"unsupported image media type", acp.ImageBlock(png, "image/heic")},
+			{"incorrect image media type", acp.ImageBlock(png, "image/jpeg")},
+			{"invalid base64", acp.ImageBlock("not base64!", "image/png")},
+			{"incomplete base64 after image prefix", acp.ImageBlock(png+"A", "image/png")},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				sid := r.session(c)
@@ -182,6 +191,55 @@ func TestUnsupportedPromptContentLeavesSessionUsable(t *testing.T) {
 				}
 			})
 		}
+
+		t.Run("supported image", func(t *testing.T) {
+			const prompt = "Look at this image."
+			sid := r.session(c)
+			req := acp.PromptRequest{
+				SessionId: acp.SessionId(sid.String()),
+				Prompt:    []acp.ContentBlock{acp.TextBlock(prompt), acp.ImageBlock(png, "image/png")},
+			}
+			resp, err := c.conn.Prompt(r.ctx, req)
+			if err != nil {
+				t.Fatalf("prompt with a PNG answered %v", err)
+			}
+			var end legionacp.TurnEnded
+			if err := resp.Meta.Get(legionacp.KeyTurnEnded, &end); err != nil || end.Code != string(event.CodeDone) {
+				t.Fatalf("PNG prompt ended %+v (%v), want done", end, err)
+			}
+
+			record := testwait.Until(t, "the mock model to record the image prompt", func() (modelRequest, bool) {
+				for _, request := range r.model.requests(t) {
+					if strings.HasPrefix(request.Prompt, prompt) {
+						return request, true
+					}
+				}
+				return modelRequest{}, false
+			})
+			var wire struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content []struct {
+						Type   string `json:"type"`
+						Source struct {
+							MediaType string `json:"media_type"`
+							Data      string `json:"data"`
+						} `json:"source"`
+					} `json:"content"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(record.Request, &wire); err != nil {
+				t.Fatal(err)
+			}
+			for _, msg := range wire.Messages {
+				for _, part := range msg.Content {
+					if msg.Role == "user" && part.Type == "image" && part.Source.MediaType == "image/png" && part.Source.Data == png {
+						return
+					}
+				}
+			}
+			t.Error("the model request did not carry the prompt's PNG as a user image")
+		})
 	})
 }
 

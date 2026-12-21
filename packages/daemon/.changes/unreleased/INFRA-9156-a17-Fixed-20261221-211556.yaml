@@ -1,5 +1,5 @@
 kind: Fixed
-body: The harness rejects prompts with embedded binary files or images sent only by URI before writing them to the session log. Later prompts in the same session can still run.
+body: The harness rejects prompts with embedded binary files, URI-only images, or images with unsupported media types, mismatched headers, or malformed base64 before writing them to the log. Later prompts in the same session can still run.
 time: 2026-12-21T21:15:56Z
 custom:
     Issue: INFRA-9156
