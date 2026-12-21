@@ -858,8 +858,7 @@
     "pi-envoy/extensions",
     "pi-envoy/src",
     "pi-legion/extensions",
-    "pi-legion/src",
-    "pi-shared/src"
+    "pi-legion/src"
   ],
   "other_approvals": {
     "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
