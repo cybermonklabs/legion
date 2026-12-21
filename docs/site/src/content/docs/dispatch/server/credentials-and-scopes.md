@@ -24,7 +24,7 @@ Beside named issuers an entry is `<subject>=<issuer name>`, which matches that i
 The access log names such a caller `<issuer name>/<subject>`.
 
 A CI job can send its own GitHub Actions OIDC token as a bearer credential to `POST /api/v1/projects/{key}/results`, `POST /api/v2/projects/{key}/ci-targets`, and `POST /api/v2/projects/{key}/ci-selections`.
-See the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) for result refusals and [The report routes](bazel-target-checks.md#the-report-routes) for target reports and selection snapshots.
+See the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) for result refusals and [The report routes](/legion/dispatch/server/bazel-target-checks/#the-report-routes) for target reports and selection snapshots.
 Its audience must be Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of `DISPATCH_SERVED_ORIGINS`, never `DISPATCH_FORMER_ORIGINS`, `DISPATCH_PROOF_ORIGINS` alone or `DISPATCH_OIDC_AUDIENCE`.
 A job with `permissions: id-token: write` asks GitHub for its token under one of those audiences.
 Dispatch checks the unverified `iss` to choose the verifier.

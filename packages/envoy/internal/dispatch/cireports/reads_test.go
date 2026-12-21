@@ -130,7 +130,7 @@ func TestOrdinaryReadsKeepTheirAnswerAcrossStagingMemberRollout(t *testing.T) {
 			t.Fatalf("ordinary evidence %+v, error %v; want one report and selection", evidence, err)
 		}
 		state := requireState(t, database, repo, headCommit, citarget.Selector{Target: label}, citarget.StatePass)
-		reports, err := TargetReportsAt(t.Context(), database.Pool, repo, headCommit, label)
+		reports, err := TargetReportsAt(t.Context(), database.Pool, project, repo, headCommit, label)
 		if err != nil || len(reports) != 1 {
 			t.Fatalf("ordinary reports %+v, error %v; want one report", reports, err)
 		}

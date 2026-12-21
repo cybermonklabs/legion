@@ -47,6 +47,7 @@ A report that would go past the storage bound returns `400 CAP_EXCEEDED` and sto
 
 `dispatch ci-targets --project ACME --commit 4086481cc79380029ef5fc9c399356917316a22e --target //example:checks_test` lists the stored reports as JSON without needing an existing check.
 It calls `GET /api/v2/projects/{key}/ci-targets?commit=<commit>&target=<label>` with the caller's normal project read credential.
+It lists only reports that CI stored under the named project for that project's default repository.
 Each report shows its job, run, attempt, check run, unit, Bazel configuration, recording time, target observations, and the staging members when they were supplied.
 The newest report comes first; no matching report gives `{"reports":[]}`.
 
