@@ -80,15 +80,17 @@ func TestASweepWhoseCursorNamesNoJudgedAttemptListsBackToTheCursor(t *testing.T)
 	}
 }
 
-// What a running sweep costs follows the deliveries since the newest attempt the sweep before it
-// judged less 30 seconds, one listing request for each hundred of them and one for the page that
-// reaches past them, and not the two minutes before that sweep's start, which a listing back to
-// its cursor less cursorOverlap reads. The App webhook delivered 23.7 events a second in the 24
-// hours to 2026-12-01T03:00Z, and workflow_job adds about 28 a second on the same webhook; here
-// GitHub delivers at each rate from 150 seconds before the first sweep to the second, one interval
-// later. GitHub names the App's budget in the X-RateLimit headers of each answer, and the pass line
-// carries what the last answer said, with the App-signed calls the sweep made.
-func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing.T) {
+// What a running sweep costs follows the failed attempts GitHub logged since the sweep before it,
+// not the webhook's traffic: the sweep asks GitHub's listing for the failed attempts alone
+// (status=failure), so it sends one listing request for each hundred of them and nearly always one
+// in all, where a listing of every status sends one for each hundred attempts of any status since
+// the newest judged one less 30 seconds, and one for the page that reaches past them. The App
+// webhook delivered 23.7 events a second in the 24 hours to 2026-12-01T03:00Z, and workflow_job adds
+// about 28 a second on the same webhook; here GitHub delivers at each rate, every attempt OK, from
+// 150 seconds before the first sweep to the second, one interval later. GitHub names the App's
+// budget in the X-RateLimit headers of each answer, and the pass line carries what the last answer
+// said, with the App-signed calls the sweep made.
+func TestASweepsListingCostFollowsTheFailuresNotTheTraffic(t *testing.T) {
 	t.Parallel()
 	const budget = 5000
 	for _, rate := range []struct {
@@ -106,10 +108,7 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 			const before = 150 * time.Second
 			h.deliverEvenly(rate.perTenSec*int(before/(10*time.Second)), "workflow_job", first.Add(-before), first)
 			h.sweep()
-			cursor, judged := h.cursor(), h.judgedAt()
-			if judged.IsZero() {
-				t.Fatal("the first sweep's cursor names no judged attempt")
-			}
+			cursor := h.cursor()
 			h.clock.Advance(redeliver.Interval)
 			now := h.clock.Now()
 			h.deliverEvenly(rate.perTenSec*int(redeliver.Interval/(10*time.Second)), "workflow_job", first, now)
@@ -119,19 +118,15 @@ func TestASweepsListingCostFollowsTheDeliveriesSinceTheNewestItJudged(t *testing
 			runningSweep(h.sweeper())
 			listings := h.webhook.Listings() - sent
 
-			inWindow := h.attemptsSince(judged.Add(-redeliver.ListingLookback))
 			sinceCursor := h.attemptsSince(cursor.Add(-redeliver.CursorOverlap))
-			sinceCursorRequests := sinceCursor/100 + 1
-			t.Logf("%s: %d listing requests a sweep for the %d attempts since the newest judged one less 30 seconds, %d an hour at 30 sweeps; back to the cursor less two minutes it would be %d attempts and %d requests, %d an hour; %d of a budget of %d left after the sweep",
-				rate.name, listings, inWindow, 30*listings, sinceCursor, sinceCursorRequests, 30*sinceCursorRequests, budget-listings, budget)
-			if want := inWindow/100 + 1; listings != want {
-				t.Fatalf("one sweep sent %d listing requests, want %d: one for each hundred of the %d attempts since the newest judged one less 30 seconds, and one for the page that reaches past them",
-					listings, want, inWindow)
+			everyStatus := sinceCursor/100 + 1
+			t.Logf("%s: %d listing requests a sweep, %d an hour at 30 sweeps; a listing of every status back to the cursor less two minutes reads %d attempts in %d requests, %d an hour; %d of a budget of %d left after the sweep",
+				rate.name, listings, 30*listings, sinceCursor, everyStatus, 30*everyStatus, budget-listings, budget)
+			if listings != 1 {
+				t.Fatalf("one sweep sent %d listing requests, want 1: GitHub logged no failed attempt, and %d OK ones a listing of every status would read in %d requests",
+					listings, sinceCursor, everyStatus)
 			}
-			if listings >= sinceCursorRequests {
-				t.Fatalf("one sweep sent %d listing requests, no fewer than the %d a listing back to the cursor less two minutes sends", listings, sinceCursorRequests)
-			}
-			h.requireListingLine(listings, inWindow)
+			h.requireListingLine(listings, 0)
 			if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" app_calls=%d ", listings), " rate_resource=core ",
 				fmt.Sprintf(" rate_limit=%d ", budget), fmt.Sprintf(" rate_remaining=%d ", budget-listings)); got != 1 {
 				t.Fatalf("the pass line names app_calls=%d, rate_resource=core, rate_limit=%d and rate_remaining=%d %d times, want once:\n%s",
