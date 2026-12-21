@@ -816,6 +816,9 @@ theorem CloseRel.finishedGateAttester_cases {A S : State} (hI : Inv S) (hR : Clo
     exact (hX.no_staleGateAttester hI unfinal ht hg hoff hu eligible hb hPassed hMerge hHead
       ⟨hir, hp, hid, hreads, hcov⟩).elim
 
+#print axioms RejoinRel.no_staleGateAttester
+#print axioms CloseRel.finishedGateAttester_cases
+
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)
     (hc : attesterCovered Z.s (Z.s.tasks.getD j default) = false) :

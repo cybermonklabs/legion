@@ -25,12 +25,15 @@ theorem abstractCarrier_offMainMove (admit : AuxAdmit) (c : AuxCarrier) (i : Nat
   have exactTask := (LackingRules.rejoinAttester_spec c.st i hi hImpl).2.2.1.1 first
   refine ⟨trivial, exactTask, ?_⟩
   rw [rejoin_full c.st i hImpl first]
-  simp only [rejoinedFrom]
-  refine ⟨_, ?_, ?_⟩
-  · first
-    | exact List.mem_append_right _ (List.mem_append_right _ (List.mem_singleton_self _))
-    | exact List.mem_append_right _ (List.mem_singleton_self _)
-  · exact ⟨rfl, rfl, rfl, rfl⟩
+  let t := c.st.s.tasks.getD i default
+  let p := firstAttesting t
+  let line := (stepAt t p).1
+  let e : Effect := { (default : Effect) with
+    id := lastAfter c.st.s.lastEffect (c.st.s.owed.filter fun o => o.task == t.id) + 1,
+    kind := EffectJoin,
+    join := { task := t.id, attempt := t.joinAttempt + 1, role := line.role, place := p,
+      phase := line.phase, «from» := standing t, reason := rejoinReason } }
+  exact ⟨e, by simp [rejoinedFrom, e, t, p, line], rfl, rfl, rfl, rfl⟩
 
 #print axioms abstractCarrier_offMainMove
 
