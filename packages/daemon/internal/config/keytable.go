@@ -326,7 +326,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
-			Description: "The implement App (the identity of the implementer, the merger, each role of `roles` whose `github_app` is `implement` and each role of an issue's plan of the type implementation) and the review App (every other role's), each with its id and exactly one credential: a private key, from which the daemon mints every agent's GitHub token, or a `token_command` that prints those tokens. Each token carries that App's permissions over the repositories of the task it serves alone: a role's names its claim's repositories, and the controller's the repositories of the project's live issues (INFRA-4192).",
+			Description: "The implement App and the review App, each with its id and a private key or token_command. Each role's token holds its App's permissions over every repository the installation reaches.",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
 		},
 		{
@@ -508,7 +508,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "slow_command_timeout_seconds", RequiredBy: "no",
-			Description: "How long the daemon's slow commands run: the cluster check, a runtime's adoption of a recorded process, the start of a next change's working copy at its branch, the read of an issue pod's workspace before its update round replaces it or a release takes it, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger.",
+			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), a runtime's adoption of a recorded process, the start of a next change's working copy at its branch, the read of an issue pod's workspace before a release or a launch's own replacement takes the pod, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger. A pod update round's workspace read has at least 30 minutes, or this setting when it is longer.",
 			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.SlowCommandTimeout }},
 		},
 		{

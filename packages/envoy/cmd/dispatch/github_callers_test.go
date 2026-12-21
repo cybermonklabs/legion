@@ -92,9 +92,8 @@ const historyKind = accesslog.HistoryCaller
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
 //     token's mint, stands for its contents token's mint, its renewal of the check token
-//     (Evaluator.renew, through mintCheckToken), its read of a held repository's installation
-//     (RepositoryInstallation), its App identity read, its check-run reads and its check-run
-//     writes, all on the context of the pass.
+//     (Evaluator.renew, through mintCheckToken), its App identity read, its check-run reads and
+//     its check-run writes, all on the context of the pass.
 //   - commit_history: delivery/commit_history.go, a pull request's history read (its commit
 //     list's pages, its read of the pull request and its comparison's pages), beneath whichever
 //     caller asks for it, so a row's calls count under its caller's kind or under this one; the
