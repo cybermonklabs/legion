@@ -968,7 +968,7 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 // that age is the server's own behaviour, which this row never measured.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
-	const firstTTL, maxAge = time.Minute, 24 * time.Hour
+	const firstTTL, maxAge = time.Minute, 3 * time.Minute
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
 	clock := &heldClock{now: time.Now()}
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(firstTTL), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
