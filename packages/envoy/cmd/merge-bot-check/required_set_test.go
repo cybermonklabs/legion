@@ -158,6 +158,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"cutover-base", "cutover-base", nil, 0, ""},
 		{"cutover", "cutover", nil, 0, ""},
 		{"stage-d-b", "stage-d-b", nil, 0, ""},
+		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
 		{"no-review-or-verification", "no-review-or-verification", nil, 1, "requires 0 approving reviews while the Dispatch check is not required"},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
@@ -234,9 +235,13 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ruleset-approving-review-null", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = nil
 		}, 3, "ruleset 12331919's pull_request rule records no required_approving_review_count"},
-		{"ruleset-no-approving-review-legion-verification", "cutover", func(r *requiredSetRecord) {
+		{"ruleset-no-approving-review-legion-verification", "cutover-base", func(r *requiredSetRecord) {
 			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(0)
-		}, 0, ""},
+			withCheck("Legion verification", 5341305)(r)
+		}, 1, "ruleset has extra required check Legion verification"},
+		{"ruleset-two-approving-reviews", "cutover", func(r *requiredSetRecord) {
+			r.Ruleset.Rules[rulesetRule(r, "pull_request")].Parameters.RequiredApprovingReviewCount = new(2)
+		}, 1, "requires 2 approving reviews"},
 		{"cutover-extra-other", "cutover", withCheck("unexpected-check", legionAppID), 1, "unexpected-check"},
 		{"cutover-legion-verdict", "cutover", withCheck("legion-verdict", legionAppID), 1, "legion-verdict"},
 		{"ci-no-merge-group", "cutover", withCI(ciWithoutMergeGroup), 1, ".github/workflows/ci.yaml has no merge_group trigger"},
@@ -245,7 +250,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"pr-title-other-app", "cutover", checkFrom("pr-title", new(legionAppID)), 1, "pr-title from App 5341240"},
 		{"merge-bot-other-app", "cutover", checkFrom("merge-bot", new(githubActionsAppID)), 1, "merge-bot from App 15368"},
 		{"merge-bot-any-app", "cutover", checkFrom("merge-bot", nil), 1, "merge-bot from any App"},
-		{"legion-verification-other-app", "cutover", checkFrom("Legion verification", new(githubActionsAppID)), 1, "Legion verification from App 15368"},
+		{"dispatch-verification-other-app-with-review", "cutover", checkFrom("Dispatch verification", new(githubActionsAppID)), 1, "Dispatch verification from App 15368"},
 		{"ci-merge-group", "cutover", withCI("on:\n  pull_request:\n    types: [opened]\n  merge_group:\n    types: [checks_requested]\njobs: {}"), 0, ""},
 		{"ci-merge-group-list", "cutover", withCI("on: [pull_request, merge_group]\njobs: {}"), 0, ""},
 		{"ci-merge-group-scalar", "cutover", withCI("on: merge_group\njobs: {}"), 0, ""},
