@@ -316,12 +316,7 @@ function laterInView(open: OpenWatch): boolean {
   return false;
 }
 
-function namesPending(open: OpenWatch): boolean {
-  for (const byline of open.root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
-    if (byline.closest(open.selector) !== null && inboxOpenInView(byline)) return true;
-  }
-  return false;
-}
+const namesPending = (_open: OpenWatch): boolean => false;
 
 function stopAt(open: OpenWatch, check: InboxOpenIncomplete, inView: readonly Element[]): false {
   const at = performance.now();
