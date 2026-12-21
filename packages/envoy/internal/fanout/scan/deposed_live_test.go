@@ -170,7 +170,9 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 // bProxy, whose answers the row sets before B starts.
 type gapRig struct {
 	*world
-	sid       string
+	sid string
+	// partition is the session's, which B's owner takes over.
+	partition uint32
 	m1, f0, f uint64
 	bConn     *natsgo.Conn
 	bProxy    *testnats.Proxy
@@ -193,8 +195,15 @@ const (
 
 func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
-	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
+	// A stream that allows deletes lets no validation record's claim be checked
+	// (store.ErrClaimUnavailable), so partition 0's authority passes store nothing and hold its
+	// sources: the fDeleted rows put the session on partition 1 of two.
+	partitions, partition := uint32(1), uint32(0)
+	if end == fDeleted {
+		partitions, partition = 2, 1
+	}
+	w := startWorld(t, partitions, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
+	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition), partition: partition}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
 	cfg := w.config("replica-a")
 	cfg.CheckpointEvery = time.Hour
@@ -213,6 +222,17 @@ func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "A's copy of m1", r.sid, ctxN(1), r.m1)
 	a.crash(t)
+	if end == fDeleted {
+		// A live owner of partition 0, so B's arm contends for the session's partition alone.
+		conn, _ := w.rig.ConnectFanout(t, 2)
+		cfg := w.config("replica-c")
+		cfg.Authority.PassEvery = time.Hour
+		p, err := scan.Activate(testnats.Context(t), conn, cfg, 0)
+		if err != nil {
+			t.Fatalf("replica C's activation of partition 0: %v", err)
+		}
+		t.Cleanup(p.Close)
+	}
 	return r
 }
 
@@ -247,7 +267,7 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	cfg.Clock = clk
-	p, err := scan.Activate(testnats.Context(t), r.bConn, cfg, 0)
+	p, err := scan.Activate(testnats.Context(t), r.bConn, cfg, r.partition)
 	if err != nil {
 		t.Fatalf("B's activation of the partition: %v", err)
 	}
@@ -511,8 +531,8 @@ func TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t
 		t.Run(row.name, func(t *testing.T) {
 			r := startGapRig(t, row.gap)
 			b, advance, at := r.damageB(t)
-			fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
-			fanouttest.RequireDamageRelease(t, r.ops, 0, advance, at, func() { row.end(t, r, at) })
+			fanouttest.RequireNotTakenAgain(t, r.ops, r.partition, func() bool { return len(b.Owned()) > 0 })
+			fanouttest.RequireDamageRelease(t, r.ops, r.partition, advance, at, func() { row.end(t, r, at) })
 		})
 	}
 }

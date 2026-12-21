@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Fan-out's authority chain checks each validation record's claim at ENVOY_NOTIFICATIONS' leader
+  before a walk, a pass or a backfill reads the message it names in its place. A record that expects
+  a sequence above 0 stands as stored on a stream whose settings deny deletes and per-message TTLs;
+  any other record holds only where one complete scan of its subject finds no message between the
+  expected one and the record, completeness counted from the oldest scanned message still stored
+  against the subject's count in a STREAM.INFO reading after the scan. A record whose complete scan
+  finds a message before it is a race write that proves nothing, and the walk goes on from the
+  subject's last message before it, which the protocol core takes in place of the record. Any
+  shortfall scans again; three in a row, a stream that allows deletes or per-message TTLs, and a
+  read that cannot be made answer unavailable, counted on envoy_unreadable_subject_total. Each
+  replica keeps a settled result per stream identity and record sequence, and keeps no unavailable
+  answer. `bus.StreamStatus` reads `deny_delete` beside `allow_msg_ttl`.
+time: 2026-12-21T06:40:00Z
+custom:
+    Issue: INFRA-8633

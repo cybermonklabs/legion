@@ -1,7 +1,7 @@
 Control backfill-sources-end-at-no-message of fanout-v-engine: the backfill's read of its sources
 ends at a "no message" before the registration, so the backfill copies the sources before it alone.
-It must fail TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound:
-  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillCopiesNothingPastANoMessageAnswerBeforeItsBound$' ./internal/fanout/store/
+It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go

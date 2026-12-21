@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -444,6 +445,50 @@ func TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut(t *tes
 	authority.Release()
 	if result, err := b.Resume(testnats.Context(t)); err != nil || result.Pending != nil {
 		t.Fatalf("the backfill's resumption once every read is answered = %+v, %v; want the writes it owes", result, err)
+	}
+	if _, err := b.Store(testnats.Context(t), cw); err != nil {
+		t.Fatalf("the backfill's stores: %v", err)
+	}
+	w.requireBackfillLog(t, mailbox, copyAt(notifications, s2), copyAt(notifications, event), copyAt(notifications, s4), native.MarkerRegistration)
+}
+
+// A backfill of a source below a race write decides it by the real chain's set. acme/widget's record
+// S puts the context's project in its set, and the event follows it; then a validation record that
+// expects 0 lands on acme.widget above S, as a deposed owner's does under the server's fault, and a
+// later term validates over it and stores the key's record again, which the index of the pass after
+// the event names. The backfill's walk back from that record checks the race write, finds S before
+// it, and hands the core S as its predecessor (protocol.Read.RaceWrites), so the core decides the
+// event under S's set: the backfill copies s2, the event and s4, in order, before the
+// registration's marker.
+func TestABackfillBelowARaceWrittenValidationRecordReadsTheRealChain(t *testing.T) {
+	w := startWorld(t)
+	owner, js, _ := w.acquire(t, 0, config(0, holderA))
+	cw := writerOf(t, owner, 0)
+	notifications := w.streamID(t, bus.Stream)
+	log := newAuthorityLog(owner, js)
+	log.widgetSet(t, "OTHER")
+	log.pass(t)
+	log.widgetSet(t, project)
+	start := w.publish(t, backfillTopic, bus.Stream)
+	s2 := w.publish(t, backfillTopic, bus.Stream)
+	event := w.widgetEvent(t)
+	s4 := w.publish(t, backfillTopic, bus.Stream)
+	widget, err := native.RepositoryAuthoritySubject("acme", "widget")
+	if err != nil {
+		t.Fatalf("acme/widget's authority subject: %v", err)
+	}
+	race := w.publishMsg(t, expecting(widget, 0))
+	log.tips[widget] = w.publishMsg(t, &natsgo.Msg{Subject: widget, Header: natsgo.Header{
+		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(race)},
+		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(race, 10)},
+	}})
+	log.widgetSet(t, project)
+	log.pass(t)
+	ctx := ctxN(1)
+	b := heldBackfill(t, owner, coreOf(t), w.contextRecord(t, sid(0), ctx, widgetRegistration(start)))
+	mailbox := mailboxOf(t, sid(0), ctx)
+	if result, err := b.Resume(testnats.Context(t)); err != nil || result.Pending != nil {
+		t.Fatalf("the backfill's resumption = %+v, %v; want the writes it owes", result, err)
 	}
 	if _, err := b.Store(testnats.Context(t), cw); err != nil {
 		t.Fatalf("the backfill's stores: %v", err)

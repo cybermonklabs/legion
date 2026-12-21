@@ -649,8 +649,15 @@ const (
 
 func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
-	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
+	// A stream that allows deletes lets no validation record's claim be checked
+	// (store.ErrClaimUnavailable), so partition 0's authority passes store nothing and hold its
+	// sources: the fDeleted row puts the session on partition 1 of two.
+	partitions, partition := uint32(1), uint32(0)
+	if end == fDeleted {
+		partitions, partition = 2, 1
+	}
+	w := startWorld(t, partitions, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
+	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", partition)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
 	owners := w.config("owners")
 	if end == fAgesOut {

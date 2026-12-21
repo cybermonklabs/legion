@@ -5,7 +5,7 @@ It must fail TestAPausedOldHolderIsRefusedEveryWrite for both arms, including it
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -871,7 +871,12 @@
+@@ -902,7 +902,12 @@
  	fence := copyFenceOf(o.cfg.Partition)
  	fence.Seq = o.record.CopyFenceSeq
  	for attempt := 1; ; attempt++ {

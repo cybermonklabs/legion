@@ -44,12 +44,12 @@ type Arm struct {
 
 // New is the read-once arm of cfg on conn, a connection as fan-out's storage user under
 // InboxPrefix, which the replica's router and every owner it runs share, as they share the
-// replica's ClockSkew.
+// replica's ClockSkew and ValidationClaims.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	cfg = cfg.withClockSkew()
+	cfg = cfg.withShared()
 	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}, acquiring: map[uint32]bool{}}, nil
 }
 

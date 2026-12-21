@@ -131,7 +131,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	cfg = cfg.withClockSkew()
+	cfg = cfg.withShared()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("router: open JetStream: %w", err)
@@ -161,7 +161,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 	owner, err := acquire(ctx, conn, store.Config{
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, Unreadable: cfg.Unreadable,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
 	})
 	if err != nil {
 		return nil, err

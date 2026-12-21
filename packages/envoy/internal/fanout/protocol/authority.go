@@ -257,7 +257,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 func (p *Partition) resumePass(read Read) (Result, error) {
 	h := p.held
 	result := Result{Source: h.source.Position(), Class: h.cls.Class}
-	c, err := readChains(read.Sources)
+	c, err := readChains(read.Sources, read.RaceWrites)
 	if err != nil {
 		return Result{}, err
 	}
@@ -313,9 +313,11 @@ type chainPass struct {
 }
 
 // readChains reads sources, authority messages in stored order, each once: key records, pass
-// records, validation records of either subject and authority indexes. Another message, one out of
-// order and one a decoder refuses are refused.
-func readChains(sources []Source) (chains, error) {
+// records, validation records of either subject and authority indexes. A validation record among
+// raceWrites (Read.RaceWrites) links to its subject's last real message before it, which its reader
+// found, not to the message it expects. Another message, one out of order and one a decoder
+// refuses are refused.
+func readChains(sources []Source, raceWrites map[uint64]uint64) (chains, error) {
 	c := chains{links: map[uint64]chainLink{}, indexes: map[uint64]map[string]uint64{}}
 	if err := inStoredOrder(sources); err != nil {
 		return chains{}, err
@@ -327,6 +329,9 @@ func readChains(sources []Source) (chains, error) {
 			if err != nil {
 				return chains{}, fmt.Errorf("protocol: the authority record at %d: %w", src.Seq, err)
 			}
+			if predecessor, raced := raceWrites[src.Seq]; raced && link.validation {
+				link.names = predecessor
+			}
 			c.links[src.Seq] = link
 		case cls.Class == ClassAuthorityPass:
 			link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](src.Seq, src.Header[listenerwire.CatchupAuthorityValidationHeader], src.Data)
@@ -334,6 +339,9 @@ func readChains(sources []Source) (chains, error) {
 				return chains{}, fmt.Errorf("protocol: the pass record at %d: %w", src.Seq, err)
 			}
 			c.links[src.Seq] = chainLink{subject: src.Subject, validation: link.Validation, names: link.Names}
+			if predecessor, raced := raceWrites[src.Seq]; raced && link.Validation {
+				c.links[src.Seq] = chainLink{subject: src.Subject, validation: true, names: predecessor}
+			}
 			if !link.Validation {
 				c.passes = append(c.passes, chainPass{src: src, rec: link.Record, read: passRead(link.Record)})
 			}

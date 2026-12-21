@@ -196,6 +196,10 @@ type Config struct {
 	// (store.ClockSkew), which every owner the replica runs shares; nil for one of the arm's own,
 	// or of the owner's own where Activate runs one alone.
 	ClockSkew *store.ClockSkew
+	// ValidationClaims are the replica's checks of validation records (store.ValidationClaims),
+	// which every owner the replica runs shares, so each record is checked once in the replica; nil
+	// for the arm's own, or the owner's own where Activate runs one alone.
+	ValidationClaims *store.ValidationClaims
 	// Unreadable is each owner's store.Config.Unreadable, the replica's
 	// envoy_unreadable_subject_total, which the guard's reads count on; nil counts nothing.
 	Unreadable *metrics.Counter
@@ -276,10 +280,13 @@ func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
 
-// withClockSkew is cfg with a ClockSkew of its own where it names none.
-func (cfg Config) withClockSkew() Config {
+// withShared is cfg with a ClockSkew and ValidationClaims of its own where it names none.
+func (cfg Config) withShared() Config {
 	if cfg.ClockSkew == nil {
 		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	if cfg.ValidationClaims == nil {
+		cfg.ValidationClaims = &store.ValidationClaims{}
 	}
 	return cfg
 }
@@ -374,12 +381,12 @@ type Arm struct {
 }
 
 // New is the scan arm of cfg on conn, a connection as fan-out's storage user, which every owner of
-// the replica shares, as it shares the replica's ClockSkew.
+// the replica shares, as it shares the replica's ClockSkew and ValidationClaims.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	cfg = cfg.withClockSkew()
+	cfg = cfg.withShared()
 	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]bool{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 

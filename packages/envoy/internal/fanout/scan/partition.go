@@ -245,7 +245,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	if partition >= cfg.Partitions {
 		return nil, fmt.Errorf("scan: partition %d is no partition of %d", partition, cfg.Partitions)
 	}
-	cfg = cfg.withClockSkew()
+	cfg = cfg.withShared()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("scan: open JetStream: %w", err)
@@ -264,7 +264,8 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
+		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims,
+		Unreadable: cfg.Unreadable, AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		p.Close()
