@@ -3,14 +3,12 @@ import Cores.Close.Doors
 /-!
 # `Close.Unmerged`: no close over a passed head that no merged head holds, and the next change that carries it
 
-LEGION's decision of 2026-12-18 15:49Z (INFRA-3570), on ProgressProof's `mainGate` (INFRA-6532): a task's passed head
-that no merged head of the issue holds is never closed over, since the close would lose that work (R16, "no work is
-lost", and cybermonklabs/legion#10349's refusal). The close does not close while the facts hold such a head; the issue
-moves on to a next change (R22) whose input is that head, and the architect plans it.
+A close must not lose a task's passed head that no merged head holds. The wait names that head so
+the architect can plan the next change with it as an input.
 
-The fact is the loader's (`Rules.Facts.unmerged`): each task of the plan in force whose passed head is an ancestor of
-no merged head of the issue, with that head. No Go reads it yet: `record.CloseFacts` has no such field, and the close's
-loader (`workflow/close_wait.go` `closeWaitFrom`) reads no task (the module's Go note names the missing reads).
+The judge takes the heads from `record.CloseFacts.Unmerged`. The daemon uses GitHub's compare to
+find which passed heads and held commits no merged head holds (`readUnmergedHeads`). The workflow
+loads them only from a read that counts (`closeWaitFrom`), so a stale read cannot start a change.
 
 - `ruled_no_close_unmerged`: the judge's wait is done only where the facts hold no such head (`NoCloseOverUnmerged`).
 - `no_close_over_unmerged`: no door but a person's close writes done for a merged issue whose facts hold one. A
@@ -21,9 +19,8 @@ loader (`workflow/close_wait.go` `closeWaitFrom`) reads no task (the module's Go
   the next change carrying each such head as its input; else it waits. A change for another reason (a defect, a
   failed check) is Go's `changeReasons`, which this module does not state.
 - `judged_never_closes`, `unmerged_starts_change` and `unmerged_waits_for_runs`: the three cases over every facts.
-- `mainGateFacts` and `main_gate_change`: the close facts of `mainGate`'s end state by the loader's mapping (Go note):
-  `m`'s own pull request #12 merged at `hm`, the read of the issue's checks counted and empty, and `t` passed at `h1`,
-  which no merged head holds (`m`'s merged head `hm` joined `t` at `h0`). The judge refuses the close, and the next
+- `mainGateFacts` and `main_gate_change`: `m`'s pull request merged at `hm` and the check read counted,
+  but `t` passed at `h1`, which no merged head holds. The judge refuses the close, and the next
   change carries `t@h1`; with that head merged the same facts close.
 -/
 

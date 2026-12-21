@@ -105,8 +105,7 @@ structure Facts where
   /-- The missing block ids (`Wait.unlisted`) the owner was already told of, as the stored wait
   keeps them (`Wait.told`). -/
   told : List String
-  /-- Each task of the plan in force whose passed head is an ancestor of no merged head of the issue, in plan order:
-  the loader's input (`record.CloseFacts.Unmerged`, which no Go reads yet). -/
+  /-- The unmerged heads supplied by the loader in `record.CloseFacts.Unmerged`, in plan order. -/
   unmerged : List UnmergedHead
   deriving DecidableEq, Repr
 
