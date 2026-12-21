@@ -298,8 +298,11 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
-	if out, err := buildLegion(testcheckout.Dir(t), ldflags, k.legion); err != nil {
+	built := kitLegion{
+		dir: testcheckout.Dir(t), out: k.legion, roleState: filepath.Join(dir, "role-state"),
+		stamps: filepath.Join(dir, "tls-stamps"), list: list, check: filepath.Join(k.hooks, "prepush-check"), deadline: b.deadline,
+	}
+	if out, err := buildLegion(built); err != nil {
 		t.Fatalf("go build legion: %v\n%s", err, out)
 	}
 	bound := b.bound
@@ -347,12 +350,23 @@ var legionCompiled struct {
 	done bool
 }
 
-// buildLegion builds legion with ldflags to out in dir, the checkout, and answers what go build
-// printed. A build runs alone until one has succeeded (legionCompiled), and beside the others after.
-func buildLegion(dir, ldflags, out string) ([]byte, error) {
+// kitLegion is a kit's legion as buildLegion builds it: in dir, the checkout, to out, linking
+// leakguardtest.LegionLinkFlags of roleState, stamps, list, check and deadline. Its caller names
+// each of these strings, which as seven arguments in a row would still compile with two swapped.
+type kitLegion struct {
+	dir, out, roleState, stamps, list, check, deadline string
+}
+
+// buildLegion builds legion as l says and answers what go build printed. The link is composed
+// here, beside the build, because cmd/legion's
+// TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead reads each build's link in the
+// declaration that makes it. A build runs alone until one has succeeded (legionCompiled), and
+// beside the others after.
+func buildLegion(l kitLegion) ([]byte, error) {
+	ldflags := leakguardtest.LegionLinkFlags(l.roleState, l.stamps, l.list, l.check, l.deadline)
 	build := func() ([]byte, error) {
-		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", out, "github.com/sjawhar/legion/daemon/cmd/legion")
-		command.Dir = dir
+		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", l.out, "github.com/sjawhar/legion/daemon/cmd/legion")
+		command.Dir = l.dir
 		return command.CombinedOutput()
 	}
 	legionCompiled.mu.Lock()

@@ -327,7 +327,9 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	take, fixed, err := p.claimSession(txCtx, session)
+	// A delegated grant meets the ordinary claim: the enrolled-key rule is offered to a machine's
+	// own personless trade alone (enrolledKeyOffered).
+	take, fixed, err := p.claimSession(txCtx, session, "", "")
 	if err != nil {
 		if errors.Is(err, oauthstore.ErrSessionHeld) {
 			err = delegationRefusal(oauthwire.DelegationSubjectNameHeld, "The subject session name is held or reserved by another principal under the ordinary session-name claim rule.")
@@ -340,7 +342,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	committed = true
-	logSessionTaken(session, take, fixed)
+	logSessionClaim(session, take, fixed)
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 

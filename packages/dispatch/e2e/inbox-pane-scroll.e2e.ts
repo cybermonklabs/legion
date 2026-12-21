@@ -626,10 +626,7 @@ test("a thread whose replies are served after the placement opens at its anchore
 // marked against both arrive as markdown alone. The pane parses them, as every view of a stored
 // text does, so the reader still sees what changed and still has a change to step to - where a
 // baseline read for its reading alone left the approval with no marks at all.
-// @pr: An approval whose answers carry no reading still marks its changed blocks and offers Next change.
-test("an approval whose answers carry no reading still marks what changed @pr", async ({
-  browser,
-}) => {
+test("an approval whose answers carry no reading still marks what changed", async ({ browser }) => {
   const seed = await seedApprovalWithMarks();
   const alice = await asUser(browser, "alice");
   try {

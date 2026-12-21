@@ -7,7 +7,7 @@
   The joined case walks tasks `a`, `b` and `c`: `c`'s tester fails `a`, `a` is repaired, and `c`'s attestation gates the merge.
   Dispatch, the PostgreSQL, the `nats-server` and `git` are real.
   GitHub, the runtime and the agents are stand-ins.
-  Each of the 21 values of `TASKS_CONTROL` makes one check fail.
+  Each value of `TASKS_CONTROL` makes one check fail.
   No GitHub, no cluster
 
 ```sh
@@ -104,12 +104,12 @@ Beside the joined issue, an issue of one task from the release before walks to d
 | `joined-fix-ancestry` | while `a`'s fix is pending, a resent first-attempt delivery and an approval of the first joined head start no review and no merge, and then `c`'s tester passes at a head that holds the fix |
 | `joined-tester-session` | the second test runs on the tester's first claim and session, and the tester is launched once |
 | `joined-review-sequence` | `c`'s reviewer starts once, only after the corrected test passed, and approves the corrected head |
-| `joined-stale-rejected` | deliveries and approvals of an earlier attempt or head change no verdict, certificate or merge decision |
-| `joined-merge-gated` | an own-step pass attests nothing: the attestation predicate answers false for `a`, and `c`'s merge gate refuses |
+| `joined-stale-rejected` | deliveries and approvals of an earlier attempt or head change no verdict, certificate or merge decision, and while `a`'s fix is pending no merge of `c` starts, no merger is launched and no merger claim is made |
+| `joined-merge-gated` | an own-step pass attests nothing: the attestation predicate answers false for `a`, and no merge of `c` starts, no merger is launched and no merger claim is made, there and once `a`'s fix passed |
 | `joined-post-fix-unattested` | in a fixture of the predicate, a certificate of `a`'s final commit does not attest `a`'s fixed commit |
-| `joined-merge-ready` | after the approval, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs |
+| `joined-merge-ready` | after the approval, `c`'s merge gate admits the merge at the corrected head, where `c`'s tester and reviewer attested both inputs, making at most one start of `c`'s merge, one merger launch and one merger claim |
 | `joined-retro-start` | `c`'s retro goes to the architect's pane at the approved head |
-| `joined-merger-start` | a merger launched after the approval merges `c`, and the issue is done |
+| `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
 | `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
 | `joined-old-one-task` | the old issue walks to done under the rules before task attestations, with its branch, working copy, claims and sessions unchanged |
 
@@ -120,9 +120,10 @@ That pass lets a task that needs it start (`joined-start-after-own-pass`).
 That pass does not let the merge start.
 The merge gate admits the merge only when `c`'s tester and reviewer certified each input's recorded commit at a head that holds it.
 `joined-merge-gated`, `joined-post-fix-unattested` and `joined-merge-ready` check this rule.
-The driver asks the production predicate `workflow.TaskAttested` and the production gate `workflow.Engine.MergeAttested`.
-`packages/daemon/internal/workflow/attestation_gate.go` exports both for this proof alone.
-The driver asks the gate in a transaction that it rolls back.
+The driver asks the old workflow package's attestation predicate `workflow.TaskAttested`, which `packages/daemon/internal/workflow/attestation_gate.go` exports for this proof alone; the daemon decides with the workflow core's own predicate (`taskAttested` in `packages/daemon/internal/core/workflow/attest.go`).
+The driver judges the merge gate, the workflow core's `mergeAttested`, by its effect: before the gate opens, no merge of `c` starts, no merger is launched and no merger claim is made; once `c`'s recorded place is its retro or its merge, or `c` is done, exactly one of each follows.
+The core reads the gate only for the task that merges, at its last step (`passAttested` in `packages/daemon/internal/core/workflow/attest.go`), and it sends `c` back to its first attesting step whenever `c`'s join is no longer current or its work was rejected (`settlePass`), so this walk never brings `c` to its gate with an input unattested.
+`joined-merge-never` shows the gate's closed side, and `joined-merge-rejoin` shows that `joined-review-sequence`'s read fails when `c` is rejoined at its merge once `a`'s fix passes: the issue stands in merging before `c`'s corrected test passed.
 The old issue keeps the rules before task attestations, and records no certificate.
 
 ## Controls
@@ -152,11 +153,13 @@ A control is one of two kinds:
 | `joined-return-both` | source edit | `joined-only-a-returned` |
 | `joined-old-rejoin` | the driver's | `joined-fix-ancestry` |
 | `joined-tester-new-session` | source edit | `joined-tester-session` |
-| `joined-review-early` | source edit | `joined-review-sequence` |
+| `joined-review-early` | source edit | `joined-fix-ancestry` |
+| `joined-review-rejoin` | source edit | `joined-review-sequence` |
 | `joined-stale-evidence` | the driver's | `joined-stale-rejected` |
 | `joined-own-pass-is-attested` | source edit | `joined-merge-gated` |
 | `joined-old-pass-attests` | source edit | `joined-post-fix-unattested` |
 | `joined-merge-never` | source edit | `joined-merge-ready` |
+| `joined-merge-rejoin` | source edit | `joined-review-sequence` |
 | `joined-retro-start-lost` | source edit | `joined-retro-start` |
 | `joined-merger-start-lost` | source edit | `joined-merger-start` |
 | `joined-replay-state-lost` | source edit | `joined-restart-replay` |

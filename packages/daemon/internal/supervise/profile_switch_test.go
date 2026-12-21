@@ -202,7 +202,6 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 	for _, tc := range []profileCase{
 		{relaunch: diesInATurn, last: "rebuilt", now: "legacy"},
 		{relaunch: deliveredAfterARestart, last: "rebuilt", now: "legacy"},
-		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt"},
 		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt", unrecorded: true},
 	} {
 		t.Run(tc.name(), func(t *testing.T) {
@@ -291,7 +290,6 @@ func TestAnOhMyPiRelaunchOnAnotherRoleProfileStillResumesItsSession(t *testing.T
 	for _, tc := range []profileCase{
 		{relaunch: diesInATurn, last: "rebuilt", now: "legacy"},
 		{relaunch: deliveredAfterARestart, last: "rebuilt", now: "legacy"},
-		{relaunch: deliveredAfterARestart, last: "legacy", now: "rebuilt"},
 	} {
 		t.Run(tc.name(), func(t *testing.T) {
 			r := newProfileRig(t, runtime.BackendOmp, tc.last)

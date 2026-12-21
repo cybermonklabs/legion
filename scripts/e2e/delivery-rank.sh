@@ -20,6 +20,7 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
 # A cold Go cache adds compilation work.
 # The earlier Dispatch also builds its web app and command.
 # Stack-lending steps wait for the next five-minute reconcile period.
+# The two c-no-setting-window steps wait for a reconcile period that no process has served.
 # CI keeps a separate 60-minute job bound. See the README's delivery-rank.sh section.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"

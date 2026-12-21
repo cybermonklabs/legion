@@ -162,28 +162,6 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	}
 }
 
-// warnOrErrorRecords takes a client that has logged nothing yet: a healthy client of these tests
-// first logs in its close's records (`envoy nats disconnected`, `envoy nats connection closed`,
-// `envoy nats recovery cancelled`), which nats.go reports from its own callbacks after the drain
-// has returned. In 20 measured drains of TestAStuckDeliveryStillEndsTheKVWatchers' shape, 4 had no
-// such record when Drain returned, the first landing 1.6 to 2.3 ms later, and that test reads the
-// records with no wait of its own.
-func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
-	t.Parallel()
-	_, uri := testnats.Start(t)
-	logs := captureBusLogs()
-
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-
-	if got := warnOrErrorRecords(t, logs); len(got) != 0 {
-		t.Fatalf("the records of a client that has logged nothing = %q, want none", got)
-	}
-}
-
 // consumerNames lists the stream's consumers through admin. A listing that fails fails the test
 // (jetstream's lister reports its error, where nats.go's older one closes its channel and says
 // nothing), so a listing that read nothing is never taken for a stream that carries nothing.

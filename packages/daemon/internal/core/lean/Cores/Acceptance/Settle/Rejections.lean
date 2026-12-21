@@ -34,8 +34,12 @@ theorem joinedTask_state (t : Task) : (joinedTask t).state = t.state := by
 theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   intro h
   obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h completeCase.s 0 (by decide)
-  obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
-  have hA0 := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hK := hA.kept
+  have hid := hA.ids
+  have hAc := hA.is_the_copy (by decide)
+  have hA0 : A.s.tasks.getD 0 default = { completeCase.s.tasks.getD 0 default with state := TaskDone, wait := "" } := by
+    rw [hAc]
+    decide +kernel
   have hlen : A.s.tasks.length = 1 := by
     have := congrArg List.length hid
     simp only [List.length_map] at this

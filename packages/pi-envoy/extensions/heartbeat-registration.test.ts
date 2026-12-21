@@ -273,11 +273,97 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "a whole stall says so once in the pane and once in the log, and a healthy tick says nothing",
+    "a stalled pass logs a refused independent registration without claiming it refreshed",
     inRow(async () => {
-      // A stall lasts as long as the wedged call does, and every tick inside it meets the same
-      // symptom. One line per episode is what a registry outage gets; a line per tick would bury
-      // the pane and the log under a notice the agent can do nothing about.
+      await withEnvoyTimings(
+        { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
+        async () => {
+          const intervals: (() => void)[] = [];
+          const ticks = heartbeatTicks(intervals);
+          const answered = Promise.withResolvers<void>();
+          let wedgePass = false;
+          let refuseRefresh = false;
+          globalThis.fetch = standInFetch(async (input, init) => {
+            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+              ticks.accept();
+              if (wedgePass) {
+                wedgePass = false;
+                await answered.promise;
+              } else if (refuseRefresh) {
+                return Response.json(
+                  { error: "the session name belongs to another identity" },
+                  { status: 403 }
+                );
+              }
+            }
+            return responseWithRegistration(input, init, {});
+          });
+          // Each row loads its own extension after the host and listener stand-ins are installed.
+          const { default: envoyExtension }: EnvoyModule = await import(
+            "./envoy.ts?heartbeat-stalled-refresh-refused"
+          );
+          const entries: { level: string; message: string; context?: unknown }[] = [];
+          const stopSink = rowLogSink((entry) => entries.push(entry));
+          try {
+            const fixture = createPi();
+            const context: SessionContext = {
+              ...sessionContext("ses_stalled_refresh_refused"),
+              setInterval: (callback) => intervals.push(callback),
+            };
+            await envoyExtension(fixture.pi);
+            await fixture.handlers.get("session_start")?.({}, context);
+            wedgePass = true;
+            await ticks.registered();
+            refuseRefresh = true;
+            entries.length = 0;
+
+            await ticks.refreshed();
+            await settle();
+            expect(entries.some((entry) => entry.message.includes("refreshed"))).toBe(false);
+            await until(
+              "the refused refresh warning",
+              rowProbe(() =>
+                entries.some(
+                  (entry) =>
+                    entry.level === "warn" && entry.message.includes("registration refresh failed")
+                )
+              )
+            );
+            const failures = entries.filter(
+              (entry) =>
+                entry.level === "warn" && entry.message.includes("registration refresh failed")
+            );
+            expect(failures).toHaveLength(1);
+            expect(JSON.stringify(failures[0])).toContain("403");
+            expect(JSON.stringify(failures[0])).toContain(
+              "the session name belongs to another identity"
+            );
+
+            await ticks.refreshed();
+            await until(
+              "the next refused refresh warning",
+              rowProbe(
+                () =>
+                  entries.filter(
+                    (entry) =>
+                      entry.level === "warn" &&
+                      entry.message.includes("registration refresh failed")
+                  ).length >= 2
+              )
+            );
+          } finally {
+            answered.resolve();
+            stopSink();
+          }
+        }
+      );
+    })
+  );
+
+  test(
+    "a stall is warned once and each accepted independent refresh is logged",
+    inRow(async () => {
+      // A stall is warned once per episode, but each accepted refresh has its own outcome log.
       // The refresh is decided on a real-clock age, so a stall's tick posts once that age passes the
       // interval: the row ticks until each refresh reaches the listener.
       // An hour, past the command's guard, so no deadline ends the wedged pass
@@ -288,15 +374,34 @@ describe("envoy OMP extension", () => {
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
           let wedgePass = false;
+          let observeRefresh = false;
+          let holdRefresh = false;
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
           const answered = Promise.withResolvers<void>();
+          const refreshArrived = Promise.withResolvers<void>();
+          const answerRefresh = Promise.withResolvers<void>();
           globalThis.fetch = standInFetch(async (input, init) => {
             if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
               ticks.accept();
               if (wedgePass) {
                 wedgePass = false;
                 await answered.promise;
+              }
+              if (observeRefresh) {
+                if (holdRefresh) {
+                  holdRefresh = false;
+                  refreshArrived.resolve();
+                  await answerRefresh.promise;
+                }
+                const answer = (await responseWithRegistration(input, init, {}).json()) as Record<
+                  string,
+                  unknown
+                >;
+                return Response.json({
+                  ...answer,
+                  topics: ["notifications.agent.ses_stall_once", "notifications.proof.extra"],
+                });
               }
             }
             return responseWithRegistration(input, init, {});
@@ -305,8 +410,14 @@ describe("envoy OMP extension", () => {
             "./envoy.ts?heartbeat-stall-said-once"
           );
           const warnings: string[] = [];
+          const refreshed: unknown[] = [];
+          const refreshMessages: string[] = [];
           const stopSink = rowLogSink((entry) => {
             if (entry.level === "warn") warnings.push(entry.message);
+            if (entry.message.includes("refreshed")) refreshMessages.push(entry.message);
+            if (entry.message === "envoy: registration refreshed after reconcile pass stalled") {
+              refreshed.push(entry.context);
+            }
           });
           try {
             const fixture = createPi();
@@ -330,33 +441,54 @@ describe("envoy OMP extension", () => {
             await ticks.registered();
             // No tick has met the stall yet.
             expect(notifications).toEqual([]);
-            // Three refreshes of the one stall, each a tick past the refresh interval posting the
-            // registration on its own.
-            for (let refresh = 1; refresh <= 3; refresh += 1) await ticks.refreshed();
+            observeRefresh = true;
+            holdRefresh = true;
+            await ticks.refreshed();
+            await settled("the independent refresh to reach the listener", refreshArrived.promise);
+            await settle();
+            expect(refreshMessages).toEqual([]);
+            answerRefresh.resolve();
+            await until(
+              "the accepted refresh log",
+              rowProbe(() => refreshed.length === 1)
+            );
+            for (let count = 2; count <= 3; count += 1) {
+              await ticks.refreshed();
+              await until(
+                "the next accepted refresh log",
+                rowProbe(() => refreshed.length === count)
+              );
+            }
+            expect(refreshed).toHaveLength(3);
+            for (const entry of refreshed) {
+              expect(entry).toEqual(
+                expect.objectContaining({
+                  sessionID: "ses_stall_once",
+                  topics: ["notifications.agent.ses_stall_once", "notifications.proof.extra"],
+                })
+              );
+            }
             expect(notifications.filter((message) => message.includes("has stalled"))).toHaveLength(
               1
             );
             expect(notifications).toHaveLength(1);
             expect(
-              warnings.filter(
-                (message) =>
-                  message === "envoy: reconcile pass stalled; registration refreshed on its own"
-              )
+              warnings.filter((message) => message === "envoy: reconcile pass stalled")
             ).toHaveLength(1);
 
             // The pass settles: the episode is over, and the tick after it is silent again.
+            observeRefresh = false;
             answered.resolve();
             for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
             await ticks.registered();
             await settle();
             expect(notifications).toHaveLength(1);
             expect(
-              warnings.filter(
-                (message) =>
-                  message === "envoy: reconcile pass stalled; registration refreshed on its own"
-              )
+              warnings.filter((message) => message === "envoy: reconcile pass stalled")
             ).toHaveLength(1);
           } finally {
+            answerRefresh.resolve();
+            answered.resolve();
             stopSink();
           }
         }

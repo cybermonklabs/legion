@@ -23,6 +23,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -441,7 +442,7 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 			base + "; whether a newer run replaced it was not read: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
 	} {
 		var asked []WatchedRun
-		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
+		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: newUnreadClock(t), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
 			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 20*time.Second {
 				t.Errorf("%s: the replacement read has deadline %v, present %t; want a bound of at most 20 seconds", tc.name, deadline, ok)
 			}
@@ -458,12 +459,12 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 			t.Errorf("%s: WatchedRunReplaced was asked %+v, want once for run 70 on main, ended %s, of the entry's two events", tc.name, asked, ended)
 		}
 	}
-	if alert, alerts := watchedRunAlert(context.Background(), ConsumerSpec{Project: "ACME"}, cancelled); !alerts ||
+	if alert, alerts := watchedRunAlert(context.Background(), ConsumerSpec{Project: "ACME", Clock: newUnreadClock(t)}, cancelled); !alerts ||
 		alert.Text != base+"; whether a newer run replaced it was not read: this daemon reads no newer run" {
 		t.Errorf("with no reader the cancelled run alerts %t with %q, want the alert naming the read not made", alerts, alert.Text)
 	}
 	failure, _ := watched.completedRun(subject, envelope("failure"))
-	spec := ConsumerSpec{Project: "ACME", WatchedRunReplaced: func(context.Context, WatchedRun) (bool, error) {
+	spec := ConsumerSpec{Project: "ACME", Clock: newUnreadClock(t), WatchedRunReplaced: func(context.Context, WatchedRun) (bool, error) {
 		t.Error("a run that ended failure asked whether a newer run replaced it")
 		return true, nil
 	}}
@@ -481,14 +482,28 @@ func foldedRun(workflow config.WatchedWorkflow, id int, conclusion string, after
 
 // foldSpec is ACME's consumer spec watching workflows, indexed as normalizedSpec indexes them,
 // with replaced as its WatchedRunReplaced. Each run these tests give names its end, so a read of
-// the spec's clock fails the test.
+// the spec's clock fails the test (unreadClock).
 func foldSpec(t *testing.T, replaced func(context.Context, WatchedRun) (bool, error), workflows ...config.WatchedWorkflow) ConsumerSpec {
 	t.Helper()
 	return ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), watched: newWatchedRuns(workflows),
-		WatchedRunReplaced: replaced, Now: func() time.Time {
-			t.Error("the fold read the clock for a run that names its end")
-			return time.Time{}
-		}}
+		WatchedRunReplaced: replaced, Clock: newUnreadClock(t)}
+}
+
+// unreadClock is the clock of a spec each of whose runs names its end: a fake that never moves
+// (clocktest.Fake), a read of whose time fails t. watchedRunAlert hands the fold its spec's
+// clock whether or not the spec has a fold, so a spec normalizedSpec did not make needs one too.
+type unreadClock struct {
+	*clocktest.Fake
+	t *testing.T
+}
+
+func newUnreadClock(t *testing.T) unreadClock {
+	return unreadClock{Fake: clocktest.New(time.Time{}), t: t}
+}
+
+func (c unreadClock) Now() time.Time {
+	c.t.Error("the fold read the clock for a run that names its end")
+	return c.Fake.Now()
 }
 
 // foldedText is run's own alert text followed by what an alert that count failed runs share adds:
@@ -586,13 +601,13 @@ func TestAWatchedRunDeliveredAgainKeepsTheAlertItShared(t *testing.T) {
 		run.EndedAt = time.Time{}
 		return run
 	}
-	clock := time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC)
+	clock := clocktest.New(time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC))
 	spec := foldSpec(t, nil, nightly)
-	spec.Now = func() time.Time { return clock }
+	spec.Clock = clock
 	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
-	clock = clock.Add(20 * time.Minute)
+	clock.Advance(20 * time.Minute)
 	assertFolds(t, spec, []foldStep{{unended(81), "run/acme/gadgets/81/1", unended(81).alert("ACME", "").Text, ""}})
-	clock = clock.Add(time.Minute)
+	clock.Advance(time.Minute)
 	assertFolds(t, spec, []foldStep{{unended(82), "run/acme/gadgets/82/1", unended(82).alert("ACME", "").Text, ""}})
 }
 
@@ -633,20 +648,20 @@ func TestASuccessfulRunEndsItsWatchedWorkflowsAlert(t *testing.T) {
 	shared := foldedRun(nightly, 75, "failure", 7*time.Minute)
 	stillShared := foldedRun(nightly, 76, "failure", 8*time.Minute)
 	assertFolds(t, spec, []foldStep{{first, "run/acme/gadgets/71/1", first.alert("ACME", "").Text, ""}})
-	spec.watched.folds.end(foldedRun(nightly, 72, "success", 4*time.Minute), spec.Now)
+	spec.watched.folds.end(foldedRun(nightly, 72, "success", 4*time.Minute), spec.Clock.Now)
 	assertFolds(t, spec, []foldStep{
 		{delayed, "run/acme/gadgets/71/1", foldedText(delayed, 2, "2026-11-30T05:00:00Z", thisNewest), ""},
 		{reopened, "run/acme/gadgets/74/1", reopened.alert("ACME", "").Text, ""},
 	})
-	spec.watched.folds.end(foldedRun(deploy, 82, "success", 6*time.Minute), spec.Now)
+	spec.watched.folds.end(foldedRun(deploy, 82, "success", 6*time.Minute), spec.Clock.Now)
 	assertFolds(t, spec, []foldStep{{shared, "run/acme/gadgets/74/1", foldedText(shared, 2, "2026-11-30T05:05:00Z", thisNewest), ""}})
-	spec.watched.folds.end(foldedRun(nightly, 70, "success", -time.Minute), spec.Now)
+	spec.watched.folds.end(foldedRun(nightly, 70, "success", -time.Minute), spec.Clock.Now)
 	assertFolds(t, spec, []foldStep{{stillShared, "run/acme/gadgets/74/1", foldedText(stillShared, 3, "2026-11-30T05:05:00Z", thisNewest), ""}})
 
 	deployFirst := foldedRun(deploy, 83, "failure", 10*time.Minute)
 	deployNext := foldedRun(deploy, 85, "failure", 11*time.Minute)
 	assertFolds(t, spec, []foldStep{{deployFirst, "run/acme/gadgets/83/1", deployFirst.alert("ACME", "").Text, ""}})
-	spec.watched.folds.end(foldedRun(deploy, 84, "success", 10*time.Minute), spec.Now)
+	spec.watched.folds.end(foldedRun(deploy, 84, "success", 10*time.Minute), spec.Clock.Now)
 	assertFolds(t, spec, []foldStep{{deployNext, "run/acme/gadgets/85/1", deployNext.alert("ACME", "").Text, ""}})
 }
 

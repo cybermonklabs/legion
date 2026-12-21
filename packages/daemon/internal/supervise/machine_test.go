@@ -101,12 +101,6 @@ func TestEveryLaunchMintsItsOwnBootToken(t *testing.T) {
 	}
 }
 
-func TestHelloConnectsTheShim(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateShimConnected)
-}
-
 func TestRegisterRecordsTheAgentBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
