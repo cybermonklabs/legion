@@ -943,6 +943,40 @@ describe("a copy pasted into a paragraph's text", () => {
       }
     });
   });
+
+  for (const [place, target, joined, texts] of [
+    [
+      "its own paragraph's text",
+      "Body two.",
+      "Body two.Body two.",
+      ["One", "Body one.", "Two", "Body two.Body two.", "", "Tail end."],
+    ],
+    [
+      "the next paragraph's text",
+      "Tail end.",
+      "Tail end.Body two.",
+      ["One", "Body one.", "Two", "Body two.", "Tail end.Body two.", ""],
+    ],
+  ] as const) {
+    test(`a copy pasted at the end of ${place} leaves that paragraph's id on its text, and the empty paragraph the copy's open end makes takes a new id`, async () => {
+      await withEditor(HEADED, ({ view }) => {
+        const before = everyBlock(view.state.doc).map(({ id }) => id);
+        const own = idOf(view.state.doc, target);
+        const { doc } = view.state;
+        selectRange(view, startOfWords(doc, "Body two."), startOfWords(doc, "Tail end."));
+        const copy = copySelection(view);
+        caretAtEndOf(view, target);
+        withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+        expect(blocks(view.state.doc).map(([, text]) => text)).toEqual([...texts]);
+        expect(idOf(view.state.doc, joined)).toBe(own);
+        expect(before).not.toContain(idOf(view.state.doc, ""));
+        for (const { id } of everyBlock(view.state.doc)) {
+          expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
+        }
+      });
+    });
+  }
 });
 
 describe("a paste of a table's cells", () => {
