@@ -118,6 +118,12 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 // omitted delta means zero, so an extra refusal, nak, expiry, gap, receipt or move fails too.
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	t.Helper()
+	return outcomeCountsIn(t, l, processMetrics(l.Port)(t))
+}
+
+// outcomeCountsIn is outcomeSnapshot of body, a /metrics l served.
+func outcomeCountsIn(t *testing.T, l *listenertest.Listener, body string) outcomeCounts {
+	t.Helper()
 	series := []string{handoverReceiptsMetric, openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric,
 		moveSeries(moveMachine), moveSeries(moveBinding), moveSeries("other"), refusalSeries("other"), expirySeries("other")}
 	for _, value := range deliveryOutcomeValues {
@@ -129,14 +135,9 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	for _, value := range deliveryExpiryReasons {
 		series = append(series, expirySeries(value))
 	}
-	text := processMetrics(l.Port)(t)
 	got := outcomeCounts{}
 	for _, key := range series {
-		value, exists := bodySeriesValue(text, key)
-		if !exists {
-			t.Fatalf("the listener serves no %s", key)
-		}
-		got[key] = value
+		got[key] = seriesIn(t, l, body, key)
 	}
 	return got
 }
@@ -149,11 +150,10 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, want outcomeCounts) {
 	t.Helper()
 	published := []string{outcomeSeries(outcomeSent), outcomeSeries(outcomeRedelivered)}
-	testwait.Until(t, fmt.Sprintf("listener port %d's sent and redelivered to grow by %g and %g", l.Port, want[published[0]], want[published[1]]), func() (string, bool) {
-		now := outcomeSnapshot(t, l)
+	untilMetrics(t, l.Port, fmt.Sprintf("listener port %d's sent and redelivered to grow by %g and %g", l.Port, want[published[0]], want[published[1]]), func(body string) (string, bool) {
 		var short []string
 		for _, key := range published {
-			if grown := now[key] - before[key]; grown < want[key] {
+			if grown := seriesIn(t, l, body, key) - before[key]; grown < want[key] {
 				short = append(short, fmt.Sprintf("%s grew by %g", key, grown))
 			}
 		}
@@ -179,8 +179,8 @@ func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before 
 		Frames int
 		Sent   float64
 	}
-	return testwait.Until(t, fmt.Sprintf("the stand-in to receive every frame listener port %d counted sent", l.Port), func() (counts, bool) {
-		now := counts{Frames: stand.Frames(), Sent: processSeries(t, l, sent) - before[sent]}
+	return untilMetrics(t, l.Port, fmt.Sprintf("the stand-in to receive every frame listener port %d counted sent", l.Port), func(body string) (counts, bool) {
+		now := counts{Frames: stand.Frames(), Sent: seriesIn(t, l, body, sent) - before[sent]}
 		return now, now.Sent == float64(now.Frames)
 	}).Frames
 }
@@ -499,8 +499,8 @@ func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 // a later delta, so a count past want fails rather than waits for a value it never reads.
 func awaitAtLeast(t *testing.T, l *listenertest.Listener, series string, want float64) float64 {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func() (float64, bool) {
-		got := processSeries(t, l, series)
+	return untilMetrics(t, l.Port, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func(body string) (float64, bool) {
+		got := seriesIn(t, l, body, series)
 		return got, got >= want
 	})
 }
@@ -739,8 +739,8 @@ func (p *outcomesProof) reap(t *testing.T) {
 		})
 	}
 	want := reaped + float64(len(ids))
-	got := testwait.Until(t, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), func() (float64, bool) {
-		got := lifecycleValue(t, p.a, sessionsReapedSeries)
+	got := untilMetrics(t, p.a.Port, fmt.Sprintf("%s to count the %d records reaped", sessionsReapedSeries, len(ids)), func(body string) (float64, bool) {
+		got, _ := bodySeriesValue(body, sessionsReapedSeries)
 		return got, got >= want
 	})
 	if got != want {
@@ -856,8 +856,8 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 			"message": fmt.Sprintf("lifecycle topic delivery %d", i+1),
 		}, http.StatusOK)
 	}
-	testwait.Until(t, "the fan-out to skip the past-window follower twice", func() (float64, bool) {
-		got := lifecycleValue(t, p.a, fanoutSkippedSeries)
+	untilMetrics(t, p.a.Port, "the fan-out to skip the past-window follower twice", func(body string) (float64, bool) {
+		got, _ := bodySeriesValue(body, fanoutSkippedSeries)
 		return got, got >= lifecycle[fanoutSkippedSeries]+2
 	})
 	for series, want := range map[string]float64{sendsUnresponsiveSeries: 2, fanoutSkippedSeries: 2, sessionsReapedSeries: 0} {

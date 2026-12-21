@@ -418,8 +418,14 @@ func requireOwnershipRecords(t *testing.T, listener *listenertest.Listener, ids 
 
 func processSeries(t *testing.T, listener *listenertest.Listener, series string) float64 {
 	t.Helper()
-	text := processMetrics(listener.Port)(t)
-	value, exists := bodySeriesValue(text, series)
+	return seriesIn(t, listener, processMetrics(listener.Port)(t), series)
+}
+
+// seriesIn is series's value in body, the /metrics listener serves; a body without it fails the
+// test.
+func seriesIn(t *testing.T, listener *listenertest.Listener, body, series string) float64 {
+	t.Helper()
+	value, exists := bodySeriesValue(body, series)
 	if !exists {
 		t.Fatalf("listener on port %d serves no %s", listener.Port, series)
 	}
@@ -428,8 +434,8 @@ func processSeries(t *testing.T, listener *listenertest.Listener, series string)
 
 func waitProcessSeries(t *testing.T, listener *listenertest.Listener, series string, want float64) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s to read %g", series, want), func() (float64, bool) {
-		got := processSeries(t, listener, series)
+	untilMetrics(t, listener.Port, fmt.Sprintf("%s to read %g", series, want), func(body string) (float64, bool) {
+		got := seriesIn(t, listener, body, series)
 		return got, got == want
 	})
 }

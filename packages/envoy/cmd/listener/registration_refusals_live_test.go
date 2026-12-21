@@ -252,19 +252,62 @@ func processMetrics(port int) func(t *testing.T) string {
 		t.Helper()
 		ctx, cancel := liveRequestContext(t)
 		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(port)+"/metrics", nil)
+		body, err := readProcessMetrics(ctx, port)
 		if err != nil {
 			t.Fatal(err)
 		}
-		status, body, err := listenerTestRequest(request)
-		if err != nil {
-			t.Fatalf("GET /metrics: %v", err)
-		}
-		if status != http.StatusOK {
-			t.Fatalf("GET /metrics answered %d: %s", status, body)
-		}
 		return body
 	}
+}
+
+// readProcessMetrics is processMetrics under ctx, answering the error of a read with no answer or
+// no 200.
+func readProcessMetrics(ctx context.Context, port int) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, listenerOrigin(port)+"/metrics", nil)
+	if err != nil {
+		return "", err
+	}
+	status, body, err := listenerTestRequest(request)
+	if err != nil {
+		return "", fmt.Errorf("GET /metrics: %w", err)
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("GET /metrics answered %d: %s", status, body)
+	}
+	return body, nil
+}
+
+// metricsReading is the reading of a wait on a listener process's /metrics (untilMetrics): Read,
+// what the newest read that answered gave, and Unanswered, the error of a later read with no answer
+// or no 200, so a wait that gives up prints both on its own line.
+type metricsReading[T any] struct {
+	Read       T
+	Unanswered error
+}
+
+// untilMetrics waits (testwait.Until) until read holds for the /metrics the listener process on
+// port serves, and returns what read made of it. Each read is one request on its own
+// liveRequestContext, and a read with no answer or no 200 fails nothing: it ends that read alone,
+// the wait asks again, and its error stays beside the newest reading that answered. A read the
+// wait's own end cut (testwait.GiveUpAt) leaves that reading as it was, so a wait that gives up
+// does so on its own line, naming what it waited for and the last reading that answered.
+func untilMetrics[T any](t *testing.T, port int, what string, read func(body string) (T, bool)) T {
+	t.Helper()
+	var last metricsReading[T]
+	return testwait.Until(t, what, func() (metricsReading[T], bool) {
+		ctx, cancel := liveRequestContext(t)
+		body, err := readProcessMetrics(ctx, port)
+		cancel()
+		if err != nil {
+			if end, bounded := testwait.GiveUpAt(t); !bounded || testwait.Now().Before(end) {
+				last.Unanswered = err
+			}
+			return last, false
+		}
+		value, holds := read(body)
+		last = metricsReading[T]{Read: value}
+		return last, holds
+	}).Read
 }
 
 // chainMetrics is the /metrics met serves, as the listener's /metrics route serves its registry.
