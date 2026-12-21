@@ -530,6 +530,7 @@ go_test(
         "stop_task_test.go",
         "stop_waiting_step_test.go",
         "stranded_test.go",
+        "stream_facts_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
