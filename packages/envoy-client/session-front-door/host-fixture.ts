@@ -256,6 +256,8 @@ export interface TestHost {
   sessionHeaderIdInPrefix: typeof sessionHeaderIdInPrefix;
   postmortem: FakePostmortem;
   localBlob(hash: string): Promise<Buffer | null>;
+  /** omp's store outage: an error whose code omp's session manager counts as one. */
+  storeUnavailable(message: string, cause?: unknown): Error;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
   warnUser(message: string): void;
   /** What the provider wrote to omp's log, and the lines it showed the session's user, in order. */
@@ -282,6 +284,8 @@ export function testHost(
     sessionHeaderIdInPrefix,
     postmortem,
     localBlob: async (hash) => localBlobs.get(hash) ?? null,
+    storeUnavailable: (message, cause) =>
+      Object.assign(new Error(message, { cause }), { code: "ERR_SESSION_STORE_UNAVAILABLE" }),
     logger: { warn: (message, fields) => logged.push({ message, fields }) },
     warnUser: (message) => warned.push(message),
     logged,

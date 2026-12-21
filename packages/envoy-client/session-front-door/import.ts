@@ -71,8 +71,19 @@ async function* bytes(
   }
 }
 
-/** Set once the request asks for its first byte of body: from then on the store may have it. */
-let sending = false;
+/** What of this import may have reached the store, for the line a failure prints. Never reset. */
+const progress = {
+  /** Set from the first byte an import request asks for, or the first image upload. */
+  reached: false,
+  /** Import requests the store refused whole, asking proof of images; each stored no session file. */
+  refusedImports: 0,
+  /** Images the store answered it holds. */
+  storedImages: [] as string[],
+  /** Images whose upload ended with no answer: the store may hold them. */
+  unknownImages: [] as string[],
+  /** Whether the current round's import request has asked for its first byte. */
+  importStarted: false,
+};
 
 /** One import of the manifest's files, read from disk, with the blobs `allowUnproven` names unproven. */
 async function send(
@@ -80,12 +91,14 @@ async function send(
   manifest: Manifest,
   allowUnproven: string[] | undefined
 ): Promise<unknown> {
+  progress.importStarted = false;
   const sizes = await Promise.all(manifest.files.map((file) => sizeOf(file.file)));
   const iterator = bytes(manifest, sizes, allowUnproven);
   const body = new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
-        sending = true;
+        progress.reached = true;
+        progress.importStarted = true;
         try {
           const next = await iterator.next();
           if (next.done) controller.close();
@@ -145,9 +158,12 @@ async function prove(
       unproven.push(hash);
       continue;
     }
+    progress.reached = true;
     try {
       await client.json("blob-store", { blobs: [{ hash, data: data.toString("base64") }] });
+      progress.storedImages.push(hash);
     } catch (error) {
+      if (!(error instanceof FrontDoorError)) progress.unknownImages.push(hash);
       if (!(error instanceof FrontDoorError) || error.status !== 413) throw error;
       process.stderr.write(`omp-session-import: ${tooLargeNotice(hash, data.byteLength)}\n`);
       unproven.push(hash);
@@ -178,8 +194,9 @@ async function run(): Promise<void> {
       // Sent again only while the store asks proof of images not yet tried, so it ends.
       const fresh = proofAsked(error)?.filter((hash) => !tried.has(hash));
       if (!fresh?.length) throw error;
-      // The store refused the import whole, so until it is sent again the store holds none of it.
-      sending = false;
+      progress.refusedImports++;
+      // The refused request is over; the next round's starts when it asks for its first byte.
+      progress.importStarted = false;
       for (const hash of fresh) tried.add(hash);
       allowUnproven = [
         ...(allowUnproven ?? []),
@@ -189,14 +206,40 @@ async function run(): Promise<void> {
   }
 }
 
+/**
+ * A failure once an earlier round reached the store: what the store is known to hold, so a caller
+ * can tell it from NOT_SENT (nothing reached the store) and from a single import's unknown outcome.
+ */
+function partial(error: unknown, message: string) {
+  const lastImport = !progress.importStarted
+    ? "not sent"
+    : error instanceof FrontDoorError
+      ? "refused"
+      : "unknown";
+  return {
+    code: "PARTIAL",
+    message,
+    refusedImports: progress.refusedImports,
+    storedImages: progress.storedImages,
+    unknownImages: progress.unknownImages,
+    lastImport,
+    ...(lastImport === "refused" && error instanceof FrontDoorError
+      ? { refusalCode: error.code }
+      : {}),
+  };
+}
+
 try {
   await run();
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  if (!sending && !(error instanceof FrontDoorError)) {
+  if (!progress.reached && !(error instanceof FrontDoorError)) {
     // Nothing of the import left this process, so the store holds none of it.
     process.stdout.write(`${JSON.stringify({ code: "NOT_SENT", message })}\n`);
     process.stderr.write(`omp-session-import: ${message}; nothing was sent\n`);
+  } else if (progress.refusedImports > 0) {
+    process.stdout.write(`${JSON.stringify(partial(error, message))}\n`);
+    process.stderr.write(`omp-session-import: ${message}; an earlier round reached the store\n`);
   } else {
     const outcome = error instanceof FrontDoorTransportError ? "; import outcome unknown" : "";
     process.stderr.write(`omp-session-import: ${message}${outcome}\n`);

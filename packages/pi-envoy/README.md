@@ -45,7 +45,11 @@ When the files name images the store asks proof of holding, the command sends ea
 in the manifest's optional `blobsDir` (Oh My Pi's blob store on the box), then sends the import
 again, for as long as the store names images it has not yet tried; the store keeps no reference to
 the images it could not prove. An image larger than the store takes is named with its size on
-standard error.
+standard error. A failure after such a round reached the store prints `{"code": "PARTIAL", ...}`
+on standard output with what the store is known to hold: `refusedImports` (requests the store
+refused whole, each storing no session file), `storedImages` (images it answered it holds),
+`unknownImages` (uploads that ended with no answer), and `lastImport`: `not sent`, `refused` (with
+its `refusalCode`), or `unknown` (the last request started and ended with no answer).
 
 ## Envoy messaging
 

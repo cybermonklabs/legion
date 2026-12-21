@@ -185,6 +185,37 @@ function leaseStore() {
         }
         return answer(call, Response.json({}));
       }
+      case "remove": {
+        const paths = body.paths as string[];
+        const dir = body.dir as string | undefined;
+        const rows = [
+          ...new Set([
+            ...paths,
+            ...(dir ? [...files.keys()].filter((path) => path.startsWith(dir)) : []),
+          ]),
+        ];
+        // As the front door: a directory remove names in its fence the session of every row it
+        // deletes, each keyed by sessionLeaseId(path); a row of no session needs none.
+        const named = new Set(
+          (body.fence as Fence | undefined)?.leases.map((lease) => lease.sessionId)
+        );
+        const unnamed = dir
+          ? [
+              ...new Set(
+                rows
+                  .map((path) => sessionLeaseId(path))
+                  .filter((id): id is string => id !== undefined && !named.has(id))
+              ),
+            ].sort()
+          : [];
+        if (unnamed.length > 0) {
+          return refuse(call, 409, "SESSIONS_NOT_FENCED", { sessionIds: unnamed });
+        }
+        const refused = fenceRefusal(body, paths);
+        if (refused) return refuse(call, 409, "LEASE_LOST", { sessionId: refused });
+        for (const path of rows) files.delete(path);
+        return answer(call, Response.json({}));
+      }
       default:
         throw new Error(`unexpected operation ${op}`);
     }
@@ -407,6 +438,24 @@ describe("front-door session leases", () => {
     expect(await claims(b).acquireSessionClaim(id, file)).toBeInstanceOf(Function);
   });
 
+  test("a write waiting on a lapsed claim is refused unsent when the claim is found lost", async () => {
+    const store = leaseStore();
+    const a = await store.storage();
+    const { id, file } = session();
+    await claims(a).acquireSessionClaim(id, file, { writer: true });
+    const holder = store.rows.get(id)?.holder ?? "";
+    // A's heartbeats fail as in an outage, until its last answered one no longer proves the claim.
+    store.unreachable.add(holder);
+    const failed = () => store.of("heartbeat", holder).filter((call) => call.status === 503).length;
+    await until("three of A's heartbeats to fail", () => failed() >= 3);
+    const write = a.writeFull(file, "x\n", 1).catch((error: unknown) => error);
+    // Another holder takes the lease, and A's next answered heartbeat finds it gone.
+    store.rows.set(id, { holder: "another", host: "elsewhere", pid: 7, heartbeatAt: Date.now() });
+    store.unreachable.delete(holder);
+    expect(await settled("A's waiting write to end", write)).toBeInstanceOf(SessionLeaseLostError);
+    expect(store.of("write")).toEqual([]);
+  });
+
   test("a heartbeat that finds the lease taken marks the claim lost before any write", async () => {
     const store = leaseStore();
     const a = await store.storage();
@@ -441,6 +490,50 @@ describe("front-door session leases", () => {
     await until(
       "A to send three heartbeats past ones its store leaves unanswered",
       () => store.arrivals.filter((op) => op === "heartbeat").length >= sent + 3
+    );
+  });
+
+  test("a directory remove names in its fence the session of every row under the directory", async () => {
+    const store = leaseStore();
+    const a = await store.storage();
+    const { id, file, header } = session();
+    const dir = `${file.slice(0, -".jsonl".length)}/`;
+    // A subagent's transcript under the session's directory belongs to the session's lease.
+    const sub = session(dir.slice(0, -1));
+    const notes = `${dir}notes.txt`;
+    for (const [path, content] of [
+      [file, header],
+      [sub.file, sub.header],
+      [notes, "notes"],
+    ]) {
+      store.files.set(path, content);
+    }
+    // omp's directory remove passes the session file and every indexed key under its directory.
+    await a.remove([file, sub.file, notes], dir);
+    const [removal] = store.of("remove");
+    expect(removal?.status).toBe(200);
+    expect(removal?.body.fence).toMatchObject({ leases: [{ sessionId: id, claimed: false }] });
+    expect([...store.files.keys()]).toEqual([]);
+
+    // Control: a directory holding two sessions and a file of none, removed naming one session,
+    // is refused whole and not sent again.
+    const first = session("/shared");
+    const second = session("/shared");
+    store.files.set(first.file, first.header);
+    store.files.set(second.file, second.header);
+    store.files.set("/shared/notes.txt", "notes");
+    const removals = store.of("remove").length;
+    const refused = await a.remove([first.file], "/shared/").catch((error: unknown) => error);
+    expect(refused).toMatchObject({
+      status: 409,
+      code: "SESSIONS_NOT_FENCED",
+      detail: { sessionIds: [second.id] },
+    });
+    expect(store.of("remove").slice(removals)).toMatchObject([
+      { status: 409, code: "SESSIONS_NOT_FENCED" },
+    ]);
+    expect([...store.files.keys()].sort()).toEqual(
+      [first.file, second.file, "/shared/notes.txt"].sort()
     );
   });
 

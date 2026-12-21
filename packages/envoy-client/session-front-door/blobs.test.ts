@@ -278,6 +278,15 @@ describe("front-door blob tier", () => {
     expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set([hash]));
   });
 
+  test("bytes on this machine that miss their key are not sent as proof", async () => {
+    const store = blobStore();
+    const { hash } = image();
+    const { storage } = await store.storage(new Map([[hash, Buffer.from("other bytes")]]));
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual(["write 409 BLOB_PROOF_REQUIRED", "write 200"]);
+    expect(store.bodies("write")[1]).toMatchObject({ allowUnproven: [hash] });
+  });
+
   test("a rewrite that no longer names a blob leaves it to be proved again at its next reference", async () => {
     const store = blobStore();
     const { data, hash } = image();

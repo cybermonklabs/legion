@@ -456,7 +456,7 @@ describe("omp-session-import", () => {
   /**
    * A front door, with its own broker, whose nth import asks proof of the hashes `refusals[n - 1]`
    * names (once they run out, it stores the import), and whose `blob-store` takes blobs of at most
-   * `limit` bytes. It keeps every request it took.
+   * `limit` bytes whose bytes hash to their key, as the store does. It keeps every request it took.
    */
   function provingDoor(refusals: string[][], limit: number) {
     const broker = stubBroker(600);
@@ -468,8 +468,15 @@ describe("omp-session-import", () => {
       taken.push({ op, body });
       if (op === "blob-store") {
         const [blob] = JSON.parse(body.toString("utf8")).blobs as { hash: string; data: string }[];
-        if (Buffer.from(blob?.data ?? "", "base64").length > limit) {
+        const data = Buffer.from(blob?.data ?? "", "base64");
+        if (data.length > limit) {
           return Response.json({ code: "TOO_LARGE", message: "blob too large" }, { status: 413 });
+        }
+        if (createHash("sha256").update(data).digest("hex") !== blob?.hash) {
+          return Response.json(
+            { code: "BAD_REQUEST", message: "bytes miss their key" },
+            { status: 400 }
+          );
         }
         return Response.json({});
       }
@@ -557,7 +564,7 @@ describe("omp-session-import", () => {
     expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
   });
 
-  test("a second proof refusal of the same images ends the import, naming its code", async () => {
+  test("a second proof refusal of the same images ends the import with PARTIAL, naming its code", async () => {
     const { heldHash, missingHash, blobsDir, file } = images(tempDir());
     const asked = [heldHash, missingHash];
     const { broker, door, taken } = provingDoor([asked, asked], 1024);
@@ -566,7 +573,15 @@ describe("omp-session-import", () => {
       broker.url
     );
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({
+      code: "PARTIAL",
+      message: expect.stringContaining("BLOB_PROOF_REQUIRED"),
+      refusedImports: 1,
+      storedImages: [heldHash],
+      unknownImages: [],
+      lastImport: "refused",
+      refusalCode: "BLOB_PROOF_REQUIRED",
+    });
     expect(result.stderr).toContain("BLOB_PROOF_REQUIRED");
     expect(taken.map(({ op }) => op)).toEqual(["import", "blob-store", "import"]);
   });
@@ -618,6 +633,150 @@ describe("omp-session-import", () => {
     expect(result.code).toBe(0);
     expect(taken.map(({ op }) => op)).toEqual(["import", "import"]);
     expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
+  });
+
+  test("an image in blobsDir whose bytes miss its name is named unproven and never sent", async () => {
+    const { heldHash, missingHash, blobsDir, file } = images(tempDir());
+    writeFileSync(join(blobsDir, heldHash), "bytes some other image left in its place");
+    const { broker, door, taken, manifestLines } = provingDoor([[heldHash, missingHash]], 1024);
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(result.code).toBe(0);
+    expect(taken.map(({ op }) => op)).toEqual(["import", "import"]);
+    expect(manifestLines()[1]).toMatchObject({ allowUnproven: [heldHash, missingHash] });
+  });
+
+  // A process with CAP_DAC_OVERRIDE (root) reads a file of mode 000, so that plant cannot fail there.
+  test.skipIf(process.getuid?.() === 0)(
+    "a failure before a later round sends prints PARTIAL with the image an earlier round stored",
+    async () => {
+      const broker = stubBroker(600);
+      const directory = tempDir();
+      const blobsDir = join(directory, "blobs");
+      mkdirSync(blobsDir);
+      const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+      const [a, b] = [Buffer.from("image a"), Buffer.from("image b, not on this box")];
+      writeFileSync(join(blobsDir, hash(a)), a);
+      const file = join(directory, "images.jsonl");
+      writeFileSync(file, `{"images":["blob:sha256:${hash(a)}","blob:sha256:${hash(b)}"]}\n`);
+      const ops: string[] = [];
+      let imports = 0;
+      const door = frontDoor(broker, servers, async (request) => {
+        const op = new URL(request.url).pathname.slice("/v1/".length);
+        await request.arrayBuffer();
+        ops.push(op);
+        if (op === "blob-store") return Response.json({});
+        imports++;
+        // Round 2's refusal names b, which this box lacks; round 3 then cannot open the transcript.
+        if (imports === 2) chmodSync(file, 0o000);
+        return Response.json(
+          {
+            code: "BLOB_PROOF_REQUIRED",
+            message: "prove",
+            hashes: [imports === 1 ? hash(a) : hash(b)],
+          },
+          { status: 409 }
+        );
+      });
+      const result = await runImport(
+        { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+        broker.url
+      );
+      expect(ops).toEqual(["import", "blob-store", "import"]);
+      expect(result.code).not.toBe(0);
+      // The store holds image a, so the caller must not read this import as one that sent nothing.
+      expect(JSON.parse(result.stdout)).toEqual({
+        code: "PARTIAL",
+        message: expect.stringContaining(file),
+        refusedImports: 2,
+        storedImages: [hash(a)],
+        unknownImages: [],
+        lastImport: "not sent",
+      });
+    }
+  );
+
+  // A process with CAP_DAC_OVERRIDE (root) reads a file of mode 000, so that plant cannot fail there.
+  test.skipIf(process.getuid?.() === 0)(
+    "a failure before a later round sends prints PARTIAL, not NOT_SENT, though no image was stored",
+    async () => {
+      const { heldHash, missingHash, file } = images(tempDir());
+      const broker = stubBroker(600);
+      const ops: string[] = [];
+      const door = frontDoor(broker, servers, async (request) => {
+        ops.push(new URL(request.url).pathname.slice("/v1/".length));
+        await request.arrayBuffer();
+        // Round 2 then cannot open the transcript.
+        chmodSync(file, 0o000);
+        return Response.json(
+          { code: "BLOB_PROOF_REQUIRED", message: "prove", hashes: [heldHash, missingHash] },
+          { status: 409 }
+        );
+      });
+      // Without blobsDir nothing is uploaded; only the refused import's bytes reached the store.
+      const result = await runImport(
+        { url: door.url, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+        broker.url
+      );
+      expect(ops).toEqual(["import"]);
+      expect(result.code).not.toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        code: "PARTIAL",
+        message: expect.stringContaining(file),
+        refusedImports: 1,
+        storedImages: [],
+        unknownImages: [],
+        lastImport: "not sent",
+      });
+    }
+  );
+
+  test("a failure after an image reached the store prints PARTIAL, naming the image it cannot vouch for", async () => {
+    const broker = stubBroker(600);
+    const directory = tempDir();
+    const blobsDir = join(directory, "blobs");
+    mkdirSync(blobsDir);
+    const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+    const [a, b] = [Buffer.from("image a"), Buffer.from("image b")];
+    for (const data of [a, b]) writeFileSync(join(blobsDir, hash(data)), data);
+    const file = join(directory, "images.jsonl");
+    writeFileSync(file, `{"images":["blob:sha256:${hash(a)}","blob:sha256:${hash(b)}"]}\n`);
+    const ops: string[] = [];
+    let doorServer: (typeof servers)[number];
+    const door = frontDoor(broker, servers, async (request) => {
+      const op = new URL(request.url).pathname.slice("/v1/".length);
+      const body = Buffer.from(await request.arrayBuffer());
+      ops.push(op);
+      if (op === "import") {
+        return Response.json(
+          { code: "BLOB_PROOF_REQUIRED", message: "prove", hashes: [hash(a), hash(b)] },
+          { status: 409 }
+        );
+      }
+      const [blob] = JSON.parse(body.toString("utf8")).blobs as { hash: string }[];
+      if (blob?.hash === hash(a)) return Response.json({});
+      // The connection drops on b's upload, after a's bytes are stored.
+      doorServer.stop(true);
+      servers.splice(servers.indexOf(doorServer), 1);
+      return new Response();
+    });
+    doorServer = servers[servers.length - 1];
+    const result = await runImport(
+      { url: door.url, blobsDir, files: [{ path: "/sessions/images.jsonl", file, mtimeMs: 42 }] },
+      broker.url
+    );
+    expect(ops).toEqual(["import", "blob-store", "blob-store"]);
+    expect(result.code).not.toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      code: "PARTIAL",
+      message: expect.stringContaining("TRANSPORT_ERROR"),
+      refusedImports: 1,
+      storedImages: [hash(a)],
+      unknownImages: [hash(b)],
+      lastImport: "not sent",
+    });
   });
 
   test("an image in blobsDir over the store's 32 MiB limit is named on stderr and never sent", async () => {

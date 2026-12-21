@@ -1,6 +1,6 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
 import { FrontDoorBlobTier, isBlobHash, namedBlobHashes } from "./blobs";
-import { FrontDoorClient, FrontDoorError } from "./client";
+import { FrontDoorClient, FrontDoorError, FrontDoorTransportError } from "./client";
 import {
   type ClaimingStorage,
   type Fence,
@@ -39,6 +39,8 @@ type Host = LeaseHost & {
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
   /** One line the running omp mode shows its user as a warning. */
   warnUser(message: string): void;
+  /** omp's store outage: an error whose code omp's session manager counts as one (`ERR_SESSION_STORE_UNAVAILABLE`). */
+  storeUnavailable(message: string, cause?: unknown): Error;
 };
 /** How a refusal maps to omp's errors: the path it names, a move's destination, and the leases the write was fenced under. */
 type Refusal = { path?: string; existingPath?: string; fences?: readonly Fence[] };
@@ -67,6 +69,9 @@ function refusedHashes(error: FrontDoorError): string[] | undefined {
   return Array.isArray(hashes) && hashes.every(isBlobHash) ? hashes : undefined;
 }
 
+/** Answers of a front door whose store, or whose way to it, is down for now. */
+const OUTAGE_STATUSES = new Set([502, 503, 504]);
+
 class FrontDoorBackend {
   readonly scopeReads = "range" as const;
   readonly leases: Leases;
@@ -81,7 +86,7 @@ class FrontDoorBackend {
     this.leases = new Leases(
       host,
       {
-        call: (op, body, signal) => this.#client.json(op, body, signal),
+        call: (op, body, signal) => this.#request(op, body, signal),
         head: async (path) => {
           const { found, head } = await this.#call<{ found: boolean; head: string }>("slices", {
             path,
@@ -99,7 +104,7 @@ class FrontDoorBackend {
       lease
     );
     this.blobs = new FrontDoorBlobTier({
-      call: (op, body) => this.#client.json(op, body),
+      call: (op, body) => this.#request(op, body),
       localBlob: (hash) => host.localBlob(hash),
       logger: host.logger,
       warnUser: (message) => host.warnUser(message),
@@ -110,9 +115,31 @@ class FrontDoorBackend {
 
   async init(): Promise<void> {}
 
+  /**
+   * One call. A front door that cannot be reached, or that answers its store is down, is omp's
+   * store outage, as the SQL store's connection errors are: omp then keeps a session's entries
+   * until a later write lands, rather than losing them.
+   */
+  async #request<T>(op: string, body: object, signal?: AbortSignal): Promise<T> {
+    try {
+      return await this.#client.json<T>(op, body, signal);
+    } catch (error) {
+      const down =
+        error instanceof FrontDoorTransportError ||
+        (error instanceof FrontDoorError &&
+          (OUTAGE_STATUSES.has(error.status) || error.code === "STORE_UNAVAILABLE"));
+      if (down)
+        throw this.host.storeUnavailable(
+          `the session store is unavailable: ${error.message}`,
+          error
+        );
+      throw error;
+    }
+  }
+
   async #call<T>(op: string, body: object, refusal: Refusal = {}): Promise<T> {
     try {
-      return await this.#client.json<T>(op, body);
+      return await this.#request<T>(op, body);
     } catch (error) {
       if (!(error instanceof FrontDoorError)) throw error;
       const { path, existingPath = path, fences = [] } = refusal;

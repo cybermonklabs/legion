@@ -458,26 +458,67 @@ describe("front-door backend", () => {
     expect(calls.filter((call) => call.op !== "/v1/index")).toHaveLength(8);
   });
 
-  test("propagates store unavailability on reads and writes", async () => {
-    const { calls, storage } = await client((op) => {
+  test("a store or front door that is down is omp's store outage, on reads and writes", async () => {
+    // omp's session manager keeps a closing session's entries through an outage only when the
+    // error's code is one it counts as an outage, as the SQL store's connection errors are.
+    const outage = { code: "ERR_SESSION_STORE_UNAVAILABLE" };
+    const answers: Record<string, Response> = {
+      "/read-503": Response.json(
+        { code: "STORE_UNAVAILABLE", message: "store unavailable" },
+        { status: 503 }
+      ),
+      "/write-503": Response.json(
+        { code: "STORE_UNAVAILABLE", message: "store unavailable" },
+        { status: 503 }
+      ),
+      "/write-502": new Response("bad gateway", { status: 502 }),
+      "/write-504": new Response("gateway timeout", { status: 504 }),
+    };
+    const { calls, storage } = await client((op, body) => {
       if (op === "/v1/index") return Response.json({ entries: [] });
-      if (op === "/v1/read" || op === "/v1/write")
-        return Response.json(
-          { code: "STORE_UNAVAILABLE", message: "store unavailable" },
-          { status: 503 }
-        );
+      const answer = answers[body.path as string];
+      if (answer) return answer;
       throw new Error(`unexpected operation ${op}`);
     });
-    await expect(storage.readFull("/s")).rejects.toMatchObject({
-      status: 503,
-      code: "STORE_UNAVAILABLE",
+    const refusal = await storage.readFull("/read-503").catch((error: unknown) => error);
+    expect(refusal).toMatchObject(outage);
+    expect((refusal as Error).cause).toMatchObject({ status: 503, code: "STORE_UNAVAILABLE" });
+    for (const path of ["/write-503", "/write-502", "/write-504"]) {
+      await expect(storage.writeFull(path, "new", 10)).rejects.toMatchObject(outage);
+    }
+    expect(calls.filter((call) => call.op !== "/v1/index")).toHaveLength(4);
+    // A front door that cannot be reached at all.
+    servers.at(-1)?.stop(true);
+    const down = await storage.readFull("/s").catch((error: unknown) => error);
+    expect(down).toMatchObject(outage);
+    expect((down as Error).cause).toBeInstanceOf(Error);
+    expect(((down as Error).cause as Error).message).toStartWith("TRANSPORT_ERROR");
+  });
+
+  test("refuses a redirect, and sends nothing where it points", async () => {
+    let elsewhere = 0;
+    const other = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        elsewhere++;
+        await request.arrayBuffer();
+        return Response.json({});
+      },
     });
-    await expect(storage.writeFull("/s", "new", 10)).rejects.toMatchObject({
-      status: 503,
-      code: "STORE_UNAVAILABLE",
+    servers.push(other);
+    const { storage } = await client((op) => {
+      if (op === "/v1/index") return Response.json({ entries: [] });
+      if (op === "/v1/write") {
+        return new Response(null, {
+          status: 307,
+          headers: { Location: `http://127.0.0.1:${other.port}/v1/write` },
+        });
+      }
+      throw new Error(`unexpected operation ${op}`);
     });
-    expect(only(calls, "read")).toEqual([{ path: "/s" }]);
-    expect(only(calls, "write")).toEqual([{ path: "/s", content: "new", mtimeMs: 10 }]);
+    await expect(storage.writeFull("/s", "the transcript", 10)).rejects.toThrow();
+    expect(elsewhere).toBe(0);
   });
 
   test("does not retry a conflicted append batch as individual writes", async () => {
