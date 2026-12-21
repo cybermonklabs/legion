@@ -6,25 +6,25 @@ It must fail TestAContenderStartsEveryFreePartitionTogether and the four-partiti
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go
-@@ -352,7 +352,8 @@
- 			continue
- 		}
- 		attempts.Add(1)
--		go func() {
-+		// Control serial-partition-takeovers: each acquisition ends before the next one starts.
-+		func() {
- 			defer attempts.Done()
- 			a.startPartition(ctx, partition)
- 		}()
+@@ -476,7 +476,8 @@ func (a *Arm) acquire(ctx context.Context, partition uint32) {
+ 		return
+ 	}
+ 	a.runs.Add(1)
+-	go func() {
++	// Control serial-partition-takeovers: each acquisition ends before the next one starts.
++	func() {
+ 		defer a.runs.Done()
+ 		defer func() {
+ 			a.mu.Lock()
 --- a/packages/envoy/internal/fanout/router/arm.go
 +++ b/packages/envoy/internal/fanout/router/arm.go
-@@ -127,7 +127,8 @@
- 	var attempts sync.WaitGroup
- 	attempt := func(start func()) {
- 		attempts.Add(1)
--		go func() {
-+		// Control serial-partition-takeovers: each acquisition ends before the next one starts.
-+		func() {
- 			defer attempts.Done()
- 			start()
- 		}()
+@@ -157,7 +157,8 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
+ 		return
+ 	}
+ 	a.runs.Add(1)
+-	go func() {
++	// Control serial-partition-takeovers: each acquisition ends before the next one starts.
++	func() {
+ 		defer a.runs.Done()
+ 		defer func() {
+ 			a.mu.Lock()

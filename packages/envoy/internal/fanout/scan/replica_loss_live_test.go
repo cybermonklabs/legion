@@ -34,8 +34,9 @@ import (
 //
 // With reads each second, the takeover leaves the crashed owner's newest mailbox-fence version,
 // which its store replaced, until its first copy is stored, and copies the message within 15 s of
-// the renewal; its cleanup then deletes that version, sending the delete again past two lost
-// answers. So it does where the crashed owner left an older mailbox-fence version below its newest
+// the renewal; its cleanup then deletes that version, and where the answer to that delete is lost,
+// its next attempt reads the version at the stream's leader, finds it gone and sends that delete
+// no more. So it does where the crashed owner left an older mailbox-fence version below its newest
 // and the first answer to that leftover's delete is lost: the takeover deletes the leftover before
 // its store, sending it again, and while that delete is held the fence holds the crashed owner's two
 // versions alone, never three. With the leftover delete's answer lost twice, the takeover stops
@@ -46,9 +47,9 @@ import (
 // (fanouttest.RetryBound) and copies the message and one stored after the report, each once. With
 // reads every five seconds, the copy lands past the 15 s. In each row the survivor's trace shows
 // when it found the key gone and when its takeover started, the delete of the replaced version is
-// sent only once the first copy is answered, the mailbox fence holds at most two versions at every
-// read and the new owner's alone once the cleanup has ended, and the copy fence keeps the crashed
-// owner's version below the new owner's.
+// sent only once the first copy is answered, and once where its answer is lost, the mailbox fence
+// holds at most two versions at every read and the new owner's alone once the cleanup has ended,
+// and the copy fence keeps the crashed owner's version below the new owner's.
 func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 	t.Parallel()
 	t.Run("four partitions, two answers lost per takeover", testFourPartitionsResumeTogether)
@@ -70,7 +71,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		lostLeftover, lostReplaced, slowLeftover int
 		want                                     int
 	}{
-		{name: "reads each second, two answers lost", lostReplaced: 2, want: resumes},
+		{name: "reads each second, one answer lost", lostReplaced: 1, want: resumes},
 		{name: "reads each second, a leftover, one answer lost", leftover: true, lostLeftover: 1, want: resumes},
 		{name: "reads each second, a leftover, two answers lost", leftover: true, lostLeftover: 2, want: unavailable},
 		{name: "reads each second, a leftover, two slow answers", leftover: true, slowLeftover: 2, want: unavailable},
@@ -172,6 +173,9 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 
 			fanouttest.AwaitNewVersionAlone(t, mailboxes, native.MailboxFenceSubject(0), mailboxFence)
 			testwait.Receive(t, "the proxy to drop each answer to the replaced version's delete it was to drop", lostReplaced.Lost())
+			if row.lostReplaced > 0 {
+				fanouttest.AwaitReplacedDeletedOnce(t, trace, native.MailboxFenceSubject(0), mailboxFence)
+			}
 			exchanges := trace.Exchanges()
 			window := fanouttest.TakeoverWindow(t, exchanges, 0, mailbox, src)
 			fanouttest.RequireReplacedDeletedAfterTheFirstCopy(t, exchanges, window, mailboxFence)

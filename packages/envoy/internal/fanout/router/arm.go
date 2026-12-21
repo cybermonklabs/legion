@@ -30,12 +30,14 @@ type Arm struct {
 	mu sync.Mutex
 	// router is the router the arm runs now, nil for none; damaged holds the router after one it
 	// ran stopped at a record it cannot load, nil for none; owned is each partition it runs now;
+	// acquiring is each slot whose acquisition is under way, store.RouterSlot for the router's;
 	// ended counts what the routers and owners it ran before counted.
-	router  *Router
-	damaged *store.DamageHold
-	owned   map[uint32]*Owner
-	ended   Counts
-	runs    sync.WaitGroup
+	router    *Router
+	damaged   *store.DamageHold
+	owned     map[uint32]*Owner
+	acquiring map[uint32]bool
+	ended     Counts
+	runs      sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -48,7 +50,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 		return nil, err
 	}
 	cfg = cfg.withClockSkew()
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}, acquiring: map[uint32]bool{}}, nil
 }
 
 // ClockSkew is the replica's reading of its clock against the NATS servers', which its router and
@@ -89,12 +91,14 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run starts at most one acquisition per eligible slot each round, concurrently and without an
-// initial delay. The round's liveness snapshot only selects candidates; each acquisition checks
-// liveness again with its opening reads before attempting the owner-key compare-and-set. A local
-// router damage hold is reconsidered before candidate selection, and holds no partition back.
-// Cancellation waits for every started acquisition and owner loop, leaving acquired slots for
-// Drain.
+// Run starts an acquisition of each eligible slot with none under way each round, concurrently
+// and without an initial delay. A round waits for no acquisition, so the next one reads the
+// liveness keys one read interval after it, and a slot whose key ages out a read after another's
+// is taken while the other's takeover still runs. The round's liveness snapshot only selects
+// candidates; each acquisition checks liveness again with its opening reads before attempting the
+// owner-key compare-and-set. A local router damage hold is reconsidered before candidate
+// selection, and holds no partition back. Cancellation waits for every started acquisition and
+// owner loop, leaving acquired slots for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("router: the arm runs already")
@@ -127,16 +131,8 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 	if !ok {
 		return
 	}
-	var attempts sync.WaitGroup
-	attempt := func(start func()) {
-		attempts.Add(1)
-		go func() {
-			defer attempts.Done()
-			start()
-		}()
-	}
 	if !routed && a.mayRoute() {
-		attempt(func() { a.startRouter(ctx) })
+		a.acquire(ctx, store.RouterSlot, a.startRouter)
 	}
 	if len(a.Owned()) < int(a.cfg.Partitions) {
 		for _, partition := range a.order() {
@@ -144,11 +140,32 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 				break
 			}
 			if a.free(live, partition) {
-				attempt(func() { a.startOwner(ctx, partition) })
+				a.acquire(ctx, partition, func(ctx context.Context) { a.startOwner(ctx, partition) })
 			}
 		}
 	}
-	attempts.Wait()
+}
+
+// acquire runs start, slot's acquisition, on a goroutine Run's cancellation waits for, unless one
+// of slot's is under way already.
+func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Context)) {
+	a.mu.Lock()
+	busy := a.acquiring[slot]
+	a.acquiring[slot] = true
+	a.mu.Unlock()
+	if busy {
+		return
+	}
+	a.runs.Add(1)
+	go func() {
+		defer a.runs.Done()
+		defer func() {
+			a.mu.Lock()
+			delete(a.acquiring, slot)
+			a.mu.Unlock()
+		}()
+		start(ctx)
+	}()
 }
 
 // mayRoute reports whether the arm may take the router: it runs none, and holds none for damage.

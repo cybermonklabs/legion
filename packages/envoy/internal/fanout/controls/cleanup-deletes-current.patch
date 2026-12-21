@@ -1,9 +1,9 @@
 Control cleanup-deletes-current of fanout-v-engine: the deletes before a mailbox fence's store take
 its current version too, so a takeover deletes the crashed owner's newest version before it stores.
 It must fail TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded, and the
-"reads each second, two answers lost" row in both arms:
+"reads each second, one answer lost" row in both arms:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestAMailboxFenceHoldsAtMostTwoVersionsAndOneOnceItsCleanupHasEnded$' ./internal/fanout/store/
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go

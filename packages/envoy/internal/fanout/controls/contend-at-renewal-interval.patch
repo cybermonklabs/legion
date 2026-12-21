@@ -1,8 +1,8 @@
 Control contend-at-renewal-interval of fanout-v-engine: an arm reads the partitions' liveness keys
 every five seconds, the owners' renewal interval, not each second, so a crashed owner is seen up to
 15 s after its last renewal.
-It must fail the "reads each second, two answers lost" row in both arms:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_two_answers_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
+It must fail the "reads each second, one answer lost" row in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds$/^reads_each_second,_one_answer_lost$' ./internal/fanout/scan/ ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/scan/scan.go
 +++ b/packages/envoy/internal/fanout/scan/scan.go

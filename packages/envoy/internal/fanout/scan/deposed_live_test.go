@@ -865,6 +865,31 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 	w.awaitOwned(t, b.Arm, "B to acquire all four free partitions")
 }
 
+// A partition whose liveness key a contender's round finds held, and its next round finds gone, is
+// taken at that next round while the takeover the first round started still runs: a round waits
+// for no takeover, so each comes one read interval after the last. A live owner's key of partition
+// 1, which the operator writes, holds that partition back at B's first round, which takes partition
+// 0; the test holds that takeover at its opening index read and deletes partition 1's key, and B
+// starts partition 1's takeover while partition 0's still waits.
+func TestASlotFoundFreeAtTheNextReadIsTakenWhileAnEarlierTakeoverRuns(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	released := fanouttest.HoldLiveness(t, w.ops, 1, "replica-a")
+	conn, proxy := w.rig.ConnectFanout(t, 1)
+	index := func(p uint32) *testnats.Withheld {
+		return proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(p))))
+	}
+	first, later := index(0), index(1)
+	b := w.startArmOn(t, conn, proxy, w.config("replica-b"))
+	testwait.Receive(t, "partition 0's takeover to send its opening index read", first.Held())
+	released()
+	if _, ok := testwait.Within(later.Held(), openingReadsWait); !ok {
+		t.Fatalf("B started no takeover of partition 1 within %v of its key's delete while partition 0's takeover waited: a round must wait for no earlier round's takeover", openingReadsWait)
+	}
+	first.Release()
+	later.Release()
+	w.awaitOwned(t, b.Arm, "B to take both partitions")
+}
+
 // (dl20) An owner that drains deletes its liveness key, and the bucket keeps the delete marker for
 // the key's age, so the stream's index lists the key while every read of it through the bucket
 // answers not found. A contender that finds the key gone reads it again through the bucket and,

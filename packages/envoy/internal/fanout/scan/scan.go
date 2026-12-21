@@ -361,12 +361,14 @@ type Arm struct {
 	log  *slog.Logger
 
 	mu sync.Mutex
-	// owned is each partition the arm runs now; ended counts what the partitions it ran before
-	// counted; damaged holds each partition whose owner stopped at a record it cannot load.
-	owned   map[uint32]*Partition
-	ended   Counts
-	damaged map[uint32]*store.DamageHold
-	runs    sync.WaitGroup
+	// owned is each partition the arm runs now; acquiring is each partition whose acquisition is
+	// under way; ended counts what the partitions it ran before counted; damaged holds each
+	// partition whose owner stopped at a record it cannot load.
+	owned     map[uint32]*Partition
+	acquiring map[uint32]bool
+	ended     Counts
+	damaged   map[uint32]*store.DamageHold
+	runs      sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
 }
@@ -378,7 +380,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 		return nil, err
 	}
 	cfg = cfg.withClockSkew()
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, damaged: map[uint32]*store.DamageHold{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]bool{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 
 // ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
@@ -409,12 +411,14 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
-// Run starts at most one acquisition per eligible partition each round, concurrently and
-// without an initial delay. The round's liveness snapshot only selects candidates; each
-// acquisition checks liveness again with its opening reads before attempting the owner-key
-// compare-and-set. Local damage holds are reconsidered before candidate selection.
-// Cancellation waits for every started acquisition and owner loop, leaving acquired partitions
-// for Drain.
+// Run starts an acquisition of each eligible partition with none under way each round,
+// concurrently and without an initial delay. A round waits for no acquisition, so the next one
+// reads the liveness keys one read interval after it, and a partition whose key ages out a read
+// after another's is taken while the other's takeover still runs. The round's liveness snapshot
+// only selects candidates; each acquisition checks liveness again with its opening reads before
+// attempting the owner-key compare-and-set. Local damage holds are reconsidered before candidate
+// selection. Cancellation waits for every started acquisition and owner loop, leaving acquired
+// partitions for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("scan: the arm runs already")
@@ -450,7 +454,6 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 	if !ok {
 		return
 	}
-	var attempts sync.WaitGroup
 	for _, partition := range a.order() {
 		if ctx.Err() != nil {
 			break
@@ -458,13 +461,30 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 		if !a.free(live, partition) {
 			continue
 		}
-		attempts.Add(1)
-		go func() {
-			defer attempts.Done()
-			a.startPartition(ctx, partition)
-		}()
+		a.acquire(ctx, partition)
 	}
-	attempts.Wait()
+}
+
+// acquire runs partition's acquisition (startPartition) on a goroutine Run's cancellation waits
+// for, unless one of partition's is under way already.
+func (a *Arm) acquire(ctx context.Context, partition uint32) {
+	a.mu.Lock()
+	busy := a.acquiring[partition]
+	a.acquiring[partition] = true
+	a.mu.Unlock()
+	if busy {
+		return
+	}
+	a.runs.Add(1)
+	go func() {
+		defer a.runs.Done()
+		defer func() {
+			a.mu.Lock()
+			delete(a.acquiring, partition)
+			a.mu.Unlock()
+		}()
+		a.startPartition(ctx, partition)
+	}()
 }
 
 // startPartition leaves a canceled owner for Drain, but closes a stopped owner before making its

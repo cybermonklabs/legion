@@ -373,6 +373,34 @@ func RequireReplacedDeletedAfterTheFirstCopy(t testing.TB, exchanges, window []E
 	}
 }
 
+// AwaitReplacedDeletedOnce waits until trace, a surviving replica's trace of its storage
+// connection, holds an answered read at ENVOY_MAILBOXES' leader of the versions of the mailbox
+// fence on subject from replaced on, written after a delete of the version at replaced: the read
+// with which the owner's cleanup makes its next attempt once that delete's answer is lost
+// (store.Owner.CleanUpFence). It fails t unless one delete of that version came before that read:
+// each attempt sends its delete once, and the delete reached the stream, so the next attempt's read
+// finds the version gone.
+func AwaitReplacedDeletedOnce(t testing.TB, trace *SocketTrace, subject string, replaced uint64) {
+	t.Helper()
+	_, request := deleteOf(native.MailboxStream, replaced)
+	read := NextRead(replaced, subject)
+	deletes := testwait.Until(t, fmt.Sprintf("the cleanup's read of %s's versions from %d after its delete of that version", subject, replaced), func() (int, bool) {
+		deletes := 0
+		for _, e := range trace.Exchanges() {
+			switch {
+			case e.Subject == MailboxDelete && bytes.HasPrefix(e.Data, []byte(request)):
+				deletes++
+			case deletes > 0 && e.Subject == MessageGet(native.MailboxStream) && string(e.Data) == read && len(e.Replies) > 0:
+				return deletes, true
+			}
+		}
+		return deletes, false
+	})
+	if deletes != 1 {
+		t.Fatalf("the survivor sent %d deletes of the mailbox-fence version at %d before its cleanup read the versions from it again, want one: a lost answer is followed by that read, not by the delete again", deletes, replaced)
+	}
+}
+
 // LastRenewal is when the liveness bucket stored slot's key last, read at its stream's leader as
 // the operator of its account.
 func LastRenewal(t testing.TB, ops Operators, slot uint32) time.Time {
