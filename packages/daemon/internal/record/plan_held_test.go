@@ -68,10 +68,9 @@ type refusedWrite struct {
 // A task is held where it stands, for the reason of its hold: a running task held as its owner
 // escalated it keeps its place and reads held with that reason, and its release writes it running
 // at the same place with no reason. A hold of a held task takes the new reason, as a failed claim
-// its owner then escalates does, a stop of a held task ends the hold with it, and a move of a held
-// task ends its hold's reason. A task that is not running or held, a hold for a stop's reason, a
-// release of a task that is not held and a move into held are refused before anything is written,
-// and the store itself refuses a hold reason on a task that is not held.
+// its owner then escalates does, and a move of a held task ends its hold's reason. A task that is
+// not running or held, an unknown hold reason, a release of a task that is not held and a move into
+// held are refused. The store itself refuses a hold reason on a task that is not held.
 //
 // The fault it catches is a hold or a release that moves the task (its control: a release that
 // writes the task at the first place of its line, which fails on the place).
@@ -84,8 +83,11 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
 			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
 		}},
-		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
+		{name: "an unknown hold reason", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldReason("unrecognized"))
+		}},
+		{name: "the former reason for a stopped task", task: "a", write: func(tx pgx.Tx) error {
+			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldReason("task-stopped"))
 		}},
 		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
 			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")
@@ -116,12 +118,6 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated {
 			t.Fatalf("task a held for a failed claim, then escalated, reads %s for %q, want held for escalated", a.State, a.HoldReason)
 		}
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it"))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" {
-			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q; want stopped at %+v, no hold reason, for the stop's reason",
-				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
-		}
-
 		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
@@ -155,7 +151,7 @@ func TestACarriedPlanKeepsEachTasksHold(t *testing.T) {
 // The step at a running task's place waits for its agent since a moment, and the store keeps the
 // two together: a wait names its moment, no wait names none, and a later wait takes its own moment.
 // A move of the task ends its wait and why its step was started (PlanTask.StartReason), since both
-// were of the place it moves from, and a stop ends its wait. A wait of a task that is not running,
+// were of the place it moves from. A wait of a task that is not running,
 // a wait with no moment, no wait with a moment, a wait of no kind and a wait of a task the plan does
 // not hold are refused before anything is written, naming the task, and the store itself refuses a
 // wait with no moment.
@@ -216,10 +212,6 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.StartReason != "" {
 			t.Fatalf("task a moved reads its step started for %q, want no reason: the move back's reason was of the place it left", a.StartReason)
 		}
-
-		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, "the owner stopped it"))
-		waits(tx, "c", StepWaitNone, nil)
 	})
 }
 
@@ -228,7 +220,7 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 // one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
 // since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
 // x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
-// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
+// for k before its task was held (v, since t0) are never k's answer, and with no step left
 // waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
 // place (stepOfRow): u stands
 // at its second step, the tester's, so its wait is the tester's and not the agent of its first
@@ -285,7 +277,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		next(tx, "k", "")
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "v", StepWaitAgent, &t0))
-		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "v").ID, "the owner stopped it"))
+		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "v").ID, ""))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "m", StepWaitAgent, &t0))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t2))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))

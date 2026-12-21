@@ -112,13 +112,11 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 			at       phase.Phase
 			heldFrom phase.Phase
 			planned  bool
-			stopped  bool
 		}{
-			{"at step", phase.Step, "", true, false},
-			{"held from step", phase.Held, phase.Step, true, false},
-			{"at testing", phase.Testing, "", false, false},
-			{"held from testing", phase.Held, phase.Testing, false, false},
-			{"stopped at step", phase.Held, phase.Step, true, true},
+			{"at step", phase.Step, "", true},
+			{"held from step", phase.Held, phase.Step, true},
+			{"at testing", phase.Testing, "", false},
+			{"held from testing", phase.Held, phase.Testing, false},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -131,9 +129,6 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 				var hold *record.Hold
 				if c.heldFrom != "" {
 					hold = &record.Hold{From: c.heldFrom}
-					if c.stopped {
-						hold.Reason = record.HoldTaskStopped
-					}
 				}
 				member := promoteMemberOfTasks(t, pool, c.at, hold, put, roles...)
 				// effects omits task-less phase starts, which this case must count too.

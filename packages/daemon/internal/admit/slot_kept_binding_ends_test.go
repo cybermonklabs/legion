@@ -1,9 +1,6 @@
 package admit
 
 import (
-	"context"
-	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,13 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds starts each case with an
@@ -72,13 +67,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 			Type: "issue.updated", Status: to, Title: key, Rank: "B", HandedOver: true}
 	}
-	stop := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-		t.Helper()
-		pwApplied(t, pool, admission, "api", "stop-task", intake.TaskStopped{Issue: work, Task: "a", By: architectClaim(t, work), Generation: 1})
-		if got := issue(t, pool, work); !record.HeldFor(got, record.HoldTaskStopped) || got.Hold.From != phase.Accepting {
-			t.Fatalf("stopped task stands in %s with hold %+v, want a stopped task held from accepting", got.Phase, got.Hold)
-		}
-	}
 	version := func(t *testing.T, number int, task string, steps ...plan.Step) intake.PlanGiven {
 		t.Helper()
 		return intake.PlanGiven{Issue: work, Generation: 1, GivenBy: architectClaim(t, work),
@@ -104,58 +92,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		if got, _ := keptWorkerStart(t, pool, work, claim.RoleImplementer); got != id {
 			t.Fatalf("retro starts on replacement: got %d, want original start %d unmarked in place", got, id)
 		}
-		assertBindingEndsStart(t, pool, work, phase.Retro, false)
-		takesSlot(t, pool)
-	})
-
-	t.Run("a restart of the task", func(t *testing.T) {
-		pool, admission, binding, kept := setup(t, true, false)
-		stop(t, pool, admission)
-		assertLiveApproval(t, pool, work, binding)
-		pwApplied(t, pool, admission, "dispatch", "person-restarts-stopped-task", status(work, "todo", 2))
-		assertEndedApproval(t, pool, work, "the same task restarted at its first step")
-		standsIn(t, pool, work, phase.Implementing, "a person's todo restarts the stopped task")
-		if task := taskOf(t, pool, work); task.Task != binding.Task || task.Place.Position != 1 {
-			t.Fatalf("restarted task = %s at %+v, want task %s at step 1", task.Task, task.Place, binding.Task)
-		}
-		assertSlots(t, pool, []record.Slot{kept})
-		assertBindingEndsStartHeld(t, pool, competitor)
-		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
-		if got := workerStarts(t, pool, work); len(got) != 0 {
-			t.Fatalf("starts after claiming the restarted first step = %v, want no starts past review", got)
-		}
-	})
-
-	t.Run("a replacement of the task", func(t *testing.T) {
-		pool, admission, binding, kept := setup(t, true, false)
-		stop(t, pool, admission)
-		assertLiveApproval(t, pool, work, binding)
-		// Observe the real deletion in this fact's transaction. The restart that follows the
-		// plan write also clears the binding, so an outside read could not distinguish the two.
-		records := &bindingAtTaskDeletion{Store: record.NewStore(), key: work, task: binding.Task}
-		admission.engine = workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, silent())
-		applyOwnersCall(t, pool, admission, "replace-stopped-task", version(t, 2, "b", plan.Step{Role: "implementer"}))
-		if !records.deleted {
-			t.Fatalf("the replacement did not delete task %s", binding.Task)
-		}
-		assertEndedApproval(t, pool, work, "the new plan replaced task a with task b")
-		if task := taskOf(t, pool, work); task.Task != "b" || task.PlanVersion != 2 || task.Place.Position != 1 {
-			t.Fatalf("replacement task = %s at %+v of version %d, want task b at step 1 of version 2", task.Task, task.Place, task.PlanVersion)
-		}
-		standsIn(t, pool, work, phase.Implementing, "the replacement first step needs an ordinary slot")
-		assertSlots(t, pool, []record.Slot{kept})
-		assertBindingEndsStartHeld(t, pool, competitor)
-		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
-
-		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
-		// completion comes from the claim that runs the step, the only one the step-worker fence
-		// takes (intake.StepWorkerFence).
-		accepted(t, pool, "replacement-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
-			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
-			Summary: "Implemented task b.", HandoffRecord: "implement-b", HandoffVersion: 1}, admission.engine, admission)
-		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
-		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
 		assertBindingEndsStart(t, pool, work, phase.Retro, false)
 		takesSlot(t, pool)
 	})
@@ -403,31 +339,4 @@ func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record
 		}
 	})
 	return *pr
-}
-
-// bindingAtTaskDeletion delegates to PostgreSQL. It reads the issue immediately after the old
-// task is deleted, before a restart of the new task can clear the old approval independently.
-type bindingAtTaskDeletion struct {
-	record.Store
-	key, task string
-	deleted   bool
-}
-
-// DeleteTasks checks that the version which removes the task also ends that task's approval.
-func (s *bindingAtTaskDeletion) DeleteTasks(ctx context.Context, tx pgx.Tx, key string, generation uint64, tasks []string) error {
-	if err := s.Store.DeleteTasks(ctx, tx, key, generation, tasks); err != nil {
-		return err
-	}
-	if key != s.key || !slices.Contains(tasks, s.task) {
-		return nil
-	}
-	got, err := s.Issue(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	if got == nil || got.SlotBinding != nil {
-		return fmt.Errorf("%s still has approval for deleted task %s before the replacement's restart", key, s.task)
-	}
-	s.deleted = true
-	return nil
 }

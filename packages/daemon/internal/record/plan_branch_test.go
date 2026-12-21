@@ -37,10 +37,11 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return branch
 }
 
-// removeTask stops task and deletes it, as a later version that removes a running task does.
+// removeTask moves task back to waiting at no act and deletes it, as a later version that removes
+// the task does: a later version removes a waiting task alone (DeleteTasks).
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
-	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
+	must(t, NewStore().MoveTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, TaskPlace{}, TaskWaiting))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
@@ -174,7 +175,7 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 }
 
 // A branch given to a task of a generation is never given to another task of it: GitHub keeps the
-// branch and its commits after the task that held it was stopped and removed. So a task that starts
+// branch and its commits after the task that held it was removed. So a task that starts
 // after the first task to start was removed does not take the issue's branch, and the removed task's
 // id, given again, takes its slug's branch, which no task had. A task that the release before ran
 // holds no branch on its row, and it worked on the issue's branch and its pull request; the
@@ -352,16 +353,16 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 }
 
 // A plan of one task goes on on the issue's own branch when a later version replaces
-// its stopped task with one task of another id: the version deletes the stopped task and writes the
+// its one task with one task of another id: the version deletes the task it removes and writes the
 // one it gives (the workflow's writeVersion), and that task takes legion/<KEY> though the
-// generation gave it to the stopped task, so it works on the branch and the pull request the issue
+// generation gave it to the removed task, so it works on the branch and the pull request the issue
 // always had. A version that then adds a task beside it makes a plan of several, and the added task
 // takes its own slug's branch.
 //
 // The fault: the replacing task of a plan of one takes legion/<KEY>.b, a branch no task of the
 // issue had, and leaves the issue's branch and its pull request. The control: AssignTaskBranch that
 // never gives a name twice in a generation, whatever the plan, where b takes legion/LEGION-208.b.
-func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testing.T) {
+func TestTheTaskThatReplacesThePlansOneRemovedTaskTakesTheIssuesBranch(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -373,7 +374,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 		removeTask(t, tx, planIssue, 1, "a")
 		putTasks(t, tx, planIssue, 1, 2, "b")
 		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208" {
-			t.Fatalf("task b, which a later version of the plan of one task gave in place of the stopped task a, took %q, want legion/LEGION-208: a plan of one task goes on on the issue's branch", b)
+			t.Fatalf("task b, which a later version of the plan of one task gave in place of the removed task a, took %q, want legion/LEGION-208: a plan of one task goes on on the issue's branch", b)
 		}
 		if got := taskOf(t, tx, planIssue, 1, "b").Branch; got != "legion/LEGION-208" {
 			t.Fatalf("task b's row holds branch %q, want legion/LEGION-208", got)
