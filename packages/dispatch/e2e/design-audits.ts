@@ -230,17 +230,22 @@ export async function designFindings(
           // A press on the control, or inside it (its `::after` square is its own), lands on it;
           // one on a field's label is the field's, as the browser hands it on; one on another
           // control is that control's. Anything else misses.
-          const missed = points.filter(([x = 0, y = 0]) => {
-            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return false;
+          const missed: string[] = [];
+          for (const [x = 0, y = 0] of points) {
+            if (x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) continue;
             const hit = document.elementFromPoint(x, y);
-            if (hit === null) return true;
-            if (element.contains(hit)) return false;
-            const target = hit.closest("label")?.control ?? hit;
-            return target !== element && target.closest(controls) === null;
-          });
+            if (hit !== null) {
+              if (element.contains(hit)) continue;
+              const target = hit.closest("label")?.control ?? hit;
+              if (target === element || target.closest(controls) !== null) continue;
+            }
+            missed.push(
+              `(${x.toFixed(1)}, ${y.toFixed(1)}): ${hit === null ? "nothing" : nameOf(hit)}`
+            );
+          }
           if (missed.length > 0) {
             report(
-              `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it`
+              `${nameOf(element)}: ${missed.length} of 8 presses on its ${pressSquare} px square miss it; ${missed.join(", ")}`
             );
           }
           // Its own drawn box, on every whole pixel row - where the browser's hit test lands, so a
