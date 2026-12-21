@@ -1824,6 +1824,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The log lines c-daemons-first parses, which creationhold's TestTheLogLineFixtureIsWhatTheWritersWrite
+# holds to the writers that write them (//packages/envoy/internal/dispatch/creationhold).
+# keep
+exports_files(
+    ["e2e/acceptance/fixtures/creation-hold-lines.jsonl"],
+    visibility = ["//packages/envoy/internal/dispatch/creationhold:__pkg__"],
+)
+
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log
 # fixture in place of `gcloud logging read`, and a stand-in `dispatch` command, so neither reaches
 # past the host. INFRA-7756 (#7089) moves the acceptance targets to //packages/envoy/scripts; these

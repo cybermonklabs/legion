@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "creationhold",
+    srcs = [
+        "daemon_term.go",
+        "declarations.go",
+        "hold.go",
+        "log.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/creationhold",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "creationhold_test",
+    srcs = [
+        "hold_test.go",
+        "log_test.go",
+        "main_test.go",
+        "parallel_rule_test.go",
+    ],
+    data = [
+        # The lines c-daemons-first's tools parse, which TestTheLogLineFixtureIsWhatTheWritersWrite
+        # holds to the writers.
+        "//packages/dispatch:e2e/acceptance/fixtures/creation-hold-lines.jsonl",  # keep
+    ],
+    embed = [":creationhold"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/testparallel",
+    ],
+)
