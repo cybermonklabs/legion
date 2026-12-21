@@ -161,6 +161,17 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		clock.pass(check.BoundAt.Sub(clock.Now()))
 		reportListener()
 		bringDue(m, string(record.OutboxKindCheckBound))
+		// The bound opens the last look at the stepped time, so its start row is due on the
+		// test clock and not yet on the outbox's wall clock.
+		testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
+			bringDue(m, string(record.OutboxKindSupervise))
+			var starts int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
+				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
+				t.Fatal(err)
+			}
+			return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
+		})
 		_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 		endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 		checker.endTurn()
@@ -300,8 +311,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
+		// The state topic carries record changes to Dispatch's own reader, never to a session.
+		stateTopic := notify.StateTopic(r.project)
 		for _, message := range messages {
-			if !strings.Contains(message.Message+message.Payload, m) {
+			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
 				continue
 			}
 			var notice record.Notice
