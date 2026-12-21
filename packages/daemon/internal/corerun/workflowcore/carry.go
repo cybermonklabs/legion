@@ -751,6 +751,55 @@ func (e Events) Refused(ctx context.Context, tx pgx.Tx, issue, task string, plac
 	return slices.ContainsFunc(refused, func(r refusedStart) bool { return r.on.line.task.Task == task && r.on.place == place }), nil
 }
 
+// Held says whether the core holds the start of task's step at place of issue in its agent queue:
+// an open start obligation of the issue's generation whose kept await_agent names that task and
+// place (a step's wait for its agent, the core's waitAgent, or a member's of a group, its
+// waitMember). The runner keeps that await_agent until its start obligation closes or is
+// withdrawn, so a wait the core ended or mooted holds nothing. The engine starts no such step
+// itself: the core starts it when its agent is free (Engine.retryPhaseAs).
+func (e Events) Held(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error) {
+	if !claim.IsIssueKey(issue) {
+		return false, nil
+	}
+	stood, err := e.core.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil {
+		return false, err
+	}
+	rows, err := tx.Query(ctx, `select k.effect from core_live_obligations o
+		join core_effects k on k.core = o.core and k.subject = o.issue and k.id = o.episode
+		where o.core = $1 and o.project = $2 and o.issue = $3 and o.generation = $4 and o.kind = $5`,
+		Name, stood.Project, stood.Key, int64(stood.Generation), workflow.ObligationStart)
+	if err != nil {
+		return false, fmt.Errorf("read the held starts of %s: %w", issue, err)
+	}
+	bodies, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	if err != nil || len(bodies) == 0 {
+		if err != nil {
+			return false, fmt.Errorf("read the held starts of %s: %w", issue, err)
+		}
+		return false, nil
+	}
+	stored, err := e.core.store.Plan(ctx, tx, stood.Key, stood.Generation)
+	if err != nil {
+		return false, err
+	}
+	l, ok := lineOf(linesOf(stored), task)
+	if !ok {
+		return false, nil
+	}
+	for _, body := range bodies {
+		var effect composed.WorkflowEffect
+		if err := json.Unmarshal(body, &effect); err != nil {
+			return false, fmt.Errorf("decode a kept held start of %s: %w", issue, err)
+		}
+		f := effect.Workflow
+		if effect.Part == composed.PartWorkflow && f.Kind == workflow.EffectAwaitAgent && f.Owe.Task == task && l.taskPlace(f.Owe.Place) == place {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // oweEntry sends the claim of the run o names the task of that run's entry, as the engine sends a
 // claim behind its entry (Engine.SendOwedEntryOfStep), on the scope of o's task.
 func (c Core) oweEntry(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
