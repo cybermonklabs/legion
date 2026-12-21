@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20261220191613_graph_nodes_unlike_absent.up.sql — the index the node loaders read the store's
+-- 20261221052945_graph_nodes_unlike_absent.up.sql — the index the node loaders read the store's
 -- rows of a list of nodes through.
 --
 -- A loader of the references read names each node it answers with the node's stored state and

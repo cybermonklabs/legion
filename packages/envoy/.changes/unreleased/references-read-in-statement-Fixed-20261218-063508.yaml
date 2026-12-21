@@ -7,7 +7,7 @@ body: |-
   The loaders that name the nodes of the graph's reads - an issue's, a document's, a comment's, an
   ask's and a message's - read the store's rows of their whole list at once, only the rows that are
   not live or not project-visible, through a new partial index, `graph_nodes_unlike_absent`
-  (migration 20261220191613, built concurrently), rather than probing the store for every node.
+  (migration 20261221052945, built concurrently), rather than probing the store for every node.
   The index leaves blocks out, which would hold 3.5 million gone blocks on production; it holds
   about 800 rows, and the block loader keeps its probe of each block's row. A comment's and an
   ask's document is joined by its uuid, so it is read once for the list; and a read of a block or

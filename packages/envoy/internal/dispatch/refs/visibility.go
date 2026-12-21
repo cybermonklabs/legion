@@ -486,7 +486,7 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 // (unlikeAbsentRow): a row that is live and project-visible answers live, project-visible and
 // visible to every reader, as an absent node does (StoredStateAndVisibility), so leaving it unread
 // keeps the answer. That test is the predicate of the partial index graph_nodes_unlike_absent
-// (migration 20261220191613), word for word, so the scan reads that index by the list. The index
+// (migration 20261221052945), word for word, so the scan reads that index by the list. The index
 // leaves blocks out: on production's database on 2026-12-18 it would otherwise hold 3,539,297
 // gone blocks, 30% of graph_nodes, where without them it holds about 800 gone documents. On a
 // database seeded at ten times production's size, the probes cost 4 buffers a node: 42,324 of the
@@ -538,7 +538,7 @@ func withStored(with string) string {
 // unlikeAbsentRow is the test that the `graph_nodes` row a read holds as alias, of a node of kind,
 // answers otherwise than a node the store holds no row of - its state is not live or its
 // visibility is not project (StoredStateAndVisibility) - and is no block. Its text is the predicate
-// of the partial index graph_nodes_unlike_absent (migration 20261220191613), so that a read that
+// of the partial index graph_nodes_unlike_absent (migration 20261221052945), so that a read that
 // adds it reads that index; the test of `visibility` opens with the registry's marker, as every
 // test of it a read makes does.
 func unlikeAbsentRow(kind, alias string) string {
