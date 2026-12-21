@@ -67,6 +67,13 @@ The three share one module, which pins their dependency versions, and one image;
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
 
+- A role-lane recovery checks each replacement the stream stored late before it accepts it (`recoverRoleStoredFrame`, `cmd/listener/role_withdrawal_index.go`): it publishes the replacement's takeover copy under the replacement's arbitration id, accepts when that copy stores or one already stands, and goes past the replacement with that replacement's stored envelope when a withdrawal mark stands.
+  A failed publish or read leaves the original unacknowledged, and so does an edge listener, which stores no copy.
+  So no mark that lands after a late acceptance loses the message, but the message can reach the role's holder more than once, or reach once each the session that held the role when its consumer read the replacement and the session that holds it when the kept walk forwards the copy.
+  One mark that wins can bring the holder the message three times: the marked replacement, from a relay that read it before the mark landed (a relay that reads the mark first does not send it), the replacement recovery forwards past it, and the kept walk's forward of that one's copy; each further marked replacement a relay read before its mark adds one.
+  Every such delivery carries the event id of the replacement recovery accepted or went past, and no recovery forward starts past the hold bound, measured from the `IssuedAt` of the original recovery started from.
+  `envoy_role_late_acceptances_total`, by `copy` (`stored` or `stood`), counts the acceptances, and `envoy_role_recovery_marks_passed_total` the marked replacements recovery went past; joined by event id with the relay's line for a late frame it sent its own holder, their lines measure each repeat and each chain's length.
+
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
 

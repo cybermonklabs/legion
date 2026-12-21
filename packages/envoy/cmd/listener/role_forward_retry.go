@@ -235,19 +235,51 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // (sendToRole) and the kept lane drain's (walkKeptRole). role is the role of the send or the lane
 // that met it, which names the frame's role where its topic names none (frameRole). A mark stands
 // only for a frame the stream stored late (frameStoredLate), so every other frame is not
-// withdrawn, at any age, with no read.
+// withdrawn, at any age, with no read. A late frame is withdrawn when lateFrameCopy finds its mark.
+func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
+	if !frameStoredLate(frame, stored.Time) {
+		return false, nil
+	}
+	verdict, err := lateFrameCopy(ctx, cfg, frame, stored, role)
+	return verdict == lateMarkStands, err
+}
+
+// lateCopyVerdict is what lateFrameCopy's publish found under a late frame's arbitration id: its
+// own copy stored, a copy that already stood, or the frame's withdrawal mark. Its zero value is no
+// verdict, the one an error returns with.
+type lateCopyVerdict int
+
+const (
+	lateCopyStored lateCopyVerdict = iota + 1
+	lateCopyStood
+	lateMarkStands
+)
+
+// copyLabel is the copy label of envoy_role_late_acceptances_total and of recovery's acceptance
+// line for a verdict that lets recovery accept.
+func (v lateCopyVerdict) copyLabel() string {
+	if v == lateCopyStored {
+		return "stored"
+	}
+	return "stood"
+}
+
+// lateFrameCopy is main's copy check of frame, a frame the stream stored late (frameStoredLate),
+// as read by readStoredFrame: lateFrameWithdrawn's for a duplicate a send or the kept lane drain
+// met, and recovery's before it accepts a late replacement (passLateReplacement). role names the
+// frame's role where its topic names none (frameRole).
 //
-// For a late frame it publishes the frame's takeover copy (keepTakenRoleFrame) with the
+// It publishes the frame's takeover copy (keepTakenRoleFrame) with the
 // frame's keep headers on that keep time's lane of the frame's role, under the message id
 // that the frame's mark, the session relay's copy and a takeover pass's copy all take
 // (takenFrameMsgID), and the stream decides by which it stored first:
 //   - It stores the copy: no mark can land after it, and the copy stands, which a handover of the
-//     lane hands the role's holder (startHandover). Not withdrawn.
-//   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark, which
-//     withdraws the frame, or a copy, which stands, whatever its age: nothing on the lane tells a
-//     copy the walk handed to a holder from one whose keep ended with no holder, and a copy that
-//     reached another session must not be handed out again. A handover of its lane is started
-//     too, since the copy may be this publish's own, its answer lost.
+//     lane hands the role's holder (startHandover). lateCopyStored.
+//   - It answers a duplicate: the message at the sequence it names (keptMarkAt) is the mark
+//     (lateMarkStands), or a copy, which stands, whatever its age (lateCopyStood): nothing on the
+//     lane tells a copy the walk handed to a holder from one whose keep ended with no holder, and
+//     a copy that reached another session must not be handed out again. A handover of its lane
+//     is started too, since the copy may be this publish's own, its answer lost.
 //
 // That is one publish and at most one read, however long the lane is. A copy that stands hands the
 // role's holder the frame's message under the frame's event id, so a holder whose own consumer
@@ -258,16 +290,13 @@ var errLateFrameKeyConflict = errors.New("the key names another role's withdrawn
 // and read each have roleForwardTimeout on the listener's clock and end by ctx, whichever comes
 // first: the publish route passes its send's context with the cancel and deadline taken off, as the
 // send's window may be ending (roleSend.standing); the kept lane's walk its window; the role lane
-// its stop context.
-func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (bool, error) {
-	if !frameStoredLate(frame, stored.Time) {
-		return false, nil
-	}
+// its stop context; recovery its own, as its forwards take it (recoverRoleStoredFrame).
+func lateFrameCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, stored bus.StoredMessage, role string) (lateCopyVerdict, error) {
 	seq := stored.Sequence
 	requestedRole := role
 	role = frameRole(frame, role)
 	if cfg.edge != nil {
-		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
+		return 0, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
 			errLateFrameUnsettled, seq, role)
 	}
 	faults := cfg.takeoverFaults.faults()
@@ -282,12 +311,13 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep)
 	}
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
+		return 0, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 	}
-	withdrawn := false
+	verdict := lateCopyStored
 	if ack.Duplicate {
 		readCtx, cancelRead := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardTimeout)
 		defer cancelRead()
+		withdrawn := false
 		if faults.lateMarkRead != nil {
 			err = faults.lateMarkRead(role, ack.Sequence)
 		}
@@ -295,13 +325,17 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			withdrawn, err = keptMarkAt(readCtx, cfg, role, ack.Sequence)
 		}
 		if err != nil {
-			return false, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
+			return 0, fmt.Errorf("%w: %w", errLateFrameUnsettled, err)
 		}
 		if withdrawn && role != requestedRole {
-			return false, errLateFrameKeyConflict
+			return 0, errLateFrameKeyConflict
+		}
+		verdict = lateCopyStood
+		if withdrawn {
+			verdict = lateMarkStands
 		}
 	}
-	if !withdrawn {
+	if verdict != lateMarkStands {
 		startHandover(cfg, role, runKeptRoleDrain)
 	}
 	cfg.logger.Info("listener read whether a late role forward a duplicate met still stands",
@@ -310,6 +344,6 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		slog.Uint64("forward_sequence", seq),
 		slog.Uint64("kept_sequence", ack.Sequence),
 		slog.Bool("copy_stored", !ack.Duplicate),
-		slog.Bool("withdrawn", withdrawn))
-	return withdrawn, nil
+		slog.Bool("withdrawn", verdict == lateMarkStands))
+	return verdict, nil
 }

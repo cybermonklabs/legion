@@ -4663,6 +4663,10 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 		messagesNAKed:     met.NewCounter("test_messages_naked", "test"),
 		deliveryDuration:  met.NewHistogram("test_delivery_duration", "test", metrics.DefaultBuckets),
 		roleKeptExpired:   met.NewCounter("test_role_kept_expired", "test"),
+
+		roleLateAcceptances:     met.NewCounter("test_role_late_acceptances", "test"),
+		roleRecoveryMarksPassed: met.NewCounter("test_role_recovery_marks_passed", "test"),
+
 		// The walk's other counts, and its dead letters stored as main.go stores them, on the
 		// sender's agent subject of this test's own stream.
 		roleDeadLetters:       met.NewCounter("test_role_dead_letters", "test"),
