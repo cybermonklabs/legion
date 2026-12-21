@@ -46,6 +46,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -630,7 +631,7 @@ func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 			t.Fatal(err)
 		}
 	}
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}

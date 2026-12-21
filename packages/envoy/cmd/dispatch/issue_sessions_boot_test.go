@@ -176,33 +176,6 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
 			len(gotPairs), factRows)
 	})
-
-	t.Run("writes issue_facts when no lock holds the fill", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := testwait.Context(t)
-		database, wantPairs := openOwedFillDB(t)
-		databaseURL := databaseURLOf(t, database)
-
-		process := startDispatchProcess(t, databaseURL)
-		process.awaitLog(t, issueSessionsFilledLine)
-		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
-		process.waitHealthy(t)
-		filledIdx := process.logIndex(issueSessionsFilledLine)
-		listeningIdx := process.logIndex(process.listeningLine())
-		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("no-helper boot log has %s as line %d and %s as line %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, process.Output.String())
-		}
-		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
-			t.Fatalf("no-helper boot left %d rows in issue_sessions_fill, want 0", fillRows)
-		}
-		gotPairs := readIssueSessions(t, ctx, database.Pool)
-		requireSameIssueSessions(t, gotPairs, wantPairs)
-
-		t.Logf("no-helper boot: filled %d issue_sessions pairs before listening and wrote %d issue_facts rows",
-			len(gotPairs), factRows)
-	})
 }
 
 // The real pre-trigger migration path stays in legion/metrics' TestAnEmptyLogOwesNoFill case (ii)

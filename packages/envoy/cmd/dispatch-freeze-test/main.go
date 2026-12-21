@@ -30,6 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -469,6 +470,10 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	// Each server's readiness, and later its stop, prints labelled begin and end lines.
 	endReadiness := stage(which + "/" + label + "/readiness")
 	defer func() { endReadiness(err) }()
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		return freezetest.Process{}, err
+	}
 	home := filepath.Join(dir, label+"-home")
 	if err = os.MkdirAll(home, 0700); err != nil {
 		return freezetest.Process{}, err
@@ -479,7 +484,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 		return freezetest.Process{}, err
 	}
 	portFile := filepath.Join(dir, label+".port")
-	cmd := exec.CommandContext(ctx, "python3", filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile, "--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
+	cmd := exec.CommandContext(ctx, python, filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile, "--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
 	env := map[string]string{"PATH": os.Getenv("PATH"), "TMPDIR": os.Getenv("TMPDIR"), "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": dsn, "DISPATCH_AGENT_TOKEN": "freeze-proof-local-agent", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_WEB_DIST": home, "DISPATCH_TEST_HOOKS": "1", "DISPATCH_NATS_DISABLED": "1"}
