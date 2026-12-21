@@ -1475,6 +1475,7 @@ GROUPS = [
         "TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted",
         "TestABacklogMoveOverAHeldLaunchStartsNothingAndTodoDeliversItsEntryOnce",
         "TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark",
+        "TestABacklogStopSuspendsThePodBeforeItsEndsAndKeepsTheSlotWhileAClaimRuns",
         "TestABaseBatchReadCarriesTheBaseCommitGitHubNames",
         "TestABasePushDuringAClimbsFirstReadKeepsItsRead",
         "TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce",

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -81,8 +82,9 @@ func backlogOverAHeldLaunch(t *testing.T, atProvision bool) {
 	r.cfg.ProbeInterval = heldLaunchProbe
 	hold := newLaunchHold(atProvision)
 	r.tune = func(o *overrides) { o.beforeStartProvision = hold.provision }
-	r.tuneRuntime = func(rt *fake.Runtime) {
+	r.tuneRuntime = func(rt *fake.Runtime) runtime.Runtime {
 		rt.OnSpawn, rt.OnResume = hold.inRuntime(rt, "Spawn"), hold.inRuntime(rt, "Resume")
+		return rt
 	}
 	r.boot()
 	// Registered after the boot's own cleanup, so it runs first: a start still held when the test
@@ -301,11 +303,7 @@ func (r *personHandoverRig) backlogStopLeft(key string, architect, implementer c
 	if !stoppedProcessOf(r.rt, architect) {
 		left = append(left, "the architect's process running")
 	}
-	var stopped bool
-	if err := r.pool.QueryRow(r.t.Context(), `select backlog_stopped from issues where key = $1`, key).Scan(&stopped); err != nil {
-		r.t.Fatalf("read whether the stop of %s ended: %v", key, err)
-	}
-	if !stopped {
+	if !r.backlogStopped(key) {
 		left = append(left, "issues.backlog_stopped unwritten")
 	}
 	if slotHeld(r.t, r.pool, key) {
