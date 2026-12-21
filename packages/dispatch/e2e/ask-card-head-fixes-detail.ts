@@ -356,37 +356,45 @@ export function cardHeadDetailChecks() {
       { options, question: openQuestion, urgency: "high" },
       author(open)
     );
-    await createComment(issue.key, { ask_id: askedBack.id, body: "Which offer is still open?" });
-    // A person's clarification hands the turn to the agent; the other session's progress note
-    // keeps the turn on an agent and makes that session the holder named by askTurnHolder.
-    await createComment(
+    const unread = await createAsk(
       issue.key,
-      { ask_id: askedBack.id, body: "Checking the outstanding offer.", turn: "agent" },
-      author(open)
+      { options, question: "Which offer holds through the quarter?", urgency: "high" },
+      author(back)
     );
-    await expect
-      .poll(async () => {
-        const read = await getAsk(askedBack.id);
-        const latest = (read.replies ?? []).at(-1);
-        return {
-          state: read.ask.state,
-          waiting: read.ask.waiting_on,
-          author: latest?.author.id,
-          turn: latest?.turn,
-        };
-      })
-      .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
+    for (const ask of [askedBack, unread]) {
+      await createComment(issue.key, { ask_id: ask.id, body: "Which offer is still open?" });
+      // Keep the original ask in Alice's drawer. For Dashboard's unread thread, follow
+      // seedAskToday: Alice writes, hands the ask to Bob, then a session writes back.
+      if (ask.id === unread.id) await handAskOn(ask.id, "bob");
+      await createComment(
+        issue.key,
+        { ask_id: ask.id, body: "Checking the outstanding offer.", turn: "agent" },
+        author(open)
+      );
+      await expect
+        .poll(async () => {
+          const read = await getAsk(ask.id);
+          const latest = (read.replies ?? []).at(-1);
+          return {
+            state: read.ask.state,
+            waiting: read.ask.waiting_on,
+            author: latest?.author.id,
+            turn: latest?.turn,
+          };
+        })
+        .toEqual({ state: "open", waiting: "agent", author: open.session_id, turn: "agent" });
+    }
     await handAskOn(waiting.id, "alice");
-    // Dashboard files the agent-turn ask under unread threads, not questions waiting on you.
+    // The unread route excludes open asks addressed to Alice even when it is the agent's turn.
     await expect
       .poll(async () => {
         const { rows } = await listMyReplies({ issue: issue.key, state: "unread" });
         return (rows ?? []).some(
-          ({ kind, thread_id }) => kind === "ask" && thread_id === askedBack.id
+          ({ kind, thread_id }) => kind === "ask" && thread_id === unread.id
         );
       })
       .toBe(true);
-    return { issue: issue.key, askedBack: askedBack.id, open: waiting.id };
+    return { issue: issue.key, askedBack: askedBack.id, open: waiting.id, unread: unread.id };
   }
 
   /** Every word's rectangles expose breaks and clipping, including breaks inside the issue key. */
@@ -604,8 +612,8 @@ export function cardHeadDetailChecks() {
         names.open
       );
       await readNames(
-        card(page.locator(dashboardAskRow(scene.askedBack, "thread")), scene.askedBack),
-        scene.askedBack,
+        card(page.locator(dashboardAskRow(scene.unread, "thread")), scene.unread),
+        scene.unread,
         names.askedBack,
         names.open
       );
