@@ -393,20 +393,28 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, notice)
 }
 
-// stopWhileVerifyingRefusal is the refusal of the owner's stop of task of issue while a task of
-// issue verifies (CoreEvents.TaskVerifies: its own state is verifying, and the task its verifying
-// stands over reads verifying), and nil where none does (intake.TaskWhileWorkVerifies). A stop then
-// holds the issue in held with its own state verifying, and in that phase nothing moves it: the
-// close's read returns at once (closeChecksRead reads the phase verifying), so does the judge of a
-// next change (startChangeIfDue), and a todo releases no stopped task while a task verifies
-// (releaseHeldRoot). No task of the issue runs while its merged work verifies; a version that adds a
-// task opens its next change, and one that removes the task drops it.
-func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
+// verifyingBlocksStop says whether a stop of a task of issue cannot stand because a task of issue
+// verifies (CoreEvents.TaskVerifies: its own state is verifying, and the task its verifying stands
+// over reads verifying). A stop taken then holds the issue in held with its own state verifying,
+// and in that phase nothing moves it: the close's read returns at once (closeChecksRead reads the
+// phase verifying), so does the judge of a next change (startChangeIfDue), and a todo releases no
+// stopped task while a task verifies (releaseHeldRoot). No task of the issue runs while its merged
+// work verifies; a version that adds a task opens its next change, and one that removes the task
+// drops it. It is the one read of that rule, which both stop doors take: the owner's stop
+// (stopWhileVerifyingRefusal, through taskStopped) and the boot's stop of a task whose step no role
+// may start (stopLostRoles).
+func (e *Engine) verifyingBlocksStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.OwnState != record.IssueVerifying {
-		return nil, nil
+		return false, nil
 	}
-	verifies, err := e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
-	if err != nil || !verifies {
+	return e.coreEvents.TaskVerifies(ctx, tx, issue.Key)
+}
+
+// stopWhileVerifyingRefusal is the refusal of the owner's stop of task of issue while a task of
+// issue verifies (verifyingBlocksStop), and nil where none does (intake.TaskWhileWorkVerifies).
+func (e *Engine) stopWhileVerifyingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (*intake.Refusal, error) {
+	blocks, err := e.verifyingBlocksStop(ctx, tx, issue)
+	if err != nil || !blocks {
 		return nil, err
 	}
 	return intake.TaskWhileWorkVerifies(issue.Key, task), nil

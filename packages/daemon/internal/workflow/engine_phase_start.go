@@ -515,6 +515,12 @@ func lostStop(s TaskScope, lost record.TaskPlace, d plan.Deployment) (string, re
 // awaiting_children. Each stops later, on the move onto its lost step (transition), which for the
 // parent may be its return out of awaiting_children (ReturnFromChildren).
 //
+// A task of an issue a task of which verifies is passed over too, with its own log line
+// (verifyingBlocksStop, the rule the owner's stop reads): a stop then holds the issue where nothing
+// moves it, and a task a version added while the issue verifies waits at no act, so the boot's stop
+// would reach it. It meets its lost step at its next start instead, where the start of a ready task
+// stops it after the same verifying guard (startReady, stopLostRole).
+//
 // A restart is also where the deployment can take the name of a role the plan in force of an
 // issue defines. That issue keeps its plan's role until a version of its plan changes it
 // (appauth.AppRoleFor, the daemon's specs.rolePromptPaths), and every other issue takes the
@@ -562,6 +568,15 @@ func (e *Engine) stopLostRoles(ctx context.Context, tx pgx.Tx) error {
 			if refusal := stopRefusal(s); refusal != nil {
 				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped where it stands",
 					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position, "reason", refusal.Message)
+				continue
+			}
+			blocks, err := e.verifyingBlocksStop(ctx, tx, s.issue)
+			if err != nil {
+				return err
+			}
+			if blocks {
+				e.logOnCommit(ctx, "workflow: a task whose step no role may start under the deployment is not stopped while a task of its issue verifies",
+					"issue", issue.Key, "task", s.walk.Task, "step", lost.Position)
 				continue
 			}
 			if err := e.stopLostRole(ctx, tx, s, lost, stepStopped); err != nil {

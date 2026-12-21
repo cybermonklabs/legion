@@ -220,6 +220,98 @@ func rootVerifyingBesideTester(t *testing.T, addsX bool) (*waitRig, uint64) {
 	return rig, gen
 }
 
+// rootBesideTesterAddingLostX is walkedMergeBesideTasks' root with a passed and t, as
+// rootVerifyingBesideTester stands it, whose version 3 adds x, waiting at no act, with one step of
+// the checker, a role the rig's deployment does not define (lostChecker's reading of it). With
+// merged, m's own pull request merged first, so the root's close waits in verifying; without it the
+// root stands at its merge, at work. It answers the rig and the run's generation.
+func rootBesideTesterAddingLostX(t *testing.T, merged bool) (*waitRig, uint64) {
+	t.Helper()
+	rig, _, gen := walkedMergeBesideTasks(t, []planTask{
+		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+		{id: "t", steps: []string{"tester"}, agents: []claim.Agent{"test-t"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+	}, []string{"t"})
+	if merged {
+		mergeOwnPullRequest(rig)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error { return putVersionAddingLostSink(t, tx, gen) })
+	root := rig.issue(waitRoot)
+	if merged != (root.OwnState == record.IssueVerifying) {
+		t.Fatalf("setup: %s stands in %s with own state %q; want its own state verifying %t", waitRoot, root.Phase, root.OwnState, merged)
+	}
+	if x := tasksOf(t, rig.pool, rig.engine, waitRoot)["x"]; x.State != record.TaskWaiting || x.Place.Started() {
+		t.Fatalf("setup: x = %s at %+v, want waiting at no act", x.State, x.Place)
+	}
+	return rig, gen
+}
+
+// putVersionAddingLostSink writes version 3 of the root's plan at gen as putVersionAddingSink does,
+// except that x's one step names the checker, a role no deployment of these tests defines, so the
+// boot's stop of lost roles reaches x (Walk.lostStep).
+func putVersionAddingLostSink(t *testing.T, tx pgx.Tx, gen uint64) error {
+	t.Helper()
+	ctx, store := t.Context(), record.NewStore()
+	stored, err := store.Plan(ctx, tx, waitRoot, gen)
+	if err != nil {
+		return err
+	}
+	version := stored.Version
+	version.Version = 3
+	var rows []record.PlanTask
+	var steps []record.PlanStep
+	for _, task := range stored.Tasks {
+		task.PlanVersion = version.Version
+		rows = append(rows, task)
+		steps = append(steps, stored.Steps[task.Task]...)
+	}
+	rows = append(rows, record.PlanTask{Issue: waitRoot, Generation: gen, Task: "x", PlanVersion: version.Version, BlockText: "Do x.",
+		Needs: []string{"m"}, State: record.TaskWaiting})
+	steps = append(steps, record.PlanStep{Issue: waitRoot, Generation: gen, Task: "x", Position: 1, Role: "checker",
+		Type: plan.TypeTesting, Agent: "check-x"})
+	return store.PutPlan(ctx, tx, version, rows, steps)
+}
+
+// The daemon's boot stops no task while a task of its issue verifies. The root's own pull request
+// merged, so m verifies, and its version 3 added x, waiting at no act, whose one step names a role
+// the deployment does not define (rootBesideTesterAddingLostX). The boot's stop of lost roles
+// (stopLostRoles) passes x over: x waits as it stood, and the root stands in verifying with its own
+// state verifying. The control: the same plan on a root at its merge, whose close does not wait,
+// where the boot stops x at its lost step.
+//
+// The fault it catches is the boot's stop taken over the verifying root: x stopped holds the root in
+// held with its own state verifying, where the close's read, the judge of a next change and a todo
+// all move nothing, and no version ends the stop.
+func TestABootStopsNoTaskWhileATaskVerifies(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "its merged work verifies"
+		if !merged {
+			name = "control: the root is at its merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, gen := rootBesideTesterAddingLostX(t, merged)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.stopLostRoles(ctx, tx)
+			})
+			after, x := rig.issue(waitRoot), tasksOf(t, rig.pool, rig.engine, waitRoot)["x"]
+			t.Logf("after the boot's stop of lost roles: %s in %s, own state %q, generation %d; x %s at %+v (%q)", waitRoot, after.Phase,
+				after.OwnState, after.Generation, x.State, x.Place, x.StoppedReason)
+			if !merged {
+				if x.State != record.TaskStopped {
+					t.Fatalf("control: x after the boot = %s at %+v, want stopped at its lost step", x.State, x.Place)
+				}
+				return
+			}
+			if x.State != record.TaskWaiting || x.Place.Started() || after.Phase != phase.Verifying ||
+				after.OwnState != record.IssueVerifying || after.Generation != gen {
+				t.Errorf("the boot's stop over the verifying root left x %s at %+v and %s in %s with own state %q at generation %d; want x waiting at no act and the root verifying at %d",
+					x.State, x.Place, waitRoot, after.Phase, after.OwnState, after.Generation, gen)
+			}
+		})
+	}
+}
+
 // startsOfRootTask counts the starts queued for task of the rig's root (the supervise rows of kind
 // start).
 func startsOfRootTask(t *testing.T, rig *waitRig, task string) int {
