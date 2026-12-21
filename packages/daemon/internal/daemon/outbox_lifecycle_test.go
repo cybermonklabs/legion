@@ -1355,6 +1355,94 @@ func TestARestartedSharedClaimDoesNotSendAnUnboundLegacyDelivery(t *testing.T) {
 	)
 }
 
+// An older daemon's delivery that names no plan task still reaches the task it is bound to: on a
+// claim that ran the steps of one task only, that task, with or without the entry it kept; on the
+// shared claim, the live task whose entry it kept, though cancelled A holds the role's higher
+// entry. The restart sends it rather than dropping the claim's own work.
+func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		entry  int64
+		shared bool
+	}{
+		{"one task, no entry", 0, false},
+		{"one task, its own entry", 2, false},
+		{"shared claim, the live task's entry", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: "LEGION-208", Title: "Unnamed implementer task", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, issue)
+			st := outboxTreeStore(t, pool, issue.Tree)
+			token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
+			const legacy = "Legacy B work."
+			if tc.shared {
+				seedSharedClaimRuns(t, pool, issue, token, "a",
+					record.RunEntry{Entry: 3, Task: "Cancelled A work."}, record.RunEntry{Entry: 2, Task: legacy}, "Cancelled A work.", legacy)
+			} else {
+				place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan",
+					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return seedRunningPlan(ctx, tx, records, version,
+						[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1, State: record.TaskRunning, Place: place, BlockText: legacy}},
+						[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"}},
+						map[string]record.RunEntry{"b": {Entry: 2, Task: legacy}}, map[string]claim.Token{"b": token})
+				}); err != nil {
+					t.Fatalf("record b's run on the implementer's claim: %v", err)
+				}
+			}
+
+			old, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			old.deps.Store = st
+			held := supervise.Delivery{ID: "outbox:81", Entry: tc.entry, Task: legacy, Phase: phase.Implementing,
+				Generation: issue.Generation, QueuedAt: time.Now().UTC()}
+			if _, _, err := old.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree,
+				Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
+				Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", GivenEntry: tc.entry}, ""); err != nil {
+				t.Fatalf("store the failed claim before restarting the daemon: %v", err)
+			}
+			if err := st.PutDelivery(ctx, token, held); err != nil {
+				t.Fatalf("store the earlier daemon's delivery: %v", err)
+			}
+			old.stop()
+			if tc.shared {
+				cancelSharedClaimTask(t, pool, issue, token, "a", 3, 2)
+			}
+
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			w := &workflowRuntime{pool: pool, records: records}
+			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
+			saved, err := st.EveryClaimOfProject(ctx, "legion")
+			if err != nil || len(saved) != 1 || saved[0].Pending == nil || saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != "" {
+				t.Fatalf("database before boot: %+v, %v; want claim %s holding the unnamed %+v", saved, err, token, held)
+			}
+			if _, err := sup.restore(ctx, saved); err != nil {
+				t.Fatalf("restore the failed claim from the database: %v", err)
+			}
+			machine, found := sup.Machine(token)
+			if !found {
+				t.Fatalf("the restarted daemon has no machine for %s", token)
+			}
+			conn := fake.NewConn()
+			sup.deps.Conns.(*fake.Conns).Register(token, conn)
+			if err := relaunched(machine); err != nil {
+				t.Fatal(err)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != held.ID || !strings.Contains(prompts[0].Message, legacy) {
+				t.Fatalf("after reboot the claim whose delivery binds to b received %+v, want the unnamed %s with b's text", prompts, held.ID)
+			}
+			if got, found, err := st.ReadClaim(ctx, token); err != nil || !found || got.Pending == nil || got.Pending.ID != held.ID {
+				t.Fatalf("after reboot the claim whose delivery binds to b holds %+v (found %t, error %v), want the unnamed %s", got.Pending, found, err, held.ID)
+			}
+		})
+	}
+}
+
 type restartedDeliveryCase struct {
 	name           string
 	aEntry, bEntry int64
