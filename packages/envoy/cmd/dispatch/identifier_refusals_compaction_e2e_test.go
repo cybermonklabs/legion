@@ -1270,10 +1270,22 @@ func (s *identifierRoleStack) runCompactionNotes(t *testing.T, ctx context.Conte
 		if err != nil {
 			t.Fatal(err)
 		}
+		tables := s.compactionRunTables(t, ctx)
+		var uncovered []string
+		for _, table := range tables {
+			_, compared := after.Tables[table]
+			_, held := after.Unlisted[table]
+			if !compared && !held {
+				uncovered = append(uncovered, table)
+			}
+		}
+		if len(uncovered) != 0 {
+			t.Errorf("%s: the snapshots around the note hold no fingerprint of %q, so the check does not cover every table", s.Role, uncovered)
+		}
 		if changes := identifierSnapshotChanges(quiet, after); len(changes) != 0 {
 			t.Errorf("%s: the read that notes document %s wrote rows: %q", s.Role, removed, changes)
 		} else {
-			t.Logf("note: the read that notes document %s left every table of %s as it was (%d tables compared, %d outside the compared set)", removed, s.Role, len(after.Tables), len(after.Unlisted))
+			t.Logf("note: the read that notes document %s left each of the %d tables of %s's schema public as it was: %d compared by every row, %d by the count and the ctid and xmin of every row version (identifierTableFingerprint)", removed, len(tables), s.Role, len(after.Tables), len(after.Unlisted))
 		}
 		label := s.Role + " window around the T6 load's compaction of " + removed
 		s.openWindowWithin(t, label, identifierCompactTail+identifierCompactionGrace)
@@ -1355,6 +1367,33 @@ func (s *identifierRoleStack) compactionRunFirstRow(t *testing.T, artifact strin
 		t.Fatalf("%s read document %s's first row: %v", s.Role, artifact, err)
 	}
 	return version
+}
+
+// compactionRunTables is every ordinary table of the stack's database outside the system schemas,
+// named as a snapshot names a table of schema public, schema-qualified elsewhere.
+func (s *identifierRoleStack) compactionRunTables(t *testing.T, ctx context.Context) []string {
+	t.Helper()
+	rows, err := s.Pool.Query(ctx, `
+		SELECT CASE WHEN n.nspname = 'public' THEN c.relname ELSE n.nspname || '.' || c.relname END
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\_toast%'
+		ORDER BY 1`)
+	if err != nil {
+		t.Fatalf("%s list the database's tables: %v", s.Role, err)
+	}
+	defer rows.Close()
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err != nil {
+			t.Fatalf("%s list the database's tables: %v", s.Role, err)
+		}
+		tables = append(tables, table)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s list the database's tables: %v", s.Role, err)
+	}
+	return tables
 }
 
 // compactionRunRead reads document artifact's text as the shared agent, which loads it as a request
