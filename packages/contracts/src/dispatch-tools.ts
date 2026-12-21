@@ -20,12 +20,15 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_STATUSES,
@@ -1127,7 +1130,6 @@ const RESULT_SHAPE_RULE =
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
-const DEPLOY_COMMIT = /^[0-9a-f]{40}$/;
 const DEPLOY_TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
@@ -1160,8 +1162,8 @@ function deployProblem(value: unknown): string | undefined {
   if (repo !== undefined) return repo;
   if (typeof input.program !== "string" || !DEPLOY_PROGRAM.test(input.program))
     return "program must be 1 to 64 lowercase letters, digits or hyphens";
-  if (typeof input.commit !== "string" || !DEPLOY_COMMIT.test(input.commit))
-    return "commit must be 40 lowercase hexadecimal characters";
+  if (typeof input.commit !== "string" || !COMMIT_ID_PATTERN.test(input.commit))
+    return `commit must be ${COMMIT_ID_RULE_WORDS}`;
   if (input.deployed_at !== undefined) {
     const value = input.deployed_at;
     if (typeof value !== "string") return "deployed_at must be RFC3339";
@@ -1244,7 +1246,7 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
       return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
@@ -1532,7 +1534,9 @@ export const dispatchToolSpecs = [
         ),
       title: z
         .string({ max: ISSUE_TITLE_MAX })
-        .describe("Concise issue title, at most 1,000 characters."),
+        .describe(
+          "Concise issue title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        ),
       parent: z
         .string()
         .describe(
@@ -1712,7 +1716,9 @@ export const dispatchToolSpecs = [
         .optional(),
       title: z
         .string({ min: 1, max: ISSUE_TITLE_MAX })
-        .describe("Replacement title, at most 1,000 characters.")
+        .describe(
+          "Replacement title, at most 1,000 characters. It describes the work or the problem. It names a person only when the work is about that person, never to say who asked for it."
+        )
         .optional(),
       labels: z
         .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
@@ -3085,7 +3091,7 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe("The 40-character lowercase hex commit the check ran at.")
+        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -3145,7 +3151,7 @@ export const dispatchToolSpecs = [
       program: z
         .string()
         .describe("The deployed program, 1 to 64 lowercase letters, digits or hyphens."),
-      commit: z.string().describe("The deployed build, 40 lowercase hexadecimal characters."),
+      commit: z.string().describe(`The deployed build, ${COMMIT_ID_RULE_WORDS}.`),
       deployed_at: z
         .string()
         .describe(
@@ -3274,7 +3280,7 @@ export const dispatchToolSpecs = [
       "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
       "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
-      "who recorded it, its whole 40-character commit, where that commit stands, whether the " +
+      "who recorded it, its whole commit, where that commit stands, whether the " +
       "check's words moved after it was recorded, the time, its id, and the reading. If the " +
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
@@ -3330,7 +3336,7 @@ export const dispatchToolSpecs = [
       commit: z
         .string()
         .describe(
-          "With project: the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, the read prints."
+          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, the read prints.`
         )
         .optional(),
       check: z
@@ -3348,7 +3354,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
         )
         .optional(),
       brief: z
@@ -3605,7 +3611,10 @@ export const dispatchToolSpecs = [
       'Websearch syntax: "quoted phrase", -excluded, OR. Only OR in capitals is an operator: an or in any other case is an ordinary word. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
       "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
       "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
-      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Where no item meets that, " +
+      "the search drops those conditions and reads the query's words as plain words, so a keyword hit may hold an excluded word or the phrase's words apart, " +
+      `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
+      "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
