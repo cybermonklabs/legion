@@ -84,15 +84,29 @@ func TestNativeVerdictReproducesCiOk(t *testing.T) {
 	}
 }
 
+// asMergeGroup makes a captured staging push the queue's merge_group run of the same commit.
+func asMergeGroup(n *NativeEvidence) {
+	n.Event = "merge_group"
+	n.HeadBranch = "gh-readonly-queue/main/pr-7055-b53a7a8d"
+}
+
+// assertVerdict fails t unless v is green where reason is empty, and otherwise red giving reason;
+// alone, it is the only reason.
+func assertVerdict(t *testing.T, v Verdict, reason string, alone bool) {
+	t.Helper()
+	switch {
+	case reason == "" && !v.Green:
+		t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
+	case reason != "" && (v.Green || !slices.Contains(v.Reasons, reason) || alone && len(v.Reasons) != 1):
+		t.Fatalf("want red for %q (alone: %v); green=%v, reasons:\n%s", reason, alone, v.Green, strings.Join(v.Reasons, "\n"))
+	}
+}
+
 // NativeVerdict judges each group route as ci.yaml's ci-ok does: only the merge bot's staging push
 // refuses an attempt after the first, since a merge group's failed jobs may run again in the same
 // run; the staging push requires that private-names ran and succeeded; and elsewhere private-names
 // is judged as every other needed job.
 func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
-	asMergeGroup := func(n *NativeEvidence) {
-		n.Event = "merge_group"
-		n.HeadBranch = "gh-readonly-queue/main/pr-7055-b53a7a8d"
-	}
 	for _, row := range []struct {
 		name   string
 		mutate func(t *testing.T, n *NativeEvidence)
@@ -127,16 +141,7 @@ func TestNativeVerdictJudgesEachGroupRouteAsCiOkDoes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			n := load(t, greenStaging)
 			row.mutate(t, &n)
-			v := NativeVerdict(n)
-			if row.reason == "" {
-				if !v.Green {
-					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
-				}
-				return
-			}
-			if v.Green || !slices.Equal(v.Reasons, []string{row.reason}) {
-				t.Fatalf("want red for %q alone; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
-			}
+			assertVerdict(t, NativeVerdict(n), row.reason, true)
 		})
 	}
 }
@@ -156,6 +161,14 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 		reason string
 	}{
 		{name: "a failed leg the untouched step admitted", untouched: "pass"},
+		{
+			// ci.yaml runs the untouched step on attempt 1 alone, so a later attempt's ci-ok
+			// reads no verdict and admits nothing.
+			name:      "a failed leg the untouched step admitted, on a merge group's second attempt",
+			untouched: "pass",
+			mutate:    func(t *testing.T, n *NativeEvidence) { asMergeGroup(n); n.Attempt = 2 },
+			reason:    "ci-ok: test-x86_64 ended failure",
+		},
 		{name: "a failed leg the untouched step did not admit", untouched: "fail", reason: "ci-ok: test-x86_64 ended failure"},
 		{
 			name:      "a cancelled leg beside the failed one",
@@ -173,10 +186,7 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 			name:      "a docker leg GitHub passed whose canary was skipped",
 			untouched: "pass",
 			mutate: func(t *testing.T, n *NativeEvidence) {
-				if !n.Selection.Legs["test-arm64"]["1"].Docker {
-					t.Fatal("test-arm64 (1) is no docker leg in the capture")
-				}
-				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+				concludeStep(t, dockerLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
 			},
 			reason: "test-arm64 (1): check ci-step missing",
 		},
@@ -202,15 +212,13 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 			name:      "a docker leg GitHub passed whose canary was skipped, beside a failed leg of its job",
 			untouched: "pass",
 			mutate: func(t *testing.T, n *NativeEvidence) {
-				if !n.Selection.Legs["test-arm64"]["1"].Docker {
-					t.Fatal("test-arm64 (1) is no docker leg in the capture")
-				}
+				canary := dockerLeg(t, n, "test-arm64", "1")
 				// test-arm64 (2) fails by its verdict alone, so the job has a leg GitHub failed and
 				// only the missing canary keeps it from admission.
 				failed := jobLeg(t, n, "test-arm64", "2")
 				concludeStep(t, failed, "Judge this leg", "failure")
 				failed.Conclusion = "failure"
-				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+				concludeStep(t, canary, "Check the test Docker's contract", "skipped")
 			},
 			reason: "test-arm64 (1): check ci-step missing",
 		},
@@ -233,16 +241,7 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 			if row.mutate != nil {
 				row.mutate(t, &n)
 			}
-			v := NativeVerdict(n)
-			if row.reason == "" {
-				if !v.Green {
-					t.Fatalf("want green; reasons:\n%s", strings.Join(v.Reasons, "\n"))
-				}
-				return
-			}
-			if v.Green || !slices.Contains(v.Reasons, row.reason) {
-				t.Fatalf("want red for %q; green=%v, reasons:\n%s", row.reason, v.Green, strings.Join(v.Reasons, "\n"))
-			}
+			assertVerdict(t, NativeVerdict(n), row.reason, false)
 		})
 	}
 }
@@ -295,6 +294,15 @@ func jobLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
 	return nil
 }
 
+// dockerLeg is jobLeg for a leg whose selection entry says docker, which a canary control needs.
+func dockerLeg(t *testing.T, n *NativeEvidence, job, leg string) *NativeJob {
+	t.Helper()
+	if !n.Selection.Legs[job][leg].Docker {
+		t.Fatalf("%s (%s) is no docker leg in the capture", job, leg)
+	}
+	return jobLeg(t, n, job, leg)
+}
+
 func concludeStep(t *testing.T, job *NativeJob, label, conclusion string) {
 	t.Helper()
 	for i := range job.Steps {
@@ -344,10 +352,7 @@ var controls = []struct {
 		name: "the canary's result removed from a docker leg",
 		run:  greenBrowser,
 		native: func(t *testing.T, n *NativeEvidence) {
-			if !n.Selection.Legs["test-arm64"]["1"].Docker {
-				t.Fatal("test-arm64 (1) is no docker leg in the capture")
-			}
-			job := jobLeg(t, n, "test-arm64", "1")
+			job := dockerLeg(t, n, "test-arm64", "1")
 			before := len(job.Steps)
 			job.Steps = slices.DeleteFunc(job.Steps, func(s NativeStep) bool { return s.Label == "Check the test Docker's contract" })
 			if len(job.Steps) != before-1 {
@@ -405,6 +410,20 @@ var controls = []struct {
 		},
 		reason: "test-x86_64 (1): check service-settings failed",
 		id:     "service-settings",
+	},
+	{
+		// A leg GitHub ran whose job lists no steps shows no result of any check it owed.
+		name: "a leg GitHub ran that lists no steps",
+		run:  greenStaging,
+		native: func(t *testing.T, n *NativeEvidence) {
+			job := jobLeg(t, n, "test-x86_64", "1")
+			if job.Conclusion != "success" {
+				t.Fatalf("test-x86_64 (1) concluded %q in the capture; the control needs a leg that ran", job.Conclusion)
+			}
+			job.Steps = nil
+		},
+		reason: "test-x86_64 (1): check verdict missing",
+		id:     "verdict",
 	},
 	{
 		name: "one requested test missing from the runner side while both verdicts are green",

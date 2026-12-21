@@ -108,10 +108,8 @@ func legChecks(job string, host bool) []Check {
 		notNeeded("held", job, "Start no tests for a group the queue no longer holds", heldReason, true),
 		owed("tests", job, "Run this leg's ordinary bazel test", true, runnerTests),
 		owed("evidence", job, "Keep the ordinary run's evidence", true, recorded("evidence")),
-		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true))
-	upload := setup(job, "Keep this leg's evidence")
-	upload.FailsGroup = !host
-	checks = append(checks, upload)
+		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true),
+		notNeeded("setup", job, "Keep this leg's evidence", setupReason, !host))
 	if host {
 		checks = append(checks, setup(job, "Warn that this leg's evidence was not kept"))
 	}

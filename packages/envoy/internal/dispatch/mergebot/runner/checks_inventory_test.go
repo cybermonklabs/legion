@@ -106,6 +106,21 @@ func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
 	}
 }
 
+// arm64Steps parses ci.yaml's text and returns the document with test-arm64's steps list, for a
+// control that changes that list and marshals the document again.
+func arm64Steps(t *testing.T, text []byte) (*yaml.Node, *yaml.Node) {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal(text, &doc); err != nil {
+		t.Fatal(err)
+	}
+	steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
+	if steps == nil || steps.Kind != yaml.SequenceNode {
+		t.Fatal("ci.yaml's test-arm64 has no steps list")
+	}
+	return &doc, steps
+}
+
 // Control: a copy of ci.yaml with a new step "Check something new" in test-arm64 fails the
 // inventory, naming the job and the step.
 func TestInventoryNamesAnAddedStep(t *testing.T) {
@@ -113,19 +128,12 @@ func TestInventoryNamesAnAddedStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(text, &doc); err != nil {
-		t.Fatal(err)
-	}
-	steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
-	if steps == nil || steps.Kind != yaml.SequenceNode {
-		t.Fatal("ci.yaml's test-arm64 has no steps list to add to")
-	}
+	doc, steps := arm64Steps(t, text)
 	steps.Content = append(steps.Content, &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
 		{Kind: yaml.ScalarNode, Value: "name"}, {Kind: yaml.ScalarNode, Value: "Check something new"},
 		{Kind: yaml.ScalarNode, Value: "run"}, {Kind: yaml.ScalarNode, Value: "true"},
 	}})
-	mutated, err := yaml.Marshal(&doc)
+	mutated, err := yaml.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,14 +181,7 @@ func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T
 		{"Check the graph, its inputs, the image triggers and the Go test name lists", "graph-checks"},
 	} {
 		t.Run(row.id, func(t *testing.T) {
-			var doc yaml.Node
-			if err := yaml.Unmarshal(text, &doc); err != nil {
-				t.Fatal(err)
-			}
-			steps := mappingValue(mappingValue(mappingValue(doc.Content[0], "jobs"), "test-arm64"), "steps")
-			if steps == nil || steps.Kind != yaml.SequenceNode {
-				t.Fatal("ci.yaml's test-arm64 has no steps list")
-			}
+			doc, steps := arm64Steps(t, text)
 			i := slices.IndexFunc(steps.Content, func(step *yaml.Node) bool {
 				name := mappingValue(step, "name")
 				return name != nil && name.Value == row.label
@@ -194,7 +195,7 @@ func TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues(t *testing.T
 			steps.Content[i].Content = append(steps.Content[i].Content,
 				&yaml.Node{Kind: yaml.ScalarNode, Value: "continue-on-error"},
 				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
-			mutated, err := yaml.Marshal(&doc)
+			mutated, err := yaml.Marshal(doc)
 			if err != nil {
 				t.Fatal(err)
 			}

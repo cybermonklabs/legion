@@ -16,6 +16,6 @@ Each run's directory holds:
 - `ci-targets/selection.json`: the `ci-targets` artifact's selection cut to `complete`, `route`, `head_sha` and each leg's `labels` and `docker`.
 - `bazel-bep-<job>-<leg>/ordinary/bep.json`: the leg's build events cut to each `testSummary` event's id and overall status, which give each target row its status. Each leg's verdict is the conclusion of its own "Judge this leg" step in `jobs.json`, so no build event is read for it.
 - `bazel-bep-<job>-<leg>/ordinary/test-results.jsonl`: each test result's `id.label` and `execution`, which say whether a target executed or a cache served it.
-- `untouched-verdict.txt`: the verdict of ci-ok's step "Judge the failed test legs against the group's change", read from the `UNTOUCHED:` line of ci-ok's job log, where the step ran.
+- `untouched-verdict.txt`: the verdict of ci-ok's step "Judge the failed test legs against the group's change", read from the `UNTOUCHED:` line of the same attempt's ci-ok job log, where the step ran.
 
 The GitHub legs upload no compact execution log, so no file here holds a target's input key. ci-ok's browser row accounting is read from the conclusion of its step "Account for every browser target's rows", so no browser output is kept.
