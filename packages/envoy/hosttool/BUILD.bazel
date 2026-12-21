@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hosttool",
+    srcs = ["hosttool.go"],
+    importpath = "github.com/sjawhar/envoy/hosttool",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "hosttool_test",
+    srcs = ["hosttool_test.go"],
+    deps = [
+        ":hosttool",
+        "//packages/envoy/testexec",
+    ],
+)

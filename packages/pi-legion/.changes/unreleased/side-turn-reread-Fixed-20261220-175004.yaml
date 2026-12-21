@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A controller's side turn (a Dispatch BTW, the stop-time self-check, `/btw`) and its handoff carry the re-reads of open records the main loop placed, where they went, before their own messages, and read nothing from Dispatch and record nothing. They rebuild them from the session's records, read through the controller-records reducer as a main-loop request reads them, which a re-read needs no filtering for. When the process's last main-loop request was made while the host compacted, and so carried no re-read, they carry none either; a compaction that starts after it, as during Oh My Pi's handoff, changes nothing they carry. Right after a restart, before any main-loop request of the process, they carry the recorded re-reads, unlike the envoy plugin's answers lists, which then carry none. Before, they carried none at any time, so their messages differed from the main loop's request from the first re-read on, and the provider wrote the whole conversation after it to its cache again (INFRA-9360).
+time: 2026-12-20T17:50:04Z
+custom:
+    Issue: INFRA-9360

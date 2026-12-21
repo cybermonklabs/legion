@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A side turn (a Dispatch BTW, the stop-time self-check, `/btw`, Oh My Pi's subagent progress probe) and the handoff repeat the answers messages of the main loop's last request, as that request sent them, before their own messages, so the provider reads them from its cache. They still read nothing from Dispatch, add no answers message and record none, and their own prompt stays last. The extension keeps each session's last main-loop decision in memory for this, whichever copy of it decided, and leaves out a list holding a message a later Stop withdrew, reading the Stop withdrawals through the session's answers reducer as a main-loop request does, and leaving the lists out where it cannot read them; a side turn before any main-loop request of the process carries no answers message. Before, they carried none, so in a session that had received a list their messages differed from the main loop's request from the first list on, and the provider wrote the whole conversation after it to its cache again. On one dev box, over 12 hours on 2026-12-20, progress probes in such sessions read 90% or more of their prompt from the cache in 2,278 of 9,184 cases, against 98 of 98 in sessions with no list, and probes made 26% of the box's cache-write tokens (INFRA-9360).
+time: 2026-12-20T17:50:04Z
+custom:
+    Issue: INFRA-9360

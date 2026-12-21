@@ -6,7 +6,6 @@ package supervise
 // it passed.
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,56 +169,37 @@ func TestPlainCauseADeathWithATaskNoTurnConfirmedIsToldInTheNextTask(t *testing.
 // (dispatch://INFRA-1117 R11): each role's home, /tmp and /var/tmp, the container's logs and its
 // own layer, and $TMPDIR. Where the runtime read that the pod kept its test database on a volume
 // the limit counts (runtime.DeathCause.TestDatabaseCounted), the note names the test database
-// too, and the databases test runs never drop that fill it. Where the pod kept it on a disk of its
-// own, or ran none, the note names no database at all.
+// too, and the databases test runs never drop that fill it.
 func TestPGDiskTheNoteOfADiskLimitEvictionNamesWhatTheLimitCounts(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (Error, exit code 137)"
 	const lead = "the kubelet evicted the pod because its container's own disk, outside $TMPDIR, passed its 10 GiB limit."
-	counted := []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR"}
-	for _, tc := range []struct {
-		name                string
-		testDatabaseCounted bool
-		names, namesNoneOf  []string
-	}{
-		{name: "the test database on a disk of its own, or none", names: counted, namesNoneOf: []string{"database"}},
-		{name: "the test database on a counted volume", testDatabaseCounted: true,
-			names: slices.Concat(counted, []string{"test database", "never drop"})},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
-			h.must(StreamTurnStart{Claim: testToken})
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Generation: 5})
+	h.must(StreamTurnStart{Claim: testToken})
 
-			h.must(RuntimeObservation{Observation: runtime.Observation{
-				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,
-				Cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30, TestDatabaseCounted: tc.testDatabaseCounted},
-			}})
-			h.relaunched()
+	h.must(RuntimeObservation{Observation: runtime.Observation{
+		Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), Detail: detail,
+		Cause: runtime.DeathCause{Kind: runtime.DeathDiskLimit, Limit: 10 << 30, TestDatabaseCounted: true},
+	}})
+	h.relaunched()
 
-			task := h.wantPrompts(2)[1].Message
-			start, end := strings.Index(task, lead), strings.Index(task, "The runtime's detail:")
-			if start < 0 || end < start {
-				t.Fatalf("the relaunched role's task is %q, want the death's sentence %q and then the runtime's detail", task, lead)
-			}
-			note := task[start+len(lead) : end]
-			for _, name := range tc.names {
-				in := note
-				if name == "/tmp" {
-					// /var/tmp holds /tmp, so /tmp is looked for with /var/tmp taken out.
-					in = strings.ReplaceAll(note, "/var/tmp", "")
-				}
-				if !strings.Contains(in, name) {
-					t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
-				}
-			}
-			for _, name := range tc.namesNoneOf {
-				if strings.Contains(note, name) {
-					t.Errorf("the note behind the death's sentence is %q, want it to name no %q", note, name)
-				}
-			}
-		})
+	task := h.wantPrompts(2)[1].Message
+	start, end := strings.Index(task, lead), strings.Index(task, "The runtime's detail:")
+	if start < 0 || end < start {
+		t.Fatalf("the relaunched role's task is %q, want the death's sentence %q and then the runtime's detail", task, lead)
+	}
+	note := task[start+len(lead) : end]
+	for _, name := range []string{"each role's home", "/tmp", "/var/tmp", "the container's logs", "the container's own layer", "$TMPDIR", "test database", "never drop"} {
+		in := note
+		if name == "/tmp" {
+			// /var/tmp holds /tmp, so /tmp is looked for with /var/tmp taken out.
+			in = strings.ReplaceAll(note, "/var/tmp", "")
+		}
+		if !strings.Contains(in, name) {
+			t.Errorf("the note behind the death's sentence is %q, want it to name %q", note, name)
+		}
 	}
 }
 

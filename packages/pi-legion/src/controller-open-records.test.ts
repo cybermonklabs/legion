@@ -1,6 +1,22 @@
 import { describe, expect, test } from "bun:test";
+import type { SessionAnswer } from "@legion/contracts";
+import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { HANDOFF_PROMPT, userTextMessage } from "@legion/pi-shared/context-request";
+import type { HostEntry } from "@legion/pi-shared/pi-types";
 import { foldReducer } from "@legion/pi-shared/session-reducers";
+import {
+  type CarriedAnswers,
+  withSessionAnswers,
+} from "../../pi-envoy/src/session-answers-context";
+import {
+  answersSentEntry,
+  ask,
+  branchOf,
+  ITEM,
+  recordedFor,
+  requestOf,
+  skill,
+} from "../../pi-envoy/test/session-answers-requests";
 import {
   controllerRecordsReducer,
   EVENT_PAGE,
@@ -812,7 +828,7 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
   });
 
-  test("a side turn, a cut conversion and a request while compacting carry nothing and read nothing", async () => {
+  test("a cut conversion and a request while compacting carry nothing, and so does a side turn after that request", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [
       messageEntry(user(1)),
@@ -854,19 +870,25 @@ describe("the re-read in a model request", () => {
     ]);
   });
 
-  test("the handoff prompt and an existing re-read do not consult history", async () => {
-    const history = () => {
-      throw new Error("this conversion consulted controller history");
-    };
-    for (const messages of [
-      [{ ...user(1), attribution: "agent", content: [{ type: "text", text: HANDOFF_PROMPT }] }],
-      [userTextMessage(`${REREAD_MARKER}: already placed`)],
-    ]) {
+  // The handoff repeats the re-reads the main loop sent, which it finds through the reducer.
+  test("an existing re-read does not consult history, and the handoff reads nothing but the reducer", async () => {
+    const reducer = controllerRecordsReducer((operation) => new Error(operation));
+    for (const [messages, consults] of [
+      [
+        [{ ...user(1), attribution: "agent", content: [{ type: "text", text: HANDOFF_PROMPT }] }],
+        1,
+      ],
+      [[userTextMessage(`${REREAD_MARKER}: already placed`)], 0],
+    ] as const) {
+      let consulted = 0;
       expect(
         await rereadRecords(
           {
             messages,
-            history,
+            history: () => {
+              consulted += 1;
+              return reducer.read(reducer.init(), START, messages);
+            },
             compacting: false,
             read: async () => {
               throw new Error("this conversion read Dispatch");
@@ -880,6 +902,7 @@ describe("the re-read in a model request", () => {
           { text: undefined, due: true, readAt: undefined }
         )
       ).toBeUndefined();
+      expect(consulted).toBe(consults);
     }
   });
 
@@ -934,4 +957,352 @@ describe("the re-read in a model request", () => {
       expect(since).toEqual([iso(START)]);
     });
   }
+
+  // A side turn and the handoff go out over the conversation the main loop sent. A re-read that
+  // loop placed is part of it: a request without it changes bytes from it on, and the provider
+  // writes the whole conversation after it to its cache again (INFRA-9360).
+  test("a side turn and the handoff carry the re-read sent where it went, and read and record nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
+    const text = lastReread(await s.reread([user(1)]));
+    s.branch.push(messageEntry(assistant(2)));
+    const calls = dispatch.calls.length;
+    const records = s.branch.length;
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    expect(await s.reread([user(1), assistant(2), notice, question])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      notice,
+      question,
+    ]);
+    const handoff = {
+      role: "user",
+      attribution: "agent",
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+        },
+      ],
+    };
+    expect(await s.reread([user(1), assistant(2), handoff])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    // Oh My Pi's handoff runs while the session reads as compacting. A compaction that started
+    // after the main loop's last request changes nothing that request sent.
+    expect(await s.reread([user(1), assistant(2), handoff], { compacting: true })).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(s.branch).toHaveLength(records);
+  });
+
+  test("a resumed session replays two re-reads before its due main request without consuming the due read", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const first = `${REREAD_MARKER}: first saved read`;
+    const second = `${REREAD_MARKER}: second saved read`;
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      custom(REREAD_ENTRY, { after: "user@1", text: first, readAt: iso(START - 2 * HOUR) }),
+      messageEntry(assistant(2)),
+      messageEntry(user(3)),
+      custom(REREAD_ENTRY, { after: "user@3", text: second, readAt: iso(START - HOUR) }),
+      messageEntry(assistant(4)),
+    ]);
+    const conversation = [user(1), assistant(2), user(3), assistant(4)];
+    const expected = [
+      user(1),
+      userTextMessage(first),
+      assistant(2),
+      user(3),
+      userTextMessage(second),
+      assistant(4),
+    ];
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    const handoff = {
+      ...question,
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.",
+        },
+      ],
+    };
+    const records = s.branch.length;
+    for (const own of [[notice, question], [handoff]]) {
+      expect(await s.reread([...conversation, ...own])).toEqual([...expected, ...own]);
+      expect(dispatch.calls).toEqual([]);
+      expect(s.branch).toHaveLength(records);
+      expect(s.memory).toEqual({ text: undefined, due: true, readAt: undefined });
+    }
+    const main = await s.reread(conversation);
+    expect(main?.slice(0, expected.length)).toEqual(expected);
+    expect(lastReread(main)).toContain("ACME-1");
+    expect(dispatch.calls.length).toBeGreaterThan(0);
+    expect(s.since).toEqual([iso(START - HOUR)]);
+    expect(s.memory.due).toBe(false);
+    expect(s.branch).toHaveLength(records + 1);
+  });
+
+  // A session resumed from its newest compaction holds the controller-records state its
+  // compaction's record stored, and none of the entries before the cut. A side turn and the
+  // handoff read that state as a full read does; where it cannot answer, it fences, and the host
+  // loads the older entries and reads again rather than leave out a re-read a full read finds.
+  test("a side turn and the handoff of a session resumed from its newest compaction carry what a full read finds", async () => {
+    class Fence extends Error {}
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const clock = { now: START };
+    const previous = session(dispatch, clock, [messageEntry(user(1))]);
+    const old = lastReread(await previous.reread([user(1)]));
+    previous.branch.push(messageEntry(assistant(2)));
+    const reducer = controllerRecordsReducer((operation) => new Fence(operation));
+    const state: unknown = JSON.parse(
+      JSON.stringify(reducer.bound?.(foldReducer(reducer, [], previous.branch), START))
+    );
+    if (!reducer.validate(state)) throw new Error("invalid persisted controller state");
+    const branch = [...previous.branch];
+    const write = (entry: HostEntry) => {
+      branch.push(entry);
+      reducer.step(state, entry, { onPath: true });
+    };
+    const full = (messages: readonly unknown[]) =>
+      reducer.read(foldReducer(reducer, [], branch), clock.now, messages);
+    let loads = 0;
+    const resumed = (messages: readonly unknown[]) => {
+      try {
+        return reducer.read(state, clock.now, messages);
+      } catch (error) {
+        if (!(error instanceof Fence)) throw error;
+        loads += 1;
+        return full(messages);
+      }
+    };
+    const request = (messages: readonly unknown[], memory: RereadMemory, history: typeof full) =>
+      rereadRecords(
+        {
+          messages,
+          history: () => history(messages),
+          compacting: false,
+          read: (from) => readOpenRecords(dispatch.client, PROJECT, from, { now: () => clock.now }),
+          record: (customType, data) => write(custom(customType, data)),
+          project: PROJECT,
+          now: () => clock.now,
+        },
+        memory
+      );
+    const kept = assistant(6);
+    write(messageEntry(kept));
+    const summary = { role: "compactionSummary", timestamp: 5, summary: "earlier work" };
+    clock.now += HOUR;
+    const memory = previous.memory;
+    const main = await request([summary, kept], memory, resumed);
+    const text = lastReread(main);
+    expect(main).toEqual([summary, kept, userTextMessage(text)]);
+    const reply = assistant(7);
+    write(messageEntry(reply));
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    const handoff = { ...question, content: [{ type: "text", text: HANDOFF_PROMPT }] };
+    const calls = dispatch.calls.length;
+    const written = branch.length;
+    for (const own of [[notice, question], [handoff]]) {
+      const messages = [summary, kept, reply, ...own];
+      expect(resumed(messages)).toEqual(full(messages));
+      const sent = await request(messages, memory, resumed);
+      expect(sent).toEqual([summary, kept, userTextMessage(text), reply, ...own]);
+      expect(await request(messages, { ...memory }, full)).toEqual(sent);
+    }
+    expect(loads).toBe(0);
+    // Negative control: a conversation that still holds a message from before the cut fences.
+    const before = [user(1), assistant(2), notice, question];
+    expect(() => reducer.read(state, clock.now, before)).toThrow(Fence);
+    expect(await request(before, memory, resumed)).toEqual([
+      user(1),
+      userTextMessage(old),
+      assistant(2),
+      notice,
+      question,
+    ]);
+    expect(loads).toBe(1);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(branch).toHaveLength(written);
+  });
+});
+
+// A controller session runs both plugins' `context` handlers on each request, in either order: the
+// envoy plugin's answers list and this re-read. A side turn and the handoff repeat what the main
+// loop's last request carried from both, in its order, and read and record nothing (INFRA-9360).
+describe("the re-read beside the envoy plugin's answers list", () => {
+  const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
+  const controllerRecords = controllerRecordsReducer((operation) => new Error(operation));
+  const comment: SessionAnswer = {
+    ...ITEM,
+    kind: "comment",
+    relation: "replied_in_a_comment_thread",
+    id: "comment-1",
+    at: "2026-10-27T10:30:00.000Z",
+    text: "Ship it.",
+  };
+  const answered = (): CarriedAnswers => {
+    const options = { now: TAKE_NOW };
+    const rendered = renderSessionAnswers([comment], options);
+    return {
+      text: rendered.text,
+      ...sessionAnswersWindow([comment], TAKE_NOW),
+      answered: true,
+      omittedAtCut: false,
+      snapshot: { items: [comment], options, shown: rendered.shown },
+    };
+  };
+  const reply = {
+    role: "assistant",
+    content: [{ type: "text", text: "Fixed." }],
+    stopReason: "stop",
+    timestamp: 4,
+  };
+  const notice = {
+    role: "developer",
+    attribution: "agent",
+    content: [
+      { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+    ],
+    timestamp: 10,
+  };
+  const question = {
+    role: "user",
+    attribution: "agent",
+    content: [{ type: "text", text: "<btw>\nQuestion:\nWhat is up?\n</btw>" }],
+    timestamp: 11,
+  };
+  const handoff = {
+    role: "user",
+    attribution: "agent",
+    content: [
+      {
+        type: "text",
+        text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+      },
+    ],
+    timestamp: 12,
+  };
+
+  test.each([
+    ["envoy", "legion"],
+    ["legion", "envoy"],
+  ])(
+    "a side turn and the handoff repeat both handlers' messages in the main order: %s then %s",
+    async (first, second) => {
+      const session = {};
+      const branch: unknown[] = [...branchOf(ask)()];
+      const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
+      let answersReads = 0;
+      let recordsReads = 0;
+      const apply = async (input: unknown[]) => {
+        let messages = input;
+        for (const name of [first, second]) {
+          const output =
+            name === "envoy"
+              ? await withSessionAnswers(
+                  messages,
+                  requestOf(
+                    async () => {
+                      answersReads += 1;
+                      return answered();
+                    },
+                    () => branch,
+                    session
+                  )
+                )
+              : await rereadRecords(
+                  {
+                    messages,
+                    history: () =>
+                      controllerRecords.read(
+                        foldReducer(
+                          controllerRecords,
+                          [],
+                          [
+                            ...branch,
+                            ...recordedFor(session).map((data, index) =>
+                              answersSentEntry(data, `answers-${index}`)
+                            ),
+                          ]
+                        ),
+                        TAKE_NOW,
+                        messages
+                      ),
+                    compacting: false,
+                    project: PROJECT,
+                    now: () => TAKE_NOW,
+                    read: async (since: string) => {
+                      recordsReads += 1;
+                      return {
+                        kind: "read" as const,
+                        at: "2026-10-27T12:00:00.000Z",
+                        since,
+                        open: [],
+                        closed: [],
+                      };
+                    },
+                    record: (customType: string, data: unknown) =>
+                      branch.push({ type: "custom", customType, data }),
+                  },
+                  memory
+                );
+          messages = output ?? messages;
+        }
+        return messages;
+      };
+      const main = await apply([skill, ask]);
+      expect(main).toHaveLength(4);
+      expect(answersReads).toBe(1);
+      expect(recordsReads).toBe(1);
+      const records = recordedFor(session).length + branch.length;
+      for (const own of [[notice, question], [handoff]]) {
+        expect(await apply([skill, ask, reply, ...own])).toEqual([...main, reply, ...own]);
+        expect(answersReads).toBe(1);
+        expect(recordsReads).toBe(1);
+        expect(recordedFor(session).length + branch.length).toBe(records);
+      }
+    }
+  );
 });
