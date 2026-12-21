@@ -9,7 +9,7 @@ a time, the default, since their database-heavy tests ran slower at eight; GROUP
 (daemon_group3_test to daemon_group5_test) and the last group run eight at a time, as daemon_test
 always has, since their tests mostly wait on processes and clocks. deal_test_groups.py, beside this
 file, deals the eight-slot groups again from their test logs in CI; the four-slot groups keep their
-tests, since daemon_group1_test carries daemon_test's slow tag and daemon_group2_test does not.
+tests.
 """
 
 GROUPS = [
@@ -3020,8 +3020,8 @@ NATS_GRANT_SERVERS = [
 ]
 
 # The kept-decision property test (daemon_kept_property_test), which no group holds and the race
-# legs skip (daemon_test's -test.skip): it alone reads LEGION_KEPT_PROPERTY_RUNS, which a
-# pull-request leg sets and a merge group leaves empty, so only its target keys on that variable.
+# legs skip (daemon_test's -test.skip): it alone reads LEGION_KEPT_PROPERTY_RUNS, which CI leaves
+# empty and a developer may set by hand, so only its target keys on that variable.
 KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]

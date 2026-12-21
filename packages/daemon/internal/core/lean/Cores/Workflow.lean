@@ -186,6 +186,12 @@ import Cores.Workflow.OwnPullChange
 import Cores.Workflow.Faults.LateCloseCleared
 import Cores.Workflow.Faults.LateMergeCleared
 import Cores.Workflow.Faults.LateOwnMergeDropped
+import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.Witnesses.SettleAgain
+import Cores.Workflow.Faults.FinishOwed
+import Cores.Workflow.Faults.StaleJoinUnrejoined
+import Cores.Workflow.Faults.AttestationReleasable
+import Cores.Workflow.LackingOnce
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
