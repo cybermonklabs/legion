@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "shim",
@@ -34,6 +35,7 @@ go_test(
     srcs = [
         "adopt_task_test.go",
         "agentpreload_test.go",
+        "agentsecrets_renewal_test.go",
         "agentsecrets_test.go",
         "childstarts_test.go",
         "config_test.go",
@@ -50,6 +52,8 @@ go_test(
         "workspace_work_test.go",
     ],
     data = [
+        ":agent_secrets_go_srcs",  # keep
+        "//:go_work",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     deadline = 900,  # keep
@@ -75,9 +79,17 @@ go_test(
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
+)
+
+# keep
+go_srcs(
+    name = "agent_secrets_go_srcs",
+    deps = ["//packages/envoy/cmd/cipher"],
 )

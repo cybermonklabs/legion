@@ -205,6 +205,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [session-reconnect.sh](docs/session-reconnect.md)
+
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
 
 ## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)

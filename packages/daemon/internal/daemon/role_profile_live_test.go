@@ -71,6 +71,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -443,6 +444,21 @@ func (r *roleProfileRun) startNATS() string {
 	}
 	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
+}
+
+var natsClientPort = regexp.MustCompile(`Listening for client connections on \S+:(\d+)`)
+
+func portIn(t *testing.T, pattern *regexp.Regexp, text, log string) int {
+	t.Helper()
+	match := pattern.FindStringSubmatch(text)
+	if match == nil {
+		t.Fatalf("the nats-server's log %s names no port matching %s:\n%s", log, pattern, text)
+	}
+	port, err := strconv.Atoi(match[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }
 
 // roleProfileDialable is whether a TCP connection to address opens within the bound.

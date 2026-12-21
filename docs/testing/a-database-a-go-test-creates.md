@@ -179,7 +179,7 @@ Configured Bazel tests use declared binary runfiles.
 Plain Go tests use a named prebuilt directory when supplied, or build each command once per test process;
 `testbuild.Main` removes the build directory when the run ends.
 
-A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
+A test that needs the Envoy listener release production pins, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.
 `PinnedBinary` refuses a binary whose Go build information names another commit or a modified tree, and skips the test where the script named none.
 The package's own tests run the checkout's listener (`testbuild.EnvoyBinary(t, "./cmd/listener")`), since they hold the helper and not a release.

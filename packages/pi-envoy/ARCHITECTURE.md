@@ -13,6 +13,11 @@ claude-envoy is the same design for Claude Code.
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
+- `src/registration-watchdog.ts`: the registration watchdog's state and deadline decisions: when a heartbeat has gone a whole window with neither an accepted registration nor a tick, and when the next reading and the next retry are due.
+  It sets no timer and writes no line: `extensions/envoy.ts` integrates it with the session's timers, each heartbeat's generation, the registration queues, the stop, and where each transition is written.
+  `src/registration-watchdog-log.ts` formats fixed transition fields and classifies registration failures into a closed set of reasons.
+  Its output contains no raw error, URL, header or token.
+
 ## Invariants
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.

@@ -1179,6 +1179,10 @@
       "needs": "a Legion issue pod, or a devbox: tmux (built under TMPDIR when none is on PATH), the worker image's Oh My Pi (LEGION_OMP_PATH) and Claude Code pin (/opt/legion/claude-code, installed with npm ci), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3 and github.com for git; every model is the driver's own stand-in, so it needs no model route and no secret"
     },
     {
+      "script": "session-reconnect.sh",
+      "needs": "a real model gateway and its key file or key command, the pinned Oh My Pi (LEGION_OMP_PATH), an isolated loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and the base revision in the local git object store for --base-commit controls; a hosted stand-in is not this proof"
+    },
+    {
       "script": "share-volumes-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, an NFS server in that cluster, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },

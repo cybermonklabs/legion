@@ -1,0 +1,5 @@
+[worker-shim] spawned /usr/bin/omp (pid 4242)
+envoy-watchdog: restarted session=session-one pid=4242 generation=2 since_tick_ms=1028 since_registration_ms=1029 window_ms=1000
+envoy-watchdog: recovered session=session-one pid=4242 generation=2 restarts=1 episode_ms=17
+[worker-shim] the daemon's shutdown: sending SIGTERM to the wrapped process
+envoy-watchdog: stopped session=session-one pid=4242 generation=2 restarts=0 episode_ms=0

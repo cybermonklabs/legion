@@ -1,0 +1,55 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+index add6441d5e..bcd0d409ef 100644
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -316,6 +316,7 @@ import {
+   type RegistrationInput,
+   type TaskHandle,
+ } from "../src/registration-state";
++import { heartbeatStopAfterMs } from "../src/registration-watchdog";
+ import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
+ import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
+ import { ServerClock } from "../src/server-clock";
+@@ -5984,7 +5985,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+       }, delayMs);
+       return delayMs;
+     };
+-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
++    const stopAfterMs = heartbeatStopAfterMs(process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS);
++    const armedAt = stopAfterMs === undefined ? 0 : Date.now();
++    // The fault belongs on the host interval, not tick: a retry already armed must still run.
++    const onInterval =
++      stopAfterMs === undefined
++        ? () => tick(false)
++        : () => {
++            if (Date.now() - armedAt < stopAfterMs) tick(false);
++          };
++    context.setInterval(onInterval, requireEnvoy().settings.heartbeatMs);
+     heartbeatRegistered = true;
+   };
+ 
+diff --git a/packages/pi-envoy/src/registration-watchdog.ts b/packages/pi-envoy/src/registration-watchdog.ts
+new file mode 100644
+index 0000000000..038e3de9ee
+--- /dev/null
++++ b/packages/pi-envoy/src/registration-watchdog.ts
+@@ -0,0 +1,19 @@
++import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts";
++
++const MIN_INTERVAL_MS = 25;
++const MAX_INTERVAL_MS = 2_147_483_647;
++
++function resolvedInterval(raw: string | undefined): number | undefined {
++  const parsed = Number(raw);
++  return Number.isFinite(parsed) && parsed > 0
++    ? Math.min(Math.max(parsed, MIN_INTERVAL_MS), MAX_INTERVAL_MS)
++    : undefined;
++}
++
++export function registrationWatchdogWindowMs(raw: string | undefined): number {
++  return resolvedInterval(raw) ?? SESSION_LIVE_WINDOW_MS;
++}
++
++export function heartbeatStopAfterMs(raw: string | undefined): number | undefined {
++  return resolvedInterval(raw);
++}

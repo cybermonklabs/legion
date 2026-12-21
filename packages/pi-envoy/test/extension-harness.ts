@@ -20,6 +20,7 @@ import type {
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
+import type { PiApi } from "@legion/pi-shared/pi-types";
 import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
@@ -31,6 +32,7 @@ import type { z } from "zod";
 import type * as EnvoyEntry from "../extensions/envoy";
 import { resetEnvoySessionsForTests } from "../src/envoy-session";
 import { contextTimeout } from "./context-timer";
+import type { EnvoyModule } from "./envoy-module";
 import {
   advanceRowGeneration,
   fromEndedRow,
@@ -39,6 +41,7 @@ import {
   resetNatsStandIn,
   responseWithRegistration,
   rowCheck,
+  standInFetch,
   stillOn,
 } from "./listener-stand-in";
 import {
@@ -193,11 +196,12 @@ const originalConfigVariables = configVariables.map((name) => [name, process.env
 // What a row sets for itself and the code under test reads: Envoy's timings (the context frame's
 // interval, the resubscribe delay, the subscribe flush's bound, a shell command's limit, the place
 // cache's lifetime, the heartbeat, the pass deadline and the self-check's bound), each read when
-// an extension instance is created, and slack_post's Web API. A row aborted at Bun's own timeout
-// never runs its `finally`, so a row that sets one must not decide a later row's: `resetFileState`
-// deletes each before and after every row (the place cache's lifetime is set again by `setUpRow`),
-// and `useExtensionHarness` puts each back to the caller's value after every row and after the
-// file.
+// an extension instance is created, the registration watchdog's window and the heartbeat's
+// injected stop, read when the session's heartbeat is armed, the launch's generation the
+// watchdog's lines name, and slack_post's Web API. A row aborted at Bun's own timeout never runs
+// its `finally`, so a row that sets one must not decide a later row's: `resetFileState` deletes
+// each before and after every row (the place cache's lifetime is set again by `setUpRow`), and
+// `useExtensionHarness` puts each back to the caller's value after every row and after the file.
 const rowSetVariables = [
   "ENVOY_CONTEXT_FRAME_INTERVAL_MS",
   "ENVOY_RESUBSCRIBE_DELAY_MS",
@@ -207,6 +211,9 @@ const rowSetVariables = [
   "ENVOY_HEARTBEAT_MS",
   "ENVOY_PASS_DEADLINE_MS",
   "ENVOY_SELF_CHECK_TIMEOUT_MS",
+  "ENVOY_REGISTRATION_WATCHDOG_MS",
+  "ENVOY_HEARTBEAT_STOP_AFTER_MS",
+  "LEGION_GENERATION",
   "SLACK_POST_API_URL",
 ] as const;
 /** The envoy.json every test starts with: no section, so only a test's variables name Dispatch or Envoy. */
@@ -309,20 +316,22 @@ function setUpRow(): void {
  * What stops each thing a row started that would run on past it: a log sink the row registered
  * (`rowLogSink`), so a row its guard abandoned collects nothing from the rows after it, and
  * something the row started that must end with it (a session's shutdown, a stall proxy's close:
- * `rowShutdown`). A session left running would act inside whatever row runs then. A placed
- * session's place cache reads tmux on a real `setInterval` at its lifetime, which would add a
- * reading to `tmuxPlaceState.calls`. A session whose background confirmation asks every few
- * milliseconds would add to the shared `natsState.flushes`. `tearDownRow` runs every stop left
- * here, a row its guard abandoned included, while that row's fetch still answers a session's
- * deregistration, and `resetFileState` runs the ones an `afterEach` bun skipped left
- * (`runRowStops`).
+ * `rowShutdown`; every session a fixture of `createPi` started: `ownStartedSession`). A session
+ * left running would act inside whatever row runs then. A placed session's place cache reads tmux
+ * on a real `setInterval` at its lifetime, which would add a reading to `tmuxPlaceState.calls`. A
+ * session whose background confirmation asks every few milliseconds would add to the shared
+ * `natsState.flushes`, and a session's registration watchdog would register through a later row's
+ * fetch. `tearDownRow` runs every stop left here, a row its guard abandoned included, while that
+ * row's fetch still answers a session's deregistration, and `resetFileState` runs the ones an
+ * `afterEach` bun skipped left (`runRowStops`).
  */
 const rowStops = new Set<() => unknown>();
 
 /**
  * Runs every stop left in `rowStops`, and answers once all have settled. A session's shutdown
- * stops its place cache before its first await, so the timer is stopped when this returns,
- * whether or not the caller waits for the rest (the deregistration and the drain).
+ * stops its place cache and its watchdog's timers before its first await, so those timers are
+ * stopped when this returns, whether or not the caller waits for the rest (the deregistration and
+ * the drain).
  */
 function runRowStops(): Promise<unknown> {
   const left = [...rowStops];
@@ -387,6 +396,11 @@ export function rowSessionShutdown(
  * `tearDownRow` among them, and the next row must not start from the failed row's state.
  */
 function resetFileState(): void {
+  // What a row left running that an `afterEach` bun skipped did not stop, while the row's fetch
+  // and environment are still its own: a log sink stops at once, and a session's shutdown clears
+  // its timers before its first await, so none of them fires into the state put back below or into
+  // the next row (`runRowStops`), while the rest of its shutdown goes on without it.
+  void runRowStops();
   process.chdir(originalStartCwd);
   if (originalNatsUrl === undefined) delete process.env.ENVOY_NATS_URL;
   else process.env.ENVOY_NATS_URL = originalNatsUrl;
@@ -447,10 +461,6 @@ function resetFileState(): void {
   procmgr.__resetShellConfigCacheForTests();
   clipboardState.copiedSessionIDs.length = 0;
   clipboardState.error = undefined;
-  // What a row left running that an `afterEach` bun skipped did not stop: a log sink stops at
-  // once, and a placed session's place cache's timer is stopped before this returns
-  // (`runRowStops`), while the rest of its shutdown goes on without it.
-  void runRowStops();
   tmuxPlaceState.calls.length = 0;
   tmuxPlaceState.reading = refusedPlace;
   for (const name of rowSetVariables) delete process.env[name];
@@ -527,9 +537,36 @@ export function createPi(
   clipboardState.error = options.clipboardError;
   // The stand-in host `scripts/role-takeover/omp-client.ts` drives the extension with too, plus
   // the clipboard this module mocks.
-  return {
-    ...createStandInHost({ zod: options.zod }),
-    copiedSessionIDs: clipboardState.copiedSessionIDs,
+  const host = createStandInHost({ zod: options.zod });
+  ownStartedSession(host.handlers);
+  return { ...host, copiedSessionIDs: clipboardState.copiedSessionIDs };
+}
+
+/**
+ * Makes the shutdown of the session a fixture's extension starts the row's own (`rowShutdown`) at
+ * the first `session_start` a row runs through `handlers`, handed the context the session was last
+ * started with. A started session arms its heartbeat, and the registration watchdog over it reads
+ * on timers of this process: a session no row stopped would take its heartbeat over a window
+ * later, inside whatever row runs then, and register through that row's fetch. So `tearDownRow`
+ * stops each one while its own row's fetch still answers, a row that returned early or that its
+ * guard abandoned included. A row that stops its session itself runs the same stop, since the
+ * extension runs one stop per instance (`stopSession`).
+ */
+function ownStartedSession(handlers: Map<string, EventHandler>): void {
+  const lookUp = Map.prototype.get.bind(handlers) as (event: string) => EventHandler | undefined;
+  let started: SessionContext | undefined;
+  handlers.get = (event: string) => {
+    const handler = lookUp(event);
+    if (event !== "session_start" || handler === undefined) return handler;
+    return (startEvent, context) => {
+      if (started === undefined) {
+        rowShutdown(() =>
+          started === undefined ? undefined : lookUp("session_shutdown")?.({}, started)
+        );
+      }
+      started = context;
+      return handler(startEvent, context);
+    };
   };
 }
 
@@ -723,6 +760,139 @@ export function heartbeatTicks(intervals: readonly (() => void)[]) {
         intervals[0]?.();
         return undefined;
       });
+    },
+  };
+}
+
+export interface WatchdogLine {
+  readonly action: string;
+  readonly fields: Readonly<Record<string, string>>;
+}
+
+export function watchdogLine(line: string): WatchdogLine | undefined {
+  const match = /^envoy-watchdog: ([a-z-]+)((?: [a-z_]+=[^\s=]+)+)$/.exec(line);
+  if (match === null) return undefined;
+  const fields: Record<string, string> = {};
+  for (const field of (match[2] ?? "").slice(1).split(" ")) {
+    const [key = "", value = ""] = field.split("=");
+    fields[key] = value;
+  }
+  return { action: match[1] ?? "", fields };
+}
+
+/** A record that starts as a watchdog line but parses as none keeps its whole message as its
+ *  action, so a row that compares the actions sees it. */
+export function watchdogRecords() {
+  const records: (WatchdogLine & { readonly level: string; readonly message: string })[] = [];
+  rowLogSink((entry) => {
+    if (!entry.message.startsWith("envoy-watchdog:")) return;
+    const line = watchdogLine(entry.message) ?? { action: entry.message, fields: {} };
+    records.push({ level: entry.level, message: entry.message, ...line });
+  });
+  return {
+    actions: (): string[] => records.map((record) => record.action),
+    messages: (): string[] => records.map((record) => record.message),
+    of: (action: string) => records.filter((record) => record.action === action),
+  };
+}
+
+/** A watchdog line stops here and every other write goes on to the stream, so a failing row's own
+ *  output is not swallowed. The row's stops put the stream's `write` back (`rowStops`). */
+export function rowStderr(): { readonly watchdogLines: () => string[] } {
+  stillOn(rowCheck(), "capturing standard error");
+  const written: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+    const text = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+    written.push(text);
+    if (text.startsWith("envoy-watchdog:")) return true;
+    return Reflect.apply(write, process.stderr, [chunk, ...rest]);
+  }) as typeof process.stderr.write;
+  rowStops.add(() => {
+    process.stderr.write = write;
+  });
+  return {
+    watchdogLines: () =>
+      written
+        .join("")
+        .split("\n")
+        .filter((line) => line.startsWith("envoy-watchdog:")),
+  };
+}
+
+/** The host's interval ticks only when the row runs `intervals[0]`. A host one-shot timer past
+ *  `TIMER_HORIZON_MS`, the heartbeat's extra call after a failure, waits in `retries`, so a row can
+ *  run a stopped heartbeat's retry once that heartbeat is no longer the one running. */
+export async function watchdogSession(
+  query: string,
+  options: {
+    readonly clock: PassClock;
+    readonly session: string;
+    readonly windowMs?: number;
+    readonly stopAfterMs?: number;
+    readonly mode?: "rpc" | "tui";
+  }
+) {
+  if (options.windowMs !== undefined) {
+    process.env.ENVOY_REGISTRATION_WATCHDOG_MS = String(options.windowMs);
+  }
+  if (options.stopAfterMs !== undefined) {
+    process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS = String(options.stopAfterMs);
+  }
+  let attempts = 0;
+  let accepted = 0;
+  let refusal: (() => Response | Promise<Response>) | undefined;
+  globalThis.fetch = standInFetch(async (input, init) => {
+    if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
+      attempts += 1;
+      if (refusal !== undefined) return refusal();
+      accepted += 1;
+    }
+    return responseWithRegistration(input, init, {});
+  });
+  // A module of its own for the row, as each row's `import("./envoy.ts?<row>")` is. TypeScript
+  // resolves no specifier that carries a query, so the import names it through a value.
+  const entry = `../extensions/envoy.ts?${query}`;
+  const { default: envoyExtension }: EnvoyModule = await import(entry);
+  const fixture = createPi();
+  const intervals: (() => void)[] = [];
+  const retries: (() => void | Promise<void>)[] = [];
+  const base = sessionContext(options.session);
+  const context = {
+    ...base,
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    setInterval: (callback: () => void) => {
+      intervals.push(callback);
+    },
+    setTimeout: (callback: () => void | Promise<void>, delayMs: number) => {
+      if (delayMs > TIMER_HORIZON_MS) retries.push(callback);
+      else base.setTimeout(callback, delayMs);
+    },
+  };
+  await envoyExtension(fixture.pi as unknown as PiApi);
+  const stop = rowSessionShutdown(fixture, context);
+  await options.clock.waitOn(
+    "the session's start",
+    fixture.handlers.get("session_start")?.({}, context)
+  );
+  return {
+    fixture,
+    context,
+    intervals,
+    retries,
+    stop,
+    attempts: (): number => attempts,
+    registrations: (): number => accepted,
+    refuse: (answer: () => Response): void => {
+      refusal = answer;
+    },
+    /** Every registration from here on waits unanswered, so the pass that sent it runs out its
+     *  deadline. */
+    hang: (): void => {
+      refusal = () => new Promise<Response>(() => undefined);
+    },
+    accept: (): void => {
+      refusal = undefined;
     },
   };
 }

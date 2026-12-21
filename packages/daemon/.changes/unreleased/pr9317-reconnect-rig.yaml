@@ -1,0 +1,17 @@
+kind: Added
+body: >-
+  Add a live reconnect proof for listener and NATS outages, stopped and hung
+  heartbeats, and an unanswered credential renewal, with idle and waiting
+  sessions. Reserve restart ports for the run and retain the fault, delivery,
+  liveness and clean-stop observations. Reject a resumed replacement as
+  same-process evidence and correlate each head run's terminal watchdog record
+  with its original launch. Accept exact-source prebuilt base CLI and real Cipher
+  inputs so repeated cases need no Go compilation. Refresh the configured listener
+  fixture pin. Keep the controller smoke's stored tick as evidence and check its
+  outbox key. Write driver status and outcomes
+  before the final verdict so a metadata failure cannot follow PASS. Provision
+  copied buckets before the pinned listener starts, using its own fixture command
+  when available, while older listener releases keep their bucket creation.
+time: 2026-12-13T00:52:14Z
+custom:
+    Issue: pr9317

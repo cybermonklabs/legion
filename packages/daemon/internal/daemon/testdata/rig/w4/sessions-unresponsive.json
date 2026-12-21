@@ -1,0 +1,12 @@
+[
+  {
+    "session_id": "session-one",
+    "state": "unresponsive",
+    "last_seen": 1797119845654,
+    "roles": ["legion-demo-demo-1-implementer"],
+    "topics": [
+      "notifications.agent.session-one",
+      "notifications.role.legion-demo-demo-1-implementer"
+    ]
+  }
+]

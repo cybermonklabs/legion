@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { type Dirent, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  type Dirent,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -41,7 +48,8 @@ const scratch = temporaryDirectories("live-rig-test");
 const host = hostGate({ programs: ["bash", "git", "perl", "sleep"] });
 // setsid: the EXIT trap's row runs its shell as the leader of a session of its own, as an agent's
 // bash tool runs an entry script in an issue pod.
-const session = hostGate({ programs: ["setsid"] });
+const session = hostGate({ programs: ["python3", "setsid"] });
+const metadata = hostGate({ programs: ["python3"] });
 
 /** Runs BODY under the entry scripts' options with the functions NAMES of live-rig.sh above it
  * and, when SOURCES is given, those libraries sourced first, in an environment of PATH and ENV
@@ -314,6 +322,144 @@ live_rig_leftovers "$WORK"`;
   });
 });
 
+host.describe("the rig's final evidence", () => {
+  const proof = [
+    "=== RUN   TestReconnect",
+    "ok delivery (1s)",
+    "a driver note",
+    "FAIL original-launch: the launch ended",
+    "    reconnect violation delivery: message 4 missing",
+    "--- FAIL: TestReconnect (1.00s)",
+    "",
+  ].join("\n");
+  const outcome =
+    "ok delivery (1s)\nFAIL original-launch: the launch ended\n    reconnect violation delivery: message 4 missing\n";
+  const passedProof =
+    "=== RUN   TestReconnect\nok delivery (1s)\n--- PASS: TestReconnect (1.00s)\n";
+
+  for (const row of [
+    { name: "a passing driver", driver: "0", check: "teardown", end: true, status: 0, code: 0 },
+    {
+      name: "a failed base driver",
+      driver: "17",
+      check: "proof",
+      end: false,
+      status: 1,
+      code: 17,
+      preserve: true,
+    },
+    {
+      name: "a failed driver under the default wrapper status",
+      driver: "17",
+      check: "proof",
+      end: false,
+      status: 1,
+      code: 1,
+    },
+    {
+      name: "a teardown failure after a passing driver",
+      driver: "0",
+      check: "teardown",
+      end: false,
+      status: 3,
+      code: 3,
+    },
+    {
+      name: "a setup refusal before the driver",
+      driver: "not-started",
+      check: "prerequisites",
+      end: false,
+      status: 2,
+      code: 2,
+    },
+    {
+      name: "an exit zero before the end",
+      driver: "0",
+      check: "proof",
+      end: false,
+      status: 0,
+      code: 1,
+    },
+    {
+      name: "an expected driver failure",
+      driver: "17",
+      check: "teardown",
+      end: true,
+      status: 0,
+      code: 0,
+      preserve: true,
+    },
+  ]) {
+    metadata.test(`records ${row.name} before its final verdict`, () => {
+      const dir = scratch();
+      const work = join(dir, "work");
+      mkdirSync(join(work, "base-tree"), { recursive: true });
+      if (row.driver !== "not-started") {
+        writeFileSync(join(dir, "proof.log"), row.driver === "0" ? passedProof : proof);
+      }
+      const run = harness(
+        ["live_rig_write_evidence", "live_rig_cleanup"],
+        `work=$WORK evidence=$EVIDENCE proof_label='live rig evidence' check=$CHECK started=$SECONDS
+live_rig_driver_status=$DRIVER_STATUS
+${"preserve" in row ? "live_rig_preserve_driver_status=yes" : ""}
+trap live_rig_cleanup EXIT
+${row.end ? "run_end" : `exit ${row.status}`}`,
+        { WORK: work, EVIDENCE: dir, CHECK: row.check, DRIVER_STATUS: row.driver },
+        [runVerdict]
+      );
+      expect(run.code).toBe(row.code);
+      expect(existsSync(work)).toBe(false);
+      expect(readFileSync(join(dir, "driver-exit-status.txt"), "utf8")).toBe(`${row.driver}\n`);
+      if (row.driver === "not-started") {
+        expect(existsSync(join(dir, "outcome.txt"))).toBe(false);
+      } else {
+        expect(readFileSync(join(dir, "outcome.txt"), "utf8")).toBe(
+          row.driver === "0" ? "ok delivery (1s)\n" : outcome
+        );
+      }
+      if (row.code === 0) {
+        expect(run.err).toBe("");
+        expect(run.out).toMatch(/^live rig evidence e2e: PASS in \d+s \(evidence: .+\)\n$/);
+      } else {
+        expect(run.out).not.toContain("e2e: PASS");
+        expect(run.err).toMatch(
+          new RegExp(
+            `live rig evidence e2e: FAIL at ${row.check} after \\d+s \\(evidence: .+\\)\\n$`
+          )
+        );
+      }
+    });
+  }
+
+  metadata.test(
+    "fails before PASS when it cannot write the outcome, after removing the work tree",
+    () => {
+      const dir = scratch();
+      const work = join(dir, "work");
+      mkdirSync(join(work, "base-tree"), { recursive: true });
+      mkdirSync(join(dir, "outcome.txt"));
+      writeFileSync(join(dir, "proof.log"), passedProof);
+      const run = harness(
+        ["live_rig_write_evidence", "live_rig_cleanup"],
+        `work=$WORK evidence=$EVIDENCE proof_label='live rig evidence' check=teardown started=$SECONDS
+live_rig_driver_status=0
+trap live_rig_cleanup EXIT
+run_end`,
+        { WORK: work, EVIDENCE: dir },
+        [runVerdict]
+      );
+      expect(run.code).toBe(1);
+      expect(existsSync(work)).toBe(false);
+      expect(readFileSync(join(dir, "driver-exit-status.txt"), "utf8")).toBe("0\n");
+      expect(run.out).not.toContain("e2e: PASS");
+      expect(run.err).toContain("outcome.txt");
+      expect(run.err).toMatch(
+        /live rig evidence e2e: FAIL at evidence after \d+s \(evidence: .+\)\n$/
+      );
+    }
+  );
+});
+
 host.describe("live_rig_cleanup, the run's EXIT trap", () => {
   // The sweep a run's EXIT trap makes (stop_marked_processes) over the processes a run leaves when
   // it ends by a signal: one in the run's own process group, as the driver and the nats-server it
@@ -365,7 +511,7 @@ done
 proc_root=$PROCROOT
 live_rig_cleanup`;
       const run = harness(
-        ["live_rig_cleanup"],
+        ["live_rig_write_evidence", "live_rig_cleanup"],
         body,
         { WORK: work, EVIDENCE: dir, PROCROOT: join(dir, "proc") },
         [processTree, runVerdict],
@@ -377,6 +523,7 @@ live_rig_cleanup`;
       try {
         expect(pids).toHaveLength(2);
         expect(run.err).toContain("live rig cleanup e2e: FAIL at proof after ");
+        expect(readFileSync(join(dir, "driver-exit-status.txt"), "utf8")).toBe("not-started\n");
         // The row's SIGHUP reached the shell's group inside the sweep, and the line above came after.
         expect(run.out).toContain(
           `sent the shell's group SIGHUP and SIGCONT after stopping ${pids[0]}\n`

@@ -142,6 +142,7 @@ type localRuntime struct {
 	// claimEnvironment is what a proof gives one claim's pane after environment, nil for none: a
 	// Claude Code pane's own model endpoint. No other pane of the proof shares it.
 	claimEnvironment func(claim.Token) []string
+	shimArgs         func(claim.Token) []string
 	// standsIn says whether the proof stands in for a claim's agent itself, nil for none. Such a
 	// launch writes the claim's boot-token file as every launch does. Its process is a placeholder
 	// (standInCommand) that runs no agent and no shim. The proof dials the worker stream with the
@@ -568,13 +569,12 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 	if r.standsIn != nil && r.standsIn(spec.Claim) {
 		return slices.Clone(standInCommand), nil, nil
 	}
+	argv = []string{r.legion, "worker-shim", "--connect", r.stream, "--boot-token-file", bootToken.Path}
+	if r.shimArgs != nil {
+		argv = append(argv, r.shimArgs(spec.Claim)...)
+	}
 	if runtime.Of(spec.Backend) != runtime.BackendClaude {
-		argv = []string{
-			r.legion, "worker-shim",
-			"--connect", r.stream,
-			"--boot-token-file", bootToken.Path,
-			"--", r.omp, "--mode", "rpc", "--append-system-prompt", promptFile,
-		}
+		argv = append(argv, "--", r.omp, "--mode", "rpc", "--append-system-prompt", promptFile)
 		if spec.ResumeSessionFile != "" {
 			argv = slices.Insert(argv, len(argv)-4, "--resume="+spec.ResumeSessionFile)
 			pairs = []string{runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
@@ -594,8 +594,7 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 		}
 		pairs = append(pairs, tmuxPairs[i+1])
 	}
-	command := shellprefix.Word(r.legion) + " worker-shim --connect " + shellprefix.Word(r.stream) +
-		" --boot-token-file " + shellprefix.Word(bootToken.Path) + " -- " + inner
+	command := shellprefix.Command(argv) + " -- " + inner
 	return []string{"sh", "-c", command}, pairs, nil
 }
 

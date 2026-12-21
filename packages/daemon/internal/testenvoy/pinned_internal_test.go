@@ -43,7 +43,7 @@ func TestCheckPinnedBuildInfo(t *testing.T) {
 					{Key: "vcs.modified", Value: tt.modified},
 				},
 			}
-			err := checkPinnedBuildInfo("listener", info)
+			err := checkPinnedBuildInfo("listener", info, listenerPackage)
 			if len(tt.want) == 0 {
 				if err != nil {
 					t.Fatalf("clean pinned listener was refused: %v", err)

@@ -328,6 +328,9 @@ export interface RegistrationState {
   /** Whether a registration this process made for `sessionID` was accepted less than `ms` ago. A
    *  registration accepted for another session, or none at all, reads as older than any age. */
   readonly registrationFresherThan: (sessionID: string, ms: number) => boolean;
+  /** When a registration this process made for `sessionID` was last accepted, by `Date.now()`:
+   *  undefined where the last one accepted was another session's, or none was. */
+  readonly registeredAt: (sessionID: string) => number | undefined;
   /** Deregisters the session at the listener, carrying this instance's client instance id so a
    *  successor instance's registration under the same id is left alone; within `timeoutMs`,
    *  where the caller has only that long (a shutdown's budget). */
@@ -936,6 +939,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     refreshRegistration,
     registrationFresherThan: (sessionID, ms) =>
       registeredFor === sessionID && Date.now() - registeredAt < ms,
+    registeredAt: (sessionID) =>
+      registeredFor === sessionID && Number.isFinite(registeredAt) ? registeredAt : undefined,
     deregister: async (sessionID, timeoutMs) => {
       await deps.client().unregisterSession({
         sessionID,

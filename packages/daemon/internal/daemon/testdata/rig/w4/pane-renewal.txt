@@ -1,0 +1,6 @@
+[worker-shim] agent-secrets: key key-one generated in /var/lib/agent-secrets/keys
+[worker-shim] spawned /usr/bin/omp (pid 4242)
+[worker-shim] agent-secrets: enrolled as enrollment-one
+[worker-shim] agent-secrets: renewer started (pid 4343)
+agent-secrets renew: the broker at 127.0.0.1:40000 did not answer in time: POST http://127.0.0.1:40000/v1/enrollments/enrollment-one/renew (AGENT_SECRETS_URL names http://127.0.0.1:40000): context deadline exceeded (Client.Timeout exceeded while awaiting headers); retrying in 2s
+[worker-shim] the daemon's shutdown: sending SIGTERM to the wrapped process

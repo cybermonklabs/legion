@@ -8,10 +8,13 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   onPassClock,
+  type PassClock,
   rowProbe,
   sessionContext,
   settle,
   useExtensionHarness,
+  watchdogRecords,
+  watchdogSession,
   withEnvoyTimings,
 } from "../test/extension-harness";
 import { claimGranted, inRow, response, responseWithRegistration } from "../test/listener-stand-in";
@@ -846,5 +849,101 @@ test(
       for (const answer of heldDeletes.splice(0)) answer();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
+  })
+);
+
+// The registration watchdog's rows run on the test's clock: the watchdog's timers are this
+// process's, so its window of 1 s passes only as a row moves that clock, read every 100 ms, a tenth
+// of it, under a heartbeat interval of 250 ms. A stopped session and a running one whose host
+// heartbeat stopped differ only by the stop, so only whole windows on that clock tell them apart.
+const WINDOW_MS = 1_000;
+const READING_MS = 100;
+
+async function fourWindows(clock: PassClock): Promise<void> {
+  for (let moved = 0; moved < 4 * WINDOW_MS; moved += READING_MS) {
+    await clock.advance(READING_MS);
+    await clock.turns(100, "what a reading of the watchdog would start");
+  }
+  await clock.turns(1_000, "a registration the stopped session would send");
+}
+
+test(
+  "a session stopped cleanly does not come back",
+  inRow(async () => {
+    await withEnvoyTimings({ heartbeatMs: 250 }, () =>
+      onPassClock(async (clock) => {
+        const watchdog = watchdogRecords();
+        const run = await watchdogSession("watchdog-stopped", {
+          clock,
+          session: "ses_watchdog_stopped",
+          windowMs: WINDOW_MS,
+        });
+        await clock.advance(READING_MS);
+        await clock.waitOn("the session's stop", run.stop());
+        await fourWindows(clock);
+
+        expect(run.attempts()).toBe(1);
+        expect(watchdog.actions()).toEqual(["stopped"]);
+        expect(watchdog.of("stopped")[0]).toMatchObject({
+          level: "info",
+          fields: { session: "ses_watchdog_stopped", restarts: "0", episode_ms: "0" },
+        });
+      })
+    );
+  })
+);
+
+test(
+  "control: a session not stopped whose heartbeat stopped is armed again",
+  inRow(async () => {
+    await withEnvoyTimings({ heartbeatMs: 250 }, () =>
+      onPassClock(async (clock) => {
+        const run = await watchdogSession("watchdog-not-stopped", {
+          clock,
+          session: "ses_watchdog_not_stopped",
+          windowMs: WINDOW_MS,
+        });
+        await clock.advance(WINDOW_MS - 1 + READING_MS);
+        await clock.turns(10_000, "the takeover's registration", () => run.registrations() > 1);
+        expect(run.registrations()).toBe(2);
+        await clock.waitOn("the session's shutdown", run.stop());
+      })
+    );
+  })
+);
+
+// The takeover's registration is refused, so the episode is open when the stop begins. The
+// listener accepts again from the stop on, so a registration sent after it would land.
+test(
+  "a session stopped during a watchdog episode says so once and registers nothing",
+  inRow(async () => {
+    await withEnvoyTimings({ heartbeatMs: 250 }, () =>
+      onPassClock(async (clock) => {
+        const watchdog = watchdogRecords();
+        const run = await watchdogSession("watchdog-episode-stopped", {
+          clock,
+          session: "ses_watchdog_episode_stopped",
+          windowMs: WINDOW_MS,
+        });
+        run.refuse(() =>
+          Response.json({ error: "the listener refused this registration" }, { status: 400 })
+        );
+        await clock.advance(WINDOW_MS - 1 + READING_MS);
+        await clock.turns(10_000, "the takeover's refused registration", () => run.attempts() > 1);
+        expect(run.attempts()).toBe(2);
+        run.accept();
+        await clock.waitOn("the session's stop", run.stop());
+        await fourWindows(clock);
+
+        expect(run.attempts()).toBe(2);
+        expect(watchdog.actions()).toEqual(["restarted", "registration-failed", "stopped"]);
+        const [stopped] = watchdog.of("stopped");
+        expect(stopped?.level).toBe("warn");
+        expect(stopped?.fields.restarts).toBe("1");
+        const episodeMs = Number(stopped?.fields.episode_ms);
+        expect(episodeMs).toBeGreaterThanOrEqual(0);
+        expect(episodeMs).toBeLessThan(READING_MS);
+      })
+    );
   })
 );

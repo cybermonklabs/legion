@@ -42,6 +42,7 @@ import {
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { scrub } from "@legion/contracts/held-secrets";
 import {
   type BrokerSessionName,
   forgetBrokerSession,
@@ -306,6 +307,16 @@ import {
   type RegistrationInput,
   type TaskHandle,
 } from "../src/registration-state";
+import {
+  heartbeatStopAfterMs,
+  RegistrationWatchdog,
+  registrationWatchdogWindowMs,
+} from "../src/registration-watchdog";
+import {
+  formatWatchdogTransition,
+  type WatchdogEvent,
+  watchdogFailureReason,
+} from "../src/registration-watchdog-log";
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
@@ -1159,6 +1170,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the transcript path leaves no entry behind for a subagent to resolve (`src/envoy-session.ts`).
   let recordedSessionKey: string | undefined;
   let heartbeatRegistered = false;
+  // The host returns no interval handle. Fence its old callbacks by generation and use a
+  // clearable process timer for replacements.
+  let heartbeatGeneration = 0;
+  let heartbeatArmedAt: number | undefined;
+  let heartbeatTickedAt: number | undefined;
+  let heartbeatTick: ((cause: "interval" | "retry" | "watchdog") => void) | undefined;
+  let ownHeartbeat: Timer | undefined;
+  let registrationWatchdog: RegistrationWatchdog | undefined;
+  let registrationWatchdogTimer: Timer | undefined;
   // The session the host last announced it was leaving (`session_before_switch`,
   // `session_before_branch`) and why: read until the next pass sees where the host went, to learn
   // whether the session it went to continues the one it left, and by the frame drop meanwhile. A
@@ -6033,6 +6053,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const ensureHeartbeat = (context: SessionContext): void => {
     if (heartbeatRegistered) return;
+    armHeartbeat(context, "host");
+    heartbeatRegistered = true;
+    armRegistrationWatchdog(context);
+  };
+
+  const armHeartbeat = (context: SessionContext, on: "host" | "own"): void => {
+    heartbeatGeneration += 1;
+    const generation = heartbeatGeneration;
+    heartbeatArmedAt = Date.now();
+    heartbeatTickedAt = undefined;
     // Never let a heartbeat tick reject unhandled: OMP treats unhandled
     // rejections as fatal (postmortem exitAfterFatal), so a registry blip
     // would kill a live session. Warn once per outage; registration
@@ -6073,7 +6103,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "warning"
       );
     };
-    const tick = (fromRetry: boolean): void => {
+    const tick = (cause: "interval" | "retry" | "watchdog"): void => {
+      if (generation !== heartbeatGeneration) return;
+      // Only the interval's own call says its timer fired, which is what the watchdog reads: a
+      // call of its own would answer its own question.
+      if (cause === "interval") heartbeatTickedAt = Date.now();
       // A shutting-down session is about to be deregistered: a tick past that point would put a
       // registration back on the wire behind the DELETE and leave the record standing.
       if (shuttingDown) return;
@@ -6133,10 +6167,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // than becoming a second `registry heartbeat failed` line.
           if (taskWasAbandoned(error)) {
             registrationFailed = true;
+            registrationWatchdog?.registrationFailed(watchdogFailureReason(error));
             noteStall(messageFor(error));
             return;
           }
-          if (error instanceof RegistrationError) registrationFailed = true;
+          if (error instanceof RegistrationError) {
+            registrationFailed = true;
+            registrationWatchdog?.registrationFailed(watchdogFailureReason(error.cause));
+          }
           throw error instanceof RegistrationError ? error.cause : error;
         })
         .catch((error) => {
@@ -6146,8 +6184,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (shuttingDown) return;
           // The extra call this failure buys, armed only from an interval tick: a retry that
           // fails is followed by the next tick, not by a second retry, so a listener that keeps
-          // refusing sees one extra call per interval and no more.
-          const retryIn = fromRetry ? undefined : armRetry();
+          // refusing sees one extra call per interval and no more. The watchdog's own tick has
+          // the watchdog's retries.
+          const retryIn = cause === "interval" ? armRetry() : undefined;
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
           const retrying =
@@ -6177,12 +6216,81 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // A pass settled while the delay ran: the registration is fresh and the call is dropped.
         if (!retryArmed) return;
         retryArmed = false;
-        tick(true);
+        tick("retry");
       }, delayMs);
       return delayMs;
     };
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
-    heartbeatRegistered = true;
+    heartbeatTick = tick;
+    const heartbeatMs = requireEnvoy().settings.heartbeatMs;
+    if (on === "own") {
+      clearInterval(ownHeartbeat);
+      ownHeartbeat = setInterval(() => tick("interval"), heartbeatMs);
+      ownHeartbeat.unref?.();
+      return;
+    }
+    const stopAfterMs = heartbeatStopAfterMs(process.env.ENVOY_HEARTBEAT_STOP_AFTER_MS);
+    const armedAt = stopAfterMs === undefined ? 0 : Date.now();
+    // The fault belongs on the host interval, not tick: a retry already armed must still run.
+    const onInterval =
+      stopAfterMs === undefined
+        ? () => tick("interval")
+        : () => {
+            if (Date.now() - armedAt < stopAfterMs) tick("interval");
+          };
+    context.setInterval(onInterval, heartbeatMs);
+  };
+
+  // A watchdog on the host's timers would stop with the heartbeat it must replace.
+  const armRegistrationWatchdog = (context: SessionContext): void => {
+    if (registrationWatchdog !== undefined || shuttingDown) return;
+    const rpc = context.mode === "rpc";
+    const watchdog = new RegistrationWatchdog({
+      now: () => Date.now(),
+      windowMs: registrationWatchdogWindowMs(process.env.ENVOY_REGISTRATION_WATCHDOG_MS),
+      registeredAt: () => registrationState.registeredAt(sessionID),
+      // A session with no id has nothing to register (a `task` subagent's instance, or a host
+      // that has minted none yet), so its heartbeat reads as none armed.
+      armedAt: () => (sessionID === "" ? undefined : heartbeatArmedAt),
+      tickedAt: () => heartbeatTickedAt,
+      // Reuse the heartbeat's serialized pass, which keeps an open NATS connection.
+      takeOver: () => {
+        armHeartbeat(context, "own");
+        heartbeatTick?.("watchdog");
+      },
+      retry: () => heartbeatTick?.("watchdog"),
+      transition: (event) => writeWatchdogTransition(event, rpc),
+      failed: () =>
+        logger.warn("envoy: the registration watchdog could not read the heartbeat's state"),
+    });
+    registrationWatchdog = watchdog;
+    scheduleRegistrationWatchdog(watchdog.check());
+  };
+
+  const readRegistrationWatchdog = (): void => {
+    registrationWatchdogTimer = undefined;
+    if (shuttingDown || registrationWatchdog === undefined) return;
+    scheduleRegistrationWatchdog(registrationWatchdog.check());
+  };
+
+  const scheduleRegistrationWatchdog = (delayMs: number): void => {
+    clearTimeout(registrationWatchdogTimer);
+    registrationWatchdogTimer = setTimeout(readRegistrationWatchdog, delayMs);
+    registrationWatchdogTimer.unref?.();
+  };
+
+  // Child stderr bypasses the shim's redaction. Stop records also bypass the extension logger,
+  // whose shutdown gate would drop them.
+  const writeWatchdogTransition = (event: WatchdogEvent, rpc: boolean): void => {
+    const line = formatWatchdogTransition({
+      ...event,
+      session: sessionID,
+      pid: process.pid,
+      generation: process.env.LEGION_GENERATION,
+    });
+    if (event.action !== "stopped") logger.warn(line);
+    else if (event.restarts === 0) scrubbedHostLogger.info(line);
+    else scrubbedHostLogger.warn(line);
+    if (rpc) process.stderr.write(`${scrub(line)}\n`);
   };
 
   const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
@@ -7417,6 +7525,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     unsubscribeRuntime?.();
     unsubscribeRuntime = undefined;
     shuttingDown = true;
+    // Cancel before any await so no timer registers behind shutdown's DELETE.
+    registrationWatchdog?.stop();
+    clearTimeout(registrationWatchdogTimer);
+    registrationWatchdogTimer = undefined;
+    clearInterval(ownHeartbeat);
+    ownHeartbeat = undefined;
     settleAgentStreamTurn();
     // A reading still away answers nobody from here on: the DELETE below is what the session
     // leaves behind, and a place written after it would be a registration the heartbeat has
@@ -7519,6 +7633,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
         if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
       }
+      // Once the release, the deregistration and the drain above have settled or been given up
+      // at their deadline, so the line adds no time to the stop.
+      registrationWatchdog?.stopped();
     }
   };
 

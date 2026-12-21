@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -77,9 +78,10 @@ func TestTheRigBootsAndItsPartsWorkTogetherLive(t *testing.T) {
 	r.step("the-controller-runs-in-its-own-window-and-holds-its-role", func() { r.smokeController(controller) })
 	r.step("the-teardown-reader-names-the-rigs-processes", func() { r.smokeTeardownReader(token, controller) })
 	r.step("a-killed-process-group-leaves-no-process", func() { r.smokeKilledGroup(token) })
+	r.step("the-nats-server-restarts-on-its-reserved-ports-and-store", func() { r.smokeNATSRestart(controller) })
 }
 
-// smokeListener reads that the listener is production's: healthy, with production's session age
+// smokeListener reads that the listener is the pinned release: healthy, with the configured session age
 // (its /healthz's session_max_age, the session bucket's TTL); built from the pinned commit with its
 // tree unmodified, by the build information Go stamped into the binary; and on NATS under the name
 // the pinned listener gives each of its connections, which names its build (its bus's
@@ -379,6 +381,55 @@ func (r *rig) smokeDispatch() {
 		key, len(stored), subject, clockAt(stored[0].at))
 }
 
+func (r *rig) smokeNATSRestart(token claim.Token) {
+	session := r.claim(token).Session
+	var before, after rigConnz
+	for _, c := range r.nats.connections() {
+		if session != "" && (c.Name == "omp-"+session || strings.HasPrefix(c.Name, "omp-"+session+" ")) {
+			before = c
+		}
+	}
+	if before.CID == 0 || before.Start == "" {
+		r.fails("nats-restart", "%s's session %s has no connection before the outage", token, session)
+	}
+	r.nats.stop()
+	stopped := time.Now()
+	r.expectHeldWhileDown("the nats-server", r.nats.port, r.nats.monitorPort)
+	r.nats.start()
+	if !testwait.Holds(paneReady, time.Second, func() bool {
+		daemon, listener := false, false
+		for _, c := range r.nats.connections() {
+			user := r.nats.userOf(c)
+			daemon = daemon || user == "daemon"
+			listener = listener || user == "listener"
+			if user == "members" && (c.Name == "omp-"+session || strings.HasPrefix(c.Name, "omp-"+session+" ")) {
+				after = c
+			}
+		}
+		return daemon && listener && after.CID != 0 && after.Start != before.Start && r.listenerHealth()["status"] == "healthy"
+	}) {
+		r.fails("nats-restart", "the listener, daemon and session %s did not reconnect after the restart; before %+v, after %+v", session, before, after)
+	}
+	r.note("NATS stopped at %s and served again on %s; session %s reconnected as members (%d at %s, was %d at %s)",
+		clockAt(stopped), r.nats.url, session, after.CID, after.Start, before.CID, before.Start)
+}
+
+func (r *rig) expectHeldWhileDown(server string, ports ...int) {
+	r.t.Helper()
+	for _, port := range ports {
+		fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, syscall.IPPROTO_TCP)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		err = syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
+		_ = syscall.Close(fd)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			r.fails("ports-held-while-down", "plain bind of 127.0.0.1:%d while %s is down = %v, want EADDRINUSE", port, server, err)
+		}
+	}
+	r.note("while %s was down, plain binds of both reserved ports %v were refused with EADDRINUSE", server, ports)
+}
+
 // smokeDaemonRestart restarts the daemon on its own API port: the shim of the claim's launch dials
 // the relay again, which carries it to the new daemon's worker stream, the new daemon acknowledges
 // its hello, the claim is live again, and the daemon's own connection to the shim answers a
@@ -525,9 +576,10 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("tick-notice", "the listener stored %d copies of the first tick, event %s, for %s", copies, first, session)
 	}
 	key := ticks[0].key
-	if !strings.HasPrefix(key, "legion-outbox:") {
-		r.fails("tick-notice", "the first tick stored for %s, event %s, names the outbox key %q, want the daemon's mark legion-outbox:<row>", session, first, key)
+	if _, ok := record.ParseOutboxKey(key); !ok {
+		r.fails("tick-notice", "the first tick stored for %s, event %s, names an invalid outbox key %q", session, first, key)
 	}
+	writeProofFile(r.t, filepath.Join(r.evidence, "stored-controller-tick.json"), string(ticks[0].data))
 	r.note("the first tick is event %s under %s, stored once for %s at sequence %d at %s, of %d ticks stored so far",
 		first, key, session, ticks[0].seq, clockAt(ticks[0].at), len(ticks))
 	var (
@@ -721,8 +773,6 @@ func rigCards(path, text string) []string {
 	return cards
 }
 
-// rigEventID is the listener's event id of a stored envelope (listenerwire.Envelope's event_id),
-// and "" for data that names none.
 func rigEventID(data []byte) string {
 	var envelope struct {
 		EventID string `json:"event_id"`
