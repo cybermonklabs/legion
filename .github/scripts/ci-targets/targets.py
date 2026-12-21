@@ -32,7 +32,10 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      files of the Bazel tools it runs (`deps(set(<Tools>))`). Another workflow, action or script
      reaches only the targets that declare it. So does a change that adds, removes or edits a line
      of .bazelrc that sets an option, which can change what any test runs while no test's data
-     holds the file; a change to a comment or a blank line alone widens nothing.
+     holds the file; a change to a comment or a blank line alone widens nothing. So does a change
+     to the program .bazelrc's --run_under runs every test under, or to the BUILD file that builds
+     it (RUN_UNDER_FILES): Bazel adds that label to a test only in its configured graph, and the
+     query graph bazel-diff hashes holds no test's edge to it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64. A test that reads the listener
      image (ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE in its env_inherit) must be of the
@@ -54,16 +57,20 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
      kept or left out by the same rules, by its own tags.
   4. The legs of each class and its partition across them, which decide only where a test runs,
-     never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
-     test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
-     measurements (or of all rows, or at 60 seconds if there are no measurements), and a notice
-     names it; without the table, 60 seconds each. A class takes one leg for each LEG_SECONDS of
-     its estimated work, or of its longest test's where that is longer, since no leg ends before
-     its longest test: at least one, never more legs than tests, and never more than its job's
-     maximum in JOBS. Its tests pack onto those legs longest processing time first, which, with
-     every estimate equal, deals the sorted labels to the legs in turn. The listener image's
-     readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
-     the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
+     never whether. The table's uncached_seconds estimates each test; a test without a row uses
+     the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
+     seconds if there are none), and a notice names it. For packing, an unreached test costs a
+     cache check, an external or reached exclusive test its full estimate, and other reached tests
+     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
+     selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
+     reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
+     count the full uncached work. Each class takes enough legs for its
+     expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
+     fit the existing family and hosted-runner time limits where possible. A test larger than
+     that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
+     external work, then the rest. The listener image's readers
+     all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
+     (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
      has no image leg. A class that selects no test still takes one leg, with an empty part:
      GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
@@ -124,7 +131,7 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
 
 Run from the repository's root. BAZEL names the Bazel command (default: bazel). select reads
 GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA and GITHUB_EVENT_NAME from the environment, as
-Actions sets them, and CI_DAILY_PAIR. A refusal prints an
+Actions sets them, plus CI_DAILY_PAIR and CI_LEG_FRESH. A refusal prints an
 ::error:: line and exits 1.
 """
 
@@ -150,6 +157,15 @@ JOBS = {"test-arm64": ("arm64", 12), "test-x86_64": ("x86_64", 15), "test-browse
 # small part of it. A class takes one leg for each such share of its work, or of its longest
 # test's where that is longer.
 LEG_SECONDS = 600
+# Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
+# 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
+CACHE_SECONDS = 0.7
+# The hosted test runners have four CPUs. A test with the exclusive or external tag keeps its
+# whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
+# execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
+TEST_PARALLELISM = 4
+RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
+EXCLUSIVE_TAG = "exclusive"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -161,6 +177,10 @@ ROUTES = ("pull_request", "group", "full", "release", "named")
 AUDIT_TAG = "graph-audit"
 # The image targets the image leg's preparation builds (ci-leg.sh prepare): no route selects them.
 SHARED_IMAGE_TAG = "ci-shared-image"
+# A test whose server no CI configuration starts (a corpus copy, a seeded measurement database, a
+# server built without an extension): it runs only by hand, so no route selects it, and no CI run
+# reports its skip as a pass. Such a target is tagged manual too, so //... does not build it.
+CI_EXCLUDED_TAG = "ci-excluded"
 # The test that holds such a test runs it, so no route selects it.
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
@@ -201,8 +221,7 @@ MAX_MINUTES = 360
 # after the test step too, and a measured family's test step limit leaves that time twice.
 DEFAULT_SETUP_MINUTES = 15
 # A leg's limit where the table names none: its setup, twice its estimated test work (its tests'
-# uncached seconds summed as if they ran one at a time) and 15 minutes for its builds and evidence,
-# so a leg that stalls is cut within about an hour, not after GitHub's 360 minutes.
+# uncached seconds summed as if they ran one at a time), and 15 minutes for builds and evidence.
 LEG_WORK_FACTOR = 2
 LEG_BUILD_MINUTES = 15
 # What a leg runs after its step "Run this leg's ordinary bazel test", which that step's own limit
@@ -368,7 +387,7 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG):
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
         if tag in tags:
             return tag
     if route == "pull_request":
@@ -460,6 +479,11 @@ def changed_files(base):
     return set(result.stdout.split())
 
 
+# The program .bazelrc's --run_under runs every test under (//bazel/sh:test_path), and the BUILD
+# file that builds it: every test runs it, and no test's edge to it is in the query graph.
+RUN_UNDER_FILES = frozenset({"bazel/sh/test-path.sh", "bazel/sh/BUILD.bazel"})
+
+
 def bazelrc_options_changed(base):
     """Whether a line of .bazelrc that sets an option differs between base and HEAD: one added,
     removed or edited. Such a line can change what any test runs, and no test's data holds the
@@ -475,6 +499,35 @@ def bazelrc_options_changed(base):
             in_hunk = True
         elif in_hunk and line[:1] in ("+", "-") and line[1:].strip() and not line[1:].lstrip().startswith("#"):
             return True
+    return False
+
+
+def runtime_key_options_changed(base, paths):
+    """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
+    identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
+                        "tools/bazelci/inputidentity/")
+    if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
+        return True
+    if not paths:
+        return False
+    result = subprocess.run(["git", "diff", "--no-ext-diff", "--no-color", "--no-renames", "--unified=0",
+                             base, "HEAD", "--", *paths], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
+                      f"unknown: {one_line(result.stderr)}")
+    marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
+                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"\$\{?rc(?:_lines)?\b|\blines\+=")
+    in_hunk = False
+    for line in result.stdout.splitlines():
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-"):
+            text = line[1:].lstrip()
+            if text and not text.startswith(("#", "//", "/*")) and marker.search(text):
+                return True
     return False
 
 
@@ -559,33 +612,70 @@ def estimates(labels, table, job):
         for label in missing:
             times[label] = estimate
         print(f"::notice::{job}: {len(missing)} test{'' if len(missing) == 1 else 's'} {'has' if len(missing) == 1 else 'have'} "
-              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} packed at {estimate:g} s, "
+              f"no row in {TIMES} and {'is' if len(missing) == 1 else 'are'} estimated uncached at {estimate:g} s, "
               f"{source}: {', '.join(missing)}", file=sys.stderr)
     return times
 
 
-def leg_count(times, most):
-    """The legs the estimated tests need: one for each LEG_SECONDS of their work, or of the longest
-    test's where that is longer, since no leg ends before its longest test, so a leg more would
-    shorten no run; at least one, no more than the tests, and no more than most. None for no test.
-    A leg's share is at least the longest test, so the count is at most the number of tests with
-    work, and the longest-first packing below gives each leg one of them first: no leg is empty."""
+def expected_costs(times, tests, reached, fresh):
+    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
+    costs, serial = {}, {}
+    for label, seconds in times.items():
+        tags = tests[label]["tags"]
+        is_serial = EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
+        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
+        if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
+            cost = run_cost
+        elif reached is not None:
+            cost = CACHE_SECONDS
+        else:
+            probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
+            cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
+        costs[label] = cost
+        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
+            serial[label] = cost
+    return costs, serial
+
+
+def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None):
+    """At most `most` legs; give expensive serial work room before packing it."""
     if not times:
         return 0
     share = max(LEG_SECONDS, max(times.values()))
-    return max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+    count = max(1, min(most, len(times), math.ceil(sum(times.values()) / share)))
+    if serial:
+        # A third of the ten-minute share is expensive enough to reserve a leg for when possible.
+        count = min(most, len(times), max(count, sum(cost >= LEG_SECONDS / 3 for cost in serial.values())))
+        while count < min(most, len(times)):
+            _, loads = pack(serial, count, serial, exclusive)
+            if max(loads) <= max(LEG_SECONDS / 3, max(serial.values())) + 1e-9:
+                break
+            count += 1
+    if cold:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit)
+            if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
+                break
+            count += 1
+    return count
 
 
-def pack(times, legs):
-    """Longest processing time first: each test, the longest first, onto the leg with the least
-    time so far (the lower leg on a tie). With every estimate equal, as before a table exists, that
-    deals the sorted labels to the legs in turn. Returns the parts and their estimated serial test
-    work."""
-    parts, loads = [[] for _ in range(legs)], [0] * legs
-    for label in sorted(times, key=lambda label: (-times[label], label)):
-        leg = min(range(legs), key=lambda leg: (loads[leg], leg))
+def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None):
+    """LPT packing: exclusive, then other serial, then parallel work."""
+    parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
+    serial, exclusive = serial or {}, exclusive or set()
+    for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
+                                                   label not in exclusive, label not in serial, -times[label], label)):
+        candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
+                      or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
+        leg = min(candidates, key=lambda leg: (loads[leg], bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (cold_loads[leg], loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
+        if cold is not None:
+            cold_loads[leg] += cold[label]
     return [sorted(part) for part in parts], loads
 
 
@@ -654,29 +744,51 @@ def leg_minutes(limit, setup, predicted_seconds):
     return setup + math.ceil(LEG_WORK_FACTOR * predicted_seconds / 60) + LEG_BUILD_MINUTES
 
 
+def cold_budget_seconds(limit, setup, pair):
+    """Uncached work whose calculated limit fits the family and GitHub caps."""
+    seconds = max(0, (min(limit or MAX_MINUTES, MAX_MINUTES) - setup - LEG_BUILD_MINUTES) * 60 // LEG_WORK_FACTOR)
+    if pair:
+        if limit is None:
+            daily_seconds = max(0, ((MAX_MINUTES - setup - 2 * LEG_BUILD_MINUTES) // 2) * 60 // LEG_WORK_FACTOR)
+        else:
+            daily_seconds = max(0, (MAX_MINUTES - limit - LEG_BUILD_MINUTES) * 60 // LEG_WORK_FACTOR)
+        seconds = min(seconds, daily_seconds)
+    return seconds
+
+
 def select(args):
     if args.route not in ROUTES:
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
-    if daily_pair not in ("", "true", "false"):
-        raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
-    changed = set()
+    fresh = os.environ.get("CI_LEG_FRESH", "")
+    for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
+        if value not in ("", "true", "false"):
+            raise Refusal(f"{name} is {value!r}; want true, false or empty")
+    changed, impacted = set(), None
+    options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
         if not args.impacted or not args.base:
             raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
-        universe = read_impacted(args.impacted)
+        universe = impacted = read_impacted(args.impacted)
         changed = changed_files(args.base)
         widening = sorted(changed & execution_inputs(args.execution))
+        runtime_keys_changed = runtime_key_options_changed(args.base, widening)
         if widening and universe is not None:
             print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
                   f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
                   file=sys.stderr)
             universe = None
-        if universe is not None and bazelrc_options_changed(args.base):
+        options_changed = ".bazelrc" in changed and bazelrc_options_changed(args.base)
+        if universe is not None and options_changed:
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
+            universe = None
+        run_under = sorted(changed & RUN_UNDER_FILES)
+        if universe is not None and run_under:
+            print(f"select: the change touches the program every test runs under ({', '.join(run_under)}), "
+                  "so every test is selected", file=sys.stderr)
             universe = None
     else:
         # group (a merge group, the train or the merge bot's push) requests every required
@@ -684,6 +796,16 @@ def select(args):
         universe = None
     tests = population(universe)
     steps = step_tests(universe)
+    if args.route == "pull_request":
+        # A changed Bazel option, runtime key writer or //... can change every test's cache key.
+        # A widened selection over an empty answer for a nonempty change also has unknown reach.
+        reached_tests = set(tests) if impacted is None or options_changed or runtime_keys_changed or (not impacted and changed) else (
+            set(tests) if universe is not None else set(population(impacted)))
+    elif args.impacted:
+        impacted = read_impacted(args.impacted)
+        reached_tests = set(tests) if impacted is None else set(population(impacted))
+    else:
+        reached_tests = None
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -747,16 +869,29 @@ def select(args):
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
+        costs, serial = expected_costs(times, tests, reached_tests, pair or fresh == "true")
         image = sorted(label for label in readers if label in times)
-        others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        others = {label: cost for label, cost in costs.items() if label not in image}
+        other_serial = {label: cost for label, cost in serial.items() if label not in image}
+        exclusive = {label for label in other_serial if EXCLUSIVE_TAG in tests[label]["tags"]}
+        cold = {label: times[label] for label in others}
+        budget = cold_budget_seconds(limit, setup, pair)
+        capacity = budget
+        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity)
+        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
-            predicted.append(sum(times[label] for label in image))
+            expected_loads.append(sum(costs[label] for label in image))
         if not parts:
             # A class with no test still takes one leg: GitHub fails a job whose matrix has no row.
-            parts, predicted = [[]], [0]
+            parts, expected_loads = [[]], [0]
+        # Limits must still cover a cold cache and the daily run, not just likely work.
+        predicted = [math.fsum(times[label] for label in part) for part in parts]
+        for number, seconds in enumerate(predicted, start=1):
+            if seconds > budget:
+                print(f"::warning::{job} leg {number} holds {seconds:g} s of uncached work, above the "
+                      f"{budget:g} s conservative budget for its existing time limit", file=sys.stderr)
         legs[job] = {}
         for number, part in enumerate(parts, start=1):
             (out / "parts" / f"{job}-{number}.txt").write_text("".join(f"{label}\n" for label in part))
@@ -770,7 +905,8 @@ def select(args):
             legs[job][str(number)] = {
                 "labels": part,
                 "predicted_test_seconds": predicted[number - 1],
-                "bun_checkout": any(BUN_CHECKOUT_INSTALL in item for item in reached),
+                "expected_test_seconds": expected_loads[number - 1],
+                "bun_checkout": any(item.endswith(BUN_CHECKOUT_INSTALL) for item in reached),
                 "playwright": PLAYWRIGHT_DATA in reached,
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
@@ -862,8 +998,8 @@ def select(args):
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
-    print(f"partition: {'packed by ' + str(TIMES) if table is not None else 'dealt in turn (no ' + str(TIMES) + ')'}",
-          file=sys.stderr)
+    source = str(TIMES) if table is not None else f"default estimates (no {TIMES})"
+    print(f"partition: packed by expected work using {source}", file=sys.stderr)
 
 
 def is_seconds(value):

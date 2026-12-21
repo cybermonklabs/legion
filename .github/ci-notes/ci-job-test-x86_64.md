@@ -24,12 +24,11 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 ## Why the legs restore go-envoy-test after go-daemon
 
 Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
-`forced_order_daemon_test` runs `go test -C packages/daemon` (go-daemon).
+`forced_order_daemon_test` and `forced_order_intake_test` run `go test -C packages/daemon` (go-daemon).
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
 pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_external` run no go.
 
 Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner ([what the fill builds](ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary)).
-The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
 The restore reads an entry that already exists: it adds no fill and no job.
 
 go-envoy-test comes second, after the go-daemon restore.
@@ -70,3 +69,18 @@ The worker image target keeps `merge-group-placement`; the real-cluster sandbox 
 It is not a pull-request image build.
 Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
 CI builds and probes without publishing; the release workflows own publication and attestation.
+
+## The intake receiver's image
+
+`//packages/envoy:intake_receiver_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_receiver_image_arm64`, untagged and so of the arm64 class ([test-arm64](ci-job-test-arm64.md)), each build `packages/envoy/docker/intake-receiver.Dockerfile`, the Dockerfile `release-envoy-listener.yaml` publishes the receiver from, on a runner of its own architecture, so no build runs under emulation.
+Their data declare each Dockerfile input, the command's non-test `go_srcs` among them, so a change to a test file of those packages reaches no image build, and `.github/scripts/check-image-trigger-paths.sh` reads them as image targets.
+Their deps hold the wrapper, `.github/scripts/test-intake-receiver-image.sh`, the checker, `.github/scripts/check-intake-receiver-image.sh`, and `//packages/envoy/cmd/listener:listener`, built through Bazel's cache for the control below and never executed: no build reads those files, so they stay out of the data.
+
+After the normal image passes the checker, the wrapper copies that listener executable into a disposable receiver container, commits it as a local image it never publishes, and requires the same checker to refuse it with exit 65.
+That refusal is the image check's negative control: a checker that stopped reading the image's file list would pass both images.
+A tool failure, a wrong entrypoint, a failed normal check or a refusal with another exit fails the target, and none counts as the control's refusal.
+The wrapper tags its image under a name of its own, and removes only its own containers, images and scratch directory, on success and on failure.
+Each target's outputs, kept in its leg's artifact, hold the normal and control checkers' logs and exits, the control's file list, both image descriptions and the listener's path and SHA-256.
+
+On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) runs it.
+It needs Docker, so it does not run in an issue pod.

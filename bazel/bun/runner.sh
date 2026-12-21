@@ -7,10 +7,12 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
-# The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
-# the one, from the root, the command runs in. A command whose first word is `bun` runs the
-# pinned Bun. Options:
+#   runner.sh <bun> <install, or -> <directory> [option...] -- <command...>
+# The first two are runfiles paths; `-` runs with no install (no node_modules). The install is
+# @bun_checkout's members.txt, beside which the runfiles hold the install's build outputs under
+# store/ (bazel/bun/store.bzl), or, with --store-in-copy, @bun_checkout's install.tar. The
+# directory is the one, from the root, the command runs in. A command whose first word is `bun`
+# runs the pinned Bun. Options:
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
 #                         test`: Bun gives the flags to the script's last command)
@@ -35,10 +37,9 @@
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
 #                         <name>_runfile_kinds)
-#   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
-#                         where the filesystem allows it and copied where it does not, in place of
-#                         the one link to it: for tests that hold what a build reads to paths
-#                         inside the repository's root, which a store outside the copy is not
+#   --store-in-copy       extract the install's archive, store and all, into the copy, in place of
+#                         the one link to the store: for tests that hold what a build reads to
+#                         paths inside the repository's root, which a store outside the copy is not
 #   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
 #                         files are each at their path from the root: copy them onto the copy's
 #                         root, in place of the directory itself, before the install and
@@ -53,7 +54,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_manifest=$2
+install=$2
 directory=$3
 shift 3
 junit=false
@@ -125,7 +126,7 @@ checkout_root() {
 }
 
 if [ "$checkout" = true ]; then
-  [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
@@ -169,6 +170,10 @@ else
     esac
   done
   for relative in "${overlays[@]}"; do excludes+=("--exclude=./$relative"); done
+  # With nothing to leave out, one cp of the tree. With something, tar, whose --exclude names each
+  # path literally (--no-wildcards): the declared tar, which bazel/bun/defs.bzl gives every target
+  # whose copy leaves a path out, so its bytes are in the test's key (the runner image's own tar
+  # refuses there: .bazelrc's test:ci PATH).
   if [ "${#excludes[@]}" = 0 ]; then
     cp -RL "$TEST_SRCDIR/_main/." "$ws/"
   else
@@ -192,31 +197,36 @@ if [ -n "$git_index" ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# node_modules of the install (bazel/bun/repositories.bzl). Its links are relative: those into
-# the store (node_modules/.bun) reach the install through the one link below, and the links of
-# workspace packages land on the copy, which holds a workspace's files only where the target
-# declares them.
-if [ "$deps_manifest" != - ]; then
-  deps=$(dirname "$(readlink -f "$TEST_SRCDIR/$deps_manifest")")
-  mkdir -p "$ws/node_modules"
+# node_modules of the install, from declared runfiles only. By default the store
+# (node_modules/.bun) is the one link below, to the install's build outputs, extracted once per
+# build (bazel/bun/store.bzl), and the install's other links are copied: they are relative, so
+# those into the store reach it through that one link, and those of workspace packages land on the
+# copy, which holds a workspace's files only where the target declares them. A module resolves to
+# its real path in the outputs, where the links of its dependencies are beside it.
+if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
-    cp -al "$deps/node_modules/.bun" "$ws/node_modules/.bun" 2>/dev/null || {
-      rm -rf "$ws/node_modules/.bun"
-      cp -a "$deps/node_modules/.bun" "$ws/node_modules/.bun"
-    }
+    LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
-    ln -s "$deps/node_modules/.bun" "$ws/node_modules/.bun"
+    store=$TEST_SRCDIR/${install%/*}/store
+    [ -d "$store/node_modules" ] || { echo "runner.sh: no install outputs at $store; the target holds @bun_checkout//:store" >&2; exit 2; }
+    mkdir -p "$ws/node_modules"
+    entries=()
+    for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if [ "${entry##*/}" = .bun ]; then
+        ln -s "$entry" "$ws/node_modules/.bun"
+      else
+        entries+=("$entry")
+      fi
+    done
+    [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$ws/node_modules/"
+    while IFS= read -r member; do
+      [ "$member" != node_modules ] || continue
+      [ -e "$store/$member" ] || continue
+      mkdir -p "$ws/${member%/*}"
+      cp -a -- "$store/$member" "$ws/${member%/*}/"
+    done < "$TEST_SRCDIR/$install"
   fi
-  for entry in "$deps"/node_modules/* "$deps"/node_modules/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "$(basename "$entry")" = .bun ] && continue
-    cp -a "$entry" "$ws/node_modules/"
-  done
-  while IFS= read -r workspace; do
-    [ -d "$deps/$workspace/node_modules" ] || continue
-    mkdir -p "$ws/$workspace"
-    cp -a "$deps/$workspace/node_modules" "$ws/$workspace/"
-  done < "$deps/workspaces.txt"
 fi
 
 export HOME="$TEST_TMPDIR/home"

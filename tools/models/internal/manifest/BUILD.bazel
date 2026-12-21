@@ -43,8 +43,13 @@ go_test(
         "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
+        "//packages/envoy/cmd/dispatch:all_files",  # keep
+        "//packages/envoy/cmd/listener:all_files",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/dispatch/githubapp:all_files",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/internal/mergestate:all_files",  # keep
+        "//packages/envoy/internal/webhook:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
@@ -52,5 +57,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":manifest"],
+    tools = ["go"],  # keep
     deps = ["//tools/internal/testcheckout"],
 )

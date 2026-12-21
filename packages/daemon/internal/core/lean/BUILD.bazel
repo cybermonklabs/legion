@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":cores.bzl", "lean_cores")
 
 # The Lean copies of the daemon's pure cores (README.md). all_files, context_files and go_files
@@ -48,9 +48,11 @@ lean_cores(
     },
 )
 
-# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.
-harness_test(
+# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports. entry-test.sh
+# copies each binary's package directory with tar, the declared one.
+tool_harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+    tools = ["tar"],
 )

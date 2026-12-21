@@ -87,14 +87,12 @@ jobs:
         with:
           node-version: "24"
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
-      # the screenshots step builds the Dispatch server; both modules name the same Go.
+      # the screenshots step builds the Dispatch server, with the host go setup-bazel puts on PATH
+      # below. This step gives the go-docs key its Go version, the one go.work names.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
+        name: Read the Go version go.work names
+        run: bash .github/actions/setup-bazel/go-version.sh --output
       # go-docs is a cache family of its own. This build compiles the daemon's legion command and
       # envoy's dispatch, broker and agent-secrets commands. The go-envoy entry holds the listener
       # and natsd alone, so one key for both let whichever job saved first own
@@ -110,7 +108,22 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
+          # read the go-docs entry restored above.
+          export-go-env: 'true'
+          host-go: 'true'
+      # The declared Bun install, which //docs/site:build names (bun_checkout) and verifies in the
+      # checkout before it runs, and which the Chromium install below reads: a `bun install` of the
+      # job's own would differ from it, and the target would refuse it.
+      - name: Publish the declared Bun checkout install
+        run: bazel run --config=ci //bazel/tools:publish_bun_checkout
       # The screenshots' Chromium, under the runner's HOME, which the site's target reads
       # (--test_env=HOME below).
       - name: Install Playwright Chromium
@@ -142,16 +155,6 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
-          # read the go-docs entry restored above.
-          export-go-env: 'true'
       # The pages' screenshots are made, not committed (docs/site/media/README.md): the site's
       # target builds the Dispatch dashboard the screenshots show, takes them (Dispatch on the e2e
       # harness, seeded with example data, captured in Chromium; a step of the run that hangs fails

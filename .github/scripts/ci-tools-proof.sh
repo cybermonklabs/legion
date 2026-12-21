@@ -24,10 +24,11 @@
 #       $GITHUB_OUTPUT, the four base URLs a case hands .github/scripts/ci-tools.sh through its
 #       CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE, CI_TOOLS_NPM_BASE and CI_TOOLS_URL_BASE seams.
 #       The origin serves the four routes those seams reach — a release asset, a ghcr blob with
-#       the pull token before it, an npm tarball, and the address a `pypi`, `pulumi-releases` or
-#       `helm-releases` side of a row writes, whose scheme and host that last seam replaces —
-#       from the payload `stage` wrote, and it decides for every request, from the control file
-#       `corrupt` writes, whether to serve the row whole or with one byte changed.
+#       the pull token before it, an npm tarball, and the address a `pypi`, `pulumi-releases`,
+#       `helm-releases` or `nodejs-dist` side of a row writes, whose scheme and host that last
+#       seam replaces — from the payload `stage` wrote, and it decides for every request, from
+#       the control file `corrupt` writes, whether to serve the row whole or with one byte
+#       changed.
 #       It logs every path it serves, the row it belongs to and whether it corrupted it.
 #
 #   stage
@@ -212,9 +213,9 @@
 # A composite action writes its refusal to the job's log, and no later step can read that log, so
 # the source a refusal named is read from what the origin served instead.
 # Each route is one source: /github/ is `github-release`, /ghcr/ is `ghcr-mirror`, /npm/ is
-# `npm`, and /url/ is `pypi`, `pulumi-releases` and `helm-releases` alike — one seam for all
-# three, and the row says which of the three words its own address is written in — and the
-# origin's log says which route served this case's row.
+# `npm`, and /url/ is `pypi`, `pulumi-releases`, `helm-releases` and `nodejs-dist` alike — one
+# seam for all four, and the row says which of the four words its own address is written in —
+# and the origin's log says which route served this case's row.
 # So `--expect-source` holds the case to the origin having served this case's row on that
 # source's route: a case whose install failed before it read a byte, from any source, is refused
 # rather than read as the refusal of bytes nobody served.
@@ -312,8 +313,8 @@ LADDER_CEILING=150
 # followed that redirect inside its own call.
 # A retry adds no record, because ci_tools_curl is one curl process with `--retry 7` and the
 # stand-in writes one line for each time it is called; a redirect ci_tools_curl follows is
-# followed inside that same process, so it adds none either. Of the six second-source words only
-# `ghcr-mirror` costs more than one request, so another second source for that row can only
+# followed inside that same process, so it adds none either. Of the seven second-source words
+# only `ghcr-mirror` costs more than one request, so another second source for that row can only
 # lower this count, and a primary that answers after all lowers it to one.
 # What moves this number is a change in this tree: a ghcr path that reads a manifest before it
 # asks for the blob, or a second attempt inside ci_tools_fetch. The ladder-report step prints
@@ -432,7 +433,7 @@ CHUNK = 64 * 1024
 # at ci_tools__source_fetch in .github/scripts/ci-tools.sh, these two sets among them, and a
 # new word moves all of them together.
 GITHUB_WORDS = {"github-release"}
-URL_WORDS = {"pypi", "pulumi-releases", "helm-releases"}
+URL_WORDS = {"pypi", "pulumi-releases", "helm-releases", "nodejs-dist"}
 
 
 def base_name(url):
@@ -459,17 +460,17 @@ def github_names(row):
     """The names the /github/ route serves this row under, which is the CI_TOOLS_GITHUB_BASE
     seam's: whichever of its two addresses is written `github-release`, and its `mirror_from`,
     the address .github/scripts/mirror-ci-tools.sh fills a ghcr-mirror row's copy from. That is
-    a release asset for every row but helm, whose `mirror_from` is its primary at get.helm.sh:
-    the helper reads that address as written and not through this seam, so no helm case asks
-    this route for it."""
+    a release asset for every row but helm and node, whose `mirror_from` is each one's primary,
+    at get.helm.sh and at nodejs.org: the helper reads that address as written and not through
+    this seam, so no case of either asks this route for it."""
     return served_names(row, GITHUB_WORDS) | ({base_name(row.get("mirror_from"))} - {""})
 
 
 def url_names(row):
     """The names the /url/ route serves this row under, which is the CI_TOOLS_URL_BASE seam's:
-    whichever of its two addresses is written `pypi`, `pulumi-releases` or `helm-releases`. That
-    seam keeps a URL's path and replaces its scheme and host, so what arrives here is the file
-    name at the end of that path."""
+    whichever of its two addresses is written `pypi`, `pulumi-releases`, `helm-releases` or
+    `nodejs-dist`. That seam keeps a URL's path and replaces its scheme and host, so what arrives
+    here is the file name at the end of that path."""
     return served_names(row, URL_WORDS)
 
 
@@ -655,7 +656,7 @@ payload_names() {
   primary=$(ci_tools_field "$row" primary)
   # The word and the refusal of one no fetch of that side answers to are both the helper's:
   # ci_tools_source_name reads the row's `second_source` through the same list the fetch reads
-  # it through and refuses it in its own `::error::ci-tools:` line, which names the six. The
+  # it through and refuses it in its own `::error::ci-tools:` line, which names the seven. The
   # refusal is made here rather than inside the pipeline below, where an exit would end a
   # subshell alone, and `stage` reads these names into a variable for the same reason.
   second=$(ci_tools_source_name "$row" second) ||
@@ -1446,8 +1447,8 @@ route_of() {
     github-release) printf '/github/\n' ;;
     ghcr-mirror) printf '/ghcr/\n' ;;
     npm) printf '/npm/\n' ;;
-    pypi | pulumi-releases | helm-releases) printf '/url/\n' ;;
-    *) die "$2: '$1' is no source this rig serves (github-release, ghcr-mirror, npm, pypi, pulumi-releases or helm-releases)" ;;
+    pypi | pulumi-releases | helm-releases | nodejs-dist) printf '/url/\n' ;;
+    *) die "$2: '$1' is no source this rig serves (github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases or nodejs-dist)" ;;
   esac
 }
 

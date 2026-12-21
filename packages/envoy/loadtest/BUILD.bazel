@@ -6,6 +6,21 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
+# Every test that reaches loopTestPG (loopseed_write_test.go), directly or through loopTestDB,
+# loopTestDBAt or loopWriteTestSeed: they need a Postgres that no CI configuration gives this
+# package, so loadtest_test skips them and they run only in loadtest_seed_db_test, tagged manual
+# and ci-excluded, so no CI run reports their skip as a pass.
+# keep
+LOOPSEED_DB = [
+    "TestLoopSeedCheckLive",
+    "TestLoopSeedExportCountsWhatItCouldNotFill",
+    "TestLoopSeedExportFromAWrittenSeed",
+    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
+    "TestLoopSeedWriteLiveResume",
+    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
+    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -231,7 +246,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + LOOPSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
@@ -240,7 +255,8 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
+    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
+    # variable stays empty so no other row finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -262,6 +278,8 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/shellword",
@@ -300,6 +318,25 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+)
+
+# LOOPSEED_DB, by hand only: tagged manual, so no CI selection names it. Run it with
+# LEGION_TEST_PG_DSN naming a server it may make databases on
+# (bazel test --test_env=LEGION_TEST_PG_DSN=<url> :loadtest_seed_db_test); without one its rows skip.
+# keep
+go_test_part(
+    name = "loadtest_seed_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(LOOPSEED_DB),
+    ],
+    env = {},
+    env_inherit = ["LEGION_TEST_PG_DSN"],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
@@ -342,7 +379,8 @@ harness_test(
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
 # nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
+# (bazel/tools/defs.bzl), so the render fetches nothing. The parts that build the stored-order
+# checker unpack its sources with the declared tar. Part open-docs reads two files of this
 # directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
 # sample it parses.
 # keep
@@ -364,14 +402,18 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "tar",
+    ],
 )
 
 # Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
-# a deployment file names by a bare name from this directory's committed mixes.
+# a deployment file names by a bare name from this directory's committed mixes, and packs what it
+# ships with the declared tar.
 # keep
-harness_test(
+tool_harness_test(
     name = "vm_test",
     src = "vm/vm.test.sh",
     data = glob(
@@ -382,6 +424,7 @@ harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # Job test-x86_64: vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs).

@@ -29,6 +29,7 @@ go_library(
         "mergefiles.go",
         "objects.go",
         "parent.go",
+        "prefetch.go",
         "push.go",
         "repository.go",
         "rules.go",
@@ -94,12 +95,14 @@ go_test(
         "origin_test.go",
         "parent_held_test.go",
         "parent_read_test.go",
+        "prefetch_test.go",
         "prepush_census_test.go",
         "prepush_github_test.go",
         "prepush_kit_test.go",
         "prepush_rig_test.go",
         "prepush_step_test.go",
         "privatecopy_test.go",
+        "promisor_test.go",
         "push_moved_ref_test.go",
         "push_test.go",
         "repository_test.go",
@@ -136,6 +139,11 @@ go_test(
     deadline = 900,  # keep
     embed = [":leakguard"],
     tags = ["x86_64"],
+    # jj, and the gh whose `gh auth git-credential get` one case runs.
+    tools = [
+        "gh",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",

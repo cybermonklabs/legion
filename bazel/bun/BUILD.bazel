@@ -52,7 +52,8 @@ bun_test(
 )
 
 # A git_index target with a deadline and no services (git-index-deadline.test.ts): its test is
-# deadline.sh's, so its copy holds deadline.sh, which its tracked list names.
+# deadline.sh's, around with-tools.sh, since a copy that leaves the git index out is made with the
+# declared tar; so its copy holds deadline.sh and with-tools.sh, which its tracked list names.
 bun_test(
     name = "git_index_deadline_test",
     srcs = ["git-index-deadline.test.ts"],
@@ -64,13 +65,18 @@ bun_test(
 
 # runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
 # file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
-# and one that is a source file, or of no known kind, is refused, link or real file.
+# at the top of the tree or below a directory the copy keeps, and one that is a source file, or of
+# no known kind, is refused, link or real file. An install comes from its declared outputs, or with
+# --store-in-copy its declared archive, never from an undeclared tree beside them. The runner it
+# starts makes that copy, and extracts that archive, with tar: the declared one, first on the PATH
+# it passes.
 bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],
     data = ["runner.sh"],
     install = False,
     script = None,
+    tools = ["tar"],
 )
 
 # The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a

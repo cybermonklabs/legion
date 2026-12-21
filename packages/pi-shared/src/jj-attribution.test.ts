@@ -1,12 +1,22 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
-import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { jjBinary } from "@legion/test-fixtures/version-control-tools";
+import { gitBinary, jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import {
   exportJjSessionAttribution,
@@ -580,7 +590,7 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the overlay's three templates give each jj command the running pair",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       // On the memory root (`memoryRoot`): the repository below leaves about 230 entries, which
       // the afterEach removes under Bun's 5 s for a hook, and on a dev box's shared disk at a load
       // near 1,500 that removal timed out.
@@ -705,14 +715,22 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (the target declares jj)");
       const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
       dirs.push(root);
       // The pane's JJ_CONFIG is the suite's own jj configuration, the base the overlay layers on.
-      const env: NodeJS.ProcessEnv = {
-        PATH: process.env.PATH ?? "",
-        ...versionControlEnvironment(path.join(root, "home")),
-      };
+      const isolated = versionControlEnvironment(path.join(root, "home"));
+      // jj runs its `git.executable-path`, by default the `git` on PATH, for `workspace add` in a
+      // colocated clone (`git worktree add`) and for `git clone` (`git fetch`). A wrapper first on
+      // PATH finds its git from the HOME it is given, here the test's, so the base names the git
+      // that wrapper runs (`gitBinary`), as the row runs the jj binary itself (`jjBinary`).
+      const config = isolated.JJ_CONFIG;
+      if (config === undefined) throw new Error("versionControlEnvironment set no JJ_CONFIG");
+      // A TOML basic string may not hold a raw DEL, which JSON.stringify leaves as it is; each
+      // other escape JSON.stringify writes is one TOML reads.
+      const git = JSON.stringify(await gitBinary(root)).replaceAll("\u007f", "\\u007f");
+      await appendFile(config, `git.executable-path = ${git}\n`);
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? "", ...isolated };
       const base = env.JJ_CONFIG;
       const { run: jj, ran } = countedJj(await jjBinary(root), env, COPIES_ROW_JJ_COMMANDS);
 

@@ -11,14 +11,13 @@
 #   about the bytes, because there are none: a 504, a reset, a timeout. That is an outage, and the
 #   second source answers it.
 #
-#   A digest mismatch is never a reason to try another source. The bytes arrived and they are not
-#   the pinned ones, which is a supply-chain signal, not an outage. This file stops there, with
-#   the source that served those bytes named, and reads nothing else.
+#   A digest mismatch from a row's source stops the fetch: the bytes arrived and are not the
+#   pinned ones. An optional Artifact Registry remote is tried before those sources; its failure
+#   or mismatch falls back to the row's own order.
 #
-#   A failure of THIS RUN is never a reason to try another source either. The one a fetch can
+#   A failure of THIS RUN is never a reason to try another row source. The one a fetch can
 #   prove is a local write error: curl exits 23 where it could not write the file it was
-#   handed. No second address cures a file this runner will not let a fetch write, so a fetch
-#   that meets that exit refuses there and then and names no service.
+#   handed. No second row source cures a file this runner will not let a fetch write.
 #
 # WHAT A REFUSAL OF THIS FILE CLAIMS: IT PROVES THE CAUSE IT CAN PROVE AND CLAIMS NOTHING ABOUT
 # THE REST. One rule for the file, written here because a reader of either function below meets
@@ -54,13 +53,13 @@
 # the three proofs are theirs, and neither writes this rule a second time.
 #
 # Every exit names the source that served the bytes — `github-release`, `ghcr-mirror`, `npm`,
-# `pypi`, `pulumi-releases` or `helm-releases` — except the one curl answers with exit 23, which
-# names none, because no source is what failed. ci_tools_extract's unwritable destination is that
-# same fault of this run and not that exit, and its callers do name a source, as the rule above
-# says. A failure leaves no file at the destination, so a call site that checks the exit
-# status never runs a half-written or unverified file, and one that does not check it finds
-# nothing to run.
-# Those six words are the whole vocabulary of a source, and a row writes one of them on each of
+# `pypi`, `pulumi-releases`, `helm-releases`, `nodejs-dist` or the optional `ar-remote` — except
+# the one curl answers with exit 23, which names none, because no source is what failed.
+# ci_tools_extract's unwritable destination is that same fault of this run and not that exit, and
+# its callers do name a source, as the rule above says. A failure leaves no file at the
+# destination, so a call site that checks the exit status never runs a half-written or unverified
+# file, and one that does not check it finds nothing to run.
+# Those seven words are the whole vocabulary of a source, and a row writes one of them on each of
 # its two sides, in `primary_source` and in `second_source`, so a line, a refusal and the
 # manifest say one word for one source. A call site takes the word from the row with
 # ci_tools_source_name below and writes none of its own: a row that moved to another source
@@ -76,12 +75,12 @@
 #                           It is most rows' primary, and it is a second source as well: Pulumi
 #                           publishes the CLI tarball as a release asset and serves those same
 #                           bytes from get.pulumi.com.
-#   pypi, pulumi-releases,  the same two URL fields, through the CI_TOOLS_URL_BASE seam. Three
-#   helm-releases           words for the one fetch ci_tools__fetch_url makes, because the word
-#                           is the service a line and a refusal name, and PyPI, get.pulumi.com
-#                           and get.helm.sh are three services: PyPI serves uv's wheel,
+#   pypi, pulumi-releases,  the same two URL fields, through the CI_TOOLS_URL_BASE seam. Four
+#   helm-releases,          words for the one fetch ci_tools__fetch_url makes, because the word
+#   nodejs-dist             is the service a line and a refusal name, and PyPI, get.pulumi.com,
+#                           get.helm.sh and nodejs.org are four services: PyPI serves uv's wheel,
 #                           get.pulumi.com serves the docker provider plugin's tarball and the
-#                           CLI's, and get.helm.sh serves helm's.
+#                           CLI's, get.helm.sh serves helm's, and nodejs.org serves Node's.
 #   ghcr-mirror             the row's blob in the package `registry:` names.
 #   npm                     the row's `npm_package` and `npm_member`.
 #
@@ -90,15 +89,10 @@
 # serves first — so a row whose `primary_source` names one is refused by the same sentence that
 # refuses a word this file has never heard of, with the side it was written on named.
 #
-# Two more words a line may say and no row may hold: `cache` and `existing-install`.
-# .github/actions/setup-bun writes both itself, where it installed nothing and read what
-# oven-sh/setup-bun left at ~/.bun/bin/bun: `cache` where that action restored Bun from this
-# repository's Actions cache instead of downloading the release asset, and `existing-install`
-# where a Bun of the pinned version was already at that path when the action started and that
-# action kept it, which it reports as a cache hit too. Neither names a store an install can
-# fetch a tool from — the one holds bytes a row already pins, the other is the runner's own
-# filesystem — so neither is a property of a row, no `second_source:` may name either, and
-# nothing in this file prints them.
+# `cache`, `existing-install` and `ar-remote` are log words, not manifest sources.
+# `CI_TOOLS_AR_GHCR` and `CI_TOOLS_AR_NPM`, when set, let ci_tools_fetch try the matching
+# Artifact Registry remote before the row's own sources. `CI_TOOLS_AR_TOKEN_URL` overrides
+# the metadata token endpoint. A remote failure falls back to the row's order.
 #
 # THIS FILE IS SOURCED, NEVER EXECUTED. It defines functions, declares the empty cache those
 # functions keep a read manifest row in, reads nothing and fetches nothing at load, and it is
@@ -143,11 +137,14 @@
 #                                         zipfile and anything else with `tar -xzO`. It is the
 #                                         one place this repository takes a member out of an
 #                                         archive: the npm fetch and both member fields below
-#                                         read theirs with it, and
+#                                         read theirs with it,
 #                                         .github/scripts/ci-tools-proof.sh takes the row's
 #                                         pinned member out of the archive it staged with
 #                                         ci_tools_fetch_primary rather than fetching that
-#                                         archive a second time.
+#                                         archive a second time, and
+#                                         .github/scripts/mirror-ci-tools.sh takes a row's
+#                                         `mirror_member` out of the asset it fills the copy
+#                                         from.
 #   ci_tools_blob_url <row>               that row's blob in the package `registry:` names: the
 #                                         address a ghcr-mirror row's second source is read
 #                                         from, and the one .github/scripts/mirror-ci-tools.sh
@@ -237,12 +234,14 @@
 #                          writes — its `primary`, its `second_url` — and a row's `mirror_from`
 #                          where that is a release asset begin with that string, and this file
 #                          replaces exactly that prefix. A `mirror_from` at another host, which
-#                          the helm row's is, does not begin with it and is fetched as written.
+#                          the helm and node rows' are, does not begin with it and is fetched as
+#                          written.
 #   CI_TOOLS_GHCR_BASE     default https://ghcr.io, read by ci_tools__ghcr alone, so every
 #                          address of the package is built the one way.
 #   CI_TOOLS_NPM_BASE      default https://registry.npmjs.org.
-#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi`, `pulumi-releases` or
-#                          `helm-releases` side of a row writes exactly as the row wrote it.
+#   CI_TOOLS_URL_BASE      default empty, which fetches the URL a `pypi`, `pulumi-releases`,
+#                          `helm-releases` or `nodejs-dist` side of a row writes exactly as the
+#                          row wrote it.
 #                          Set, it replaces that URL's scheme and host and keeps its path, so a
 #                          row written at files.pythonhosted.org whose path is /packages/u/uv.whl
 #                          is fetched under CI_TOOLS_URL_BASE=http://127.0.0.1:9/url at
@@ -459,11 +458,11 @@ PY
 # the places ci_tools__source_fetch below names, which that one comment lists.
 #
 # Neither side is a constant. Most rows' primary is a GitHub release asset, the pulumi CLI's
-# is get.pulumi.com and helm's is get.helm.sh, and a third party fetches the primary bytes of Bun
-# (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a `primary_source`
-# all the same: the word is what that action says about bytes it did not fetch here. The row is
-# read either way, so a call site that names no row of the manifest is refused here rather than
-# answered with a word about a tool this file knows nothing of.
+# is get.pulumi.com, helm's is get.helm.sh and Node's is nodejs.org, and a third party fetches the
+# primary bytes of Bun (oven-sh/setup-bun), which is why the bun rows carry an empty `primary` and a
+# `primary_source` all the same: the word is what that action says about bytes it did not fetch
+# here. The row is read either way, so a call site that names no row of the manifest is refused
+# here rather than answered with a word about a tool this file knows nothing of.
 ci_tools_source_name() {
   if [ "$#" -ne 2 ]; then
     ci_tools__error "ci_tools_source_name takes a row and primary or second, and this call gave $#"
@@ -1068,8 +1067,9 @@ ci_tools__fetch_npm() {
 # non-zero and the caller places nothing.
 # It is public because .github/scripts/ci-tools-proof.sh takes a row's pinned member out of the
 # archive ci_tools_fetch_primary staged for it, rather than fetching that archive a second time
-# through ci_tools_fetch, and a second extractor there would be a second rule for how an
-# archive is read.
+# through ci_tools_fetch, and .github/scripts/mirror-ci-tools.sh takes a row's `mirror_member`
+# out of the asset it fills the copy from; a second extractor in either would be a second rule
+# for how an archive is read.
 ci_tools_extract() {
   local archive=$1 member=$2 destination=$3 url=$4 name reported='' status=0
   # The one failure of this run either arm can prove, and the one thing proved before a byte
@@ -1246,15 +1246,15 @@ ci_tools__source_fetch() {
   local row=$1 side=$2 word=$3 __variable=$4
   case "$side/$word" in
     */github-release) printf -v "$__variable" '%s' ci_tools__fetch_release ;;
-    */pypi | */pulumi-releases | */helm-releases) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
+    */pypi | */pulumi-releases | */helm-releases | */nodejs-dist) printf -v "$__variable" '%s' ci_tools__fetch_url ;;
     second/ghcr-mirror) printf -v "$__variable" '%s' ci_tools__fetch_ghcr ;;
     second/npm) printf -v "$__variable" '%s' ci_tools__fetch_npm ;;
     primary/*)
-      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary"
+      ci_tools__error "$row: the manifest's primary_source is '$word', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary"
       return 1
       ;;
     *)
-      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases"
+      ci_tools__error "$row: the manifest's second_source is '$word', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist"
       return 1
       ;;
   esac
@@ -1366,8 +1366,99 @@ ci_tools__primary_open() {
   return 0
 }
 
-# ci_tools_fetch <row> <dest>: the row's bytes at <dest>, from the primary where it serves them
-# and from the second source where it does not.
+# A registry bearer belongs only to the configured remote, not its redirect target.
+ci_tools__ar_fetch() (
+  { set +x; } 2>/dev/null
+  local row=$1 dest=$2 kind=$3 base=$4
+  local max_time digest registry package version member='' url token_url token token_file='' file='' archive=''
+  local answer status=0 location bytes
+  ci_tools__read max_time "$row" max_time || return 1
+  ci_tools__read digest "$row" digest || return 1
+  case "$kind" in
+    ghcr-mirror)
+      ci_tools__read registry "$row" registry || return 1
+      url="${base%/}/${registry#*/}/blobs/sha256:$digest"
+      ;;
+    npm)
+      ci_tools__read package "$row" npm_package || return 1
+      ci_tools__read version "$row" version || return 1
+      ci_tools__read member "$row" npm_member || return 1
+      url="${base%/}/$package/-/${package##*/}-$version.tgz"
+      ;;
+  esac
+  if ! ci_tools__store_address "$url"; then
+    printf 'remote address is not HTTPS\n'
+    return 1
+  fi
+  trap 'rm -f -- "$token_file" "$file" "$archive"' EXIT
+  token_file=$(ci_tools__tempfile "$row-ar-token") || { printf 'could not create token file\n'; return 1; }
+  token_url=${CI_TOOLS_AR_TOKEN_URL:-http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token}
+  if ! curl -q -fsS --max-time "$max_time" -H 'Metadata-Flavor: Google' -o "$token_file" "$token_url" 2>/dev/null; then
+    printf 'metadata token request failed\n'
+    return 1
+  fi
+  token=$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        token = json.load(f)["access_token"]
+    if not isinstance(token, str) or not token or any(ord(c) < 33 or ord(c) == 127 for c in token):
+        raise ValueError()
+    print(token)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+' "$token_file" 2>/dev/null) || { printf 'metadata returned no usable token\n'; return 1; }
+  file=$(ci_tools__tempfile "$row-ar") || { printf 'could not create download file\n'; return 1; }
+  if [ -n "$member" ]; then
+    archive=$(ci_tools__tempfile "$row-ar-archive") || { printf 'could not create archive file\n'; return 1; }
+  fi
+  local target=${archive:-$file}
+  # An expired token cannot be repaired by retrying the same request.
+  answer=$(printf 'Authorization: Bearer %s' "$token" |
+    curl -q -fsS --max-time "$max_time" -o "$target" \
+      -w '%{http_code} %{redirect_url}' -H @- "$url" 2>/dev/null) || status=$?
+  if [ "$status" -ne 0 ]; then
+    printf 'remote request failed (HTTP %s, curl exit %s)\n' "${answer%% *}" "$status"
+    return 1
+  fi
+  case "$answer" in
+    3*)
+      location=${answer#* }
+      if ! ci_tools__store_address "$location" || [[ "$location" == *"$token"* || "$location" == *$'\n'* || "$location" == *$'\r'* ]]; then
+        printf 'remote redirect has no permitted address\n'
+        return 1
+      fi
+      location=${location//\\/\\\\}
+      location=${location//\"/\\\"}
+      if ! printf 'url = "%s"\n' "$location" | curl -q -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time "$max_time" \
+        --proto "$(ci_tools__store_proto)" --proto-redir "$(ci_tools__store_proto)" \
+        -o "$target" -K - 2>/dev/null; then
+        printf 'remote redirect download failed\n'
+        return 1
+      fi
+      ;;
+  esac
+  bytes=$(wc -c < "$target") || { printf 'could not count downloaded bytes\n'; return 1; }
+  bytes=${bytes//[[:space:]]/}
+  if [ -n "$member" ]; then
+    if ! ci_tools_extract "$archive" "$member" "$file" "$url" >/dev/null 2>&1; then
+      printf 'remote archive did not yield the pinned member\n'
+      return 1
+    fi
+  fi
+  if ! ci_tools__verify_as "$row" "$file" ar-remote "$digest" '' >/dev/null 2>&1; then
+    printf 'remote bytes failed digest verification\n'
+    return 1
+  fi
+  if ! mv -f -- "$file" "$dest"; then
+    printf 'could not place the remote bytes\n'
+    return 1
+  fi
+  printf 'ci-tools: %s: ar-remote served %s bytes\n' "$row" "$bytes"
+)
+
+# ci_tools_fetch <row> <dest>: the row's bytes at <dest>, first from a configured remote and
+# otherwise from the primary, then the second source.
 # OF THE THREE CAUSES THIS FILE'S HEADER NAMES, THIS FETCH PROVES ONE: a local write error of
 # this run, which curl answers with exit 23. It stops this fetch where it stands, on either
 # side, and no second source is read, because no other address cures a file this runner will
@@ -1382,6 +1473,21 @@ ci_tools_fetch() {
     return 1
   fi
   local row=$1 dest=$2 primary word fetch max_time file report status=0
+  if [ -n "${CI_TOOLS_AR_GHCR:-}${CI_TOOLS_AR_NPM:-}" ]; then
+    local second ar_base=''
+    ci_tools__read second "$row" second_source || return 1
+    case "$second" in
+      ghcr-mirror) ar_base=${CI_TOOLS_AR_GHCR:-} ;;
+      npm) ar_base=${CI_TOOLS_AR_NPM:-} ;;
+    esac
+    if [ -n "$ar_base" ]; then
+      if report=$(ci_tools__ar_fetch "$row" "$dest" "$second" "$ar_base"); then
+        printf '%s\n' "$report"
+        return 0
+      fi
+      printf 'ci-tools: %s: ar-remote %s; fell back to the row sources\n' "$row" "$report"
+    fi
+  fi
   ci_tools__read primary "$row" primary || return 1
   if [ -z "$primary" ]; then
     # A third party fetches this row's primary bytes, so there is nothing here to try first.

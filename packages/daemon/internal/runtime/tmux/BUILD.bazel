@@ -115,7 +115,13 @@ go_test(
         "LEGION_TEST_STANDIN_OMP": "$(rlocationpath :omp_standin)",
     },  # keep
     env_inherit = ["LEGION_TEST_OMP"],  # keep
+    # Its two session-database rows (sessionstore_test.go) open a database on a Postgres server of
+    # the target's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
+    # (testdb.RequireUnderBazel).
+    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    # The real-tmux tests run the tmux PATH answers (requireTmux): the tmux tool's pinned build.
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",

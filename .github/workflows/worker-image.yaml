@@ -1,7 +1,10 @@
 name: Worker Image
 # A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title.
-run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+# (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
+# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
+# out.
+# why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
+run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
 
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
@@ -94,7 +97,7 @@ jobs:
     timeout-minutes: 30
     # why: .github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled
     concurrency:
-      group: worker-image-${{ github.sha }}
+      group: ${{ inputs.publish && format('worker-image-{0}', github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

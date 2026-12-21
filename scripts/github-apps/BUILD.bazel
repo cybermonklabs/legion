@@ -16,6 +16,7 @@ bun_script_test(
     ],
     data = glob(["**"]) + ["//:biome_config"],
     directory = "",
+    tools = ["node"],
 )
 
 # Job test-arm64: the GitHub App registration script's typecheck (`bunx tsc --noEmit -p
@@ -32,6 +33,7 @@ bun_script_test(
     ],
     data = glob(["**"]),
     directory = "",
+    tools = ["node"],
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).

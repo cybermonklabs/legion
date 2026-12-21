@@ -30,11 +30,29 @@ build --@rules_itest//:allow_configuring_tmpdir
 # purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
 common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
 
-# A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
+# A developer's test finds the host programs it runs (jq, yq, git, python3) on the PATH it runs with.
 test --test_env=PATH
+# Under --config=ci a test's PATH is one constant: /opt/legion-undeclared-tools, then the runner
+# image's system directories. So PATH is in no key of its own, and a leg that installs other tools
+# changes no key. Each program a declared tool answers to (node, npm, gh, yq, go, gofmt, jj, bun,
+# tar, patch, psql, shellcheck and the rest of bazel/tools/defs.bzl's TOOLS but jq) reaches a test
+# whose result may be reused only as that declared tool, whose pin is in the test's key:
+# with-tools.sh puts it first on PATH. A host test leg fills /opt/legion-undeclared-tools with a
+# refusing program for each of those names (.github/scripts/undeclared-tool-stubs.sh), so a test
+# that runs one without declaring it fails, though the image has its own copy (node, gh, yq, go,
+# tar); a tool a job step installs elsewhere (jj under ~/.local/bin, setup-go's go, setup-node's
+# node) is on none of these directories. The image's other programs a test runs (bash, coreutils,
+# python3, jq, git, the C toolchain go's cgo runs, and their libraries, glibc's among them) are in
+# LEGION_PLATFORM, the digest of their Debian packages' bytes that setup-bazel exports
+# (.github/scripts/platform-identity.sh): an image that changes none of them reruns no cached test,
+# and one that does reruns every test. An external test, which executes on every run, inherits the
+# job's PATH (bazel/go/services.bzl#EXTERNAL_INHERIT).
+test:ci --test_env=PATH=/opt/legion-undeclared-tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+test:ci --test_env=LEGION_PLATFORM
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
 # the tests that drive the real gh read to find it (ghconfig, podsafety, ghroute, cmd/legion's gh
-# tests). A bare --test_env passes it only where it is set; a CI runner's gh is the real one.
+# tests). A bare --test_env passes it only where it is set; on a CI runner it is unset, and such a
+# test runs its declared gh tool.
 test --test_env=LEGION_GH_PATH
 # A test's HOME is its own $TEST_TMPDIR, as Bazel's test encyclopedia says. Bazel 8.9.0's
 # test-setup.sh sets HOME to $TEST_TMPDIR only when the test's environment holds a HOME that is not
@@ -44,6 +62,11 @@ test --test_env=LEGION_GH_PATH
 # runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
 # sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
+# Every test runs under bazel/sh/test-path.sh, which takes each directory of mise shims off that
+# PATH before the test starts: under the HOME above, from below the output base, a shim refuses the
+# caller's own mise config as untrusted, so a test on a developer's machine would fail where CI's,
+# whose PATH holds the real programs, passes. A PATH with no shims reaches the test as it is.
+test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
 # CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
@@ -60,10 +83,17 @@ build:ci --lockfile_mode=error
 # A remote cache hit leaves its outputs in the cache (build without the bytes); when an action run
 # here later needs one the cache no longer serves, Bazel runs the actions that make it again in the
 # same command (action rewinding) instead of failing the build. Without it a lost input fails the
-# build, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable recovery)", and every
-# test not yet run in that command goes unjudged.
+# action that needed it, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable
+# recovery)", and every target that action reaches fails to build.
 # why: .github/ci-notes/ci-caches.md#the-remote-cache
 build:ci --rewind_lost_inputs
+# A failed build stops no other target of the command (a failing test never did: --test_keep_going
+# is Bazel's default): the targets the failure does not reach still build and run, and those it
+# reaches are FAILED TO BUILD, so one leg's run reports every failing test. Without it the first
+# failed build ends the command, and every test not yet run is NO STATUS, which the leg's verdict
+# reads as incomplete. Bazel still exits non-zero: 1 if any target failed to build, else 3 if a test
+# failed; a crash or an interrupt still ends the command. The verdict reads the BEP.
+build:ci --keep_going
 # The memory Bazel hands out to the local actions it runs at once. Bazel's default is 67% of the
 # machine's, about 10.7 GB of a hosted runner's 16 GB, and it counts only its own actions: a test
 # that runs the host go compiles inside the one slot its test counts for, and those compiles
@@ -102,8 +132,7 @@ test:ci --test_timeout=60,300,900,4200
 # and LEGION_TEST_CODEX to the pinned binary, so no leg installs either and no test inherits them.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
-# Actual runner executable/shared-library bytes, and the identities of the job's own container.
-# setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step writes the container's image
+# The identities of the job's own container. ci-leg.sh's service step writes the container's image
 # and options (a container job's alone; a host leg's are the identities of no service) into frozen
 # test:ci entries, which every ordinary/fresh invocation reads after this file. Never inherit a
 # LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
@@ -112,7 +141,6 @@ test:ci --test_env=GITHUB_ACTIONS
 # these identities alone do not make a job-service or kernel-dependent test cacheable. A test that
 # starts containers is cacheable as requires-docker alone (bazel/sh/defs.bzl), whose images are
 # declared inputs and whose Docker the runner closes.
-test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS
 # The host go of a test that runs it outside the sandbox (a no-sandbox target such as

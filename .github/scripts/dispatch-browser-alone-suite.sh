@@ -14,7 +14,7 @@
 #
 # <workers> is the run's worker count, 1 unless given. Only the layout target gives one, 4: its
 # rows call no `measureDraw`, which refuses a run of more than one worker (below), so they run on
-# four workers, one stack each (.github/ci-notes/dispatch-browser.md#layout-job).
+# four workers, one stack each.
 #
 # What Bazel built for the leg reaches it in the variables
 # .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
@@ -126,8 +126,12 @@ export PLAYWRIGHT_JSON_OUTPUT_FILE="$report/playwright-report.json"
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
 # for the reason dispatch-browser-shard-suite.sh gives at length, and its traces under
 # the outputs' test-results/ (`--output`), for the reason that script gives too.
+#
+# Playwright runs through `bun x`, the pinned Bun the runner puts first on PATH, over the install
+# the target declares (@bun_checkout//:store, which the runner lays out): never a `bunx` of the
+# machine's.
 rm -f "$work/suite-status"
-{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" e2e/own-network.sh bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "$report/test-results" --reporter=list,blob,json,./e2e/failure-reporter.ts 2>&1 ||
+{ NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" e2e/own-network.sh bun x playwright test --config e2e/playwright.config.ts --project="$project" --workers="$workers" --output "$report/test-results" --reporter=list,blob,json,./e2e/failure-reporter.ts 2>&1 ||
     echo "$?" > "$work/suite-status"; } | tee "$work/playwright-log.txt"
 status=0
 [ ! -f "$work/suite-status" ] || status=$(cat "$work/suite-status")

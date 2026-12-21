@@ -27,15 +27,16 @@
 # `ghcr/token` and `ghcr/v2/…/blobs/sha256:…` for the package copy, `npm/@scope/…tgz` for the npm
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
-# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
+# CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of eleven rows:
 # a ghcr-mirror row with a primary, a ghcr-mirror row without one, whose primary bytes a third
 # party fetches, an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
 # a row whose `second_source` is a word this repository does not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
 # (the docker provider plugin's shape), a pulumi-releases row whose second source serves a
-# .tar.gz the row names a member of, and a row whose primary is a pulumi-releases address and
-# whose second source is that same tarball's release asset (the pulumi CLI's shape).
+# .tar.gz the row names a member of, a row whose primary is a pulumi-releases address and
+# whose second source is that same tarball's release asset (the pulumi CLI's shape), and a row
+# whose primary is a nodejs-dist address and whose second source is a copy (Node's shape).
 # The origin writes every path it is asked for to a log, which is how a case says where a run
 # went and, for the mismatch case, where it did not go.
 #
@@ -326,6 +327,7 @@ WHEEL_PATH=url/packages/py3/w/wheeled/wheeled-7.0.0-py3-none-any.whl
 PLUGIN_URL_PATH=url/plugins/plugin-v8.0.0-linux-amd64.tar.gz
 TARMEMBER_URL_PATH=url/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
 CLITOOL_URL_PATH=url/releases/sdk/clitool-v10.0.0-linux-x64.tar.gz
+DISTTOOL_URL_PATH=url/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
 CLITOOL_ASSET_PATH=github/example/clitool/releases/download/v10.0.0/clitool-v10.0.0-linux-x64.tar.gz
 cat > "$manifest" <<YAML
 registry: $REGISTRY
@@ -457,7 +459,7 @@ tools:
     second_url: https://releases.example.com/plugins/plugin-v8.0.0-linux-amd64.tar.gz
     second_member: ""
     # The one row whose bound is not the 7 every other row carries. The ladder case fetches
-    # this row after a row of 7 and holds the `--max-time` each call was handed to that row's
+    # this row after a row of 7 and holds the --max-time each call was handed to that row's
     # own value, which is what shows the bound follows the row and is no constant.
     max_time: 11
   # A row whose second source serves a .tar.gz it names a member of, which is the member rule on
@@ -475,6 +477,22 @@ tools:
     second_url: https://releases.example.com/plugins/tarmembered-v9.0.0-linux-amd64.tar.gz
     second_member: ./jjlike
     max_time: 7
+  # Node's shape: the vendor's own address is the primary and the second source is a copy filled
+  # from that same address. Its bytes are the tarred row's, so the copy the origin already holds
+  # serves it.
+  - name: disttool
+    version: 12.0.0
+    digest: $TARRED
+    digest_of: the fixture's release tarball, whole
+    primary_source: nodejs-dist
+    primary: https://dist.example.org/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 7
+    mirror_from: https://dist.example.org/dist/v12.0.0/disttool-v12.0.0-linux-x64.tar.xz
+    mirror_member: ""
 YAML
 
 # The origin: a directory server that writes every path it is asked for, served or not, to a log.
@@ -487,6 +505,7 @@ YAML
 # Location. A HEAD is logged and answered the same way as a GET.
 cat > "$work/origin.py" <<'PY'
 import http.server
+import json
 import os
 import socketserver
 import sys
@@ -503,6 +522,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             log.write(self.path + "\n")
         with open(logfile + ".auth", "a") as log:
             log.write(self.path + " " + (self.headers.get("Authorization") or "none") + "\n")
+        headers = [
+            (name, "127.0.0.1:<port>" if name.lower() == "host"
+             and value == f"127.0.0.1:{self.server.server_address[1]}" else value)
+            for name, value in self.headers.raw_items()
+        ]
+        with open(logfile + ".wire", "a") as log:
+            log.write(json.dumps([self.command, self.path, self.request_version, headers]) + "\n")
 
     def redirected(self):
         """Answers the redirect `<file>.redirect` writes, where there is one, and says whether it did."""
@@ -554,8 +580,8 @@ origin() {
   mkdir -p "$root/$(dirname "$ASSET_PATH")" "$root/$(dirname "$WHEELED_ASSET_PATH")" \
     "$root/$(dirname "$PLUGIN_ASSET_PATH")" "$root/$(dirname "$CLITOOL_ASSET_PATH")" \
     "$root/$(dirname "$WHEEL_PATH")" "$root/$(dirname "$PLUGIN_URL_PATH")" \
-    "$root/$(dirname "$CLITOOL_URL_PATH")" "$root/ghcr/v2/$REGISTRY_PATH/blobs" \
-    "$root/npm/@fixture/packaged/-"
+    "$root/$(dirname "$CLITOOL_URL_PATH")" "$root/$(dirname "$DISTTOOL_URL_PATH")" \
+    "$root/ghcr/v2/$REGISTRY_PATH/blobs" "$root/npm/@fixture/packaged/-"
   : > "$log"
   cp "$work/payloads/tarred" "$root/$ASSET_PATH"
   printf '{"token":"fixture-token"}\n' > "$root/ghcr/token"
@@ -568,6 +594,7 @@ origin() {
   cp "$work/payloads/plugin.tar.gz" "$root/$PLUGIN_URL_PATH"
   cp "$work/payloads/tarmembered.tar.gz" "$root/$TARMEMBER_URL_PATH"
   cp "$work/payloads/clitool.tar.gz" "$root/$CLITOOL_URL_PATH"
+  cp "$work/payloads/tarred" "$root/$DISTTOOL_URL_PATH"
   cp "$work/payloads/packaged.tgz" "$root/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
   python3 "$work/origin.py" "$root" "$work/origins/$name/port" "$log" &
   servers+=("$!")
@@ -592,6 +619,9 @@ origin() {
 # looks for a .curlrc.
 redirect_http=1
 curl_home=""
+ar_ghcr=''
+ar_npm=''
+ar_token_url=''
 run() {
   local -a home=()
   [ -z "$curl_home" ] || home=(HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home")
@@ -601,6 +631,9 @@ run() {
     CI_TOOLS_GHCR_BASE="$base/ghcr" \
     CI_TOOLS_NPM_BASE="$base/npm" \
     CI_TOOLS_URL_BASE="$base/url" \
+    CI_TOOLS_AR_GHCR="$ar_ghcr" \
+    CI_TOOLS_AR_NPM="$ar_npm" \
+    CI_TOOLS_AR_TOKEN_URL="$ar_token_url" \
     CI_TOOLS_REDIRECT_HTTP="$redirect_http" \
     ${home[@]+"${home[@]}"} \
     PATH="$work/bin:$PATH" \
@@ -1116,7 +1149,7 @@ check "and prints nothing" "$(is "$out" "")"
 run ci_tools_digest crane
 check "an unknown row fails" "$(is "$status" 1)"
 check "naming the row and what the manifest holds" \
-  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
+  "$(contains "$out" "^::error::ci-tools: crane: $manifest holds no row of that name (it holds: clitool, disttool, jjlike, nullprimary, oddprimary, oddsource, packaged, plugin, tarmembered, tarred, wheeled)$")"
 run ci_tools_field tarred npm_package
 check "a field this row does not carry fails" "$(is "$status" 1)"
 check "naming the row and the field" \
@@ -1160,8 +1193,8 @@ run ci_tools_source_name packaged second
 check "for an npm row too" "$(is "$out" "npm")"
 run ci_tools_source_name oddsource second
 check "a word no second source is read from fails" "$(is "$status" 1)"
-check "naming the row, the word and the six" \
-  "$(contains "$out" "^::error::ci-tools: oddsource: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases$")"
+check "naming the row, the word and the seven" \
+  "$(contains "$out" "^::error::ci-tools: oddsource: the manifest's second_source is 's3', and this file reads github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist$")"
 run ci_tools_source_name clitool primary
 check "a primary that is no release asset is the row's own word" "$(is "$out" "pulumi-releases")"
 run ci_tools_source_name clitool second
@@ -1170,16 +1203,18 @@ run ci_tools_source_name wheeled second
 check "a pypi row's second source is its own word" "$(is "$out" "pypi")"
 run ci_tools_source_name plugin second
 check "and a pulumi-releases row's is its own" "$(is "$out" "pulumi-releases")"
+run ci_tools_source_name disttool primary
+check "a nodejs-dist primary is its own word" "$(is "$out" "nodejs-dist")"
 # One list decides the words of both sides, so a word this file reads as a second source and as
 # no row's primary is refused by the side it was written on, here and where the bytes are read.
 run ci_tools_source_name oddprimary primary
 check "a word no primary is read with fails" "$(is "$status" 1)"
 check "naming the row, the field and the words a primary is written in" \
-  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary$")"
+  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary$")"
 run ci_tools_fetch oddprimary "$work/dest/oddprimary"
 check "and the fetch of that row fails" "$(is "$status" 1)"
 check "with the same sentence" \
-  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases and helm-releases as a primary$")"
+  "$(contains "$out" "^::error::ci-tools: oddprimary: the manifest's primary_source is 'ghcr-mirror', and this file reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary$")"
 check "and nothing is at the destination" "$(nothing_at "$work/dest/oddprimary")"
 run ci_tools_source_name tarred both
 check "a mode that is neither primary nor second fails" "$(is "$status" 1)"
@@ -1487,6 +1522,197 @@ check "and the release asset that did" \
 check "which was read through the github seam" \
   "$(is "$(asked_for "$log" "/$CLITOOL_ASSET_PATH")" true)"
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: a nodejs-dist primary and a ghcr-mirror second source"
+# Node's shape: the vendor's own address is read through the URL seam, as a pypi,
+# pulumi-releases or helm-releases address is, and the copy is read where it serves nothing.
+origin dist-primary
+dest="$work/dest/dist-primary"
+run ci_tools_fetch disttool "$dest"
+check "exits 0" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "the line names the primary's own word" \
+  "$(contains "$out" "^ci-tools: disttool: nodejs-dist served the bytes, sha256 $TARRED$")"
+check "the primary's address was read under the seam" \
+  "$(is "$(asked_for "$log" "/$DISTTOOL_URL_PATH")" true)"
+check "and the copy was not" "$(is "$(asked_for "$log" "/ghcr/")" false)"
+origin dist-primary-refuses
+rm -- "$root/$DISTTOOL_URL_PATH"
+dest="$work/dest/dist-second"
+run ci_tools_fetch disttool "$dest"
+check "the fetch exits 0 where the primary did not serve" "$(is "$status" 0)"
+check "the destination holds the bytes" "$(is "$(digest_of "$dest")" "$TARRED")"
+check "the line names the primary that did not serve them" \
+  "$(contains "$out" '^ci-tools: disttool: nodejs-dist did not serve the bytes (curl exit 22); trying the second source$')"
+check "and the copy that did" \
+  "$(contains "$out" "^ci-tools: disttool: ghcr-mirror served the bytes, sha256 $TARRED$")"
+check "which was the blob the digest names" \
+  "$(is "$(asked_for "$log" "/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$TARRED")" true)"
+check "and no temporary file is left" "$(is "$(temporary_files)" "")"
+
+echo "case: artifact registry serves pinned ghcr and npm rows first"
+origin ar-first
+mkdir -p "$root/ar-ghcr/$REGISTRY_PATH/blobs" "$root/ar-npm/@fixture/packaged/-"
+cp "$work/payloads/tarred" "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED"
+cp "$work/payloads/packaged.tgz" "$root/ar-npm/@fixture/packaged/-/packaged-3.0.0.tgz"
+printf '{"access_token":"ar-fixture-secret","expires_in":3600,"token_type":"Bearer"}\n' > "$root/ar-token"
+ar_ghcr="$base/ar-ghcr"
+ar_npm="$base/ar-npm"
+ar_token_url="$base/ar-token"
+run ci_tools_fetch tarred "$work/dest/ar-ghcr"
+check "ghcr remote serves the pinned bytes" "$(is "$status" 0)"
+check "the destination holds the pinned blob" "$(is "$(digest_of "$work/dest/ar-ghcr")" "$TARRED")"
+check "the remote line counts the transferred blob" \
+  "$(contains "$out" "^ci-tools: tarred: ar-remote served $(wc -c < "$work/payloads/tarred" | tr -d ' ') bytes$")"
+check "the release origin was not read" "$(is "$(asked_for "$log" "/$ASSET_PATH")" false)"
+check "the remote received the bearer" \
+  "$(contains "$(cat "$log.auth")" "^/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED Bearer ar-fixture-secret$")"
+check "the bearer is not in the curl arguments" "$(is "$(grep -Fq 'ar-fixture-secret' "$curl_arguments" && echo true || echo false)" false)"
+check "the bearer is not in the output" "$(is "$(contains "$out" 'ar-fixture-secret')" false)"
+run ci_tools_fetch packaged "$work/dest/ar-npm"
+check "npm remote serves the pinned member" "$(is "$status" 0)"
+check "the destination holds the member" "$(is "$(digest_of "$work/dest/ar-npm")" "$PACKAGED")"
+check "the remote line counts the transferred tarball" \
+  "$(contains "$out" "^ci-tools: packaged: ar-remote served $(wc -c < "$work/payloads/packaged.tgz" | tr -d ' ') bytes$")"
+check "the upstream npm origin was not read" "$(is "$(asked_for "$log" '/npm/')" false)"
+check "npm remote received the bearer" \
+  "$(contains "$(cat "$log.auth")" '^/ar-npm/@fixture/packaged/-/packaged-3.0.0.tgz Bearer ar-fixture-secret$')"
+
+echo "case: artifact registry failures fall back to the row's normal source"
+for failure in missing unauthorized wrong-digest no-token; do
+  origin "ar-$failure"
+  mkdir -p "$root/ar-ghcr/$REGISTRY_PATH/blobs"
+  cp "$work/payloads/tarred" "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED"
+  printf '{"access_token":"ar-fixture-secret","expires_in":3600,"token_type":"Bearer"}\n' > "$root/ar-token"
+  case "$failure" in
+    missing) rm "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED" ;;
+    unauthorized) printf '401\n' > "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED.redirect" ;;
+    wrong-digest) cp "$work/payloads/tarred.changed" "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED" ;;
+    no-token) printf '{}\n' > "$root/ar-token" ;;
+  esac
+  ar_ghcr="$base/ar-ghcr"
+  ar_npm=''
+  ar_token_url="$base/ar-token"
+  run ci_tools_fetch tarred "$work/dest/ar-$failure"
+  check "$failure falls back successfully" "$(is "$status" 0)"
+  check "$failure returns the pinned bytes" "$(is "$(digest_of "$work/dest/ar-$failure")" "$TARRED")"
+  check "$failure reports fallback" "$(contains "$out" '^ci-tools: tarred: ar-remote .*fell back')"
+  check "$failure reads the release" "$(is "$(asked_for "$log" "/$ASSET_PATH")" true)"
+  case "$failure" in
+    missing) check "fallback identifies 404" "$(contains "$out" 'HTTP 404')" ;;
+    unauthorized)
+      check "fallback identifies 401" "$(contains "$out" 'HTTP 401')"
+      check "401 is not retried" \
+        "$(is "$(grep -Fxc "/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED" "$log" || true)" 1)"
+      ;;
+    wrong-digest) check "fallback identifies digest failure" "$(contains "$out" 'digest verification')" ;;
+    no-token)
+      check "fallback identifies missing token" "$(contains "$out" 'no usable token')"
+      check "no token sends no remote request" "$(is "$(asked_for "$log" '/ar-ghcr/')" false)"
+      ;;
+  esac
+done
+
+echo "case: npm remote rejects a wrong member and an expired token"
+for failure in wrong-digest unauthorized; do
+  origin "ar-npm-$failure"
+  mkdir -p "$root/ar-npm/@fixture/packaged/-"
+  cp "$work/payloads/packaged.changed.tgz" "$root/ar-npm/@fixture/packaged/-/packaged-3.0.0.tgz"
+  if [ "$failure" = unauthorized ]; then
+    printf '401\n' > "$root/ar-npm/@fixture/packaged/-/packaged-3.0.0.tgz.redirect"
+  fi
+  printf '{"access_token":"ar-fixture-secret","expires_in":3600,"token_type":"Bearer"}\n' > "$root/ar-token"
+  ar_ghcr=''
+  ar_npm="$base/ar-npm"
+  ar_token_url="$base/ar-token"
+  run ci_tools_fetch packaged "$work/dest/ar-npm-$failure"
+  check "npm $failure falls back" "$(is "$status" 0)"
+  check "npm $failure returns the pinned member" "$(is "$(digest_of "$work/dest/ar-npm-$failure")" "$PACKAGED")"
+  check "npm $failure reads upstream" "$(is "$(asked_for "$log" '/npm/@fixture/packaged/-/packaged-3.0.0.tgz')" true)"
+  check "npm $failure reports fallback" "$(contains "$out" '^ci-tools: packaged: ar-remote .*fell back')"
+  if [ "$failure" = unauthorized ]; then
+    check "npm 401 is not retried" \
+      "$(is "$(grep -Fxc '/ar-npm/@fixture/packaged/-/packaged-3.0.0.tgz' "$log" || true)" 1)"
+  fi
+done
+
+echo "case: artifact registry redirect sends no bearer to another origin"
+origin ar-redirect-store
+store_root=$root
+store_log=$log
+: > "$store_log.auth"
+store_base=$base
+origin ar-redirect
+mkdir -p "$root/ar-ghcr/$REGISTRY_PATH/blobs"
+cp "$work/payloads/tarred" "$store_root/redirected-blob"
+printf '{"access_token":"ar-fixture-secret","expires_in":3600,"token_type":"Bearer"}\n' > "$root/ar-token"
+printf '302 %s/redirected-blob\n' "$store_base" > "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED.redirect"
+ar_ghcr="$base/ar-ghcr"
+ar_token_url="$base/ar-token"
+: > "$forwarding_curl"
+run ci_tools_fetch tarred "$work/dest/ar-redirect"
+rm -f "$forwarding_curl"
+check "redirected blob is accepted" "$(is "$status" 0)"
+check "the store received no bearer" "$(contains "$(cat "$store_log.auth")" '^/redirected-blob none$')"
+check "the redirected bytes match" "$(is "$(digest_of "$work/dest/ar-redirect")" "$TARRED")"
+check "the bearer is absent from output" "$(is "$(contains "$out" 'ar-fixture-secret')" false)"
+: > "$store_log"
+printf '302 %s/redirected-blob?token=ar-fixture-secret\n' "$store_base" > "$root/ar-ghcr/$REGISTRY_PATH/blobs/sha256:$TARRED.redirect"
+run ci_tools_fetch tarred "$work/dest/ar-redirect-leak"
+check "a redirect containing the bearer falls back" "$(contains "$out" 'fell back')"
+check "a redirect containing the bearer never reaches the store" "$(is "$(cat "$store_log")" '')"
+check "the bearer is absent from fallback output" "$(is "$(contains "$out" 'ar-fixture-secret')" false)"
+
+echo "case: an insecure remote is refused before asking for a token"
+redirect_http=''
+run ci_tools_fetch tarred "$work/dest/ar-insecure"
+check "insecure remote falls back" "$(contains "$out" 'remote address is not HTTPS.*fell back')"
+redirect_http=1
+
+echo "case: unset artifact registry seams preserve the original requests"
+origin ar-unset
+ar_ghcr=''
+ar_npm=''
+ar_token_url=''
+curl_home="$work/ar-unset-curl-home"
+mkdir -p "$curl_home"
+# These requests use the base fetch's curl options independently of the helper under test.
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null "$base/$ASSET_PATH"
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -fsSL --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null "$base/npm/@fixture/packaged/-/packaged-3.0.0.tgz"
+env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null -w '%{http_code} %{redirect_url}' \
+  "$base/ghcr/token?service=ghcr.io&scope=repository:$REGISTRY_PATH:pull" >/dev/null
+printf 'Authorization: Bearer fixture-token' |
+  env HOME="$curl_home" CURL_HOME="$curl_home" XDG_CONFIG_HOME="$curl_home" \
+  "$work/bin/curl" -q -fsS --retry 7 --retry-all-errors --retry-max-time 60 --max-time 7 \
+  -o /dev/null -w '%{http_code} %{redirect_url}' -H @- \
+  "$base/ghcr/v2/$REGISTRY_PATH/blobs/sha256:$JJLIKE" >/dev/null
+cp "$log.wire" "$work/ar-unset-base.wire"
+: > "$log"
+: > "$log.wire"
+: > "$log.auth"
+run ci_tools_fetch tarred "$work/dest/ar-unset-ghcr"
+check "release fetch succeeds" "$(is "$status" 0)"
+check "release requests are unchanged" "$(is "$(cat "$log")" "/$ASSET_PATH")"
+: > "$log"
+run ci_tools_fetch packaged "$work/dest/ar-unset-npm"
+check "npm fetch succeeds" "$(is "$status" 0)"
+check "npm requests are unchanged" "$(is "$(cat "$log")" '/npm/@fixture/packaged/-/packaged-3.0.0.tgz')"
+: > "$log"
+run ci_tools_fetch jjlike "$work/dest/ar-unset-blob"
+check "ghcr fetch succeeds" "$(is "$status" 0)"
+check "ghcr requests are unchanged" \
+  "$(is "$(cat "$log")" "$(printf '/ghcr/token?service=ghcr.io&scope=repository:%s:pull\n/ghcr/v2/%s/blobs/sha256:%s' "$REGISTRY_PATH" "$REGISTRY_PATH" "$JJLIKE")")"
+check "methods and complete headers match the base requests" \
+  "$(is "$(cmp -s "$work/ar-unset-base.wire" "$log.wire" && echo true || echo false)" true)"
+check "only the ghcr blob request carries a bearer" \
+  "$(is "$(cat "$log.auth")" "$(printf '/%s none\n/npm/@fixture/packaged/-/packaged-3.0.0.tgz none\n/ghcr/token?service=ghcr.io&scope=repository:%s:pull none\n/ghcr/v2/%s/blobs/sha256:%s Bearer fixture-token' "$ASSET_PATH" "$REGISTRY_PATH" "$REGISTRY_PATH" "$JJLIKE")")"
+curl_home=''
 
 echo "case: the repository's own .github/ci-tools.yaml"
 # The default manifest seam, and every row of the real file, read off that file rather than

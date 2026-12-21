@@ -6,15 +6,23 @@
 # It fails unless:
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
-#   one that exits 1) answers nothing;
+#   one that exits 1) answers nothing; so is each name .github/scripts/undeclared-tools.txt gives
+#   the tool, the names a host leg refuses until a test declares it;
 # - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
 #   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
+# - for watchman, which prints a stamp of the commit it was built from (YYYYMMDD.HHMMSS.N) and not
+#   its release, whose date need not be the release's (v2026.11.30.00 was built from a commit of
+#   2026-11-29): the program is the bytes its row file's digest names, and it prints a stamp of
+#   that shape;
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
+# - for node: npm and npx are runfiles PATH answers too, links into the declared tree, and each
+#   prints the release of the npm that tree holds (its lib/node_modules/npm/package.json), read by
+#   the declared node;
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
@@ -90,6 +98,17 @@ names() {
   [ "$value" = "$found" ] || fail "$1 is '$value', not $found"
 }
 
+# Each name .github/scripts/undeclared-tools.txt gives this tool, which a host leg refuses until a
+# test declares the tool, is a program of the tool: PATH answers it with a runfile.
+refused=0
+while read -r name owner; do
+  case $name in '' | '#'*) continue ;; esac
+  [ "$owner" = "$tool" ] || continue
+  declared "$name" >/dev/null
+  refused=$((refused + 1))
+done <.github/scripts/undeclared-tools.txt
+echo "tools.test.sh $tool: PATH answers each of the $refused names undeclared-tools.txt gives it with a runfile"
+
 release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
@@ -113,9 +132,20 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh) declared gh >/dev/null && prints "$release" gh --version ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
+  node)
+    npm_link=$(declared npm) || exit 1
+    declared node >/dev/null && declared npx >/dev/null
+    prints "v$release" node --version
+    # npm and npx are links into the tree's lib/node_modules, which the declared node runs.
+    npm_release=$(node -p 'require(process.argv[1]).version' "${npm_link%/bin/npm}/lib/node_modules/npm/package.json") ||
+      fail "the declared node could not read lib/node_modules/npm/package.json of the tree $npm_link is in"
+    prints "$npm_release" npm --version
+    prints "$npm_release" npx --version
+    ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
@@ -169,8 +199,26 @@ case $tool in
     [ "$names" = lo ] || fail "the new namespace's links are '$names', not the loopback alone: $links"
     echo "tools.test.sh $tool: the pinned ip read the new namespace: the loopback alone"
     ;;
+  tar)
+    # Ubuntu's 1.35, which archives and lists a file with the package's own libraries.
+    declared tar >/dev/null
+    prints 1.35 tar --version
+    mkdir -p "$TEST_TMPDIR/tar/in" && printf 'pinned\n' >"$TEST_TMPDIR/tar/in/file"
+    tar -C "$TEST_TMPDIR/tar" -czf "$TEST_TMPDIR/tar/archive.tgz" in || fail "tar could not archive"
+    listed=$(tar -tzf "$TEST_TMPDIR/tar/archive.tgz") || fail "tar could not list"
+    [ "$listed" = "$(printf 'in/\nin/file')" ] || fail "tar listed '$listed'"
+    ;;
+  patch)
+    # Ubuntu's 2.7.6, which applies a unified diff.
+    declared patch >/dev/null
+    prints 2.7.6 patch --version
+    printf 'one\ntwo\n' >"$TEST_TMPDIR/file"
+    printf -- '--- file\n+++ file\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n' >"$TEST_TMPDIR/change.diff"
+    (cd "$TEST_TMPDIR" && patch -s -p0 <change.diff) || fail "patch could not apply a diff"
+    [ "$(cat "$TEST_TMPDIR/file")" = "$(printf 'one\nthree')" ] || fail "patch left '$(cat "$TEST_TMPDIR/file")'"
+    ;;
   tmux)
-    declared tmux >/dev/null
+    names LEGION_TEST_TMUX tmux
     out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
     [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
     echo "tools.test.sh $tool: tmux -V printed: $out"
@@ -178,8 +226,10 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    # tmux runs the command with its default shell, the login shell of the test's user. Debian 13's
+    # dash does not exec a -c command's last program (Ubuntu's bash does), so the command execs it
+    # itself; for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'exec sleep 30' || fail "tmux could not start a detached session"
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
@@ -192,6 +242,17 @@ case $tool in
     names LEGION_TEST_UV uv
     prints "$release" uv --version
     ;;
+  watchman)
+    found=$(declared watchman) || exit 1
+    read -r _ _ pinned <"$runfiles/$2" || fail "cannot read the row file $2"
+    got=$(sha256sum "$found") || fail "cannot read $found"
+    got=${got%% *}
+    [ "$got" = "$pinned" ] || fail "$found has sha256 $got, and its row pins $pinned"
+    out=$(watchman --version 2>&1) || fail "watchman --version exited $?: $out"
+    [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
+    echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
+    ;;
+  yq) declared yq >/dev/null && prints "$release" yq --version ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
@@ -272,6 +333,8 @@ case $tool in
     [ "$listed" = unformatted.go ] || fail "gofmt -l listed '$listed', want unformatted.go alone"
     echo "tools.test.sh $tool: gofmt -l lists the unformatted file alone"
     ;;
+  # Their control is the names above: bun; the PostgreSQL clients; the server's programs.
+  bun | postgresql | postgresql_server) ;;
   *) fail "no control for this tool" ;;
 esac
 echo "tools.test.sh $tool: passed"

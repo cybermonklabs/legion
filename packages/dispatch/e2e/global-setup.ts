@@ -66,6 +66,7 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
@@ -241,6 +242,11 @@ async function requireOneCookieKey(url: string): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  // First, before any return below: every run launches its Chromium with this library preloaded
+  // (e2e/chromium-network.ts), the stubbed layer's and one against servers a person started
+  // included, and a loader that finds no library there preloads nothing and says so only on the
+  // browser's own stderr.
+  buildChromiumNetlinkLibrary();
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.

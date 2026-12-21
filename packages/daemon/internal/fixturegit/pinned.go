@@ -25,9 +25,10 @@ var pinnedJJRows = map[string]string{"amd64": "jj", "arm64": "jj-aarch64"}
 // PinnedJJ is the jj that .github/ci-tools.yaml pins for this machine's architecture, for a test of
 // what the pinned jj does: the first jj on the test process's PATH whose bytes have the pin's
 // sha256, wherever it stands on PATH, so another jj in front of it (a dev box's own build, a
-// fork) changes nothing about which binary the test runs. On CI the install-jj action puts the
-// pinned binary at ~/.local/bin/jj. A relative PATH entry is taken against the test's working
-// directory at the lookup, so the path PinnedJJ answers is absolute and runs from any directory.
+// fork) changes nothing about which binary the test runs. On CI it is the target's declared jj
+// tool (bazel/tools/defs.bzl), which holds the same pin. A relative PATH entry is taken against
+// the test's working directory at the lookup, so the path PinnedJJ answers is absolute and runs
+// from any directory.
 // The test logs the binary's path and its --version, and fails, naming the pin and each jj on PATH
 // with its digest, when PATH holds none: a machine without the pinned jj fails the test by name
 // rather than testing another binary.
@@ -72,7 +73,7 @@ func PinnedJJ(tb testing.TB) string {
 	if len(passed) == 0 {
 		passed = append(passed, "none")
 	}
-	tb.Fatalf("PATH holds no jj whose sha256 is %s, the jj %s that .github/ci-tools.yaml (row %s) pins: this test tests that binary, and .github/actions/install-jj installs it. The jj on PATH: %s", digest, version, row, strings.Join(passed, ", "))
+	tb.Fatalf("PATH holds no jj whose sha256 is %s, the jj %s that .github/ci-tools.yaml (row %s) pins: this test tests that binary, and the target's declared jj tool (bazel/tools/defs.bzl) supplies it. The jj on PATH: %s", digest, version, row, strings.Join(passed, ", "))
 	return ""
 }
 

@@ -5,6 +5,7 @@ load(":families/images.bzl", "images_targets")
 load(":families/release.bzl", "release_targets")
 load(":families/tree_checks.bzl", "tree_checks_targets")
 load(":families/workflow_checks.bzl", "workflow_checks_targets")
+load(":families/workflow_limits.bzl", "workflow_limits_targets")
 
 # The shell harnesses of .github/scripts: one harness_test per *.test.sh, each named after its
 # file, its data what the harness's own lines source, run, copy or read (the scripts beside it and
@@ -33,6 +34,8 @@ release_targets()
 tree_checks_targets()
 
 workflow_checks_targets()
+
+workflow_limits_targets()
 
 # The files of this package other packages' targets read, one filegroup for each package whose
 # targets read them, named in those targets' data.
@@ -86,8 +89,11 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-graph.sh",
+        "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -112,7 +118,10 @@ exports_files(
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
         "test-lib.sh",
+        # Each tool's control (//bazel/tools:tool_<tool>_test) reads the names it is given here.
+        "undeclared-tools.txt",
         "with-legion-base.sh",
         "workflow_expressions.py",
         "workflow_paths.py",

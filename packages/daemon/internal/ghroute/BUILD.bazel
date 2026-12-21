@@ -42,6 +42,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":ghroute"],
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",

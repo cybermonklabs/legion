@@ -14,8 +14,8 @@
 # image-publish.yaml's ci-images job and is the only judge of a copy's state.
 #
 # No case runs the gate over this repository's own tree: the Bazel test
-# //.github/scripts:check_ci_tools does, on every change, so a case here would only reach that
-# same verdict a second time in the same CI run.
+# //.github/scripts:check_ci_tools does, on every change to a file it reads, so a case here would
+# only reach that same verdict a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_tools_test.
@@ -47,6 +47,8 @@ UV=4e5f60718293a4b54e5f60718293a4b54e5f60718293a4b54e5f60718293a4b5
 UV_ARCHIVE=60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PLUGIN=718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
 REGISTRY=ghcr.io/example/fixture/ci
+WATCHMAN=93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a93a4b5c6d7e8f90a
+WATCHMAN_ARCHIVE=a4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1ba4b5c6d7e8f90a1b
 TOOL_URL=https://github.com/example/tool/releases/download/v1.0.0/tool_1.0.0_linux_amd64.tar.gz
 JJ_URL=https://github.com/example/jj/releases/download/v5.5.5/jj-v5.5.5-x86_64.tar.gz
 BUN_URL=https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-9.9.9.tgz
@@ -312,8 +314,29 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the row and the six words the helper serves" \
-  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
+check "names the row and the seven words the helper serves" \
+  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist.")"
+
+echo "case: ar-remote is not a manifest source"
+root=$(fixture shape-ar-remote)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: remote
+    version: 1.0.0
+    digest: $BUN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ar-remote
+    max_time: 60
+YAML
+run_gate "$root"
+check "refuses ar-remote as a row source" "$(is "$status" 1)"
+check "names the rejected source" \
+  "$(contains "$out" "the remote row's second_source is ar-remote")"
 
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
@@ -390,6 +413,89 @@ root=$(fixture pin-jj-digest-agrees)
 pins "$root" 9.9.9 github:example/jj@5.5.5 6.6.6 "$UV_ARCHIVE" 4.4.4 1.0.0 "$TOOL" 1.0.0 "$TOOL" "$JJ_ARCHIVE"
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
+
+# watchman_row <root> [version] [primary_digest]: appends a watchman row in the shape of the
+# manifest's, its digest of the binary inside the release zip and its primary_digest of the zip.
+# watchman_pins <root> [ARG WATCHMAN_TOOL] [ARG WATCHMAN_SHA256]: appends the two ARGs that row
+# answers to, a value of "-" leaving that ARG out. The green fixture writes neither, which is the
+# tree in which the gate reads neither ARG.
+watchman_row() {
+  local version=${2:-7.7.7}
+  local url="https://github.com/example/watchman/releases/download/v$version/watchman-v$version-linux.zip"
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: watchman
+    version: $version
+    digest: $WATCHMAN
+    digest_of: the binary inside the release zip
+    primary_source: github-release
+    primary: $url
+    primary_digest: ${3:-$WATCHMAN_ARCHIVE}
+    primary_digest_of: the release zip, whole
+    primary_member: watchman-v$version-linux/bin/watchman
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $url
+    mirror_member: watchman-v$version-linux/bin/watchman
+YAML
+}
+watchman_pins() {
+  local tool=${2:-github:example/watchman@7.7.7} sha256=${3:-$WATCHMAN_ARCHIVE}
+  [ "$tool" = - ] || printf 'ARG WATCHMAN_TOOL=%s\n' "$tool" >> "$1/packages/daemon/docker/worker.Dockerfile"
+  [ "$sha256" = - ] || printf 'ARG WATCHMAN_SHA256=%s\n' "$sha256" >> "$1/packages/daemon/docker/worker.Dockerfile"
+}
+
+echo "case: rule 2 — the watchman row agrees with ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256"
+root=$(fixture pin-watchman-agrees)
+watchman_row "$root"
+watchman_pins "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts the watchman row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 2 — the watchman row and ARG WATCHMAN_TOOL disagree"
+root=$(fixture pin-watchman-version)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.8
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both values and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the watchman row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG WATCHMAN_TOOL=github:example/watchman@7.7.8, whose version is 7.7.8.")"
+check "and says which to move" "$(contains "$out" "move this row and the watchman-aarch64 row to the ARG's version, or the ARG to the row's.$")"
+
+echo "case: rule 2 — the watchman row's primary_digest and ARG WATCHMAN_SHA256 disagree"
+# The row's own `digest` is of the binary inside the zip, so the literal that answers to the ARG
+# is `primary_digest`: both are the digest of the release zip the binary comes out of.
+root=$(fixture pin-watchman-digest)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.7 "$WATCHMAN"
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names both digests and both files" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the watchman row's primary_digest is $WATCHMAN_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG WATCHMAN_SHA256=$WATCHMAN.")"
+check "and says one admits what the other refuses" \
+  "$(contains "$out" 'one of the two admits bytes the other refuses')"
+
+echo "case: rule 2 — a watchman row and a Dockerfile that declares no ARG WATCHMAN_SHA256"
+# Without this refusal, deleting the ARG would leave the row its own pin, and the image and the
+# tests would install two zips the gate no longer compares.
+root=$(fixture pin-watchman-sha256-missing)
+watchman_row "$root"
+watchman_pins "$root" github:example/watchman@7.7.7 -
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the ARG it lacks and the row that answers to it" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG WATCHMAN_SHA256=<value>, and the watchman row of .github/ci-tools.yaml carries what it pins$")"
+
+echo "case: rule 2 — a watchman row and a Dockerfile that declares no ARG WATCHMAN_TOOL"
+root=$(fixture pin-watchman-tool-missing)
+watchman_row "$root"
+watchman_pins "$root" -
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the ARG it lacks and the row that answers to it" \
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG WATCHMAN_TOOL=<value>, and the watchman row of .github/ci-tools.yaml carries what it pins$")"
 
 # arm64_row <root> <name> <version>: appends the arm64 build of a tool at that version, in the
 # shape the manifest's -aarch64 rows take, with URLs that hold the version so rule 1 reads nothing
@@ -1140,8 +1246,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the row and the four words a primary is written in" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
+check "names the row and the five words a primary is written in" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary.")"
 check "and says why those two words are second sources" \
   "$(contains "$out" 'are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone.')"
 
@@ -1166,7 +1272,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row, the word and the side it was written on" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary.")"
 
 echo "case: rule 3 — an action that fetches a covered release asset no row names"
 root=$(fixture reach-unnamed-asset)
@@ -1680,6 +1786,55 @@ jobs:
 YAML
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
+
+# node_row <root>: a row whose primary is written in nodejs-dist, the word Node's tarballs are read
+# with, and whose copy is filled from that same address, as the node rows of the manifest are.
+NODE_URL=https://nodejs.org/dist/v8.8.8/node-v8.8.8-linux-x64.tar.xz
+node_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: node
+    version: 8.8.8
+    digest: $SOLO
+    digest_of: the release tarball, whole
+    primary_source: nodejs-dist
+    primary: $NODE_URL
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $NODE_URL
+    mirror_member: ""
+YAML
+}
+
+echo "case: rule 1 — a nodejs-dist primary, its copy filled from that address"
+root=$(fixture shape-nodejs-dist)
+node_row "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts the node row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 3 — a nodejs.org fetch no row names, beside the node row's own"
+# nodejs-dist is a URL word that is not github-release, so the node row's host is a download host
+# as get.pulumi.com is: the row's own address passes and another address on that host is refused.
+root=$(fixture reach-nodejs-dist)
+node_row "$root"
+cat > "$root/.github/scripts/fetch-node.sh" <<SCRIPT
+#!/usr/bin/env bash
+curl -fsSLO $NODE_URL
+curl -fsSLO https://nodejs.org/dist/v9.9.9/node-v9.9.9-linux-x64.tar.xz
+SCRIPT
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the line and the host" \
+  "$(contains "$out" "^.github/scripts/fetch-node.sh:3: this file fetches a download from nodejs.org at https://nodejs.org/dist/v9.9.9/node-v9.9.9-linux-x64.tar.xz, and no row of .github/ci-tools.yaml names that URL.")"
+check "names the row whose address put that host in the set" \
+  "$(contains "$out" "That host is named by the node row.s primary, and a tool CI installs from a service a row names is fetched at the row.s own address")"
+check "and refuses that one alone, so the row's own address passes" \
+  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 
 echo "case: a no_second_source entry allows the one URL it names"
 root=$(fixture decline-allows)

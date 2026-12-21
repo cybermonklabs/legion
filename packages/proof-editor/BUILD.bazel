@@ -3,7 +3,8 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
 # tests/biome-coverage.test.ts asks git which files of src/ it tracks (git ls-files), so the copy is
 # a repository whose index holds what the checkout's does, and runs the root's Biome over them with
-# biome.json; tests/check-copies.test.ts copies biome.json and .gitignore into the trees it checks;
+# biome.json; tests/check-copies.test.ts copies biome.json, the sleep plugin that it names and
+# .gitignore into the trees it checks;
 # tests/patched-dependencies.test.ts and tests/clipboard-paste.test.ts read the root manifest,
 # bun.lock and the patches; tests/entries.test.ts draws the dashboard's
 # display-tree fixture. One process runs all 101 files: about 160 s on 24 cores here, and more than
@@ -30,6 +31,10 @@ bun_test(
         "//patches:tree",
     ],
     git_index = True,
+    tools = [
+        "node",
+        "tar",
+    ],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over
@@ -42,6 +47,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 # Job test-arm64: the copies' check (`bun run check:copies`): each file of src/ copied from another
@@ -51,6 +57,7 @@ bun_script_test(
     name = "check_copies",
     data = glob(["**"]) + ["//:biome_config"],
     script = "check:copies",
+    tools = ["node"],
 )
 
 # The sources a package that imports @legion/proof-editor reads: the modules its exports map

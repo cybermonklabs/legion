@@ -1,17 +1,19 @@
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # Job test-arm64: the remote cache's decision, the real start of a stand-in
 # bazel-remote over owned sockets, its prefix, credentials and HTTPS path, the failed starts that
 # leave Bazel unconfigured, the drain's wait for queued uploads and its count of the job's remote
-# hits, and the stop of the owned process alone. The harness runs the host go's go test on one file
-# that imports the standard library alone.
-harness_test(
+# hits, and the stop of the owned process alone. The harness runs the declared go's go test on one
+# file that imports the standard library alone.
+tool_harness_test(
     name = "remote_cache_test",
     src = "remote-cache.test.sh",
     data = [
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
     ],
+    tools = ["go"],
 )
 
 # Job test-arm64: the test Docker of a requires-docker test (test-docker.sh), started and stopped as
@@ -31,35 +33,54 @@ harness_test(
     ],
 )
 
-# Job test-arm64 (after the leg's setup-bazel step): the downloader config home-rc.sh
-# writes, read by the repository's pinned Bazel from a fixture home in a fixture repository's
-# checkout and in a detached worktree of its older commit, through a stand-in for mirror.bazel.build
-# and github.com: the mirror first, the GitHub URL second, the registry's integrity over both, and
-# every other URL left alone. It starts Bazel itself, outside the sandbox, and resolves the rest of
-# the module graph from the Bazel Central Registry. Its deadline is above the harness's go test
-# bound of 10 minutes, so a stalled case is named by go.
+# Job test-arm64: setup-bazel's host go, from a stand-in bazel and a stand-in Go SDK that exists
+# only once fetched, with no command that analyses a target and no startup option of its own on
+# any, GOROOT as the SDK repository's path also where it links into a repository contents cache,
+# and each broken copy (a repository map that fails or lacks a repository, a failed fetch or info, a
+# missing defs.bzl or one naming no SDK, a missing SDK, another version, a GOROOT of another go, a
+# go.work with no version) failing by name; and the Go version the jobs' cache keys read from
+# go.work, which refuses one with no patch number.
+harness_test(
+    name = "host_go_test",
+    src = "host-go.test.sh",
+    data = [
+        "go-version.sh",
+        "host-go.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: the downloader config home-rc.sh writes, read by the pinned bazelisk and Bazel in a
+# fixture checkout and in its detached base worktree, each choosing its Bazel from .bazelversion
+# through bazelisk's cache as setup-bazel lays it out. A local stand-in proxy serves the fixture
+# archives, and the pinned registry supplies Bazel's own module graph, so the test reaches no
+# network.
 harness_test(
     name = "downloader_config_test",
     src = "downloader-config.test.sh",
     data = [
         "home-rc.sh",
         "testdata/downloader-config_test.go",
+        "//bazel/tools:bazel",
+        "//bazel/tools:bazelisk",
+        "//bazel/tools:go",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
     ],
     deadline = 900,
-    env_inherit = [
-        "BAZELISK_HOME",
-        "BAZELISK_VERIFY_SHA256",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {
+        "DOWNLOADER_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
+        "DOWNLOADER_BAZELISK": "$(rlocationpath //bazel/tools:bazelisk)",
+        "DOWNLOADER_GO": "$(rlocationpath //bazel/tools:go)",
+        "DOWNLOADER_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
+    },
+    tags = ["block-network"],
 )
 
 # Job test-arm64: the gofmt check of the two Go test files under this action, which their test
-# scripts run outside every module: gofmt -l over the files (.github/scripts/gofmt-check.sh);
-# //:go_work holds go.work's Go version, which is the gofmt's on PATH.
-harness_test(
+# scripts run outside every module: gofmt -l over the files (.github/scripts/gofmt-check.sh), with
+# the declared gofmt (the SDK's, which go.work selects).
+tool_harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = [
@@ -69,8 +90,8 @@ harness_test(
     data = [
         "testdata/downloader-config_test.go",
         "testdata/remote-cache_test.go",
-        "//:go_work",
     ],
+    tools = ["gofmt"],
 )
 
 # The scripts that write a job's ~/.bazelrc, read by the selector's base-worktree control.
@@ -97,11 +118,6 @@ exports_files(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
-    data = [
-        "//tools/bazelci/cmd/runtime-inputs:all_files",
-        "//tools/bazelci/inputidentity:all_files",
-        "//tools/bazelci/runtimeinputs:all_files",
-    ],
     visibility = ["//visibility:public"],
 )
 
@@ -113,10 +129,5 @@ filegroup(
         ["**"],
         exclude = ["BUILD.bazel"],
     ),
-    data = [
-        "//tools/bazelci/cmd/runtime-inputs:all_files",
-        "//tools/bazelci/inputidentity:all_files",
-        "//tools/bazelci/runtimeinputs:all_files",
-    ],
     visibility = ["//visibility:public"],
 )

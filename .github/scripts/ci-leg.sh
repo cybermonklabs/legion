@@ -52,8 +52,8 @@
 #             fact; docker, the entry's fact that the part holds a requires-docker test or that
 #             targets.py gave the leg the canary's step, so the leg starts the test Docker and runs
 #             its canary first (ci.yaml); and, for each tool an install step of ci.yaml puts at a
-#             path its tests read from a variable and puts on no PATH (so the runner's identity,
-#             LEGION_RUNNER_TOOLS, is the same with it or without it), <tool>=true where the entry's
+#             path its tests read from a variable and puts on no PATH (so the platform identity,
+#             LEGION_PLATFORM, is the same with it or without it), <tool>=true where the entry's
 #             env_inherit (the variables the part's tests, and the rules their data reaches,
 #             declare) holds that variable, else <tool>=false: uv (LEGION_TEST_UV) and
 #             docker-plugin (ENVOY_INFRA_DOCKER_PLUGIN), so a leg installs only what its tests read
@@ -118,7 +118,7 @@
 #             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; in a test-x86_64 leg whose entry's env_inherit
-#             holds LEGION_TEST_OMP (Oh My Pi has a linux-x64 build alone, and no other job
+#             holds LEGION_TEST_OMP (Oh My Pi's only Linux build is linux-x64, and no other job
 #             installed it before), the Oh My Pi build .omp-pin names,
 #             from Bazel's declared repository of it (//bazel/tools:omp, held to the worker image's
 #             ARG OMP_SHA256), which reads the archive from the repository cache setup-bazel
@@ -136,9 +136,13 @@
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
-#             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
-#             leg, dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only
-#             the browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             evidence step converts to test2json events; for a part with a Go test, the Go
+#             SDK's test2json that conversion runs, so it runs no go command: built by Bazel as
+#             //bazel/go:test2json, copied to $RUNNER_TEMP/test2json and named in leg/test2json
+#             (a failed build is a warning that leaves no leg/test2json, and the evidence step
+#             then fails by name); and, in a test-x86_64 or test-browser leg,
+#             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
+#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -383,6 +387,13 @@ validate_selection() {
     export REGISTRY_BASE_SHA="$LEGION_BASE_SHA"
   fi
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
+  # The external tests that read the job's Postgres inherit this (bazel/go/services.bzl#JOB_URLS).
+  # Those tagged no-sandbox write it from outside the sandbox, so their test binaries share one test
+  # connection budget for that server rather than one each under their own TMPDIR; a sandboxed one
+  # could not, since the sandbox mounts the runner's home, which holds $RUNNER_TEMP, read-only.
+  if [ -n "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
+    export DISPATCH_TEST_SLOTS_DIR="$RUNNER_TEMP/dispatch-test-slots"
+  fi
 }
 
 # frozen_rc: fails unless runtime.bazelrc is the file the service step froze.
@@ -492,7 +503,7 @@ cmd_prepare() {
     build_envoy_stack "$stack"
   fi
   # env_inherit, not an attr query of the part: a timed service test inherits its service's
-  # variables. Oh My Pi has a linux-x64 build alone.
+  # variables. Oh My Pi's only Linux build is linux-x64.
   if [ "$job" = test-x86_64 ] && inherits LEGION_TEST_OMP; then
     prepare_omp
   fi
@@ -509,12 +520,45 @@ cmd_prepare() {
   if [ -n "$stamped" ]; then
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
+  # The part's Go tests, whose executed results the evidence step converts to test2json events,
+  # with the Go SDK's test2json this step builds for it.
   mkdir -p "$legdir"
   go_tests > "$legdir/go-tests"
+  if [ -s "$legdir/go-tests" ]; then
+    prepare_test2json
+  fi
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
   esac
+}
+
+# prepare_test2json: the Go SDK's test2json, //bazel/go:test2json (bazel/go/sdk_command.bzl), which
+# the remote cache serves, copied out of Bazel's output tree to $RUNNER_TEMP/test2json, and that
+# path recorded in leg/test2json, from which leg-evidence.sh runs it. The runner's
+# `go tool test2json` would build it into the job's Go build cache first: the SDK ships none. The
+# binary is bazel-bin/bazel/go/test2json, the file the rule declares under its own name; no cquery
+# reads it, since cquery takes test:ci's options and its run would discard the build's analysis.
+# A failure here is a warning and leaves no leg/test2json: the tests still run, and the evidence
+# step fails, naming leg/test2json, once it has a Go result to convert, as a failed conversion
+# failed it before. The copy replaces an earlier one (Bazel leaves its outputs read-only), so a
+# second prepare in one RUNNER_TEMP passes.
+prepare_test2json() {
+  local bin why=
+  rm -f -- "$legdir/test2json"
+  if ! bazel build --config=ci //bazel/go:test2json; then
+    why="building //bazel/go:test2json failed"
+  elif ! bin=$(bazel info --config=ci bazel-bin); then
+    why="reading bazel-bin for //bazel/go:test2json failed"
+  elif [ ! -x "$bin/bazel/go/test2json" ]; then
+    why="//bazel/go:test2json built no executable $bin/bazel/go/test2json"
+  elif ! cp -f -- "$bin/bazel/go/test2json" "$RUNNER_TEMP/test2json"; then
+    why="copying //bazel/go:test2json to $RUNNER_TEMP/test2json failed"
+  fi
+  if [ -n "$why" ]; then
+    echo "::warning::ci-leg: $job leg $leg: $why, so the evidence step fails when it has a Go result to convert" >&2
+    return 0
+  fi
+  printf '%s\n' "$RUNNER_TEMP/test2json" > "$legdir/test2json"
 }
 
 # holds <label>: true when the part holds the label.
@@ -723,14 +767,16 @@ cmd_service() {
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
     [ -s "$rc" ] || fail "runtime-inputs services wrote no $rc"
   fi
-  # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
-  # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
-  # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
-  # bytes, and only the targets that read it inherit it), and target data, declared tools,
-  # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
-  # workflow comment is not a runtime dependency. Uncovered host, Docker/kernel and job-service
-  # inputs keep their targets external.
+  # A cacheable test runs with one constant PATH (.bazelrc): it runs a declared tool's program only
+  # as that declared tool, keyed by its pin, and the image's copies of those programs refuse there
+  # (the job's undeclared-tools step); the image's other programs key no test. The container is
+  # keyed by the command above (a Playwright browser leg's by `runtime-inputs browser <lane>`, its
+  # container's image and options, prepared contracts, tools and PostgreSQL server, so the
+  # cacheable shards key them), a tool a test finds through a LEGION_TEST_* path by that path (its
+  # install names the pinned bytes, and only the targets that read it inherit it), and target
+  # data, declared tools, arguments and execution configuration by Bazel itself. Do not hash the
+  # caller: an unrelated workflow comment is not a runtime dependency. Uncovered host,
+  # Docker/kernel and job-service inputs keep their targets external.
   local lines=()
   if [ "$job" = test-arm64 ]; then
     lines+=("test:ci --test_env=GOCACHE=/home/runner/.cache/go-build")

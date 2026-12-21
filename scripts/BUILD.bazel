@@ -196,6 +196,7 @@ bun_script_test(
         allow_empty = True,
     ),
     directory = "",
+    tools = ["node"],
 )
 
 # The files of scripts/e2e beside its lib package, which the suites and the typecheck of
@@ -236,6 +237,12 @@ exports_files(
         "//packages/pi-legion:__pkg__",
         "//packages/pi-shared:__pkg__",
     ],
+)
+
+# //:bun_install_inputs holds the manifest of every workspace package.
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
 )
 
 # The merge-order script, for the wrapper of //packages/daemon:worker_image, which runs it to set

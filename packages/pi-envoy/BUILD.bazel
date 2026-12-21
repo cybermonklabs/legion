@@ -118,9 +118,10 @@ bun_test(
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
 # server of the target's own (the nats service, which gives LEGION_TEST_NATS_URL): cards and a
 # person's Send, the session surface's frames, a live stop, and a session's tmux place, which runs
-# the binary in a tmux of its own: the declared tmux tool, first on PATH, which the session also
-# runs from inside its pane. session-surface-omp.test.ts needs a process where no file mocked the
-# `nats` package before it, as envoy.test.ts does; this lane holds no such file.
+# the binary in a tmux of its own: the declared tmux tool, which names its wrapper in
+# LEGION_TEST_TMUX, the tmux the case runs and links first on the pane's PATH for the session.
+# session-surface-omp.test.ts needs a process where no file mocked the `nats` package before it, as
+# envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
     timeout = "long",
@@ -144,6 +145,7 @@ bun_script_test(
         "//packages/contracts:api_documents",
     ],
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # The test-x86_64 leg retains //packages/pi-envoy:pack's tarball in its undeclared outputs.
@@ -156,6 +158,7 @@ bun_script_test(
     ],
     data = _PACK_DATA + _PACKS,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,

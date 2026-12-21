@@ -159,7 +159,7 @@ go_test(
     # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
+    # runner's tools (LEGION_PLATFORM, and the tools it declares) against stand-ins in its temporary directories, and
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
     # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
@@ -217,8 +217,9 @@ go_test(
 # The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
 # listener with the host go from its sources (listener_go_srcs), and the config reloader from its
 # pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool). helm is the declared tool
-# (bazel/tools/defs.bzl), first on PATH, which the tests run where it answers their pinned version.
+# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
+# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
+# tests run it where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
@@ -236,7 +237,10 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
-    tools = ["helm"],
+    tools = [
+        "helm",
+        "pyyaml",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

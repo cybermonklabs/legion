@@ -1,5 +1,5 @@
 {
-  "comment": "Packages for Ubuntu 24.04 on both CI architectures, each unpacked without installation: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links. Each fallback must serve the same SHA-256. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
+  "comment": "Debian packages unpacked without installation or maintainer scripts, for Ubuntu 24.04 on both CI architectures: postgresql, the PostgreSQL 18 clients and their matching libpq; tmux, Ubuntu's tmux with the libevent and libutempter it links; iproute2, Ubuntu's ip with the libbpf, libelf, libmnl and libcap it links; and Ubuntu's own tar and patch, the declared tools a cacheable test runs in place of the runner image's (whose bytes no key holds). Each fallback must serve the same SHA-256; an Ubuntu package's second URL is Launchpad's copy, which outlives the archive pool's. The repository resolves the actual host-library closure and declares its watched byte digests as host-runtime.json.",
   "packages": {
     "postgresql": {
       "amd64": [
@@ -71,6 +71,15 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_amd64.deb"
           ],
           "sha256": "46c0dfbfeca19ba0773398d654b7e7225b178f26b414f0e2f8250519551bfb32"
+        },
+        {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2.2",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb"
+          ],
+          "sha256": "b67a6df2bdab61d273eabebd208bb6a3fb12618a390a067e1ee305a409ff03d9"
         }
       ],
       "arm64": [
@@ -100,6 +109,63 @@
             "https://launchpad.net/ubuntu/+archive/primary/+files/libutempter0_1.2.1-3build1_arm64.deb"
           ],
           "sha256": "ba9c2f6b051d47fe3b34dbeac8fe34ac87853dd34eae1492aa034e56de511186"
+        },
+        {
+          "name": "libtinfo6",
+          "version": "6.4+20240113-1ubuntu2.2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb"
+          ],
+          "sha256": "00570dce13bd89b31e4f433001fb0a55436e57a76370afbae6c5ac491b3dd3e9"
+        }
+      ]
+    },
+    "tar": {
+      "amd64": [
+        {
+          "name": "tar",
+          "version": "1.35+dfsg-3ubuntu0.5",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/tar_1.35+dfsg-3ubuntu0.5_amd64.deb"
+          ],
+          "sha256": "179af9f65a1823b510bd298b4007b7948b339c939e5e2bd48c1d441051c4d8ef"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "tar",
+          "version": "1.35+dfsg-3ubuntu0.5",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/tar_1.35+dfsg-3ubuntu0.5_arm64.deb"
+          ],
+          "sha256": "615f7cd4df806ad057c15000fbe676af9067e9adecbb0b02c80185a1440f8f08"
+        }
+      ]
+    },
+    "patch": {
+      "amd64": [
+        {
+          "name": "patch",
+          "version": "2.7.6-7ubuntu0.24.04.2",
+          "urls": [
+            "https://archive.ubuntu.com/ubuntu/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_amd64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_amd64.deb"
+          ],
+          "sha256": "a8741fed962a5999e88e93d41710c750efbca63ff2f47ee5e032bbbd8d526cf9"
+        }
+      ],
+      "arm64": [
+        {
+          "name": "patch",
+          "version": "2.7.6-7ubuntu0.24.04.2",
+          "urls": [
+            "https://ports.ubuntu.com/ubuntu-ports/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb",
+            "https://launchpad.net/ubuntu/+archive/primary/+files/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb"
+          ],
+          "sha256": "4a553e82ea4277bdf514e45c6c3cb2fc3a467756dc8a670ca2ce7a70aad4ccfb"
         }
       ]
     },

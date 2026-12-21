@@ -30,6 +30,7 @@ go_test(
     # Under race on x86_64, as main's daemon-go race unit ran it.
     race = "on",  # keep
     tags = ["x86_64"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/envoy/testexec",

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The src of a harness_test that runs in the checkout (bazel/sh/defs.bzl, checkout = True), and of
 # a step_test: a harness or a step that reads what no runfiles tree holds (git's index and HEAD,
-# the node_modules that bun install wrote, the tracked files of the whole tree, the binaries and
-# the Docker daemon a job's earlier steps left on the runner) runs from the checkout, as the job
-# runs it there. The checkout is where the .bazelversion runfile links to (//:bazel_pins), as in
-# bazel/bun/runner.sh's --checkout, or, for a target that names the source_tree tool
-# (bazel/tools/defs.bzl), the tree of its declared files that with-tools.sh made
-# (LEGION_TEST_CHECKOUT). Such a target is tagged no-sandbox, and its data names every file it
-# reads, which is what the tool hashes; no sandbox holds the run to that list.
+# the node_modules the bun_checkout tool publishes into the checkout, the tracked files of the
+# whole tree, the binaries and the Docker daemon a job's earlier steps left on the runner) runs
+# from the checkout, as the job runs it there. The checkout is where the .bazelversion runfile
+# links to (//:bazel_pins), as in bazel/bun/runner.sh's --checkout, or, for a target that names the
+# source_tree tool (bazel/tools/defs.bzl), the tree of its declared files that with-tools.sh made
+# (LEGION_TEST_CHECKOUT). Its data names every file it reads, which is what the tool hashes; a
+# no-sandbox target runs outside the sandbox, so only that list holds it to its inputs.
 #
 # Usage (the target's args):
 #   checkout.sh [--in <directory>] <script from the root> [<argument>...]

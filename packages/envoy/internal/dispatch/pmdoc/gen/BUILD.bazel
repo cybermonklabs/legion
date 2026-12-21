@@ -1,6 +1,7 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_step_test")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
 # each fixture and schema copy it writes with the committed one in the pmdoc package). It reads and
@@ -44,6 +45,7 @@ bun_script_test(
     directory = "packages/envoy",
     overlay = API_GENERATED,
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
@@ -76,10 +78,10 @@ harness_test(
 # package: `bash gen/differential.sh --base <base> --out <dir> --rendering-reported`, the base
 # the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
 # pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
-# bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
-# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install.
-step_test(
+# the declared bun through the checkout's node_modules, so it runs in the checkout, where the
+# bun_checkout tool publishes the declared Bun install first. Its data are what it reads: the envoy
+# module (pmdoc, its corpus and gen/) and the proof editor's sources.
+tool_step_test(
     name = "differential",
     command = [
         "bash",
@@ -91,7 +93,6 @@ step_test(
         "--rendering-reported",
     ],
     data = [
-        "//:bun_install_inputs",
         "//packages/envoy:tree",
         "//packages/proof-editor:srcs",
     ],
@@ -102,6 +103,10 @@ step_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
     ],
 )
 
