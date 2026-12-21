@@ -28,9 +28,14 @@ It is presented under RFC 9449's DPoP scheme
 — `Authorization: DPoP <token>` with a `DPoP:` proof header signed by the key the token is bound to
 — because that RFC refuses a DPoP-bound token presented under any other scheme;
 the server decides a request by its scheme before it reads any token, so such a presentation is never retried as a bearer, and a bearer is never sent to this check.
-The server asks the broker what the token is (RFC 7662 introspection on `/v1/oauth/introspect`, presenting the same projected ServiceAccount token `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names as the approval relays do, one affirmative answer reused for five seconds from the broker's answer) and checks the proof against the `jkt` that answer carries.
-A revoked token therefore stops resolving within five seconds of the introspection that last called it live, not of the revocation:
-an introspection already in flight when the token is revoked is remembered from the moment it completes, and it may take up to five seconds to complete.
+The server asks the broker what the token is (RFC 7662 introspection on `/v1/oauth/introspect`, presenting the same projected ServiceAccount token `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names as the approval relays do) and checks the proof against the `jkt` that answer carries.
+A live answer is reused until its deadline:
+the moment Dispatch sent that introspection, on its monotonic clock, plus the answer's `valid_for`, at most eight seconds.
+Every request is held to that one deadline, whether it opened the introspection, waited on it or found the answer cached, and Dispatch checks it again after the proof's replay record is written.
+An answer that runs out while that record is written has Dispatch ask the broker once more, and the request is decided on that answer, held to its own deadline: the proof is not checked again, the answer must name the same `jkt` (`401 BROKER_TOKEN_KEY_MISMATCH` otherwise), and an answer that is not live is refused as any is.
+An answer that names no `valid_for` (a broker built before it), names a count outside 0 to 8, or runs out before the request is admitted, the answer asked for again included, is `503 BROKER_UNAVAILABLE`;
+an answer whose `valid_for` is 0 is `401 BROKER_TOKEN_NOT_ACTIVE`, or `503 BROKER_UNAVAILABLE` where its person's not-held deadline has passed.
+A revoked token therefore stops resolving at most eight seconds after the last introspection Dispatch sent before the revocation, however long that introspection took to answer.
 The proof's `htu` must name one of the origins Dispatch is reached at, plus the request's path:
 `DISPATCH_SERVER_URL`'s origin, a served address (`DISPATCH_SERVED_ORIGINS` in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), or one `DISPATCH_PROOF_ORIGINS` adds, a comma-separated list of origins such as the in-cluster address pods and daemons call, since a client signs the URL it calls.
 A proof may name any of them at any `Host`, so an agent whose Dispatch URL is a served address signs for that address.
@@ -62,7 +67,8 @@ A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `iss
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may also hold `issue-create`, and may request either without `person`.
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
-A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
+The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
+With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
@@ -123,7 +129,7 @@ Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_
 That setting controls enforcement, not grants, and is off by default.
 With it on, issue creation requires `person` or `issue-create` within existing project access; with it off, existing create behavior remains (`refuseIssueCreateWithoutScope`).
 Neither scope bypasses P0 or parent rules.
-Apart from Dispatch sign-ins and marked controller tokens, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
+Apart from Dispatch sign-ins and the token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
 Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
 
@@ -189,7 +195,7 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 - A read entry's token, or one narrowed from a pod's, a GitHub workflow's or a Google machine's identity token, which no person's revoke ends: taking its entry out of the broker's settings, which the broker reads when it starts, so a restart refuses its next trade, and waiting for the token to expire.
   For a read entry's token, take its entry out of `BROKER_EXCHANGE_READ_ACCOUNTS`.
   For one narrowed from a pod's, take the pod's entry out of `BROKER_EXCHANGE_ACCOUNTS`, or out of `BROKER_EXCHANGE_READ_ACCOUNTS` for a read entry's pod.
-  For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account out of `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreateAccounts` in `internal/cipher/identity/kubernetes/settings.go`).
+  For an entry taken out of `BROKER_EXCHANGE_ACCOUNTS`, take its account's pair out of `BROKER_EXCHANGE_ISSUE_CREATE_PODS` too where that setting names it: the broker does not start when that setting names an account that no `BROKER_EXCHANGE_ACCOUNTS` entry lists (`markIssueCreatePods` in `internal/cipher/identity/kubernetes/settings.go`).
   For one narrowed from a GitHub workflow's, take the workflow's entry out of `BROKER_EXCHANGE_WORKFLOWS`.
   For one narrowed from a Google machine's, take the machine's account out of `BROKER_VM_SERVICES`, since the broker mints a token for every account that setting lists, whether or not `BROKER_VM_EXCHANGE_ACCOUNTS` names it.
   Take that account out of `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` too, wherever they name it: the broker does not start when one of them names an account `BROKER_VM_SERVICES` does not list.
@@ -200,7 +206,8 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
-The revocation bound for resolving a read-only broker token is documented at `ciphertoken.AffirmativeCacheTTL` (`internal/ciphertoken/brokertoken.go`).
+Dispatch stops serving a read-only broker token at most eight seconds after the broker ends it: Dispatch reuses a live answer for its `valid_for`, at most eight seconds, counted from its own send of the introspection that gave it, so an introspection in flight when the token ends spends its time from that validity.
+The code documents that bound at `ciphertoken.CacheCapacity` (`internal/ciphertoken/brokertoken.go`) and `ciphertoken.ValidFor` (`internal/ciphertoken/introspect.go`).
 
 The other mounts outside the table read no broker token: `/ws/doc/{room}` answers a read-only broker token `401`, and `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics` take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
