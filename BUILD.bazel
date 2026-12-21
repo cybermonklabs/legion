@@ -1,7 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle")
+load("//bazel:tracked_tree.bzl", "tracked_tree")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load("//bazel:tracked_tree.bzl", "tracked_tree")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
