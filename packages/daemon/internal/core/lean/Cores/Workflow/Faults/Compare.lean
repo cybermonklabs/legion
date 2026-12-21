@@ -466,8 +466,8 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
             verdict := row.verdict, summary := row.summary, body := row.report } ended worked
         let updated := st.s.tasks.getD ti default
         let head := mainHead t pr
-        let next := { updated with passedHead := head,
-          passedHeadOnMain := updated.passedHeadOnMain && head == updated.passedHead }
+        let next := { updated with
+          passedHead := head, passedHeadOnMain := updated.passedHeadOnMain && head == updated.passedHead }
         st := { st with s.tasks := putTask st.s.tasks ti next }
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
