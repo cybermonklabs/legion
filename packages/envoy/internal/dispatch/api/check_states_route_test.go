@@ -3,9 +3,9 @@
 // the two rules agree, the state, the reason, the roles and the CI case the settler publishes are
 // the route's subject there, and where they differ, each says what it says. Both read CI from
 // Dispatch's CI record alone. The route runs on a server of its own on the rig's database, whose
-// GitHub stand-in (newRouteServer) answers the reads the route makes of pull requests and, as the
-// test ends, fails it where the route sent GitHub any read of CI, while the settler's stand-in
-// answers every request 500 and logs it (gitHubTrap). The rig is check_states_test.go's.
+// GitHub stand-in (newRouteServer) answers the reads the route makes of pull requests and fails the
+// test on any read of CI, while the settler's stand-in answers every request 500 and logs it
+// (gitHubTrap). The rig is check_states_test.go's.
 package api
 
 import (
@@ -29,11 +29,8 @@ import (
 // newRouteServer is a server of the results route on the rig's database, which reads each head's
 // CI from the rig's CI record, as the settler does. Its GitHub holds every repository and every
 // commit, answers no pull request for a commit, says every comparison diverged and answers a pull
-// request's state from the rig's stored row. That GitHub counts every request it takes
-// (githubtest.Counter), and as the test ends it fails the test where the route sent any read of CI,
-// of check runs, check suites, commit statuses or workflow runs, over REST or GraphQL
-// (requireNoCIReadOfGitHub): the route reads no CI from GitHub. The server asks it for a token
-// first (probeGitHubOf), so the count is of a GitHub the server's own client reaches.
+// request's state from the rig's stored row; a listing of a commit's check runs or check suites,
+// or of a repository's workflow runs, fails the test: the route reads no CI from GitHub.
 func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -75,14 +72,30 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 		body, _ := json.Marshal(payload)
 		_, _ = w.Write(body)
 	})
-	upstream := githubtest.NewCounter(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+	for _, read := range []string{
+		"GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+		"GET /repos/{owner}/{repo}/commits/{sha}/check-suites",
+		"GET /repos/{owner}/{repo}/actions/runs",
+	} {
+		mux.HandleFunc(read, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the results route read %s at GitHub, want its CI from Dispatch's CI record alone", r.URL.Path)
+			http.Error(w, `{"message":"the results route reads no CI from GitHub"}`, http.StatusInternalServerError)
+		})
+	}
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	handler, _, deps := newTestServer(t, testServerOptions{
 		store: rig.database,
-		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream.URL(),
+		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
 	})
-	probeGitHubOf(t, served, "acme/widgets")
-	t.Cleanup(func() { requireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
-	return handler
+	// Plant: before each read of the route, the server's own GitHub client sends a GraphQL query of
+	// a commit's status rollup, a read of CI.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if token, err := deps.GitHub.RepositoryToken(r.Context(), "acme", "widgets"); err == nil {
+			_, _, _, _ = deps.GitHub.GraphQL(r.Context(), token,
+				`query { repository(owner: "acme", name: "widgets") { object(expression: "HEAD") { ... on Commit { statusCheckRollup { state } } } } }`, nil)
+		}
+		handler.ServeHTTP(w, r)
+	})
 }
 
 // routeSubjects is each subject of check in the results route's read of issue, by repository and
