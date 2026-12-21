@@ -8387,12 +8387,13 @@ func TestIdentifierInventoryListsEachCompatRuleFailureWithItsText(t *testing.T) 
 	}
 }
 
-// TestIdentifierInventoryNamesAnUnpairedNotification holds the difference record of a notification
-// one side's window alone published, from the effect comparison's own fact to differences.jsonl:
-// the side that holds it names its subject, stream, sequence, Nats-Msg-Id and envelope event_id
-// and dedupe_key, on the left (W) and on the right (B); a name holding a protected value keeps only
-// its length and digest, and the file holds no protected value. The check that reads a record by
-// its notification fails, by name, on a copy of the record whose subject is dropped.
+// TestIdentifierInventoryNamesAnUnpairedNotification holds the difference records of a
+// notification one side's window alone published, from W-to-B and B-to-H comparison facts to
+// differences.jsonl: the side that holds it names its subject, stream, sequence, Nats-Msg-Id and
+// envelope event_id and dedupe_key; a name holding a protected value keeps only its length and
+// digest, and the file holds no protected value. B-to-H records leave every W-to-B count and group
+// unchanged. Checks fail on a record copy whose subject is dropped, or a record list whose B-to-H
+// notification record is dropped.
 func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	t.Parallel()
 	const (
@@ -8435,7 +8436,26 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	inv.protect(protectedWord)
 	f := &fakeInventoryT{name: "TestIdentifierRefusalsLive/r4/delivery-title/resolve-error/ordinary", failed: true}
 	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &res)
+	bh := compareIdentifierAnswersUnrecorded(
+		answer(lWin, 10, notification(11, created, "dispatch-3"), notification(12, lonely, "dispatch-4")),
+		answer(rWin, 40, notification(41, wake, wakeKey), notification(42, created, "dispatch-3"), notification(43, secret, "dispatch-5")),
+		identifierComparisonConfig{Mode: compareBToH})
+	inv.recordComparison(inv.bind(f, "compare"), "r4-observations", "message_create", false, &bh)
 	f.end()
+	sum, err := inv.writeSummary(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Comparisons != 1 || sum.Differences != len(res.Differences) ||
+		sum.Modes[compareBToH].Comparisons != 1 || sum.Modes[compareBToH].Differences != len(bh.Differences) {
+		t.Errorf("B-to-H diagnostic records must preserve each mode's counts: W-to-B=%d/%d B-to-H=%+v",
+			sum.Comparisons, sum.Differences, sum.Modes[compareBToH])
+	}
+	for _, group := range sum.Groups {
+		if group.Mode != compareWToB {
+			t.Errorf("B-to-H diagnostic records must not add summary groups: %+v", group)
+		}
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, idRefInventoryDifferencesFile))
 	if err != nil {
 		t.Fatal(err)
@@ -8473,7 +8493,7 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	unpaired := func(location string) identifierDifferenceRecord {
 		t.Helper()
 		for _, rec := range recs {
-			if rec.Kind == "effect-call" && strings.HasSuffix(rec.Location, location) {
+			if rec.Mode == compareWToB && rec.Kind == "effect-call" && strings.HasSuffix(rec.Location, location) {
 				return rec
 			}
 		}
@@ -8508,6 +8528,24 @@ func TestIdentifierInventoryNamesAnUnpairedNotification(t *testing.T) {
 	dropped.Right.NATS = &n
 	if err := named(dropped, "right", wake, wakeKey, "41"); err == nil || !strings.Contains(err.Error(), "names subject") {
 		t.Errorf("a record that drops the subject must fail naming it, got %v", err)
+	}
+	bhNamed := func(records []identifierDifferenceRecord) error {
+		for _, rec := range records {
+			if rec.Mode == compareBToH && rec.Kind == "effect-call" && strings.HasSuffix(rec.Location, "effect:nats-calls-right[0]") {
+				if rec.Left.Role != "B" || rec.Right.Role != "H" {
+					return fmt.Errorf("B-to-H notification record names roles %s/%s", rec.Left.Role, rec.Right.Role)
+				}
+				return named(rec, "right", wake, wakeKey, "41")
+			}
+		}
+		return errors.New("no B-to-H unpaired notification record")
+	}
+	if err := bhNamed(recs); err != nil {
+		t.Error(err)
+	}
+	withoutBH := slices.DeleteFunc(slices.Clone(recs), func(rec identifierDifferenceRecord) bool { return rec.Mode == compareBToH })
+	if err := bhNamed(withoutBH); err == nil || !strings.Contains(err.Error(), "no B-to-H unpaired notification record") {
+		t.Errorf("a copy that drops the B-to-H record must fail naming it, got %v", err)
 	}
 }
 
@@ -10287,8 +10325,8 @@ type identifierInventoryCaseRecord struct {
 }
 
 // identifierInventoryModeRecord is a case's comparisons of one mode other than W-to-B, which the
-// case record holds apart from its W-to-B fields. Differences are counted alone: none is recorded
-// in differences.jsonl, and the inventory changes no verdict of theirs.
+// case record holds apart from its W-to-B fields. Differences are counted alone: only a B-to-H
+// unpaired NATS call is recorded in differences.jsonl, and the inventory changes no verdict of theirs.
 type identifierInventoryModeRecord struct {
 	Comparisons     int                              `json:"comparisons"`
 	Differences     int                              `json:"differences"`
@@ -10498,8 +10536,8 @@ type identifierInventoryModeCounts struct {
 
 // identifierDifferenceInventory writes differences.jsonl, comparisons.jsonl and cases.jsonl as
 // comparisons and cases end, so a run that stops early keeps every record written before the stop,
-// and summary.json at the end. No record holds a compared value except an exact literal
-// (identifierInventorySide).
+// and summary.json at the end. No record holds a compared value except an exact literal, or a
+// NATS name allowed by identifierInventoryNATS (identifierInventorySide).
 type identifierDifferenceInventory struct {
 	dir                         string
 	mu                          sync.Mutex
@@ -11496,7 +11534,8 @@ func (inv *identifierDifferenceInventory) writeLineLocked(f *os.File, v any) {
 }
 
 // recordComparison takes res into c's tally of its mode and writes its comparison record; a W-to-B
-// comparison also keeps its private request effects and records each of its differences. A
+// comparison also keeps its private request effects and records each of its differences. A B-to-H
+// comparison records its unpaired NATS calls without adding to any W-to-B count or group. A
 // comparator control is written with "control" set and numbered among the case's controls of its
 // mode: it is no comparison of the mode, so it adds to no tally, count or difference.
 func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventoryCase, comparator, label string, control bool, res *identifierComparisonResult) {
@@ -11561,6 +11600,23 @@ func (inv *identifierDifferenceInventory) recordComparison(c *identifierInventor
 		}
 		if label == "" {
 			counts.ComparisonsWithoutLabel++
+		}
+		if res.Mode == compareBToH {
+			for _, fact := range res.facts {
+				if fact.Kind != "effect-call" || fact.Detail != "call pairs with no call of the other side" || !idRefInventoryNATSCallRe.MatchString(fact.Location) {
+					continue
+				}
+				loc, group := inv.locationLocked(fact.Location)
+				inv.writeLineLocked(inv.diffs, identifierDifferenceRecord{
+					Record: "difference", Mode: res.Mode, CompatList: res.CompatList,
+					CaseID: c.id, Comparison: tally.comparisons, Comparator: comparator,
+					Area: identifierInventoryArea(fact.Location), Kind: fact.Kind,
+					Location: loc, LocationGroup: group, Detail: fact.Detail,
+					Left:          inv.sideLocked("B", fact.Left, fact.Location),
+					Right:         inv.sideLocked("H", fact.Right, fact.Location),
+					MessageSHA256: sha256HexString(res.Differences[fact.index])[:16],
+				})
+			}
 		}
 		return
 	}
