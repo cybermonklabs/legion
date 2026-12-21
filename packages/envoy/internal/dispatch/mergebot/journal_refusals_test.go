@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -34,18 +35,27 @@ func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
 			t.Fatalf("the refused row's reason is %q, want one holding GitHub's words", a.Refused)
 		}
 	})
-	t.Run("merged outside the landing", func(t *testing.T) {
-		r, g := newLandingRig(t)
-		g.lose[1] = true
-		r.step(t)
-		g.mu.Lock()
-		g.commits["squash-1-of-1"] = mergebot.Commit{Tree: g.commits["squash-1-of-1"].Tree, Parents: []string{"another-parent"}}
-		g.mu.Unlock()
-		r.step(t)
-		if a := refusedRow(t, r, 1, mergebot.RefusedMergedOutside); !strings.Contains(a.Refused, "squash-1-of-1") {
-			t.Fatalf("the refused row's reason is %q, want one naming the merge that is not the bot's", a.Refused)
-		}
-	})
+	// The merge's commit id is GitHub's text, the pull request's merge_commit_sha as GitHub answers
+	// it, so the refusal that names it is stored with a lone carriage return in it a line feed.
+	for _, merge := range []struct{ name, commit, stored string }{
+		{"", "squash-1-of-1", "squash-1-of-1"},
+		{", its merge's id holding a lone CR", "squash-1-of-1\routside", "squash-1-of-1\noutside"},
+	} {
+		t.Run("merged outside the landing"+merge.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.lose[1] = true
+			r.step(t)
+			g.mu.Lock()
+			g.commits[merge.commit] = mergebot.Commit{Tree: g.commits["squash-1-of-1"].Tree, Parents: []string{"another-parent"}}
+			g.pulls[1].mergeCommit = merge.commit
+			g.mu.Unlock()
+			r.step(t)
+			a := refusedRow(t, r, 1, mergebot.RefusedMergedOutside)
+			if want := fmt.Sprintf("merged outside the landing: #1's merge %s is not one commit on %s", merge.stored, a.Main); a.Refused != want {
+				t.Fatalf("the refused row's reason is %q, want %q, naming the merge that is not the bot's", a.Refused, want)
+			}
+		})
+	}
 }
 
 // refusedRow is the journal row of r's staging whose bottom layer is number. It must record a
