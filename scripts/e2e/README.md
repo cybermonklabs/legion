@@ -135,8 +135,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
 
-## [write-counts.sh](docs/write-counts.md)
-
 ## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
 
 ## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
