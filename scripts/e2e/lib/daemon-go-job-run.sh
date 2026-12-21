@@ -30,7 +30,29 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir>: builds at <dir>/nats-server the nats-server that
+# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server that
+# packages/envoy/go.mod of the checkout in the current directory names (daemon_go_nats_build).
+# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the build
+# the client made of the tested tree's packages/envoy/go.mod and go.sum with daemon_go_nats_build,
+# with no cgo, and keeps in the build bucket, held to the SHA-256 the client read, so the Job
+# fetches nothing through the cluster's NAT. Otherwise it builds the server here.
+daemon_go_nats_server() {
+  local dir=$1 config=${2:-} copy=''
+  [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
+  if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
+      echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
+      return 1
+    fi
+    chmod 0555 "$dir/nats-server.part"
+    mv -f "$dir/nats-server.part" "$dir/nats-server"
+    echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
+    return 0
+  fi
+  daemon_go_nats_build "$dir"
+}
+
+# daemon_go_nats_build <dir>: builds at <dir>/nats-server the nats-server that
 # packages/envoy/go.mod of the checkout in the current directory names:
 # github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
 # else at the version its require gives, raised to the stock release v2.15.4 where that require is
@@ -49,7 +71,7 @@ daemon_go_results() {
 # of the build. Where the build succeeds, it prints one line: the binary's --version, the module
 # and version `go version -m` reads in it, and the require it raised where it raised one. Where it
 # fails, the build's output and a line saying so go to standard error.
-daemon_go_nats_server() {
+daemon_go_nats_build() {
   local dir=$1 module=github.com/nats-io/nats-server/v2 stock=v2.15.4 copy older='' said='' status=0 version built from
   case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
   copy=$(mktemp -d) || return 1
@@ -95,12 +117,22 @@ daemon_go_nats_server() {
   printf '%s, built from packages/envoy/go.mod: %s\n' "$version" "$built"
 }
 
+daemon_go_module_downloads() {
+  [ -d "$1" ] || return 0
+  # Go writes lock files and checksums even when it uses only the tar's files.
+  find "$1" -type f -path '*/@v/*' \( -name '*.info' -o -name '*.mod' -o -name '*.zip' \) -printf '%P\n' |
+    LC_ALL=C sort
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
   local -a verdict_rows=() step_codes=()
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
   mkdir -p "$out/artifacts" "$scratch/testpg" "$scratch/bin" "$scratch/nats"
+  local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
+  local cache_baseline=$scratch/module-downloads-before
+  daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   export LEGION_TESTPG_DIR="$scratch/testpg"
   export LEGION_TEST_PG_DSN='postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable'
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
@@ -132,8 +164,12 @@ daemon_go_main() {
   psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d template1 \
     -c 'DROP EXTENSION vector'
   legion-testpg stop
+  # Every setting of CI's Postgres services (.github/scripts/postgres-service-settings.sh --command),
+  # and the preload of CI's pg_stat server (bazel/postgres:server_pg_stat), whose tests, such as the
+  # Dispatch priorities read's bounds, the Job runs on this one server. lib/daemon-go-job.test.ts
+  # holds these options to both.
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
-    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
+    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off -c shared_buffers=256MB -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
   rolsuper=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'select rolsuper from pg_roles where rolname = current_user')
   max_connections=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_connections')
   max_prepared_transactions=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_prepared_transactions')
@@ -151,7 +187,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    daemon_go_nats_server "$scratch/bin" || return 3
+    daemon_go_nats_server "$scratch/bin" "$config" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -201,8 +237,23 @@ daemon_go_main() {
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
   local status_json
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
-  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" --argjson statuses "$status_json" \
-    '.job = $job | .step_exit_codes = $statuses | .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}' "$config" > "$out/run.json"
+  jq --arg job "${JOB_NAME:-}" --argjson connections "$max_connections" --argjson prepared "$max_prepared_transactions" \
+    --argjson statuses "$status_json" '
+      del(.go_module_cache_misses, .go_module_cache_miss_count) |
+      .job = $job | .step_exit_codes = $statuses |
+      .postgresql = {rolsuper: true, max_connections: $connections, max_prepared_transactions: $prepared}
+    ' "$config" > "$out/run.json"
+  if ! { [ -n "$cache_baseline" ] &&
+    daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&
+    LC_ALL=C comm -13 "$cache_baseline" "$scratch/module-downloads-after" > "$scratch/module-downloads-added" &&
+    jq --rawfile downloads "$scratch/module-downloads-added" '
+      ([$downloads | splits("\n") | capture("^(?<path>.+)/@v/(?<version>[^/]+)\\.(info|mod|zip)$")
+        | "\(.path)@\(.version)" | gsub("!(?<letter>[a-z])"; .letter | ascii_upcase)] | unique) as $misses |
+      .go_module_cache_misses = $misses | .go_module_cache_miss_count = ($misses | length)
+    ' "$out/run.json" > "$out/run-with-cache.json" &&
+    mv -f "$out/run-with-cache.json" "$out/run.json"; }; then
+    echo 'warning: Go module cache misses not reported' >&2
+  fi
   gcloud storage cp "$out/run.json" "$destination/run.json"
   if [ -n "$(find "$out/artifacts" -type f -print -quit)" ]; then
     gcloud storage cp --recursive "$out/artifacts" "$destination/"
