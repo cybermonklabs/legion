@@ -157,7 +157,7 @@ export async function goalRig(binary: string, cleanup: Cleanup, nats?: string) {
         return new Response(null, { status: 403 });
       }
       localEnds.push(body);
-      return Response.json({ goal }, { status: 201 });
+      return Response.json({ ...body, goal_id: goalId, recorded_at: new Date().toISOString() });
     }
     if (url.pathname === "/api/v1/asks/open") return new Response(null, { status: 503 });
     if (/^\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
