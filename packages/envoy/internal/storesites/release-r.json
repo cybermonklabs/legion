@@ -35,6 +35,26 @@
           "reason": "the rig's connection: the test's stand-in for GitHub"
         },
         {
+          "setting": "DISPATCH_IDENTITY",
+          "reason": "the identity the rig's requests present in a header, in place of production's sign-in"
+        },
+        {
+          "setting": "DISPATCH_IDENTITY_HEADER_TRUSTED",
+          "reason": "trusts the rig's identity header, in place of production's sign-in"
+        },
+        {
+          "setting": "DISPATCH_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the server"
+        },
+        {
+          "setting": "DISPATCH_LISTEN_HOST",
+          "reason": "the rig's connection: the host of the socket the rig holds"
+        },
+        {
+          "setting": "DISPATCH_PORT",
+          "reason": "the rig's connection: the port of the socket the rig holds"
+        },
+        {
           "setting": "DISPATCH_TEST_CI_RECONCILE_AT_START",
           "value": "1",
           "reason": "brings the CI reconcile's first pass to the start; the same stores"
@@ -47,6 +67,14 @@
         {
           "setting": "DISPATCH_TEST_REDELIVERY_INTERVAL",
           "reason": "brings the redelivery sweep's passes sooner; the same stores"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
+          "setting": "HOME",
+          "reason": "a directory of the test's, where the server writes its signing key when DISPATCH_SIGNING_KEY is unset"
         },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
@@ -98,6 +126,18 @@
       },
       "requires": [],
       "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
           "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
@@ -154,6 +194,10 @@
           "reason": "the rig's connection: the test's stand-in for GitHub"
         },
         {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
+        {
           "setting": "NATS_SERVICE_TOKEN_FILE",
           "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
         },
@@ -198,6 +242,10 @@
       },
       "requires": [],
       "added": [
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
           "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
@@ -250,11 +298,24 @@
           "value": "github,slack",
           "needs": {
             "ENVOY_GITHUB_WEBHOOK_SECRET": "<set>",
-            "ENVOY_SLACK_SIGNING_SECRET": "<set>"
+            "ENVOY_SLACK_SIGNING_SECRET": "<set>",
+            "ENVOY_VERDICT_APP_ID": "<set>"
           }
         }
       ],
       "added": [
+        {
+          "setting": "ENVOY_API_TOKEN",
+          "reason": "the rig's connection: the bearer the rig's /v1/sessions read presents, in place of production's"
+        },
+        {
+          "setting": "ENVOY_LISTEN_FD",
+          "reason": "the rig's connection: the socket the rig holds and hands the listener"
+        },
+        {
+          "setting": "ENVOY_STOREAUDIT_SITES",
+          "reason": "the file the storeaudit build records each request's site in; the untagged build reads no such setting"
+        },
         {
           "setting": "NATS_SERVICE_TOKEN_FILE",
           "reason": "the rig's connection: a token the rig's auth callout takes for the process's identity"
