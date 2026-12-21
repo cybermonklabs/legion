@@ -65,10 +65,14 @@ root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "${root}/scripts/e2e/lib/port-file.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+. "${root}/scripts/e2e/lib/host-tools.sh"
 
 # held-port.py opens 127.0.0.1:0 and hands the socket to the server, so the port the kernel chose
 # stays held until the server serves on it; it then runs as the server, so $! is the server's PID.
 mkdir "${workdir}/home"
+# The server's HOME is the smoke's own, so held-port.py runs on python3 by its own path.
+python3=$(host_tool python3) || exit 1
 HOME="${workdir}/home" \
   DATABASE_URL="$DATABASE_URL" \
   DISPATCH_AGENT_TOKEN=search-smoke-not-a-credential \
@@ -76,7 +80,7 @@ HOME="${workdir}/home" \
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
   DISPATCH_NATS_DISABLED=1 \
   DISPATCH_LISTEN_HOST=127.0.0.1 \
-  python3 "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
+  "$python3" "${root}/scripts/e2e/lib/held-port.py" exec --port-file "${workdir}/port" \
     --fd-env DISPATCH_LISTEN_FD \
     --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
     -- "$binary" >"${workdir}/server.log" 2>&1 &
