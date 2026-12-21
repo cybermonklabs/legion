@@ -55,8 +55,8 @@
 #   .github/scripts/check-pr-text.sh
 # GITHUB_SERVER_URL (https://github.com by default, as Actions sets it) is where git clones
 # <owner>/<repo> from. It exits 0 when the text passes, 1 on a finding or a refused GraphQL read,
-# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2, sed loses
-# the check's report, or the report or the receipt cannot be read, built or written. A check that
+# and 2 when its mode is refused, a git read is UNKNOWN, check-private-names.sh exits 2, or the
+# check's report or the receipt cannot be read, built or written. A check that
 # stops otherwise keeps its own code (a signal's, 126 when it cannot start, 1 when it stops
 # partway), and none of those prints a receipt. A write of this script's own that a signal ends
 # (141 for a closed pipe) keeps that signal's code: before the receipt, while it prints the report
@@ -101,6 +101,7 @@
 # is lost, applied no rule as a whole and prints no receipt. A report this script cannot read, or a
 # receipt it cannot write, ends the run with exit 2 and no receipt. It holds no text, no hash, no
 # term and no key; a reading of the runs tells which edits a run covered from that line alone.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
@@ -110,15 +111,15 @@ case $list_only in
   yes) mode=list-only name_rules=terms rules='["4"]' ;;
   no) mode=with-list name_rules=all rules='["title","1","2","3","4"]' ;;
   *)
-    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY must be yes or no" >&2
+    { printf '%s' 'check-pr-text: PR_TEXT_LIST_ONLY must be yes or no' | ci_log_command error || exit "$?"; }
     exit 2
     ;;
 esac
 if [ "${PRIVATE_NAME_PUBLIC_ONLY:-no}" = yes ]; then
   if [ "$list_only" = yes ]; then
-    echo "::error::check-pr-text: PR_TEXT_LIST_ONLY=yes and PRIVATE_NAME_PUBLIC_ONLY=yes: a" \
-      "list-only run applies the deployment's list alone and a public-only run holds none, so the" \
-      "two together apply no rule" >&2
+    { printf '%s' 'check-pr-text: PR_TEXT_LIST_ONLY=yes and PRIVATE_NAME_PUBLIC_ONLY=yes: a' \
+      " list-only run applies the deployment's list alone and a public-only run holds none, so the" \
+      ' two together apply no rule' | ci_log_command error || exit "$?"; }
     exit 2
   fi
   mode=public-only rules='["title","1","2","3"]'
@@ -126,13 +127,15 @@ fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 text=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$text" "$work"' EXIT
 
 pull="$work/pull.json"
 if ! jq -e '.pull_request' "$event" > "$pull"; then
-  echo "::error::the event payload carries no pull request" >&2
+  { printf '%s' 'the event payload carries no pull request' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 number=$(jq -er '.number' "$pull")
@@ -233,8 +236,8 @@ graphql() {
     '{query: $query, operationName: $operation, variables: $variables}' > "$work/request.json"
   if ! gh_wait_reset --stderr "$work/gh-error" gh api graphql --input "$work/request.json" \
     > "$answer"; then
-    echo "::error::GitHub's GraphQL API did not answer the $operation read of #$number" \
-      "($(head -n 1 "$work/gh-error")), so its text cannot be checked" >&2
+    { printf '%s' "GitHub's GraphQL API did not answer the $operation read of #$number" \
+      " ($(ci_log_first_line "$work/gh-error")), so its text cannot be checked" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 }
@@ -301,7 +304,7 @@ read_lists full commits comments reviews threads
 # before, says it is read again and waits for the next read.
 read_again() {
   if [ "$1" -eq 3 ]; then
-    echo "::error::GitHub's GraphQL API reports $2, so not every one can be checked" >&2
+    { printf '%s' "GitHub's GraphQL API reports $2, so not every one can be checked" | ci_log_command error || exit "$?"; }
     exit 1
   fi
   local seconds=$(($1 * ${GH_RETRY_SECONDS:-10}))
@@ -313,8 +316,8 @@ whole() {
   while :; do
     broken=$(jq -r --arg list "$list" '.[$list].broken // empty' "$reads")
     if [ -n "$broken" ]; then
-      echo "::error::GitHub's GraphQL API answered no page $broken of the $name, so they cannot" \
-        "all be checked" >&2
+      { printf '%s' "GitHub's GraphQL API answered no page $broken of the $name, so they cannot" \
+        ' all be checked' | ci_log_command error || exit "$?"; }
       exit 1
     fi
     listed=$(jq --arg list "$list" '.[$list].nodes | length' "$reads")
@@ -329,7 +332,7 @@ whole() {
 }
 
 if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title and head branch for #$number" >&2
+  { printf '%s' "GitHub's GraphQL API answered no title and head branch for #$number" | ci_log_command error || exit "$?"; }
   exit 1
 fi
 jq -r '.title' "$live" | tr -d '\000' > "$text/title"
@@ -340,7 +343,7 @@ base_ref=$(jq -r '.baseRefName // "main"' "$live")
 updated_at=$(jq -c '.updatedAt // null' "$live")
 title_status=0
 if [ "$list_only" = no ] && ! grep -qE '^[a-z]+(\([^)]+\))?!?: .+' "$text/title"; then
-  echo "::error::PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read."
+  { printf '%s' "PR title must be a conventional commit subject (type(scope): summary). Squash merges use the PR title as the commit subject, and the release workflows version from conventional subjects — this repository's squash merges write an empty body, so the title is the only text they read." | ci_log_command error || exit "$?"; }
   title_status=1
 fi
 # A squash merge into main, by the merge queue or by the merge bot's PUT /pulls/{n}/merge, which
@@ -348,14 +351,14 @@ fi
 # a commit whose message holds a skip marker: a marker in a title would skip every workflow main's
 # push starts.
 if [ "$list_only" = no ] && grep -qiE '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' "$text/title"; then
-  echo "::error::PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it."
+  { printf '%s' "PR title holds a CI skip marker ([skip ci], [ci skip], [no ci], [skip actions] or [actions skip]). A squash merge into main takes the title as the commit subject, and GitHub starts no push run of a commit that holds one, so main's own push workflows would not run for it." | ci_log_command error || exit "$?"; }
   title_status=1
 fi
 
 # git_unknown <what>: a git read the commit list needs did not come back whole.
 git_unknown() {
-  echo "::error::UNKNOWN: git could not read $1 ($(head -n 1 "$work/git-error")), so the pull" \
-    "request's commits cannot all be checked; it is refused, not passed" >&2
+  { printf '%s' "UNKNOWN: git could not read $1 ($(ci_log_first_line "$work/git-error")), so the pull" \
+    " request's commits cannot all be checked; it is refused, not passed" | ci_log_command error || exit "$?"; }
   exit 2
 }
 
@@ -364,8 +367,8 @@ git_unknown() {
 commits_json="$work/commits.json"
 broken=$(jq -r '.commits.broken // empty' "$reads")
 if [ -n "$broken" ]; then
-  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
-    "so they cannot all be checked" >&2
+  { printf '%s' "GitHub's GraphQL API answered no page $broken of the commits from $(ci_log_first_line <<<"$base_ref") to $head," \
+    ' so they cannot all be checked' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
@@ -387,13 +390,13 @@ else
   # removal can make the removal fail, which would replace the run's exit code. A read that fails,
   # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
   # UNKNOWN: refused with exit 2, never passed.
-  echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
+  ci_log_guard echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
     -c maintenance.auto=false \
     "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
-    git_unknown "$base_ref's history"
+    git_unknown "$(ci_log_first_line <<<"$base_ref")'s history"
   fi
   git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
     "+refs/pull/$number/head:refs/pull/$number/head" 2> "$work/git-error" || true
@@ -405,7 +408,7 @@ else
   if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
     --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
     ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
-    git_unknown "the commits from $base_ref to $head"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head"
   fi
   # Each record: the sha, then the message, which git ends with a newline that GitHub's message
   # does not carry.
@@ -413,15 +416,15 @@ else
       split("\u0000")[:-1]
       | map(capture("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\n(?<message>[\\s\\S]*)\\z") | .message | chomp)' \
     "$work/git-commits" > "$commits_json" 2> "$work/git-error"; then
-    git_unknown "the commits from $base_ref to $head as records"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head as records"
   fi
   parsed_commits=$(jq length "$commits_json")
   if [ "$parsed_commits" != "$listed_commits" ]; then
     echo "git lists $listed_commits commits and $parsed_commits of its records parse" > "$work/git-error"
-    git_unknown "the commits from $base_ref to $head whole"
+    git_unknown "the commits from $(ci_log_first_line <<<"$base_ref") to $head whole"
   fi
   if [ "$listed_commits" -gt 1000 ]; then
-    echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
+    ci_log_guard echo "check-pr-text: git lists $listed_commits commits from $base_ref to $head, past the 1000 that" \
       "GitHub's comparison lists; every one is read" >&2
   fi
 fi
@@ -439,25 +442,26 @@ jq -r '.[]' "$commits_json" | tr -d '\000' > "$text/commits"
 trusted='(.author.__typename // "") == "Bot" or (.authorAssociation // "" | IN("OWNER", "MEMBER", "COLLABORATOR"))'
 
 # write_items <kind> <nodes>: writes the body of every trusted item of <nodes>, a JSON list of
-# THE READ's nodes, to $text/<kind>/<id>, the id GitHub gives it (fullDatabaseId, the REST id). An
-# item whose id is not a whole number is refused rather than scanned in part.
+# THE READ's nodes, to $text/<kind>:<id>, the id GitHub gives it (fullDatabaseId, the REST id), and
+# adds that name to item_files. An item whose id is not a whole number is refused rather than
+# scanned in part.
 write_items() {
   local kind=$1 nodes=$2 id trust association body
-  mkdir "$text/$kind"
   jq -r ".[] | [(.fullDatabaseId // \"\" | tostring), ($trusted | tostring),
       \"\(.authorAssociation // \"<none>\")\",
       (.body // \"\" | explode | map(select(. != 0)) | implode | @base64)] | @tsv" \
     "$nodes" > "$work/items"
   while IFS=$'\t' read -r id trust association body; do
     if ! [[ $id =~ ^[0-9]+$ ]]; then
-      echo "::error::GitHub's GraphQL API lists a $kind of #$number whose id is not a whole number," \
-        "so it cannot be reported" >&2
+      { printf '%s' "GitHub's GraphQL API lists a $kind of #$number whose id is not a whole number," \
+        ' so it cannot be reported' | ci_log_command error || exit "$?"; }
       exit 1
     fi
     if [ "$trust" = true ]; then
-      base64 -d <<< "$body" > "$text/$kind/$id"
+      base64 -d <<< "$body" > "$text/$kind:$id"
+      item_files+=("$kind:$id")
     else
-      echo "skipped $kind:$id: its author ($association) is not trusted"
+      ci_log_guard echo "skipped $kind:$id: its author ($association) is not trusted"
     fi
   done < "$work/items"
 }
@@ -471,14 +475,16 @@ jq '.reviews.nodes' "$reads" > "$work/review-nodes"
 # REST list of a pull request's review comments gives them.
 if ! jq -e "$page_defs"' all(.threads.nodes[]; (.comments | is_page) and (.id | type) == "string" and .id != "")' \
   "$reads" > /dev/null; then
-  echo "::error::GitHub's GraphQL API answered a review thread of #$number with no page of its" \
-    "comments, so they cannot all be checked" >&2
+  { printf '%s' "GitHub's GraphQL API answered a review thread of #$number with no page of its" \
+    ' comments, so they cannot all be checked' | ci_log_command error || exit "$?"; }
   exit 1
 fi
 long_defs='def long: .pageInfo.hasNextPage or (.nodes | length) != .totalCount;'
 jq -c "$long_defs"' .threads.nodes[].comments | select(long | not) | .nodes[]' "$reads" \
   > "$work/review-comment-nodes"
-jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
+# is_page holds a cursor to a string only while more follow, so @tsv can refuse a last page's
+# cursor, and jq's error quotes it: that error goes to the log inside a block.
+ci_log_guard_stderr jq -r "$long_defs"' .threads.nodes | to_entries[] | .key as $i | .value.id as $id | .value.comments
   | select(long)
   | [$i + 1, $id, (.nodes | length), .totalCount, .pageInfo.hasNextPage, (.pageInfo.endCursor // "")]
   | @tsv' "$reads" > "$work/long-threads"
@@ -494,12 +500,12 @@ while IFS=$'\t' read -r -u 3 thread thread_id listed total more cursor; do
         '{thread: $thread, after: (if $after == "" then null else $after end)}')
       graphql "$work/answer" ThreadComments "$variables"
       if ! jq -e "$page_defs"' .data.node.comments | is_page' "$work/answer" > /dev/null; then
-        echo "::error::GitHub's GraphQL API answered no page of the comments of review thread" \
-          "$thread of #$number past its first $listed, so they cannot all be checked" >&2
+        { printf '%s' "GitHub's GraphQL API answered no page of the comments of review thread" \
+          " $thread of #$number past its first $listed, so they cannot all be checked" | ci_log_command error || exit "$?"; }
         exit 1
       fi
       jq -c '.data.node.comments.nodes[]' "$work/answer" >> "$work/thread-nodes"
-      IFS=$'\t' read -r listed total more cursor < <(jq -r --argjson listed "$listed" \
+      IFS=$'\t' read -r listed total more cursor < <(ci_log_guard_stderr jq -r --argjson listed "$listed" \
         '.data.node.comments | [$listed + (.nodes | length), .totalCount, .pageInfo.hasNextPage,
           (.pageInfo.endCursor // "")] | @tsv' "$work/answer")
     done
@@ -519,30 +525,31 @@ lists=(
   review-comment "$work/review-comment-nodes.json"
 )
 kinds=()
+item_files=()
 for ((i = 0; i < ${#lists[@]}; i += 2)); do
   kinds+=("${lists[i]}")
   write_items "${lists[i]}" "${lists[i + 1]}"
 done
 
-# The guard scans these by their absolute names; the log names each by the part after the
-# temporary directory, and an item as <kind>:<id>.
+# check-private-names.sh runs from $text, its root, over the names below it, so each line it prints
+# names an item by its file's name, <kind>:<id>. It records each finding's name: in a step its
+# annotations go to the step's sink, which its report below does not hold, so the guidance below
+# is decided from its exit and that record.
 kind_pattern="($(IFS='|'; echo "${kinds[*]}"))"
-# Each command's exit is kept apart (pipefail alone gives sed's when sed fails too): a sed that
-# failed lost the check's report, so the run has no verdict, which exit 2 says.
-pipe=(0 0)
-PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules "$script_dir/check-private-names.sh" "$text/title" "$text/body" "$text/branch" "$text/commits" \
-  "${kinds[@]/#/$text/}" 2>&1 | sed -E -e "s|$text/||g" -e "s#(^|[:=])$kind_pattern/([0-9]+)#\\1\\2:\\3#g" \
-  > "$work/report" || pipe=("${PIPESTATUS[@]}")
-status=${pipe[0]}
-if [ "${pipe[1]}" -ne 0 ]; then status=2; fi
+: > "$work/findings"
+status=0
+(cd "$text" && PRIVATE_NAME_BARE_HOSTS=yes PRIVATE_NAME_RULES=$name_rules PRIVATE_NAME_SCAN_ROOT=$text \
+  PRIVATE_NAME_FINDINGS="$work/findings" "$script_dir/check-private-names.sh" title body branch commits "${item_files[@]}") \
+  > "$work/report" 2>&1 || status=$?
 # no_receipt <why>: the run has no verdict. The status is set before anything is written, so a
-# write that returns a failure too still leaves exit 2. A write to a closed pipe can end the shell
-# by SIGPIPE first (exit 141): still red, and still no receipt.
+# write that returns a failure too still leaves exit 2.
 no_receipt() {
   status=2
-  echo "::error::check-pr-text: $1, so this run has no verdict and prints no receipt" || true
+  printf '%s' "check-pr-text: $1, so this run has no verdict and prints no receipt" | ci_log_command error || true
 }
-if ! cat "$work/report"; then no_receipt "the check's report could not be printed"; fi
+# On stderr, the stream of this script's guard blocks: with no token file the report holds the
+# check's annotations, which the runner can drop on stdout beside a block (ci-log-guard.sh).
+if ! cat "$work/report" >&2; then no_receipt "the check's report could not be printed"; fi
 # THE RECEIPT, from what ran. Only a check that reached its verdict applied its rules: it exits 0
 # or 1 and prints its closing line, the count of findings or the line that names none. Any other
 # end (a refusal with exit 2, a signal, a script that did not start, a stop partway) applied no
@@ -588,7 +595,7 @@ if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
 fi
 # The footer is advice: a write of it that fails changes no exit (|| true keeps set -e from
 # replacing the status with the write's).
-if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/report"; then
+if [ "$status" -ne 0 ] && grep -q -z -x -E "$kind_pattern:[0-9]+" "$work/findings"; then
   {
     echo "  - a comment, review or review comment reported above is public on the pull request's page"
     echo "    now: delete each comment and review comment, since an edit keeps the old text in its"
@@ -600,7 +607,7 @@ if [ "$status" -ne 0 ] && grep -q -E "(^|[:=])$kind_pattern:[0-9]+:" "$work/repo
     echo "    with the deployment's list, where that check is red (\`gh run rerun <run-id> --failed\`)."
     echo "    Never re-run an older run: it checks the commits of the head its own event named, and"
     echo "    its check lands on that head, not the current one."
-  } || true
+  } >&2 || true
 fi
 
 if [ "$status" -eq 0 ] && [ "$title_status" -ne 0 ]; then

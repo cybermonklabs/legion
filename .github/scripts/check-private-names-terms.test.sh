@@ -180,6 +180,12 @@ check "masks the whole name that holds the term" \
 check "escapes a clean name's colon and comma in the annotation's file property" \
   "$(contains "$out" '^::error file=docs/a%3Ab%2Cc.md,line=1::docs/a:b,c.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+printf '0123456789abcdef0123456789abcdef' > "$work/step-token"
+: > "$work/step-sink"
+CI_LOG_STEP_TOKEN_FILE="$work/step-token" CI_LOG_STEP_WRITER="$script_dir/ci-log-command" \
+  CI_LOG_STEP_SINK="$work/step-sink" run_check "$root" 'docs/a:b,c.md'
+check "in a step, the writer escapes a clean name's colon and comma in the annotation's file property" \
+  "$(contains "$(< "$work/step-sink")" '^::error file=docs/a%3Ab%2Cc.md,line=1::docs/a:b,c.md:1: names a term')"
 
 echo "case: two terms that overlap across a path's parts leave no fragment of either"
 # sorrel/wicket and wicket/tamarind share their middle part. Masking the first occurrence alone
@@ -1072,12 +1078,14 @@ check "its receipt names the public-only mode, the title rule and rules 1 to 3" 
   "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T09:30:00Z)"
 
 echo "case: a pull request's text check that did not reach its verdict prints no receipt"
-# check-pr-text.sh and gh-read.sh copied beside a stand-in check-private-names.sh, so the check can
-# end as no finished run of it does: killed after it read the list, not started, or stopped partway
-# before its closing line.
+# check-pr-text.sh, the files it sources (gh-read.sh, ci-log-command.sh and ci-log-guard.sh) and the
+# writer ci-log-command copied beside a stand-in check-private-names.sh, so the check can end as no
+# finished run of it does: killed after it read the list, not started, or stopped partway before
+# its closing line.
 stubbed="$work/stubbed-check"
 mkdir -p "$stubbed"
-cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$stubbed/"
+cp "$script_dir/check-pr-text.sh" "$script_dir/gh-read.sh" "$script_dir/ci-log-command.sh" \
+  "$script_dir/ci-log-command" "$script_dir/ci-log-guard.sh" "$stubbed/"
 real_pr_text_script=$pr_text_script
 pr_text_script="$stubbed/check-pr-text.sh"
 # stub_check <shell text>: the stand-in check, which runs that text.
@@ -1103,20 +1111,17 @@ GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 check "public-only, a check that does not start: prints no receipt" "$(is "$(receipts "$out")" 0)"
 unset PRIVATE_NAME_PUBLIC_ONLY
 pr_text_script=$real_pr_text_script
-# The report's sed fails on a temporary directory whose name holds a parenthesis, and loses the
-# check's report with it: the run has no verdict, whatever the check's own exit was.
-mkdir -p "$work/tmp(x"
-TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-check "a lost report: exits 2, the check's refusal, not sed's 1" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
-TMPDIR="$work/tmp(x" GITHUB_EVENT_NAME=pull_request_target run_pr_text
-check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
-check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 # A read of the check's report that fails (grep's exit 2) is no "absent", and a receipt jq cannot
 # write is no empty receipt: each leaves the run with no verdict. Shims put first on PATH fail only
 # the receipt's own grep and jq calls and run the real tools for every other call.
 shims="$work/receipt-shims"
 mkdir -p "$shims"
+printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"no file or path names"* ]]; then exit 2; fi\nexec %q "$@"\n' \
+  "$(command -v grep)" > "$shims/grep"
+chmod +x "$shims/grep"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
+check "a lost report from a check that passed: exits 2, no verdict" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 printf '#!/usr/bin/env bash\nif [ "${1-}" = -qE ] && [[ ${2-} == *"PRIVATE_NAME_TERMS: [0-9]+ terms? read"* ]]; then exit 2; fi\nexec %q "$@"\n' \
   "$(command -v grep)" > "$shims/grep"
 chmod +x "$shims/grep"
@@ -1144,6 +1149,9 @@ PATH="$shims:$PATH" GITHUB_EVENT_NAME=pull_request_target run_pr_text
 check "a report cat cannot print: exits 2, no verdict" "$(is "$status" 2)"
 check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 check "and says why" "$(contains "$out" "^::error::check-pr-text: the check's report could not be printed")"
+PATH="$shims:$PATH" GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
+check "a lost report: exits 2, the check's refusal, not cat's 1" "$(is "$status" 2)"
+check "and prints no receipt" "$(is "$(receipts "$out")" 0)"
 rm "$shims/cat"
 printf '%s\n' "printf() { if [ \"\${1-}\" = 'PR_TEXT_RECEIPT %s\\n' ]; then return 1; fi; builtin printf \"\$@\"; }" \
   > "$shims/no-receipt-printf.sh"

@@ -55,6 +55,7 @@
 #
 # Run it with --dry-run before main's ruleset requires `private-names`, and without it right after.
 # Its tests are private-names-sweep.test.sh.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 repo=${GH_REPO:?GH_REPO must name the repository as owner/repo}
@@ -84,7 +85,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 unknown() {
-  echo "::error::private-names-sweep: UNKNOWN: $*" >&2
+  { printf '%s' "private-names-sweep: UNKNOWN: $*" | ci_log_command error || exit "$?"; }
   exit 1
 }
 
@@ -92,7 +93,7 @@ unknown() {
 # the call with 403 or 429, as the budget floor does, and does nothing otherwise.
 refused() {
   if grep -q -E 'HTTP (403|429)' "$1"; then
-    echo "::error::private-names-sweep: stopped: GitHub refused $2 with $(grep -o -E 'HTTP (403|429)' "$1" | head -n 1), a spent budget or a secondary limit; run the sweep again after the reset" >&2
+    { printf '%s' "private-names-sweep: stopped: GitHub refused $2 with $(grep -o -E 'HTTP (403|429)' "$1" | head -n 1), a spent budget or a secondary limit; run the sweep again after the reset" | ci_log_command error || exit "$?"; }
     exit 1
   fi
 }
@@ -198,13 +199,13 @@ while IFS=$'\t' read -r number sha origin state branch decision oid runs; do
     fi
     floor=${keep:-$((limit / 3))}
     if [ "$remaining" -lt "$floor" ]; then
-      echo "::error::private-names-sweep: stopped after #$number: $remaining of the $limit REST calls of this hour are left, under the $floor kept for other sessions; run the sweep again after the reset" >&2
+      { printf '%s' "private-names-sweep: stopped after #$number: $remaining of the $limit REST calls of this hour are left, under the $floor kept for other sessions; run the sweep again after the reset" | ci_log_command error || exit "$?"; }
       exit 1
     fi
     sleep "$pause"
   else
     refused "$work/error" "#$number's read or edit"
-    echo "::error::private-names-sweep: #$number's body could not be edited ($(head -n 1 "$work/error")), so its head $sha still carries no $CHECK check run" >&2
+    { printf '%s' "private-names-sweep: #$number's body could not be edited ($(head -n 1 "$work/error")), so its head $sha still carries no $CHECK check run" | ci_log_command error || exit "$?"; }
     failed+=("#$number")
     sleep "$pause"
   fi
@@ -220,7 +221,7 @@ if [ ${#failed[@]} -gt 0 ]; then
   status=1
 fi
 if [ "$listed" != "$total" ]; then
-  echo "::error::private-names-sweep: UNKNOWN: listed $listed of the $total open pull requests GitHub counts, since the list changed while it was read; run the sweep again" >&2
+  { printf '%s' "private-names-sweep: UNKNOWN: listed $listed of the $total open pull requests GitHub counts, since the list changed while it was read; run the sweep again" | ci_log_command error || exit "$?"; }
   status=1
 fi
 echo "private-names-sweep: $summary"

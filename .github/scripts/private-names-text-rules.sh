@@ -41,6 +41,8 @@
 # step then reads no `yes` and applies every rule. Its tests are in
 # check-private-names-terms.test.sh.
 set -euo pipefail
+# shellcheck source=.github/scripts/ci-log-guard.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci-log-guard.sh"
 
 event=${GITHUB_EVENT_PATH:?GITHUB_EVENT_PATH must name the pull request event payload}
 repository=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
@@ -58,7 +60,7 @@ trap 'rm -rf "$work"' EXIT
 decide() {
   local applies="every rule, from main's copy"
   [ "$1" = no ] || applies="the list alone"
-  echo "private-names-text-rules: $2, so the text step applies $applies"
+  ci_log_guard echo "private-names-text-rules: $2, so the text step applies $applies"
   echo "list_only=$1" >> "$output"
   exit 0
 }

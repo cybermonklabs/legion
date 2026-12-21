@@ -121,7 +121,11 @@
 # docs-site.yaml's build job passes it the built site (docs/site/dist), whose
 # generated reference pages and copied media captions exist only after the build, and
 # check-pr-text.sh a pull request's title, body, branch name, commits (each one's message), issue
-# comments, reviews and review comments. The first two
+# comments, reviews and review comments, as files of a directory of its own that it names
+# PRIVATE_NAME_SCAN_ROOT and runs this script from. check-pr-text.sh also names a file
+# PRIVATE_NAME_FINDINGS, to which each finding's path, as printed, is appended as a NUL-terminated
+# record before its annotation is written: in a step, the annotation goes to the step's sink, which
+# no pipe of the caller's reads. The first two
 # rules and the fourth also read every listed path, directories included, as git and find print it
 # unquoted. The contents read are the listed regular files: a symbolic link is not followed,
 # binary files are skipped (grep -I), and so are lockfiles (bun.lock, go.sum, go.work.sum), whose
@@ -133,10 +137,12 @@
 # one <name>; a path that still holds a term after that is printed as <name> whole. Every other
 # line that carries a path, a named target or another command's message is masked the same way,
 # so the log repeats no name and no fragment of a term, and each annotation's file and message are
-# escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","). The
-# only non-zero exits are named hits (1), and a target or search that failed, a term list the
-# event requires and the job did not map, one a public-only run was handed, or a `terms` run with
-# no list or beside a public-only one (2).
+# escaped as GitHub reads a workflow command (a "%", a newline, and in the file a ":" or ","): in
+# a step that holds a token file by the step's writer (CI_LOG_STEP_WRITER), and with none, as in a
+# step that names no run-step template, whose runner reads the command all the same, by this
+# script, on stderr. The only non-zero exits are named hits (1), and a target or search that
+# failed, a term list the event requires and the job did not map, one a public-only run was
+# handed, or a `terms` run with no list or beside a public-only one (2).
 #
 # The rules below are spelled so that no line of this file is refused by them: a line a rule's raw
 # pattern matches, such as a reserved placeholder host, always clears that rule's own allow-list
@@ -180,6 +186,48 @@ set -euo pipefail
 # No tracing: a traced run (`bash -x`, or xtrace in SHELLOPTS) would print each term, and the forms
 # a test or a match makes of it, wherever the lines below expand one. This comes before the first.
 set +x
+
+# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
+# reads them.
+escape_data() {
+  local text=${1//'%'/%25}
+  text=${text//$'\r'/%0D}
+  printf '%s' "${text//$'\n'/%0A}"
+}
+
+# escape_property <text>: text as a workflow command's property value: escaped as a message is,
+# and its ":" and "," too.
+escape_property() {
+  local text
+  text=$(escape_data "$1")
+  text=${text//:/%3A}
+  printf '%s' "${text//,/%2C}"
+}
+
+# With no token file, as in a step that names no run-step template, the runner still reads the
+# command, so it goes to stderr escaped as the step's writer escapes it.
+private_names_command() {
+  local name=$1 message=$2
+  shift 2
+  if [ -n "${CI_LOG_STEP_TOKEN_FILE:-}" ]; then
+    case ${CI_LOG_STEP_WRITER:-} in
+      /*) ;;
+      *) printf '%s\n' 'check-private-names: CI_LOG_STEP_WRITER must name an absolute executable' >&2; return 1 ;;
+    esac
+    if [ ! -f "$CI_LOG_STEP_WRITER" ] || [ ! -x "$CI_LOG_STEP_WRITER" ]; then
+      printf 'check-private-names: CI_LOG_STEP_WRITER=%s is not executable\n' "$CI_LOG_STEP_WRITER" >&2
+      return 1
+    fi
+    local -a statuses
+    printf '%s' "$message" | "$CI_LOG_STEP_WRITER" "$name" "$@" &&
+      statuses=("${PIPESTATUS[@]}") || statuses=("${PIPESTATUS[@]}")
+    [ "${statuses[0]}" -eq 0 ] || return "${statuses[0]}"
+    return "${statuses[1]}"
+  fi
+  local IFS=, props=() p
+  for p; do props+=("${p%%=*}=$(escape_property "${p#*=}")"); done
+  printf '::%s%s::%s\n' "$name" "${props[*]:+ ${props[*]}}" "$(escape_data "$message")" >&2
+}
 
 # A relative path argument is read from the caller's directory, so it is prefixed with that
 # directory's path from the repository root (or its absolute path, outside the repository) before
@@ -360,11 +408,11 @@ case $rules in
     ;;
 esac
 if [ "$rules" = terms ] && [ "$public_only" = yes ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes:" \
-    "a terms run applies the deployment's list alone and a public-only run holds none, so the two" \
-    "together apply no rule" >&2
+  private_names_command error "check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes: a terms run applies the deployment's list alone and a public-only run holds none, so the two together apply no rule"
   exit 2
 fi
+# check-pr-text.sh's record of the findings (the header says what it is for).
+findings_record=${PRIVATE_NAME_FINDINGS:-}
 
 lockfiles=(bun.lock go.sum go.work.sum)
 targets=("$@")
@@ -447,10 +495,7 @@ done <<< "${PRIVATE_NAME_TERMS:-}"
 # A public-only run's job runs a pull request's own workflow files, which could print a list it
 # held, so a list there is a mapping to remove, and the run stops before it prints a count.
 if [ "$public_only" = yes ] && [ ${#terms[@]} -gt 0 ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds" \
-    "the deployment's list: a public-only run's job runs a pull request's own workflow files, so" \
-    "it maps no secret. Drop the mapping, or run the check where a pull request cannot change the" \
-    "code, from a GitHub Environment that admits main only" >&2
+  private_names_command error "check-private-names: PRIVATE_NAME_PUBLIC_ONLY=yes, but PRIVATE_NAME_TERMS holds the deployment's list: a public-only run's job runs a pull request's own workflow files, so it maps no secret. Drop the mapping, or run the check where a pull request cannot change the code, from a GitHub Environment that admits main only"
   exit 2
 fi
 for i in "${!term_patterns[@]}"; do printf '%s\n' "${term_patterns[i]}" > "$pattern_dir/term.$i"; done
@@ -557,13 +602,9 @@ if [ ${#terms[@]} -eq 0 ] && [ "$public_only" = yes ]; then
   list_unchecked+=" packed Claude Code plugin's dist/ and legion/, less the community skills it bundles,"
   list_unchecked+=" and over the whole packed Codex plugin. By hand, run the check with the list:"
   list_unchecked+=" $by_hand_command"
-  echo "::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only" \
-    "the rules this script spells; the deployment's own list is checked where a pull request" \
-    "cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)" >&2
+  private_names_command notice "check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells; the deployment's own list is checked where a pull request cannot change the code (.github/workflows/private-names.yaml, the release and docs-pages jobs)"
 elif [ ${#terms[@]} -eq 0 ] && [ "$rules" = terms ]; then
-  echo "::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or" \
-    "empty: a terms run applies the deployment's list alone, so with none it would pass over" \
-    "text it never checked" >&2
+  private_names_command error "check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or empty: a terms run applies the deployment's list alone, so with none it would pass over text it never checked"
   exit 2
 elif [ ${#terms[@]} -eq 0 ]; then
   case ${GITHUB_EVENT_NAME:-} in
@@ -576,15 +617,10 @@ elif [ ${#terms[@]} -eq 0 ]; then
       fi
       list_unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked, since it is"
       list_unchecked+=" unset or empty$local_list"
-      echo "::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the" \
-        "rules this script spells ran, and no term of the deployment's own list was checked$local_list" >&2
+      private_names_command warning "check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the rules this script spells ran, and no term of the deployment's own list was checked$local_list"
       ;;
     *)
-      echo "::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a" \
-        "$GITHUB_EVENT_NAME run, which must check the deployment's own list: map" \
-        "'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, in a job" \
-        "whose GitHub Environment (release or private-names) holds that secret; a job that runs a" \
-        "pull request's own workflow files sets PRIVATE_NAME_PUBLIC_ONLY=yes instead" >&2
+      private_names_command error "check-private-names: PRIVATE_NAME_TERMS is unset or empty on a $GITHUB_EVENT_NAME run, which must check the deployment's own list: map 'PRIVATE_NAME_TERMS: \${{ secrets.PRIVATE_NAME_TERMS }}' into this step's env, in a job whose GitHub Environment (release or private-names) holds that secret; a job that runs a pull request's own workflow files sets PRIVATE_NAME_PUBLIC_ONLY=yes instead"
       exit 2
       ;;
   esac
@@ -717,23 +753,6 @@ if [ ${#terms[@]} -gt 0 ]; then
   search_paths "$term_label" -E -i -f "$patterns_file"
 fi
 
-# escape_data <text>: text as a workflow command's message, its %, CR and LF escaped as GitHub
-# reads them.
-escape_data() {
-  local text=${1//'%'/%25}
-  text=${text//$'\r'/%0D}
-  printf '%s' "${text//$'\n'/%0A}"
-}
-
-# escape_property <text>: text as a workflow command's property value: escaped as a message is,
-# and its ":" and "," too.
-escape_property() {
-  local text
-  text=$(escape_data "$1")
-  text=${text//:/%3A}
-  printf '%s' "${text//,/%2C}"
-}
-
 # The records name each file by its own path, so they are made unique by file and line before any
 # path is masked: two files that print alike once masked count as two findings.
 if [ -s "$hits" ]; then
@@ -745,11 +764,11 @@ if [ -s "$hits" ]; then
     rest=${hit#*$'\t'}
     label=${rest%%$'\t'*}
     path=$(mask "${rest#*$'\t'}")
+    if [ -n "$findings_record" ]; then printf '%s\0' "$path" >> "$findings_record"; fi
     if [ "$line" = 0 ]; then
-      printf '::error::%s\n' "$(escape_data "$path: $label")"
+      private_names_command error "$path: $label"
     else
-      printf '::error file=%s,line=%s::%s\n' "$(escape_property "$path")" "$line" \
-        "$(escape_data "$path:$line: $label")"
+      private_names_command error "$path:$line: $label" "file=$path" "line=$line"
     fi
   done < "$hits"
   echo "check-private-names: $findings finding(s) ($scanned). This repository is public, so:"
