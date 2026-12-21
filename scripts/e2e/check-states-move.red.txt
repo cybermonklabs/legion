@@ -44,6 +44,15 @@ go packages/daemon/internal/api ^TestAVerdictOnARecordWithASerialIsNotTaken$ pac
 go packages/daemon/internal/api ^TestShapeAnswerShapesEveryAnswer$ packages/daemon/internal/api/shaped_answers_test.go packages/daemon/internal/api/architect_test.go
 go packages/daemon/internal/api ^TestShapeAnswerPanicsOnABodyItsRowCannotShape$ packages/daemon/internal/api/shaped_answers_test.go packages/daemon/internal/api/architect_test.go
 go packages/daemon/internal/api ^TestTask310RouteGoldens$ packages/daemon/internal/api/state_golden_test.go packages/contracts/fixtures/daemon-api/handoff-complete-verdict-not-taken.json
+# These tests send a tester's completion again after a move, or of a step its task has left: a
+# resend after the check states moved the task is answered by the key the release before stored, a
+# completion of a step the task left is refused before any test record is written, and a new fail
+# at the same head after a return is taken under its own pass's key; the base has no check states
+# move and no refusal of a step the task has left.
+go packages/daemon/internal/api ^TestATestersNewFailAtTheSameHeadAfterItsReturnIsTaken$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go
+go packages/daemon/internal/api ^TestATestersCompletionOfAStepItsTaskLeftWritesNoRecord$ packages/daemon/internal/api/handoff_left_step_test.go packages/daemon/internal/api/architect_test.go
+go packages/daemon/internal/api ^TestAResendAfterAStatesPassAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestAResendAfterAStatesFailAnswersAlreadyRecordedByMainsKey$ packages/daemon/internal/api/handoff_resend_after_states_test.go packages/daemon/internal/api/architect_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
 # The expected value of this test is the directory of entry fixtures, and this change adds to it the
 # testing-check-states entry's fixture, which no entry of the base registers; the test's own file is
 # the base's.
@@ -53,8 +62,9 @@ go packages/daemon/internal/api ^TestEveryEntryHasOneFixture$ packages/daemon/in
 # not declare.
 go packages/daemon/internal/blockers ^TestOnlyAReadingOfDispatchWritesTheCopy$ packages/daemon/internal/blockers/mirror_test.go
 
-# The testing decision these tests step (testing.go and the verifying wait), and the testing and
-# hand-off sequences they hold to the core's rules, are not in the base's core.
+# The testing decision these tests step (testing.go and the verifying wait), the testing and
+# hand-off sequences they hold to the core's rules, and the route's refusal of a report of a step
+# its task no longer runs (intake.NotCurrentPhase) are not in the base's core and intake.
 go packages/daemon/internal/core/workflow ^TestStepAwaitAgent$ packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestEveryCloseAndMootNamesAnEpisodeItOpened$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestEveryMootIsWithdrawnByASharedWord$ packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
@@ -65,6 +75,8 @@ go packages/daemon/internal/core/workflow ^TestTestingFailOfInputsOnMainMovesNot
 go packages/daemon/internal/core/workflow ^TestAStatesPassRecordsTheJudgedHeadAsThePassedHead$ packages/daemon/internal/core/workflow/testing_passed_head_test.go packages/daemon/internal/core/workflow/testing_rules_test.go
 go packages/daemon/internal/core/workflow ^TestTestingSerialReportIsRefusedAsItsVerdictTwin$ packages/daemon/internal/core/workflow/testing_refusals_test.go packages/daemon/internal/core/workflow/testing_rules_test.go
 go packages/daemon/internal/core/workflow ^TestTesting$ packages/daemon/internal/core/workflow/testing_rules_test.go
+go packages/daemon/internal/core/workflow ^TestTestingReportWithNoCommitKeepsItsHeadThroughAPush$ packages/daemon/internal/core/workflow/testing_rules_test.go
+go packages/daemon/internal/core/workflow ^TestTheRoutesRefusalsReadTheSameWords$ packages/daemon/internal/core/workflow/words_test.go
 
 # The Lean copy's testing rules, planted faults and codec kinds these tests hold the Go core to are
 # not in the base's Lean project or codec.
