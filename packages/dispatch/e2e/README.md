@@ -504,7 +504,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:62127a8c3454440e87d72ca0471ab223b6d4f437237772bdb9a4a9f1907bfe2e \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 

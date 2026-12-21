@@ -25,7 +25,7 @@ set -euo pipefail
 . "$(dirname "$0")/lib/pg-compression.sh"
 
 container="dispatch-pg"
-image="ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824"
+image="ghcr.io/cybermonklabs/legion/ci@sha256:62127a8c3454440e87d72ca0471ab223b6d4f437237772bdb9a4a9f1907bfe2e"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
 run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)

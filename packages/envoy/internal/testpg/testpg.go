@@ -28,7 +28,7 @@ import (
 // declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:62127a8c3454440e87d72ca0471ab223b6d4f437237772bdb9a4a9f1907bfe2e"
 
 // imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
 // records no registry digest, so Image would make that Docker pull, which it cannot.

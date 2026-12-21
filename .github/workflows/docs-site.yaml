@@ -63,7 +63,7 @@ jobs:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:62127a8c3454440e87d72ca0471ab223b6d4f437237772bdb9a4a9f1907bfe2e
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

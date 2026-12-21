@@ -21,7 +21,7 @@ STUB
 done
 export PATH="$work/bin:$PATH" CALLS="$work/calls" RUNNER_TEMP="$work" GITHUB_ENV="$work/env"
 manifest=$work/selection.json
-pg_pull='docker pull ghcr.io/cybermonklabs/legion/ci@sha256:676ef1646ec614a3fe0b75fd749235b817e2529d20fd059d5ac54a6e64f4a824'
+pg_pull='docker pull ghcr.io/cybermonklabs/legion/ci@sha256:62127a8c3454440e87d72ca0471ab223b6d4f437237772bdb9a4a9f1907bfe2e'
 
 # prepare <labels JSON> <playwright> <dispatch_host> <docs_chromium>: runs the script over a
 # manifest whose test-x86_64 leg 3 holds those labels and facts; the calls in $calls, the exit
