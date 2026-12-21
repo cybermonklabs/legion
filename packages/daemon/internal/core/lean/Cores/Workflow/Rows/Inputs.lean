@@ -49,6 +49,11 @@ theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : Fail
   unfold returnInput inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks, Bool.false_eq_true, ↓reduceIte]
 
+/-- The receipt the marked return writes touches the evidence alone, so it starts nothing more. -/
+@[simp] theorem returnInput_marked_starts (i : String) (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (carried : Handoff) :
+    starts i (returnInput st id place why carried true) = starts i (returnInput st id place why carried) := rfl
+
 theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : FailedInput) :
     (setAgentWaitFailure st ep why).s.tasks = st.s.tasks ∧ (setAgentWaitFailure st ep why).effects = st.effects := by
   unfold setAgentWaitFailure
@@ -386,10 +391,10 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
         (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
       -- The goal is the step's predicate, not yet applied, so it holds no projection to rewrite: open it first, and
-      -- the receipt the marked return writes then shows as the evidence alone (`returnInput_marked_tasks`,
-      -- `returnInput_marked_effects`).
+      -- the receipt the marked return writes then shows as the evidence alone (`returnInput_marked_tasks` and its
+      -- fellows, down to the starts it counts).
       simp only [P, returnInput_marked_tasks, returnInput_marked_effects, returnInput_marked_owed,
-        returnInput_marked_agentWaiters]
+        returnInput_marked_agentWaiters, returnInput_marked_starts]
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'
