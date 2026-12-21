@@ -416,7 +416,8 @@ exports_files(
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
 # and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # The tests of packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's
-# NATS image. The merge window's tests read ci.yaml for the held label it compares with.
+# NATS image. The merge window's held-label test reads ci.yaml to hold any label name it compares
+# to the held label; since #10768 it compares none, and gate.py and pr-state.sh name the label.
 # keep
 exports_files(
     [
