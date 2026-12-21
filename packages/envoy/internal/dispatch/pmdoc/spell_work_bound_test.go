@@ -35,9 +35,9 @@ func workBoundSlack(firstChoice int) uint64 {
 
 // requireStoppedAtTheBound holds a spelling the work bound stopped: its bound is the first choice's
 // (WorkBound), it stopped at the first check that found its work past the bound, by no more than
-// the step that crossed it (workBoundSlack), each node of a block the bound cut that stands lossy
-// is named with CauseWorkBound, or with CauseBound where the room's fit took it, and no other loss
-// is named.
+// the step that crossed it (workBoundSlack), each node that stands lossy in a block that is the
+// stop's (blockSpeller.stoppedShort) is named with CauseWorkBound, or with CauseBound where the
+// room's fit took it, and no other loss is named.
 func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelling, s *documentSpeller, first int) {
 	t.Helper()
 	if !spelling.Stopped || spelling.Bound != WorkBound(first) || s.budget.under > spelling.Bound || spelling.Work <= spelling.Bound ||
@@ -60,7 +60,7 @@ func requireStoppedAtTheBound(t *testing.T, name string, spelling DocumentSpelli
 			switch {
 			case n.bound:
 				cause = CauseBound
-			case b.cut:
+			case b.stoppedShort():
 				cause = CauseWorkBound
 			}
 			for _, shape := range n.shapes() {

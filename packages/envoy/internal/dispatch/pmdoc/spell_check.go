@@ -877,10 +877,30 @@ func (b *blockSpeller) cause(n *ladderNode) string {
 	switch {
 	case n.bound:
 		return CauseBound
-	case b.cut:
+	case b.stoppedShort():
 		return CauseWorkBound
 	}
 	return CauseNearestSpelling
+}
+
+// stoppedShort reports whether the block is the stop's, one a stop at the work bound or the
+// deadline cut (cut) or, in a search that stop cut short, one holding a node at its nearest spelling
+// that the fit did not take: a stopped search does not tell that loss from one a stop left, since
+// another search of the same block that stops elsewhere, as the read-back of the document before a
+// write can, spells it otherwise, so it is named with the stop's and judged no more than a cut block.
+func (b *blockSpeller) stoppedShort() bool {
+	if b.cut {
+		return true
+	}
+	if b.budget == nil || !b.budget.stopped {
+		return false
+	}
+	for _, n := range b.nodes {
+		if !n.bound && !n.faithful() {
+			return true
+		}
+	}
+	return false
 }
 
 // innocent reports whether the block reads back otherwise only where none of its nodes stands:

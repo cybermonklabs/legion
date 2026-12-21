@@ -412,6 +412,48 @@ func TestAWritesSearchStopsAtItsWorkBound(t *testing.T) {
 	}
 }
 
+// In a search a stop cut short, a block holding a node at its nearest spelling is the stop's though
+// the stop did not cut it: a paragraph whose code span no markdown spells, searched to its end
+// ahead of the crafted paragraph the stop cuts, is set aside by a write's read-back as the cut
+// paragraph is, and its loss is named work-bound.
+func TestAStoppedSearchTakesEveryBlockHoldingANearestSpelling(t *testing.T) {
+	t.Parallel()
+	lossy := func() *Node { return seededParagraph(seededText("x "), seededCodeSpan("a\n~~~")) }
+	alone := roundTripDoc(lossy())
+	EnsureBlockIDs(alone)
+	if spelling, _, _ := spelledWith(t, alone, 0); spelling.Stopped || len(spelling.Losses) == 0 {
+		t.Fatalf("the code span's paragraph alone: Stopped=%v losses %v, want a loss and no stop", spelling.Stopped, spelling.Losses)
+	}
+	doc := roundTripDoc(lossy(), craftedParagraph(), seededParagraph(seededText("after")))
+	EnsureBlockIDs(doc)
+	before := roundTripDoc(doc.Children[2])
+	var s Spellings
+	form := Form{}.In(farPlace())
+	if err := s.RefuseMisreadWrite(form, before, doc); err != nil {
+		t.Fatalf("a write's read-back of a search the stop cut short refuses it: %v", err)
+	}
+	searched := s.memo.searched[0]
+	if first := searched.speller.blocks[0]; !searched.speller.budget.stopped || first.cut || !searched.cut[doc.Children[0].ID()] {
+		t.Fatalf("Stopped=%v, the code span's paragraph cut %v and the stop's %v: want a stopped search that did not cut it and takes it",
+			searched.speller.budget.stopped, first.cut, searched.cut[doc.Children[0].ID()])
+	}
+	losses, err := s.NearestLosses(form, doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := 0
+	for _, loss := range losses {
+		if loss.BlockID == doc.Children[0].ID() {
+			if named++; loss.Cause != CauseWorkBound {
+				t.Fatalf("the code span's paragraph names %+v, want cause work-bound", loss)
+			}
+		}
+	}
+	if named == 0 {
+		t.Fatalf("the code span's paragraph names no loss among %v", losses)
+	}
+}
+
 // A write's search stops at its place's deadline as at its work bound, and the write parse it reads
 // back takes the block the stop cut: the crafted paragraph's stored bytes, each title's line feed
 // written as a hexadecimal reference, which no title's seed reaches, read back within a place whose

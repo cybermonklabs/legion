@@ -9,10 +9,10 @@ import (
 // the nearest losses, the read-backs) run through its Spellings, each within the place of the form
 // the write passes: the memo answers a search it keeps, a lookup-only view answers one it lacks
 // with *NeedsSpelling and searches nothing, and otherwise the search runs within the place and is
-// kept. Each such search stops at its work bound (WorkBound) and at the place's deadline, and a
-// block the stop left in its nearest spelling is not judged by a read-back (searcher.cut): the
-// write's spelling stores it with that loss. Where no stop cuts a search, each method answers what
-// the function of its name answers, bytes and verdicts alike.
+// kept. Each such search stops at its work bound (WorkBound) and at the place's deadline, and in a
+// search the stop cut short, a block holding a node at its nearest spelling is not judged by a
+// read-back (searcher.cut): the write's spelling stores it with that loss. Where no stop cuts a
+// search, each method answers what the function of its name answers, bytes and verdicts alike.
 
 // searcher makes a render's searches through s within form's place. A nil searcher makes them as
 // the functions without Spellings do, with no place and no bound.
@@ -27,7 +27,7 @@ func (s *Spellings) searcher(form Form) *searcher {
 
 // searchedRender is one search a write's Spellings keeps: a copy of the tree it searched, the cells
 // its tables' spans may add, the documentSpeller settled on another copy, and the ids of every
-// block in a top-level block a stop cut (cut), nil where no stop cut any.
+// block in a top-level block that is the stop's (cut, cutBlocks), nil where no stop cut it short.
 type searchedRender struct {
 	tree      *Node
 	spanCells int
@@ -67,8 +67,8 @@ func (m *writeMemo) searchedOf(doc *Node, spanCells int) *searchedRender {
 	return nil
 }
 
-// cut is the ids of the blocks a stop cut in q's search of doc (searchedRender.cut), nil for a nil
-// searcher or where no stop cut any.
+// cut is the ids of the blocks that are the stop's in q's search of doc (searchedRender.cut), nil
+// for a nil searcher or where no stop cut that search short.
 func (q *searcher) cut(doc *Node, spanCells int) map[string]bool {
 	if q == nil || q.s.memo == nil || q.s.memo.stopped == 0 {
 		return nil
@@ -98,15 +98,15 @@ func settledWithin(place Place, doc *Node, spanCells int) (s *documentSpeller, e
 	return s, nil
 }
 
-// cutBlocks is the ids of every block inside each top-level block of s that a stop cut, nil where
-// none was.
+// cutBlocks is the ids of every block inside each top-level block of s that is the stop's
+// (blockSpeller.stoppedShort), nil where no stop cut s's search short.
 func cutBlocks(s *documentSpeller) map[string]bool {
 	if !s.budget.stopped {
 		return nil
 	}
 	var cut map[string]bool
 	for index, b := range s.blocks {
-		if b == nil || !b.cut {
+		if b == nil || !b.stoppedShort() {
 			continue
 		}
 		Walk(s.doc.Children[index], func(node *Node) bool {
