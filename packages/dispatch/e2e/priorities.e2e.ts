@@ -2917,7 +2917,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
   // control row (`data-control="control-row"`), the search box itself and each button in it.
   // Group by is a section of the row's display menu, so its control is that menu's trigger,
   // `View`; Needs you and Unread are in the row's filter panel, so their control is that panel's
-  // trigger, `Filters` (dispatch://INFRA-3135, R2).
+  // trigger, `Filter` (dispatch://INFRA-3135, R2).
   const toolbar = (page: Page) =>
     page.getByRole("searchbox", { exact: true, name: "Search issues" }).evaluate((box) =>
       [
@@ -2942,7 +2942,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
           };
         })
     );
-  const named = ["Search issues", "View", "Columns", "Filters"];
+  const named = ["Search issues", "View", "Columns", "Filter"];
   const soft = expect.configure({ soft: true });
   const assertNamed = (controls: readonly { name: string }[], where: string) => {
     // Each control the check names is drawn, so no clause below passes on a missing one.

@@ -96,7 +96,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
-| `guidance-in-generic-prompt` | Puts the repository CI-lane rule into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `guidance-in-generic-prompt` | Puts the repository's author-verification command into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.

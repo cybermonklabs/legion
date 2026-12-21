@@ -20,6 +20,6 @@ export const REFUSED = 1;
 /** A usage error: any other argument the CLI refuses before any request, whether the argv named
  *  a command or not, and a session or a configuration the command cannot use: a refusal of
  *  hostSession (DISPATCH_HOST or the session id unset), of hostedDispatch (Dispatch turned off, an
- *  envoy.json it cannot read) or of unhostedDispatch (`dispatch api` where no host runs it, with
- *  no Dispatch or no credential set), and a corrupted state.json. */
+ *  envoy.json it cannot read) or of unhostedDispatch (a command that also runs with no host, where
+ *  none runs it, with no Dispatch or no credential set), and a corrupted state.json. */
 export const USAGE = 2;

@@ -23,7 +23,7 @@ func TestStagingOnlyCIOKSetupFailureUsesInfrastructureRecovery(t *testing.T) {
 			reads := setupEvidence(t, r, "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "ci_only", false)
 			r.step(t)
 			st := r.first(t)
-			if st.Verdict != "" || len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushOutsideCancel || st.Cancels[mergebot.StagingCIOKCheck] != 1 {
+			if st.Verdict != "" || len(st.Pushes) != 2 || st.Pushes[1].Reason != mergebot.PushOutsideCancel || st.Cancels[mergebot.CIOKCheck] != 1 {
 				t.Fatalf("ci-ok setup failure was treated as test work: %+v", st)
 			}
 			for _, run := range []int64{200, 300} {
@@ -31,7 +31,7 @@ func TestStagingOnlyCIOKSetupFailureUsesInfrastructureRecovery(t *testing.T) {
 				r.step(t)
 			}
 			st = r.first(t)
-			if st.Verdict != mergebot.StagingCancelledThrice || len(st.Pushes) != 3 || st.Cancels[mergebot.StagingCIOKCheck] != 3 {
+			if st.Verdict != mergebot.StagingCancelledThrice || len(st.Pushes) != 3 || st.Cancels[mergebot.CIOKCheck] != 3 {
 				t.Fatalf("ci-ok setup failure did not share the cancel bound: %+v", st)
 			}
 			hold, err := r.s.StagingHold(t.Context(), stagingRepo, st.Members)

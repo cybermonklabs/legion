@@ -116,6 +116,35 @@ type Boundary struct {
 	Index    int
 	Holder   *Node
 	Parent   *Node
+	// path is Holder's place in the tree the boundary was read from, the index of each block down
+	// to it, and empty for the document (InsertAt).
+	path []int
+}
+
+// InsertAt is a copy of d's tree in which with's blocks stand among the children of boundary's
+// Holder at its Index, where an insert anchored there lands. boundary is one d read
+// (BlockBoundary, ListBoundary), and the Holder is found by its place in d's tree, not by its id,
+// which a block enclosing it can carry too. Splice validates with as a document of its own, where
+// a block that stands only inside its parent - a decision's reading - stands nowhere; InsertAt
+// writes with's blocks as the Holder's children, where such a block stands. Whether the Holder's
+// content rule holds them there is the caller's to judge (IntroducedContentBreak); the tree is
+// validated whole, as SetBlockBody's is. The zero ValidDocument wants a document.
+func (d ValidDocument) InsertAt(boundary Boundary, with *Node) (*Node, error) {
+	if d.doc == nil {
+		return nil, wantsDocument("InsertAt")
+	}
+	out := cloneNode(d.doc)
+	holder := nodeAtPath(out, boundary.path)
+	children := make([]*Node, 0, len(holder.Children)+len(with.Children))
+	children = append(children, holder.Children[:boundary.Index]...)
+	for _, child := range with.Children {
+		children = append(children, cloneNode(child))
+	}
+	holder.Children = append(children, holder.Children[boundary.Index:]...)
+	if err := validateTransformed(out, d.doc); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // BlockBoundary is the boundary before or after the block containing target among the children
@@ -128,8 +157,7 @@ type Boundary struct {
 // list holds items alone - and one anchored in a table lands after the whole table, whose cells
 // hold one paragraph each. The zero ValidDocument wants a document.
 func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error) {
-	boundary, _, err := d.boundary("BlockBoundary", target, after, false)
-	return boundary, err
+	return d.boundary("BlockBoundary", target, after, false)
 }
 
 // ListBoundary is BlockBoundary for list content (ListContent), which joins the list its anchor
@@ -144,23 +172,22 @@ func (d ValidDocument) BlockBoundary(target Range, after bool) (Boundary, error)
 // target inside its parent, ListBoundary is BlockBoundary. The zero ValidDocument wants a
 // document.
 func (d ValidDocument) ListBoundary(target Range, after bool) (Boundary, error) {
-	boundary, _, err := d.boundary("ListBoundary", target, after, true)
-	return boundary, err
+	return d.boundary("ListBoundary", target, after, true)
 }
 
-// boundary is BlockBoundary, or ListBoundary where list is true, with the path of its Holder in
-// d's tree, nil for the document. It goes down the blocks holding target, each the first of its
-// parent's children whose range holds it (childBlock), until no child of the block holds it or the
-// block holds no children: each parent on the way whose children hold target moves the boundary in
-// among them (holdsInsert), so the last is the innermost's. For list content, a list the descent
-// stops at, target being that list's own block, takes the content as its first or last item.
-func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, []int, error) {
+// boundary is BlockBoundary, or ListBoundary where list is true. It goes down the blocks holding
+// target, each the first of its parent's children whose range holds it (childBlock), until no
+// child of the block holds it or the block holds no children: each parent on the way whose
+// children hold target moves the boundary in among them (holdsInsert), so the last is the
+// innermost's. For list content, a list the descent stops at, target being that list's own block,
+// takes the content as its first or last item.
+func (d ValidDocument) boundary(method string, target Range, after, list bool) (Boundary, error) {
 	if d.doc == nil {
-		return Boundary{}, nil, wantsDocument(method)
+		return Boundary{}, wantsDocument(method)
 	}
 	index, start, end, err := childBlock(d.doc, 0, target)
 	if err != nil {
-		return Boundary{}, nil, err
+		return Boundary{}, err
 	}
 	boundary := besideChild(nil, index, start, end, after)
 	// path only grows, so a holder path taken from it keeps its elements as the descent goes on.
@@ -183,7 +210,8 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	if len(holder) > 0 {
 		boundary.Parent = nodeAtPath(d.doc, holder[:len(holder)-1])
 	}
-	return boundary, holder, nil
+	boundary.path = holder
+	return boundary, nil
 }
 
 // holdsInsert reports whether node is a parent an insert anchored on one of its children joins:
