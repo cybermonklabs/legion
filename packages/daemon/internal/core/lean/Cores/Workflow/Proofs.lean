@@ -215,6 +215,11 @@ A report behind its role's entry that answers for it is valid (clause 7 covers i
 finishes a step. L15 (R12) is the two-call fence that refused it; `Faults/L15.lean` puts it back
 and refutes this statement.
 
+A tester's report at testing on a serial record (`Decides`: doc.go rule 17, "at testing a report on a serial record
+moves nothing itself") falls under no clause that reads a verdict (7, 8, 9, 14, 16, 19, 22 to 25): rule 17 keeps no
+verdict of it (`testerRecord`), and the testing decision moves its task on or back, or holds it (`decideTesting`,
+`TestingRules.lean`).
+
 Clauses 7 to 11 and 13 apply to either kind of plan via `PlanCases`. Their non-attesting branch
 states the direct output; their attesting branch states a disjunction of applicable outcomes. The
 pre- and post-taking review rounds agree (`reviewRound_taken`); passing and failing reports are

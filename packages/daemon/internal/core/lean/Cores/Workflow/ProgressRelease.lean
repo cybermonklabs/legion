@@ -120,7 +120,7 @@ theorem step_report (s : State) («at» : Core.Time) (r : Report) : step s (NewR
 theorem testerRecord_row (t : Task) (r : Report) (p : Phase) (row : Row) (kept : List Attestation) :
     (testerRecord t r p row kept).1.completed = row.completed ∧ (testerRecord t r p row kept).1.role = row.role := by
   unfold testerRecord
-  dsimp only
+  try dsimp only
   split <;> exact ⟨rfl, rfl⟩
 
 /-- The row rule 17 writes for a report is completed at the report's time (`ratedRow`; #10082 writes the time as it
