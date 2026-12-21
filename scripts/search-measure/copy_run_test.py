@@ -501,6 +501,23 @@ class ManifestTest(CommandTest):
                 self.assertEqual([row["id"] for row in reply.lines], [query["id"]])
                 self.assertEqual(search.return_value.search.call_args.args[0]["project"], "ACME")
 
+    def test_the_set_in_the_job_keeps_each_filter_the_runner_replays(self):
+        # Set v3 on INFRA-4896 holds part (c) queries narrowed by author and by since, as people
+        # searched; the Job's set keeps them for the runner, which replays them on the v1 route.
+        filters = {"project": "ACME", "author": "sami@theorem.dev", "since": "2026-12-17T08:00:00Z", "status": "done"}
+        query = quality_set_test.agent(context=quality_set_test.context(), filters=filters)
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        manifest = self.manifest(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                                 client=Dispatch(queries))
+        [_, row] = [json.loads(line) for line in gzip.decompress(manifest_set(manifest)).splitlines()]
+        self.assertEqual(row["filters"], filters)
+
+    def test_a_query_with_a_filter_the_runner_cannot_replay_is_refused(self):
+        query = quality_set_test.agent(context=quality_set_test.context(), filters={"until": "2026-12-18T00:00:00Z"})
+        queries = quality_set_test.data(query, meta=quality_set_test.header(2))
+        self.refused(spec("export", [build(rows=AZURE)], set={"issue": "ACME-2", "version": None}),
+                     f"query {query['id']}: the runner cannot replay its until filter", client=Dispatch(queries))
+
     def test_each_set_part_is_at_most_100000_characters_and_the_parts_rebuild_the_set(self):
         text = base64.b64encode(random.Random(81).randbytes(170_000)).decode("ascii")
         query = quality_set_test.agent(text=text, context=quality_set_test.context(), **{"class": "exact"})

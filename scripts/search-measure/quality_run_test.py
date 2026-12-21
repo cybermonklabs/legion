@@ -167,6 +167,47 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.server.requests, [])
         self.assertFalse(self.out.exists())
 
+    def test_a_recorded_searchs_status_author_and_since_reach_the_route(self):
+        # A frozen set copies a person's search record's filters as recorded (quality_candidates.py),
+        # so a query can narrow by status, author or since. /api/v1/search/results takes each, since
+        # as updated_since (parseSearchFilters), the one window bound /api/v1 names.
+        filters = {"project": "ACME", "status": "done", "author": "sami@theorem.dev",
+                   "since": "2026-12-17T08:00:00Z"}
+        write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {
+            "q": ["find a parcel"], "limit": ["50"], "project": ["ACME"], "status": ["done"],
+            "author": ["sami@theorem.dev"], "updated_since": ["2026-12-17T08:00:00Z"]})
+
+    def test_a_null_filter_names_nothing_and_sends_no_parameter(self):
+        # Set v3 on INFRA-4896 holds 244 queries whose project is null: the search named no project.
+        write_rows(self.set_path, self.meta,
+                   {**self.a, "filters": {"project": None, "status": None, "author": None, "since": None}})
+        self.server.answers = [(200, {"results": []})]
+        run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+        self.assertEqual(self.server.requests[0][2], {"q": ["find a parcel"], "limit": ["50"]})
+
+    def test_a_filter_the_v1_route_cannot_replay_is_refused_before_any_request(self):
+        # A record's until, kinds, as_of, several projects and number_project have no /api/v1 form,
+        # so a run that dropped one would answer a different search than the person made.
+        for name, value in (("until", "2026-12-18T00:00:00Z"), ("kinds", ["issue"]), ("as_of", "2026-12-18T00:00:00Z"),
+                            ("projects", ["ACME", "BETA"]), ("number_project", "ACME")):
+            with self.subTest(filter=name):
+                write_rows(self.set_path, self.meta, {**self.a, "filters": {name: value}})
+                with self.assertRaisesRegex(RunRefused, rf"Q1: unknown filter {name}"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests, [])
+
+    def test_a_filter_value_of_the_wrong_shape_is_refused(self):
+        for filters, word in (({"author": ["sami@theorem.dev"]}, "author"), ({"status": 3}, "status"),
+                              ({"since": "last week"}, "since")):
+            with self.subTest(filters=filters):
+                write_rows(self.set_path, self.meta, {**self.a, "filters": filters})
+                with self.assertRaisesRegex(RunRefused, rf"Q1: .*{word}"):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out)
+                self.assertEqual(self.server.requests, [])
+
     def test_transport_then_http_error_stops_the_run(self):
         write_rows(self.set_path, self.meta, self.a)
         self.server.answers = [(None, None), (429, {"error": "find a parcel"})]
