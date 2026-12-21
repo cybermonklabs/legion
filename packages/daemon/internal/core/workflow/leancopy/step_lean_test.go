@@ -5027,7 +5027,7 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 	changes := approve
 	changes.Verdict, changes.ReturnTo = workflow.VerdictFail, 2
 
-	refuse := func(code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	refuse := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
 		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 			t.Helper()
 			want := start
@@ -5050,6 +5050,11 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 	}
 	noHead, noVerdict, wrongHead := approve, approve, approve
 	noHead.Commit, noVerdict.Verdict, wrongHead.Commit = "", "", "h1"
+	boundToOtherPull := caseReviewing(workflow.ReviewDecision{}, pr, false)
+	boundToOtherPull.Runs[3].PullRequest = pr.Number + 1
+	pendingPush := pr
+	pendingPush.Pushes = []workflow.Push{{Before: pr.Head, SHA: "h3"}}
+	awaitingHead := caseReviewing(workflow.ReviewDecision{}, pendingPush, false)
 	custom := caseAt(3, false)
 	custom.Tasks[0].Line[2] = workflow.LineStep{Phase: workflow.StepPhase, Type: workflow.TypeReview, Role: "auditor", Claim: genClaim("auditor")}
 	custom.Runs[2] = caseRun("a", 3, "auditor", 1)
@@ -5057,9 +5062,11 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 	cases := []stepCase{
 		{name: "approve", start: start, events: []workflow.Event{workflow.NewReport(200, approve)}, check: decision(approve, 4, 5, workflow.DecisionApproved)},
 		{name: "changes with return", start: start, events: []workflow.Event{workflow.NewReport(200, changes)}, check: decision(changes, 4, 2, workflow.DecisionChangesRequested)},
-		{name: "missing head", start: start, events: []workflow.Event{workflow.NewReport(200, noHead)}, check: refuse("VERDICT_COMMIT_REQUIRED")},
-		{name: "missing verdict", start: start, events: []workflow.Event{workflow.NewReport(200, noVerdict)}, check: refuse("REVIEWER_VERDICT_REQUIRED")},
-		{name: "different head", start: start, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse("REVIEW_HEAD_MOVED")},
+		{name: "missing head", start: start, events: []workflow.Event{workflow.NewReport(200, noHead)}, check: refuse(start, "VERDICT_COMMIT_REQUIRED")},
+		{name: "missing verdict", start: start, events: []workflow.Event{workflow.NewReport(200, noVerdict)}, check: refuse(start, "REVIEWER_VERDICT_REQUIRED")},
+		{name: "different head", start: start, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse(start, "REVIEW_HEAD_MOVED")},
+		{name: "different pull request takes precedence over wrong head", start: boundToOtherPull, events: []workflow.Event{workflow.NewReport(200, wrongHead)}, check: refuse(boundToOtherPull, "REVIEW_PULL_REQUEST_MOVED")},
+		{name: "pending push fences even the standing head", start: awaitingHead, events: []workflow.Event{workflow.NewReport(200, approve)}, check: refuse(awaitingHead, "REVIEW_HEAD_MOVED")},
 		{name: "configured review records at its place", start: custom, events: []workflow.Event{workflow.NewReport(200, audit)}, check: decision(audit, 3, 4, workflow.DecisionApproved)},
 	}
 	reviewEvent := func(rvState string) workflow.Event {
@@ -5085,8 +5092,14 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 				workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: "synchronize", PullRequest: afterPush, NewWork: newWork})},
 			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
 				t.Helper()
-				if !states[0].PullRequest.Approval.Yes || states[1].PullRequest.Head != "h3" ||
-					states[1].PullRequest.Approval.Yes == newWork {
+				want := workflow.Approval{Yes: true, Head: pr.Head}
+				if states[0].PullRequest.Approval != want {
+					t.Fatalf("completion approval = %+v; want %+v", states[0].PullRequest.Approval, want)
+				}
+				if newWork {
+					want = workflow.Approval{}
+				}
+				if states[1].PullRequest.Head != "h3" || states[1].PullRequest.Approval != want {
 					t.Fatalf("approval after synchronization = %+v; new work = %t", states[1].PullRequest.Approval, newWork)
 				}
 			}})
@@ -5096,6 +5109,56 @@ func TestReviewCompletionAgreesWithLean(t *testing.T) {
 			states, effects := c.answers()
 			c.check(t, states, effects)
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, c.start, c.events, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d != nil {
+				t.Fatal(d)
+			}
+		})
+	}
+}
+
+func TestLegacyMergeApprovalRecoveryAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, c := range []struct {
+		name, reviewed, why string
+		voteOnly, newWork   bool
+		reruns              []int64
+	}{
+		{name: "forward from the approved head", reviewed: "h2"},
+		{name: "forward with only the destination approved", reviewed: "h3", why: "no recorded approval names the prior head", reruns: []int64{4}},
+		{name: "forward with only a GitHub vote", reviewed: "h2", voteOnly: true, why: "no recorded approval names the prior head", reruns: []int64{4}},
+		{name: "new work from the approved head", reviewed: "h2", newWork: true, why: "the head changed without a forward merge of main", reruns: []int64{3, 4}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			start := caseAt(6, true)
+			start.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "o/r", Number: 7, Head: "h2"}
+			row := workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Commit: c.reviewed, Completed: 180,
+				Verdict: workflow.VerdictPass, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: c.reviewed, Entry: 1}}
+			if c.voteOnly {
+				row.Commit, row.Completed, row.Verdict = "", 0, ""
+				row.Decision.Person, row.Decision.Review = true, 1
+			}
+			start.Rows = append(start.Rows, row)
+			pr := start.PullRequest
+			pr.Head = "h3"
+			events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+				Task: "a", Cause: "synchronize", PullRequest: pr, NewWork: c.newWork,
+			})}
+			states, _ := goAnswers(start, events)
+			wantApproval, wantMark := (workflow.Approval{}), "hold@h3"
+			if c.why == "" {
+				wantApproval, wantMark = workflow.Approval{Yes: true, Head: "h2"}, "merge@h3"
+			}
+			got := states[0]
+			if got.PullRequest.Approval != wantApproval || got.PullRequest.ResetWhy != c.why ||
+				got.PullRequest.MergerTold != wantMark || !slices.Equal(got.Tasks[0].Reruns, c.reruns) {
+				t.Fatalf("recovery: pull request = %+v, reruns = %v; want approval %+v, %q, %q, %v",
+					got.PullRequest, got.Tasks[0].Reruns, wantApproval, c.why, wantMark, c.reruns)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

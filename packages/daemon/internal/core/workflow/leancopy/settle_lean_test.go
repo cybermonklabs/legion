@@ -438,7 +438,7 @@ func TestLean_settle_moves_frame(t *testing.T) {
 var roundRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.RoundRules",
 	"Workflow.RoundRules.reviewRound_rule", "Workflow.RoundRules.pullRound_rule",
 	"Workflow.RoundRules.mergeOutcomeOf_eq", "Workflow.RoundRules.drafts_decide_nothing",
-	"Workflow.RoundRules.drafts_alone_judge_nothing", "Workflow.RoundRules.round_names_a_member")
+	"Workflow.RoundRules.drafts_alone_judge_nothing", "Workflow.RoundRules.round_names_only_own")
 
 func TestLean_RoundRules_reviewRound_rule(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.reviewRound_rule")
@@ -455,8 +455,25 @@ func TestLean_RoundRules_drafts_decide_nothing(t *testing.T) {
 func TestLean_RoundRules_drafts_alone_judge_nothing(t *testing.T) {
 	roundRules.Check(t, "Workflow.RoundRules.drafts_alone_judge_nothing")
 }
-func TestLean_RoundRules_round_names_a_member(t *testing.T) {
-	roundRules.Check(t, "Workflow.RoundRules.round_names_a_member")
+func TestLean_RoundRules_round_names_only_own(t *testing.T) {
+	roundRules.Check(t, "Workflow.RoundRules.round_names_only_own")
+}
+
+var reviewCompletion = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Round",
+	"Workflow.Witnesses.Round.github_review_inert",
+	"Workflow.Witnesses.Round.forward_restores_completed_approval",
+	"Workflow.Witnesses.Round.recovery_requires_completion")
+
+func TestLean_ReviewCompletion_gitHubInert(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.github_review_inert")
+}
+
+func TestLean_ReviewCompletion_forwardRestores(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.forward_restores_completed_approval")
+}
+
+func TestLean_ReviewCompletion_requiresCompletion(t *testing.T) {
+	reviewCompletion.Check(t, "Workflow.Witnesses.Round.recovery_requires_completion")
 }
 
 var attestRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.AttestRules",

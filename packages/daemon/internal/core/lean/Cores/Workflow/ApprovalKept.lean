@@ -633,7 +633,8 @@ theorem Ak.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord}
   · exact h
 
 theorem Ak.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Ak A st) : Ak A (settleRound st ti row by_ at' c n w) := by
+    {n : Notice} {w : StepRecord} {rt : Int64} (h : Ak A st) :
+    Ak A (settleRound st ti row by_ at' c n w rt) := by
   ok_unfold [Workflow.settleRound]
   repeat' ak_step
 
@@ -733,12 +734,12 @@ theorem approvalKept_refuse {s : State} {st : Stepping} {status : Int64} {code w
 theorem approvalKept_same (s : State) : ApprovalKept s (s, []) := ⟨rfl, fun _ => Or.inl rfl⟩
 
 theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
-    Ak (Frame.of s) st := by
+    Ak ⟨completionApproval (Case.decidesReview s r) s.pullRequest r, s.pullRequest.mergerTold⟩ st := by
   induction h with
   | base row h =>
     subst h
     unfold takenWith
-    exact Ak.closeOwed (ak_init _ _)
+    exact Ak.closeOwed ⟨rfl, fun _ => Or.inl rfl⟩
   | keep _ _ _ ih => exact Ak.keepAttestations ih
   | merger _ _ ih => exact Ak.mergerCompleted ih
   | plain f _ _ ih => exact ak_emit ih
@@ -754,39 +755,46 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ak_ite iha ihb
 
-/-- Every path of a report keeps the approval: a refusal writes none, a late report behind its role's entry owes again,
-and a taken report moves and settles its attestations. -/
-theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalKept s (report s t r) := by
+/-- A refusal keeps the approval. A taken report can replace it only with the completion's verdict at the held head. -/
+theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) :
+    ∃ approval, KeptAs ⟨approval, s.pullRequest.mergerTold⟩ (report s t r) ∧
+      (approval = s.pullRequest.approval ∨
+        Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest r) := by
+  have unchanged : ∀ {out}, ApprovalKept s out →
+      ∃ approval, KeptAs ⟨approval, s.pullRequest.mergerTold⟩ out ∧
+        (approval = s.pullRequest.approval ∨
+          Taken s r ∧ approval = completionApproval (Case.decidesReview s r) s.pullRequest r) :=
+    fun h => ⟨_, h, Or.inl rfl⟩
   have h0 : Ak (Frame.of s) { s, effects := [], «at» := t } := ak_init s t
   rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]; exact approvalKept_refuse h0
+  · rw [report_invalidReturnTo h]; exact unchanged (approvalKept_refuse h0)
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
     split
-    · exact approvalKept_refuse h0
+    · exact unchanged (approvalKept_refuse h0)
     · split
-      · exact approvalKept_refuse h0
-      · exact approvalKept_refuse h0
+      · exact unchanged (approvalKept_refuse h0)
+      · exact unchanged (approvalKept_refuse h0)
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
-    rw [hw]; exact approvalKept_refuse (Ak.spend h0)
+    rw [hw]; exact unchanged (approvalKept_refuse (Ak.spend h0))
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
-    rw [hw]; exact approvalKept_refuse (Ak.spend h0)
+    rw [hw]; exact unchanged (approvalKept_refuse (Ak.spend h0))
   · obtain ⟨w, hw⟩ := report_author (t := t) h
-    rw [hw]; exact approvalKept_refuse h0
+    rw [hw]; exact unchanged (approvalKept_refuse h0)
   · obtain ⟨w, hw⟩ := report_superseded (t := t) h
-    rw [hw]; exact approvalKept_refuse h0
+    rw [hw]; exact unchanged (approvalKept_refuse h0)
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
-    rw [hw]; exact approvalKept_refuse h0
+    rw [hw]; exact unchanged (approvalKept_refuse h0)
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
-    exact approvalKept_refuse (ak_ite (ak_ite (ak_emit h0) (Ak.owe h0)) h0)
+    exact unchanged (approvalKept_refuse (ak_ite (ak_ite (ak_emit h0) (Ak.owe h0)) h0))
   · rcases report_later hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
-    · rw [hw]; exact approvalKept_refuse (Ak.spend h0)
-    · rw [hw]; exact approvalKept_refuse h0
+    · rw [hw]; exact unchanged (approvalKept_refuse (Ak.spend h0))
+    · rw [hw]; exact unchanged (approvalKept_refuse h0)
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
     rw [hout]
-    exact approvalKept_of (Ak.settleAttestations hR.ak)
+    exact ⟨_, keptAs_of (Ak.settleAttestations hR.ak), Or.inr ⟨h, rfl⟩⟩
 
 /-- An output whose state is a stepping's keeps the approval that stepping keeps. -/
 theorem approvalKept_fst {s : State} {out : State × List Effect} {st : Stepping} (hout : out.1 = st.s)
@@ -888,18 +896,16 @@ theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEv
     unfold pullRequestEvent
     simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
 
-/-- Every event but a pull request event keeps the approval of the task's own pull request, and where it reads no, the
-merger's mark stays or becomes a hold. -/
-theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) : ApprovalKept s (step s e) := by
+/-- Outside pull request facts and completions, the approval does not change. -/
+theorem step_kept_off_pull (s : State) (e : Event) (hp : e.kind ≠ EventPullRequest) (hr : e.kind ≠ EventReport) :
+    ApprovalKept s (step s e) := by
   unfold step
-  by_cases h1 : (e.kind == EventReport) = true
-  · rw [ite_eq_left h1]; exact report_approvalKept s e.«at» e.report
-  rw [ite_eq_right h1]
+  rw [ite_eq_right (fun h => hr (beq_iff_eq.mp h))]
   by_cases h2 : (e.kind == EventDelivered) = true
   · rw [ite_eq_left h2]; exact approvalKept_of (Ak.closeOwed (ak_init s 0))
   rw [ite_eq_right h2]
   by_cases h3 : (e.kind == EventPullRequest) = true
-  · exact absurd (beq_iff_eq.mp h3) he
+  · exact absurd (beq_iff_eq.mp h3) hp
   rw [ite_eq_right h3]
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · rw [ite_eq_left h4]; exact agentAvailable_approvalKept s e.«at» e.agentGeneration none
@@ -918,9 +924,9 @@ theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullReq
   rw [ite_eq_right h8]
   exact approvalKept_same s
 
-/-- Every event but a pull request event keeps the approval of the task's own pull request. -/
-theorem step_approval_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
-    (step s e).1.pullRequest.approval = s.pullRequest.approval := (step_kept_off_pull s e he).1
+theorem step_approval_kept_off_pull (s : State) (e : Event) (hp : e.kind ≠ EventPullRequest)
+    (hr : e.kind ≠ EventReport) :
+    (step s e).1.pullRequest.approval = s.pullRequest.approval := (step_kept_off_pull s e hp hr).1
 
 /-- info: 'Workflow.ak_init' depends on axioms: [propext] -/
 #guard_msgs in #print axioms ak_init

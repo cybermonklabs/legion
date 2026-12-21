@@ -195,14 +195,12 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
-  if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+  if row.completed == 0 then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
-        (!row.decision.person || row.commit != "" || row.record != "")) then
+  if step.phase == Reviewing && !onMain t && !reviewAttestationStands settled.pullRequest t row then
     return .yield st
   if step.phase == Merging && !t.reruns.isEmpty then
     return .yield st
@@ -239,30 +237,21 @@ def WorkStands (s : State) (t : Task) : Prop :=
   (stepRow s t).role = Reviewer →
     (stepRow s t).completed ≠ 0 ∨ (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
 
-/-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's
-own approval: the row's Decision, which is the reviewer's of the round (doc.go:99), approved and not a person's. -/
+/-- A step's work stands when its row records a completion. -/
 def WorkStandsDoc (s : State) (t : Task) : Prop :=
-  (stepRow s t).completed ≠ 0 ∨
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.person = false
+  (stepRow s t).completed ≠ 0
 
 /-- doc.go line 658: that work failed or requested changes. -/
 def WorkRejected (s : State) (t : Task) : Prop :=
   (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
 
-/-- doc.go lines 726-728: that step's row holds only the completion a rejoin kept (a completion, no Commit and no
-Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+/-- A rejoin can retain completion metadata without retaining a report for the new join. -/
 def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
 
-/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
-where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
-approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
-such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
-completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
-11:30:16Z). -/
+/-- Off main, releasing a review's attestation wait requires a standing completion approval. -/
 def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
-      ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
+    reviewAttestationStands s.pullRequest t (stepRow s t) = true
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
 passed or running with no wait and an unblocked join, whether or not its own work is on main: main's engine rejoins

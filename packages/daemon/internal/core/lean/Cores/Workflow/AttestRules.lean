@@ -82,12 +82,9 @@ def AllOnMain (s : State) (ids : List String) : Prop :=
 
 instance (s : State) (ids : List String) : Decidable (AllOnMain s ids) := by unfold AllOnMain; infer_instance
 
-/-- `r`, of `T`'s current step, would send `T` back, and `T`'s own pull request merged to main: a test or step that
-fails, or, at `T`'s review, the reviewer's row requests changes on `T`'s own pull request, which rejects its round. -/
-def OwnOnMain (t : Task) (row : Row) (r : Report) : Prop :=
-  onMain t = true ∧
-    ((standing t = Testing ∨ standing t = StepPhase) ∧ r.verdict = VerdictFail ∨
-      standing t = Reviewing ∧ row.decision.state = DecisionChangesRequested)
+/-- A direct failure from a test or configured step cannot return work already on main. -/
+def OwnOnMain (t : Task) (_row : Row) (r : Report) : Prop :=
+  onMain t = true ∧ (standing t = Testing ∨ standing t = StepPhase) ∧ r.verdict = VerdictFail
 
 instance (t : Task) (row : Row) (r : Report) : Decidable (OwnOnMain t row r) := by unfold OwnOnMain; infer_instance
 
@@ -121,6 +118,7 @@ def attestCode (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (cu
   else if namedCode (attestedInputs s t t.«at») row r ≠ "" then namedCode (attestedInputs s t t.«at») row r
   else if r.role = Reviewer ∧ FailedHolds (attestedInputs s t t.«at») row r ∧
       row.decision.state = DecisionApproved then "FAILED_TASKS_NEED_REJECTION"
+  else if r.role = Reviewer ∧ Fails row r ∧ onMain t = true then ""
   else if late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r) then "FAILED_INPUTS_ON_MAIN"
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
@@ -424,7 +422,7 @@ theorem report_names {task : String} {inputs : List String} {row : Row} {r : Rep
 theorem ownOnMainFailure_iff (t : Task) (row : Row) (r : Report) :
     ownOnMainFailure t row r = true ↔ OwnOnMain t row r := by
   unfold ownOnMainFailure returnsTask OwnOnMain
-  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc]
 
 theorem onMainFailure_iff (s : State) (failed : List String) : onMainFailure s failed = true ↔ AllOnMain s failed := by
   unfold onMainFailure AllOnMain
@@ -490,6 +488,15 @@ theorem attestationOf_code (s : State) (t : Task) (row : Row) (entry : Run) (r :
       row.decision.state = DecisionApproved
   · rw [ite_t (hrej.mpr hR), ite_t hR]
   rw [ite_f (fun h => hR (hrej.mp h)), ite_f hR]
+  have hMain : (r.role == Reviewer &&
+      (r.verdict == VerdictFail ||
+        r.role == Reviewer && (decide (r.failedTasks.length > 0) || row.decision.state == DecisionChangesRequested)) &&
+      onMain t) = true ↔ (r.role = Reviewer ∧ Fails row r ∧ onMain t = true) := by
+    rw [Bool.and_eq_true, Bool.and_eq_true, fails_iff]
+    simp only [beq_iff_eq, and_assoc]
+  by_cases hmain : r.role = Reviewer ∧ Fails row r ∧ onMain t = true
+  · rw [ite_t (hMain.mpr hmain), ite_t hmain]
+  rw [ite_f (fun h => hmain (hMain.mp h)), ite_f hmain]
   have hnames : failed = Names (attestedInputs s t t.«at») row r := report_names heq (fails_iff row r) hc0
   by_cases hM : late = false ∧ AllOnMain s (Names (attestedInputs s t t.«at») row r)
   · rw [ite_t (show (!late && onMainFailure s failed) = true by

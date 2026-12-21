@@ -510,6 +510,7 @@ MODULES = {
         "Cores.Workflow.Faults.ClarifySilent",
         "Cores.Workflow.Faults.ClearedEntryMoves",
         "Cores.Workflow.Faults.CloseEarly",
+        "Cores.Workflow.Faults.CommentAppDecides",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
         "Cores.Workflow.Faults.DoneByPass",
@@ -531,6 +532,7 @@ MODULES = {
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
         "Cores.Workflow.Faults.HeldReviewDropped",
+        "Cores.Workflow.Faults.HoldReasonDropped",
         "Cores.Workflow.Faults.InferredRecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
@@ -570,6 +572,7 @@ MODULES = {
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
+        "Cores.Workflow.Faults.ReadEntryOfClaim",
         "Cores.Workflow.Faults.RefusalReceipt",
         "Cores.Workflow.Faults.ReleaseKeepsOwed",
         "Cores.Workflow.Faults.RerunReportRefused",
@@ -623,6 +626,7 @@ MODULES = {
         "Cores.Workflow.Faults.SupersededRunDelivered",
         "Cores.Workflow.Faults.UnreadJoinUnready",
         "Cores.Workflow.Faults.UnreadWaits",
+        "Cores.Workflow.Faults.WaitingRerunUnlisted",
         "Cores.Workflow.Faults.WaitsOutsideRound",
         "Cores.Workflow.Faults.WorkPointCloses",
         "Cores.Workflow.GateRules",
@@ -869,6 +873,9 @@ MODULES = {
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.Faults.CommentAppDecides": [
+        "Cores.Workflow.Witnesses.ConsumeDeciding",
+    ],
     "Cores.Workflow.Faults.Compare": [
         "Cores.Workflow.Step",
     ],
@@ -950,6 +957,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HeldReviewDropped": [
         "Cores.Workflow.Witnesses.HeldReview",
+    ],
+    "Cores.Workflow.Faults.HoldReasonDropped": [
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
@@ -1100,6 +1111,10 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.ReadDigestStale": [
         "Cores.Workflow.Main9982Rules",
+        "Cores.Workflow.Witnesses.Main9982",
+    ],
+    "Cores.Workflow.Faults.ReadEntryOfClaim": [
+        "Cores.Workflow.AttestRules",
         "Cores.Workflow.Witnesses.Main9982",
     ],
     "Cores.Workflow.Faults.ReadOnAnswer": [
@@ -1309,6 +1324,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.UntimedReviewEarlier": [
         "Cores.Workflow.Witnesses.UntimedReview",
+    ],
+    "Cores.Workflow.Faults.WaitingRerunUnlisted": [
+        "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.WaitsOutsideRound": [
         "Cores.Workflow.Witnesses.RoundMembers",
@@ -2053,6 +2071,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.CarriedRerunsIdle",
             "Cores.Workflow.Faults.ClarifySilent",
             "Cores.Workflow.Faults.ClearedEntryMoves",
+            "Cores.Workflow.Faults.CommentAppDecides",
             "Cores.Workflow.Faults.ConflictArmStale",
             "Cores.Workflow.Faults.ConsumeBeforeDecides",
             "Cores.Workflow.Faults.DoneEarly",
@@ -2062,6 +2081,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
             "Cores.Workflow.Faults.HeldReviewDropped",
+            "Cores.Workflow.Faults.HoldReasonDropped",
             "Cores.Workflow.Faults.LastRerunIdles",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
@@ -2076,6 +2096,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressLinkedRejection",
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
+            "Cores.Workflow.Faults.ReadEntryOfClaim",
             "Cores.Workflow.Faults.ReadOnAnswer",
             "Cores.Workflow.Faults.RerunReportRefused",
             "Cores.Workflow.Faults.RerunRunEnds",
@@ -2107,6 +2128,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StepLeavesMerge",
             "Cores.Workflow.Faults.SupersededRunDelivered",
             "Cores.Workflow.Faults.UntimedReviewEarlier",
+            "Cores.Workflow.Faults.WaitingRerunUnlisted",
             "Cores.Workflow.Faults.WaitsOutsideRound",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",

@@ -676,9 +676,24 @@
       "test": "TestLean_RoundRules_drafts_alone_judge_nothing"
     },
     {
-      "name": "Workflow.RoundRules.round_names_a_member",
+      "name": "Workflow.RoundRules.round_names_only_own",
       "module": "Cores.Workflow.RoundRules",
-      "test": "TestLean_RoundRules_round_names_a_member"
+      "test": "TestLean_RoundRules_round_names_only_own"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.github_review_inert",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_gitHubInert"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.forward_restores_completed_approval",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_forwardRestores"
+    },
+    {
+      "name": "Workflow.Witnesses.Round.recovery_requires_completion",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "test": "TestLean_ReviewCompletion_requiresCompletion"
     },
     {
       "name": "Workflow.Witnesses.DraftLinked.no_linked_moves",
@@ -10957,6 +10972,34 @@
     }
   ],
   "faults": [
+    {
+      "id": "github-approval-decides",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.github_review_inert",
+      "witness": "Workflow.Witnesses.Round.github_approval_refuted"
+    },
+    {
+      "id": "github-dismissal-resets",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.github_review_inert",
+      "witness": "Workflow.Witnesses.Round.github_dismissal_refuted"
+    },
+    {
+      "id": "github-changes-returns",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.github_review_inert",
+      "witness": "Workflow.Witnesses.Round.github_changes_refuted"
+    },
+    {
+      "id": "review-recover-uncompleted",
+      "kind": "lean",
+      "module": "Cores.Workflow.Witnesses.Round",
+      "refutes": "Workflow.Witnesses.Round.recovery_requires_completion",
+      "witness": "Workflow.Witnesses.Round.recovery_without_completion_refuted"
+    },
     {
       "id": "go-started-waiter-kept",
       "kind": "go",

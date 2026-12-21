@@ -141,14 +141,10 @@ structure ReviewDecision where
   stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Approval` (INFRA-3570 spec v117, R13 and design row 13; the owner's answer to D7, INFRA-3570 ask
-cb294037): the approval of a task's own pull request is yes or no, and the merger reads it when it merges a head (the
-owner's words, dispatch://SAMI-1/comment/11a4fb20-53fd-433c-856e-88cbb0fd5e16: "Just approval boolean, true false"). A
-review that approves the head of the task's pull request sets it to yes; each reset event (`resetBy`) sets it to no when
-the event happens. It stores no commit and no approver: Legion reads no earlier approval to decide whether an approval
-counts, and no reset reads who approved. -/
+/-- A yes approval names the commit reviewed, even after a forward merge moves the head. -/
 structure Approval where
   yes : Bool
+  head : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
@@ -302,9 +298,10 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
-  /-- S3: when the run's entry was raised, runner time; 0 where the record holds none. A person's review submitted
-  more than ten seconds before it is of an earlier run (INFRA-3570 spec v109, R27, "A review of an earlier run"). -/
+  /-- Runner time when the entry was raised; zero if none was recorded. -/
   raisedAt : Core.Time := 0
+  /-- The pull request named by this run, or zero if it named none. -/
+  pullRequest : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/

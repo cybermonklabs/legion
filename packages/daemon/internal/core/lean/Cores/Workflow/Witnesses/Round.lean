@@ -72,7 +72,8 @@ def GitHubReviewInert (next : State → Event → State × List Effect) : Prop :
 
 theorem github_review_inert : GitHubReviewInert step := by
   intro s e hk hc
-  simp [step, hk, pullRequestStep, roundEvent, hc, CauseReview, Id.run, pure]
+  simp [step, hk, pullRequestStep, roundEvent, hc, CauseReview, EventPullRequest, EventReport, EventDelivered,
+    Id.run, pure]
 
 /-- Plant dispatches the event to the former GitHub decision writer instead of ignoring it. -/
 def githubWrites (s : State) (e : Event) : State × List Effect :=
@@ -104,5 +105,110 @@ theorem github_changes_refuted : ¬ GitHubReviewInert githubWrites := by
   have he := h s e rfl rfl
   have hn : githubWrites s e ≠ (s, []) := by decide +kernel
   exact hn he
+
+def completion (verdict : String) : Report :=
+  { reportOf "reviewer-report" Reviewer "a" 1 verdict "reviewed" with
+    body := "review report", record := "record-review", version := 1 }
+
+theorem approval_from_completion :
+    let out := step (at_ 2 1 MergeStateClean) (NewReport 200 (completion VerdictPass))
+    let row := rowAt out.1.rows "a" 2 Reviewer
+    (row.decision.state, row.decision.head, row.decision.body, row.decision.entry) =
+      (DecisionApproved, "h2", "review report", 1) ∧
+    out.1.pullRequest.approval.yes = true ∧ (out.1.tasks.getD 0 default).«at» = 3 := by
+  decide +kernel
+
+theorem changes_from_completion :
+    let out := step (at_ 2 1 MergeStateClean) (NewReport 200 { completion VerdictFail with returnTo := 1 })
+    (rowAt out.1.rows "a" 2 Reviewer).decision.state = DecisionChangesRequested ∧
+    out.1.pullRequest.approval.yes = false ∧ (out.1.tasks.getD 0 default).«at» = 1 := by
+  decide +kernel
+
+theorem refusing_incomplete_decisions :
+    let s := at_ 2 1 MergeStateClean
+    let r := completion VerdictPass
+    let refusal (r : Report) := (step s (NewReport 200 r)).2.map (·.refuse.code)
+    refusal { r with commit := "" } = ["VERDICT_COMMIT_REQUIRED"] ∧
+    refusal { r with verdict := "" } = ["REVIEWER_VERDICT_REQUIRED"] ∧
+    refusal { r with commit := "h1" } = ["REVIEW_HEAD_MOVED"] := by
+  decide +kernel
+
+theorem conflict_waits_for_merge_state :
+    let s := at_ 2 1 ""
+    let pr := { s.pullRequest with conflictingHead := "h2" }
+    let out := step { s with pullRequest := pr } (NewReport 200 (completion VerdictPass))
+    let row := rowAt out.1.rows "a" 2 Reviewer
+    row.decision.state = DecisionApproved ∧ deferredFor row out.1.pullRequest = true ∧
+    (out.1.tasks.getD 0 default).«at» = 2 ∧ out.2.any (·.kind == EffectReadMergeState) = true := by
+  decide +kernel
+
+theorem current_review_approval_fields (old : ReviewDecision) (entry : Run) (r : Report)
+    (h : r.verdict = VerdictPass) :
+    let d := reviewDecision old entry r
+    (d.state, d.head, d.body, d.entry, d.person, d.review) =
+      (DecisionApproved, r.commit, r.body, entry.entry, false, 0) := by
+  simp [reviewDecision, takenBack, h, VerdictPass, VerdictFail]
+
+theorem current_review_changes_fields (old : ReviewDecision) (entry : Run) (r : Report)
+    (h : r.verdict = VerdictFail) :
+    let d := reviewDecision old entry r
+    (d.state, d.head, d.body, d.entry, d.person, d.review) =
+      (DecisionChangesRequested, r.commit, r.body, entry.entry, false, 0) := by
+  simp [reviewDecision, takenBack, h]
+
+theorem deferred_approval_does_not_pass (now : Core.Time) (row : Row) (pr : PullRequest)
+    (hd : completionDecided row row.decision = true) (hv : row.verdict = VerdictPass)
+    (hs : row.decision.state = DecisionApproved) (ha : approvalStands pr true row.decision.head = true)
+    (hp : pr.state = PullRequestOpen) (hwait : deferredFor row pr = true) :
+    pullRound now row row.decision (some pr) true = default := by
+  simp [pullRound, hd, hv, hs, ha, hp, hwait, VerdictPass, VerdictFail, PullRequestOpen, PullRequestClosed,
+    PullRequestMerged, Id.run, pure]
+
+/-- A GitHub vote is not completion evidence for forward recovery.
+The loaded Go control is `TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead`. -/
+def priorReview (verdict : String) : Row :=
+  { reviewRow { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 } with
+    completed := 200, verdict }
+
+def priorState (verdict : String) : State :=
+  { atMerge default with rows := [priorReview verdict] }
+
+def forwardHead : Event :=
+  NewPullRequest 300 { task := "a", cause := "synchronize", pullRequest := pull "h3" MergeStateClean }
+
+theorem forward_restores_completed_approval :
+    (step (priorState VerdictPass) forwardHead).1.pullRequest.approval = { yes := true, head := "h2" } := by
+  decide +kernel
+
+theorem forward_without_completion_owes_review :
+    let out := step (priorState "") forwardHead
+    out.1.pullRequest.approval.yes = false ∧ (out.1.tasks.getD 0 default).reruns = [2] := by
+  decide +kernel
+
+/-- Plant restores approval from the old head even though no completed review approved it. -/
+def recoverWithoutCompletion (s : State) (e : Event) : State × List Effect :=
+  let out := step s e
+  if e.kind == EventPullRequest && !e.pullRequest.newWork && s.pullRequest.head != e.pullRequest.pullRequest.head then
+    ({ out.1 with pullRequest.approval := { yes := true, head := s.pullRequest.head } }, out.2)
+  else out
+
+def ForwardNeedsCompletion (next : State → Event → State × List Effect) : Prop :=
+  (next (priorState "") forwardHead).1.pullRequest.approval.yes = false
+
+theorem recovery_requires_completion : ForwardNeedsCompletion step :=
+  forward_without_completion_owes_review.1
+
+theorem recovery_without_completion_refuted : ¬ ForwardNeedsCompletion recoverWithoutCompletion := by
+  decide +kernel
+
+
+#print axioms github_review_inert
+#print axioms github_approval_refuted
+#print axioms github_dismissal_refuted
+#print axioms github_changes_refuted
+#print axioms approval_from_completion
+#print axioms changes_from_completion
+#print axioms refusing_incomplete_decisions
+#print axioms conflict_waits_for_merge_state
 
 end Workflow.Witnesses.Round

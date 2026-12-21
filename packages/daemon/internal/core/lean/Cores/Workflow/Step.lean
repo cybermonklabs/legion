@@ -768,13 +768,8 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
-    if step.phase == Reviewing && !onMain t then
-      let pr := settled.pullRequest
-      let stands :=
-        if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then pr.approval.yes
-        else row.commit == t.pullHead
-      if !stands || !completionDecided row row.decision || row.verdict != VerdictPass then
-        continue
+    if step.phase == Reviewing && !onMain t && !reviewAttestationStands settled.pullRequest t row then
+      continue
     -- S3: a task does not leave its merge while a stale step still has to pass again, here as at its entry
     -- (`takesMergeNow`) and at a return (`clearReruns`): LEGION 2026-12-18 16:27Z, "the take waits until every owed
     -- rerun has passed again"; A8; R24's order.
@@ -835,27 +830,17 @@ inductive OwnEvent where
   | review (rv : Review)
   | change (old new : PullRequest) (work : Bool)
 
-/-- INFRA-3570 spec v117, R13 and design row 13, with the owner's answer to D7 (INFRA-3570 ask cb294037, from his words
-of 12-10: "merging main and resolving conflicts does not send them back to review"): the events that reset the approval
-of the task's own pull request, each with why and whether the passes of the testing steps go stale with the review
-steps' (LEGION's Q9); else none. The list is this definition and its table cases (`Witnesses/ApprovalBool.lean`) only.
-
-- A new commit that is no merge of main: a change of the task's work (R24), a rebase, a force-push with new commits, or
-  a commit of the reviewing agent.
-- A dismissal.
-- A request for changes.
-
-A change of the base branch resets nothing, and a merge of main never resets, extra edits included: a merge commit with
-main among its parents is a merge of main, which the engine reads from the commits' parents (`newWork`), with no
-comparison. -/
+/-- New work resets approval unless the head returns to the exact commit already approved.
+The review branch is used only to plant the former GitHub reset behavior. -/
 def resetBy : OwnEvent → Option (String × Bool)
   | .review rv =>
     if rv.state == "dismissed" then some ("a review was dismissed", false)
     else if rv.state == DecisionChangesRequested then some ("a request for changes", false)
     else none
   | .change old new work =>
-    if work && new.head != old.head then
-      some ("a new commit that is no merge of main: a change of the task's work, a rebase or a force-push", true)
+    if work && new.head != old.head &&
+        !(old.approval.yes && old.approval.head != "" && new.head == old.approval.head) then
+      some ("the head changed without a forward merge of main", true, true)
     else none
 
 /-- The task's own pull request as the implementing gate's own event leaves it (INFRA-3570 spec v117, R13; the owner's
@@ -867,7 +852,7 @@ def gatePull (old : PullRequest) (p : PullRequestEvent) : PullRequest :=
   let pr := { p.pullRequest with approval := old.approval, resetWhy := old.resetWhy, mergerTold := old.mergerTold,
                                  seenAt := old.seenAt, seenId := old.seenId }
   match resetBy (.change old pr p.newWork) with
-  | some (why, _) => if old.approval.yes then { pr with approval := { yes := false }, resetWhy := why } else pr
+  | some (why, _) => if old.approval.yes then { pr with approval := default, resetWhy := why } else pr
   | none => pr
 
 /-- The implementing gate's own event (S1): the task's own pull request takes the place of the state's (`gatePull`).
@@ -1023,7 +1008,7 @@ An approval that reads no is left as it is. -/
 def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   if !st.s.pullRequest.approval.yes then st
   else
-    let reset := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
+    let reset := { st with s.pullRequest.approval := default, s.pullRequest.resetWhy := why }
     if standing (st.s.tasks.getD ti default) == Merging then rerunAgain reset ti why stale newCommit else reset
 
 /-- The approval of the task at `ti` resets where the event `x` of its own pull request is a reset event (`resetBy`),
@@ -1038,8 +1023,9 @@ def resetOn (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :=
     if st.s.pullRequest.approval.yes then resetApproval st ti why stale testing
     else
       let t := st.s.tasks.getD ti default
-      if testing && !t.reruns.isEmpty && standing t == Merging then
-        rerunAgain st ti st.s.pullRequest.resetWhy stale true
+      if testing && standing t == Merging then
+        let why := if st.s.pullRequest.resetWhy == "" then why else st.s.pullRequest.resetWhy
+        rerunAgain { st with s.pullRequest.resetWhy := why } ti why stale true
       else st
   | none => st
 
@@ -1216,6 +1202,21 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if own' then return startApproval st d rv
   return st
 
+/-- An older record can recover approval at a forward merge only from an approving completion at the prior head. -/
+def carryLegacyApproval (st : Stepping) (ti : Nat) (fromHead : String) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let pr := st.s.pullRequest
+  let place := rolePlace t Reviewer
+  if place == 0 || standing t != Merging || pr.state != PullRequestOpen || pr.approval.yes ||
+      pr.resetWhy != "" || !t.reruns.isEmpty then
+    return st
+  let row := rowAt st.s.rows t.id place Reviewer
+  let d := row.decision
+  if completionDecided row d && d.state == DecisionApproved && d.head == fromHead then
+    return { st with s.pullRequest.approval := { yes := true, head := d.head } }
+  let why := "no recorded approval names the prior head"
+  return rerunAgain { st with s.pullRequest.resetWhy := why } ti why [place] false
+
 /-- A change of a pull request of the task, as the event carries it: the task's own (`State.ownsPullRequest`, which the core
 derives from `State.PullRequest`; S1) takes the place of the state's, the fields the core alone writes kept (its
 approval, why it last reset, the merger's mark and the reviews it consumed, LEGION's Q5), its approval resets where
@@ -1230,7 +1231,10 @@ def changeOn (st : Stepping) (ti : Nat) (p : PullRequestEvent) : Stepping := Id.
     let st := { st with s.pullRequest := { pr with approval := old.approval, resetWhy := old.resetWhy,
                                                    mergerTold := old.mergerTold, seenAt := old.seenAt,
                                                    seenId := old.seenId } }
-    return tellMerger (resetOn st ti (.change old st.s.pullRequest p.newWork)) ti
+    let st := if p.newWork then resetOn st ti (.change old st.s.pullRequest true)
+      else if old.head != pr.head then carryLegacyApproval st ti old.head
+      else st
+    return tellMerger st ti
   let (li, found) := linkedIndex st.s.linked pr.repo pr.number
   if !found then return st
   let old := st.s.linked.getD li default
@@ -1364,17 +1368,34 @@ def reviewRefusal (ran : Bool) (entry : Run) (r : Report) : Option (Int64 × Str
     some (400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
   else none
 
+def reviewAdmission (reviews ran : Bool) (entry : Run) (r : Report) : Option (Int64 × String × String) :=
+  if reviews then reviewRefusal ran entry r else none
+
+def reviewPullMoved (pr : PullRequest) (entry : Run) : Bool :=
+  entry.pullRequest != 0 && entry.pullRequest != pr.number
+
 def reviewHeadMoved (pr : PullRequest) (r : Report) : Bool :=
   pr.state == PullRequestOpen && pr.head != "" && (r.commit != pr.head || codeOnItsWay pr)
+
+def reviewBasisRefusal (decides : Bool) (pr : PullRequest) (entry : Run) (r : Report) : Option (String × String) :=
+  if decides && reviewPullMoved pr entry then
+    some ("REVIEW_PULL_REQUEST_MOVED", "the review run names a different pull request; nothing was recorded")
+  else if decides && reviewHeadMoved pr r then
+    some ("REVIEW_HEAD_MOVED",
+      s!"the review reported {r.commit}, but that is no longer the pull request's standing head; nothing was recorded")
+  else none
 
 def reviewRow (decides : Bool) (row : Row) (entry : Run) (r : Report) : Row :=
   if decides then { row with decision := reviewDecision row.decision entry r } else row
 
-def recordReviewApproval (st : Stepping) (r : Report) : Stepping :=
-  let pr := st.s.pullRequest
-  if pr.state != "" && pr.head == r.commit then
-    { st with s.pullRequest.approval := { yes := r.verdict == VerdictPass } }
-  else st
+def completionPull (decides : Bool) (pr : PullRequest) (r : Report) : PullRequest :=
+  if decides && pr.state != "" && pr.head == r.commit then
+    if r.verdict == VerdictPass then { pr with approval := { yes := true, head := r.commit } }
+    else { pr with approval := default, resetWhy := "the reviewer requested changes" }
+  else pr
+
+def completionApproval (decides : Bool) (pr : PullRequest) (r : Report) : Approval :=
+  (completionPull decides pr r).approval
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -1456,9 +1477,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
-  if reviews then
-    if let some (status, code, words) := reviewRefusal ran entry r then
-      return refuse st status code words
+  if let some (status, code, words) := reviewAdmission reviews ran entry r then
+    return refuse st status code words
   if r.returnTo > 0 then
     let mut site := stepOfRole t r.role
     if current then
@@ -1471,9 +1491,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
   let lateReview := current && lateReviewReport s t row entry r
   let decides := reviews && current && !lateReview
-  if decides && reviewHeadMoved s.pullRequest r then
-    return refuse st 409 "REVIEW_HEAD_MOVED"
-      s!"the review reported {r.commit}, but that is no longer the pull request's standing head; nothing was recorded"
+  if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r then
+    return refuse st 409 code words
   row := reviewRow decides row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
@@ -1496,9 +1515,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
-  if decides then
-    row := reviewedHead s row entry r
-    st := recordReviewApproval st r
+  row := if decides then reviewedHead s row entry r else row
+  st := { st with s.pullRequest := completionPull decides s.pullRequest r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row

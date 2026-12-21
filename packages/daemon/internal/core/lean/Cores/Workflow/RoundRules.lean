@@ -111,7 +111,7 @@ def Reads (pr : PullRequest) : Prop := pr.approval.yes = true
 
 /-- For the task's own pull request, an approval stands across a merge of main but not a new-work reset. -/
 def Stands (pr : PullRequest) (own : Bool) (head : String) : Prop :=
-  head ≠ "" ∧ (own = true ∧ Reads pr ∨ own = false ∧ head = pr.head) ∧ ¬ CodeOnItsWay pr
+  head ≠ "" ∧ (own = true ∧ Reads pr ∧ head = pr.approval.head ∨ own = false ∧ head = pr.head) ∧ ¬ CodeOnItsWay pr
 
 instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (Stands pr own head) := by
   unfold Stands Reads; infer_instance
@@ -198,7 +198,9 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
   simp only [Id.run, pure, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne,
     completionDecided_iff, approvalStands_iff, roundWaits_iff, approvalSetAside_iff, mergeOutcomeOf_eq,
     Completed, and_assoc]
-  cases pr? <;> dsimp only <;> (repeat' split) <;> first | rfl | (exfalso; simp_all)
+  cases pr? <;> dsimp only <;> (repeat' split) <;> first
+    | rfl
+    | (exfalso; simp_all [Completed, Bool.eq_false_iff, completionDecided_iff, roundWaits_iff])
 
 /-! ## The round of a task -/
 
@@ -247,10 +249,15 @@ theorem pullRule_settled (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? :
 theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
     judged (reviewRound s T row t) = roundRule s T row t := by
   unfold reviewRound roundRule
-  simp only [Id.run, pure, Bool.not_eq_true', roundStands_iff, bne_iff_ne]
-  split
-  · rfl
-  · apply judged_pull
+  by_cases hs : roundStands T = true
+  · have hr := (roundStands_iff T).mp hs
+    by_cases hp : s.pullRequest.state = "" <;>
+      simpa only [Id.run, pure, hs, hr, hp, Bool.not_true, Bool.false_eq_true, bne_iff_ne, ↓reduceIte,
+        not_true_eq_false, not_false_eq_true] using
+        (judged_pull t row row.decision (if s.pullRequest.state ≠ "" then some s.pullRequest else none) true)
+  · have hsf := Bool.eq_false_iff.mpr hs
+    have hr : ¬ RoundStands T := fun hr => hs ((roundStands_iff T).mpr hr)
+    simp [hsf, hr, Id.run, pure] <;> rfl
 
 theorem roundRule_outcome (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (roundRule s T row t).1 = (reviewRound s T row t).outcome := by
@@ -316,7 +323,7 @@ theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time) 
   simp only [Id.run, pure]
   split
   · rfl
-  · apply pullRound_other
+  · split <;> apply pullRound_other
 
 /-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeOutcomeOf_eq

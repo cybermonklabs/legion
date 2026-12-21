@@ -134,7 +134,8 @@ def codeOnItsWay (pr : PullRequest) : Bool :=
 
 /-- The task's own approval stays valid across a merge of main, but a pending push prevents it from standing. -/
 def approvalStands (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
-  reviewed != "" && (own && pr.approval.yes || !own && reviewed == pr.head) && !codeOnItsWay pr
+  reviewed != "" && (own && pr.approval.yes && reviewed == pr.approval.head || !own && reviewed == pr.head) &&
+    !codeOnItsWay pr
 
 /-- An approval of `reviewed` is set aside where it does not stand and no push is on its way (doc.go line 725). -/
 def approvalSetAside (pr : PullRequest) (own : Bool) (reviewed : String) : Bool :=
@@ -193,6 +194,13 @@ def completionDecided (row : Row) (d : ReviewDecision) : Bool :=
     d.review == 0 && !d.person &&
     (row.verdict == VerdictPass && d.state == DecisionApproved ||
       row.verdict == VerdictFail && d.state == DecisionChangesRequested)
+
+/-- Only the task's own pull request can carry its approved completion across a head change. -/
+def reviewAttestationStands (pr : PullRequest) (t : Task) (row : Row) : Bool :=
+  let stands :=
+    if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then approvalStands pr true row.commit
+    else row.commit == t.pullHead
+  stands && completionDecided row row.decision && row.verdict == VerdictPass
 
 def pullRound («at» : Core.Time) (row : Row) (d : ReviewDecision) (pr : Option PullRequest) (own : Bool) : Round := Id.run do
   let completed := row.completed != 0 && row.commit != ""
