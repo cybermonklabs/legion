@@ -15,9 +15,9 @@ import (
 
 // The current target is baseRef.target, not baseRefOid: GitHub can retain the latter after
 // the branch moves. A positive merge answer must also name both parents of the test merge.
-const windowReadinessRollupNodes = `totalCount pageInfo{hasNextPage endCursor} nodes{__typename id
-  ... on CheckRun{name databaseId status conclusion checkSuite{app{databaseId}}}
-  ... on StatusContext{context state createdAt}}`
+const windowReadinessRollupNodes = `totalCount pageInfo{hasNextPage endCursor} nodes{__typename
+  ... on CheckRun{id name databaseId status conclusion checkSuite{app{databaseId}}}
+  ... on StatusContext{id context state createdAt}}`
 
 const windowReadinessRollup = `{commit{oid} contexts(first:100){` + windowReadinessRollupNodes + `}}`
 
