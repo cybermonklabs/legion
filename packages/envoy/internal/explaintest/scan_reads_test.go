@@ -24,6 +24,9 @@ import (
 //	create temp table t as select g as a, g % 100 as b from generate_series(1, 100000) g; create index t_a on t (a); create index t_b7 on t (a) where b = 7; create temp table u as select g as x from generate_series(1, 10) g; analyze t; analyze u; set enable_seqscan = off; set enable_indexscan = off; explain (analyze, buffers, format json) select u.x, t.a from u, t where (t.a < u.x * 10 or t.b = 7) and t.a % 3 = 0;
 const bitmapOrPlan = "testdata/bitmap_or_scan_reads.json"
 
+// bitmapRecheckPlan is a lossy bitmap heap scan: its recheck discards some rows.
+const bitmapRecheckPlan = "testdata/bitmap_recheck.json"
+
 // fixturePlan is the one plan of the fixture at path.
 func fixturePlan(t *testing.T, path string) json.RawMessage {
 	t.Helper()

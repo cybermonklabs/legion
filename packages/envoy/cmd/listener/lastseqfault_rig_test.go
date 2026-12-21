@@ -85,8 +85,8 @@ func (tally *lastSeqTally) tallied(t *testing.T, cfg listenerDeliveryHandlerConf
 		}
 		return ack, err
 	}
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, kept bus.Keep) (func() (bus.StoredAck, error), error) {
-		wait, err := forward(subject, item, msgID, timeout, kept)
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, kept bus.Keep) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, item, msgID, timeout, kept)
 		if err != nil {
 			return nil, err
 		}

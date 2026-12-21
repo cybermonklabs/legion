@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/lastseqfault"
 	"github.com/sjawhar/envoy/internal/lastseqfault/asks"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -513,9 +514,10 @@ func newTakeoverRace(t *testing.T, rig *lastseqfault.Rig, subject, holder string
 	race.second.known = openKnownSessionsOn(t, second.client.Conn, time.Now)
 	registerAs(t, race.first.known, lsfPrincipal, lsfPrevious, lsfSuccessor)
 	agent := contracts.LegacyAgentSubject(lsfPrevious)
+	ctx := testwait.Context(t)
 	for n := range lsfRoleMessages {
 		handed := roleForward{item: lastSeqRoleMessage(lsfTakenRole, n+1), sessionID: lsfPrevious}
-		ack, err := race.first.forwardAndWait(agent, handed.forwarded(), handed.msgID(agent), roleForwardBound(), bus.Keep{})
+		ack, err := race.first.forwardAndWait(ctx, agent, handed.forwarded(), handed.msgID(agent), roleForwardBound(), bus.Keep{})
 		if err != nil {
 			t.Fatalf("forward role message %d to %s: %v", n+1, lsfPrevious, err)
 		}

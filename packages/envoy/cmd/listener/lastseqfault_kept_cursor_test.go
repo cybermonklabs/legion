@@ -236,7 +236,7 @@ func (r *cursorRace) walkFirst(ctx context.Context) error {
 	}
 	cfg := r.first
 	cfg.keptDrainMax = lsfWalked
-	result, err := walkKeptRole(ctx, cfg, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now)
+	result, err := walkKeptRole(ctx, cfg, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now, reportsInline)
 	if err != nil {
 		return err
 	}
@@ -277,7 +277,7 @@ func (r *cursorRace) walkSecond(ctx context.Context) error {
 	case !head.left:
 		return errLastSeqWalkReadNothing
 	}
-	result, err := walkKeptRole(ctx, r.secondWalk, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now)
+	result, err := walkKeptRole(ctx, r.secondWalk, lane, lsfKeptHolder, liveRoleActEntry, head, time.Now, reportsInline)
 	// A walk finishes a copy only past a cursor write that landed, so one that finished none is
 	// answered as a writer whose write did not.
 	switch {
@@ -409,7 +409,7 @@ func (r *cursorRace) afterFault(ctx context.Context, t *testing.T, trial lastseq
 			head.cursor.Kept = head.last
 			after.effects = append(after.effects, fmt.Sprintf("planted: the reader handed the walk a head with its kept at %d, the end of the lane", head.last))
 		}
-		result, err := walkKeptRole(ctx, cfg, lane, lsfKeptHolder, liveRoleActEntry, head, past)
+		result, err := walkKeptRole(ctx, cfg, lane, lsfKeptHolder, liveRoleActEntry, head, past, reportsInline)
 		if err != nil {
 			after.effects = append(after.effects, fmt.Sprintf("the walk after the fault ended with: %v", err))
 			break
