@@ -63,8 +63,7 @@ func joinPullRequest(key, head string) record.PullRequest {
 		Branch: claim.IssueBranch(key), HeadSHA: head, Failing: []string{}}
 }
 
-// seedJoinedDefaultPlan writes a stored join without passing through public plan registration.
-// The real default fixture stays tied to the serial project default.
+// Store the join directly so these tests can exercise the workflow independently of plan intake.
 func seedJoinedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedDefaultReviewJoin(t, pool, key, generation, false)
@@ -83,9 +82,8 @@ func seedDefaultReviewJoin(t *testing.T, pool *pgxpool.Pool, key string, generat
 }
 
 // reviewJoinSteps is task's stored steps `planner implementer tester+reviewer acceptance:owner`,
-// the tester and the reviewer in either order, with extra, steps of the task's own, between the
-// join and the acceptance. The public plan loader takes no join, so the steps are written as the
-// store holds them.
+// the tester and the reviewer in either order, with optional steps before acceptance.
+// Store the steps directly to exercise the workflow independently of plan intake.
 func reviewJoinSteps(key string, generation uint64, task string, reviewerFirst bool, extra ...record.PlanStep) []record.PlanStep {
 	steps := []record.PlanStep{
 		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
@@ -258,6 +256,44 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
 		t.Fatalf("the reviewer's starts after the tester's pass = %d, want the one start of the implementer's pass", len(starts))
+	}
+}
+
+func TestJoinedReviewerReusesItsLastReviewedCommit(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"re-entry after return", "rerun after head moves"} {
+		t.Run(path, func(t *testing.T) {
+			pool, engine, root := joinRoot(t)
+			implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+			first := entryOf(t, pool, root.Key, claim.RoleReviewer)
+			if !strings.HasSuffix(first.Entry.Task, reviewround.RoundSentence("")) {
+				t.Fatalf("first review has no earlier review to name: %q", first.Entry.Task)
+			}
+			pr := joinPullRequest(root.Key, headOne)
+			applyRefusingNothing(t, pool, engine, intake.PullRequestReview{
+				Repo: pr.Repo, Number: pr.Number, State: "approved", CommitID: headOne, HeadSHA: headOne,
+				Author: testReviewApp, Body: "Looks right.", Submitted: submittedAt(reviewClaim, headOne, first.Entry.Entry),
+			})
+
+			switch path {
+			case "re-entry after return":
+				testerReports(t, pool, engine, root.Key, "fail", headOne, "test-1", 0)
+				seedPR(t, pool, joinPullRequest(root.Key, headTwo))
+				implementerPasses(t, pool, engine, root.Key, headTwo, "implement-2")
+			case "rerun after head moves":
+				seedPR(t, pool, joinPullRequest(root.Key, headTwo))
+				testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-1", 0)
+			}
+
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if len(starts) == 0 || starts[len(starts)-1].Entry != first.Entry.Entry+1 {
+				t.Fatalf("reviewer starts = %+v, want a new entry after %d", starts, first.Entry.Entry)
+			}
+			task := starts[len(starts)-1].Task
+			if !strings.HasSuffix(task, reviewround.RoundSentence(headOne)) || strings.Count(task, reviewround.CommitLabel) != 1 {
+				t.Fatalf("new review task = %q, want one previous review sentence at the end, naming %s", task, headOne)
+			}
+		})
 	}
 }
 
@@ -513,7 +549,7 @@ func TestAJoinWaitsForReportsOnTheCurrentHeadBeforeReturning(t *testing.T) {
 	} {
 		for _, testerFirst := range []bool{true, false} {
 			if tc.staleReviewer && testerFirst {
-				continue // A stale review must have decided before the push, or its footer is refused.
+				continue // The stale review must decide before the push invalidates it.
 			}
 			t.Run(fmt.Sprintf("%s/tester-first=%t", tc.name, testerFirst), func(t *testing.T) {
 				pool, engine, root := joinRoot(t)
@@ -723,10 +759,8 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 // returns it to the implementer, which the tester's report on the current head no longer names.
 // Each case takes the two reports in both orders.
 //
-// The review route takes a review only on the pull request's head (its footer names the head it
-// read), so a stale review that comes before the push is taken on its route, and one that the join
-// takes after the tester's report on the new head is written on the reviewer's row and reported to
-// the join as the route reports it (reportJoined).
+// To model a stale approval the group has already taken, record it before asking the core
+// to settle. A new review of a stale head would be refused.
 func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 	t.Parallel()
 	for _, staleTester := range []bool{false, true} {
@@ -796,7 +830,7 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 						if current == nil || current.Number != pr.Number || current.HeadSHA != headTwo {
 							return fmt.Errorf("task %s's current pull request = %+v, want #%d at %s", s.walk.Task, current, pr.Number, headTwo)
 						}
-						return engine.reportJoined(ctx, tx, s, place, 0, current)
+						return engine.reportJoinedBy(ctx, tx, s, place, current, "stale approval")
 					})
 				}
 				switch {
@@ -948,21 +982,23 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 		}
 		return start
 	}
-	reviewerNamesItsRound := func(round string, entry int64) {
+	reviewerNamesItsRound := func(round string, entry int64, head string) {
 		t.Helper()
 		start := startAt(round, claim.RoleReviewer, phase.Testing, reviewerAgent, entry)
 		if commits := roundSentencesOf(start.Task); commits != 1 {
 			t.Fatalf("%s: the reviewer's task holds %d commit sentences, want one: %q", round, commits, start.Task)
 		}
-		if _, _, named := reviewround.Split(start.Task); !named {
-			t.Fatalf("%s: the reviewer's task does not end with the round's sentence: %q", round, start.Task)
+		if !strings.HasSuffix(start.Task, reviewround.RoundSentence(head)) {
+			t.Fatalf("%s: the reviewer's task does not end with the round's sentence naming %s: %q", round, head, start.Task)
 		}
 	}
 
 	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
-	reviewerNamesItsRound("round 1", 2)
+	reviewerNamesItsRound("round 1", 2, headEarlier)
 	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
-	reviewerDecides(t, pool, engine, "approved", headOne, "Looks right.")
+	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
+		State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "Looks right.",
+		Submitted: submittedAt(reviewClaim, headOne, 2)})
 	first := startAt("round 1", "critic", phase.Step, criticAgent, 1)
 	if commits := roundSentencesOf(first.Task); commits != 0 {
 		t.Fatalf("round 1: the critic's first task holds %d commit sentences, want none: %q", commits, first.Task)
@@ -972,11 +1008,39 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 	pr.HeadSHA = headTwo
 	seedPR(t, pool, pr)
 	implementerPasses(t, pool, engine, root.Key, headTwo, "implement-2")
-	reviewerNamesItsRound("round 2", 3)
+	reviewerNamesItsRound("round 2", 3, headOne)
 	testerReports(t, pool, engine, root.Key, "pass", headTwo, "test-2", 0)
 	reviewerDecides(t, pool, engine, "approved", headTwo, "Still right.")
 	second := startAt("round 2", "critic", phase.Step, criticAgent, 2)
 	if commits := roundSentencesOf(second.Task); commits != 1 || strings.Count(second.Task, reviewedPartOf(headOne)) != 1 {
 		t.Fatalf("round 2: the critic's task holds %d commit sentences, want the one naming %s: %q", commits, headOne, second.Task)
+	}
+}
+
+func TestAPlanReviewRoleRunsInAJoin(t *testing.T) {
+	t.Parallel()
+	const critic claim.Role = "critic"
+	pool, engine, root := joinRootWith(t, func(pool *pgxpool.Pool, key string, generation uint64) {
+		steps := reviewJoinSteps(key, generation, "a", false)
+		steps[3].Role, steps[3].Agent = string(critic), claim.Agent(critic)
+		seedPlanSteps(t, pool, key, generation, steps, record.PlanRole{Issue: key, Generation: generation,
+			Role: string(critic), PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"})
+	})
+
+	implementerPasses(t, pool, engine, root.Key, headOne, "implement-1")
+	for _, role := range []claim.Role{claim.RoleTester, critic} {
+		run := entryOf(t, pool, root.Key, role)
+		if run.Entry.Entry == 0 || run.StartCommit != headOne {
+			t.Fatalf("%s run = %+v, want a start on %s", role, run, headOne)
+		}
+	}
+	testerReports(t, pool, engine, root.Key, "pass", headOne, "test-1", 0)
+	if got := runningRoles(t, pool, engine, root.Key, phase.Testing); !slices.Equal(got, []claim.Role{critic}) {
+		t.Fatalf("running roles after the tester's pass = %v, want only %s", got, critic)
+	}
+	reportsAtEntry(t, pool, engine, "critic-pass", root.Key, root.Generation, critic, "pass", headOne,
+		entryOf(t, pool, root.Key, critic).Entry.Entry)
+	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Accepting {
+		t.Fatalf("phase after both joined steps passed %s = %s, want accepting", headOne, got.Phase)
 	}
 }

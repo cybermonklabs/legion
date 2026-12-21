@@ -469,13 +469,10 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // builds one (task) on the task standing in to, at the standing of the work there (standingPart),
 // as it was composed, with none of the decorations the start would have added, which the return's
 // start adds once after the words naming the return and children that merged. A rebuilt testing
-// task carries the implementer's handoff and the return's reason (taskReported). For a move of a
-// join, reports contains every step's row, and the held task tells each report (moveReport). The
-// release of a hold (retryPhase) holds the task the same way. The notice carries what noticeFor
-// would have carried, with ended, the role whose step the move ends.
+// task carries the implementer's handoff and the return's reason (taskReported).
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
-	reports []record.PhaseRow, disclosure ...string,
+	disclosure ...string,
 ) error {
 	issue, from := s.issue, s.at()
 	if err := e.nameMoveEnd(ctx, s, trigger, placeNamed(place, to), handoff); err != nil {
@@ -497,7 +494,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	// The wait is written on the issue as the move found it, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	report := moveReport(moved.issue, handoff, reports, at.reports)
+	report := startReport(moved.issue, handoff, at.reports)
 	taskReason := reason
 	if len(disclosure) > 0 && disclosure[0] != "" {
 		taskReason = strings.TrimSpace(reason + "\n\n" + disclosure[0])

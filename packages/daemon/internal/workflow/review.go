@@ -1801,9 +1801,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
-	// review step's report, which the workflow core takes once the attestation of the round's inputs
-	// allows it, and which moves the task once each step of the join has reported (reportJoined, the
-	// core's group).
+	// review step's report, subject to the review's input attestations.
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
@@ -1825,7 +1823,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			}
 		}
 		if joined > 0 {
-			return true, e.reportJoinedBy(ctx, tx, s, joined, 0, pulls.own, by)
+			return true, e.reportJoinedBy(ctx, tx, s, joined, pulls.own, by)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewRejected, record.TaskPlace{}, row, pulls.own, r.body)
 	case roundApproved:
@@ -1834,7 +1832,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if joined > 0 {
-			return true, e.reportJoinedBy(ctx, tx, s, joined, 0, pulls.own, by)
+			return true, e.reportJoinedBy(ctx, tx, s, joined, pulls.own, by)
 		}
 		return true, e.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, row, pulls.own, "")
 	case roundStuck:
@@ -1872,12 +1870,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	return false, nil
 }
 
-// settleGroup raises the workflow core's pull_request event of s's task on own, its own pull request
-// as the fact left it, under the key of by and of the fact the transaction applies (factDigest):
-// the core takes the end of the reviewer's round and moves the task once every step of the group
-// reported (the core's reviewGroup). Two facts that reach the group alike at one moment, a review
-// of the own pull request and a later review of a linked one, are two settles; the same fact
-// delivered again is one. A task with no pull request has no review round to end.
+// Include the fact's content to distinguish reviews of different pull requests in the same round.
 func (e *Engine) settleGroup(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest, by string) error {
 	if own == nil {
 		return nil

@@ -600,11 +600,7 @@ func (r *stepRecordsRig) test() {
 	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.testedPhase())
 }
 
-// testedPhase is the phase a tester's pass leaves the walk's issue in. Where its stored steps run
-// the tester and the reviewer together (runsTogether), as this release's default does, the pass
-// moves nothing until the review is in (R25: the task moves once, after every step reported), so
-// the issue stays in testing. On serial steps, a run with no plan rows among them, the pass moves
-// it to reviewing.
+// A test pass in a join must not advance to reviewing because the reviewer is already working.
 func (r *stepRecordsRig) testedPhase() phase.Phase {
 	r.t.Helper()
 	if r.runsTogether() {

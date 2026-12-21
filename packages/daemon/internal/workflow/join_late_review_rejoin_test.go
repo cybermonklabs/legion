@@ -12,8 +12,7 @@ import (
 )
 
 // An attester whose steps are joined and whose input returns and passes again joins again at its
-// own place, and then starts each of its steps again on the input's new head (R25: "When the step
-// before them passed, Legion starts each of them at that head"), whether or not a step's report of
+// own place, and starts again on the input's new head, whether or not a report from
 // the earlier round comes late. Task c attests and needs a, which passed; c's tester and reviewer
 // run together and took their starts. A request for changes on c's pull request at c's joined head,
 // with the tester's pass, returns a. a passes again at fixed-a. Then c's reviewer reports late, at
@@ -21,11 +20,8 @@ import (
 // answer to the read of a's new head, the end of any join and a settle, a start of c's step is
 // queued, and no apply errors.
 //
-// The fault it guards against is the one production's engine has (legion-v30.25.4, release gate 3):
-// the rejoin moves c to the place it already stands at, which keeps the join's old reports
-// (join_reported), so the join's end starts no step it already reported, and c runs with no wait,
-// no run and no start, with or without the late report. The reviewer alone is no join, and its late
-// report is main's own case (release gate 3's t-g1-lr), not this one.
+// A move back to the same place can keep the group's old reports, so the join's end
+// would skip steps that still need to read the new head.
 func TestAnAttesterJoinedAgainAtItsPlaceStartsItsStepsAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

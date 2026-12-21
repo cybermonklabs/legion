@@ -587,7 +587,7 @@ func StepWords(word string) []string {
 // or two or more steps joined by JoinMark (StepWords), with no white space around it, which run
 // together (Step.Together); a role and a key each match [a-z][a-z0-9-]*, with white space between
 // two words. Text of no word is no step. The key `owner` is reserved for the owner of the task:
-// the grammar takes it, and Supported says which keys, and which joins, this release carries out.
+// the grammar takes it so Supported can check it against the role.
 // The grammar bounds no length: Validate refuses a key longer than MostKeyBytes, the most an
 // agent's name holds. A word with a JoinMark that does not stand between two steps (`tester+`,
 // `+reviewer`, `tester++reviewer`) is refused, as a word outside the grammar of a step is.

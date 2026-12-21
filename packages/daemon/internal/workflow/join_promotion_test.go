@@ -46,8 +46,8 @@ func TestPromotingAJoinedReviewerStartsItsOwnStepAgain(t *testing.T) {
 
 // A re-admitted tree's promotion of tester+reviewer while both still run starts each of them again
 // at its own step, as the promotion of a step of its own starts it: a new run under a new entry,
-// whose start is that step's own resume task and names the re-admission (R25: "Legion starts each
-// of them at that head"). Admission promotes the two in one fact, the tester first (startMidPhaseMembers).
+// whose start is that step's own resume task and names the re-admission. Admission promotes
+// both in one fact, the tester first.
 // The fault it catches is a fact that holds one start of a task for the core, the later
 // promotion's, so the core's start of the group finds the tester started already, or composes a
 // fresh start of it that is no resume task and names no re-admission.

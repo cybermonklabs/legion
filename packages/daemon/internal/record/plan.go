@@ -277,9 +277,8 @@ type ReturnCounts struct {
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
 // JoinReported and JoinReturnTo are what the task keeps of the reports of the steps that run
-// together at its place (SetJoinReports, ReportJoinedStep, RetractJoinedReport, store migration
-// 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
-// nil for none, and the earliest step a failed report of it returns the task to, 0 for none: the
+// together at its place: the places whose reports the join has taken, nil for none,
+// and the earliest step a failed report of it returns the task to, 0 for none: the
 // step the report named, and where the workflow core writes it, the step a failure that names none
 // returns to for such a report (the core's Task.GroupReturnTo); a move and a stop of the task clear
 // both.

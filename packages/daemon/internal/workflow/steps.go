@@ -119,7 +119,7 @@ func standingStep(s TaskScope) (standing, bool) {
 // standingSteps is each step s's task stands in on its walk: the step standingStep finds, and where
 // the task stands at a join (Walk.joinAt), each later step of the join at its own place, at the
 // phase its own role runs as, in place order. Each runs a run of its own while the task stands at
-// the join, opened by its start and ended by the move out of the join (nameMoveEnd, nameJoinEnds),
+// the join, opened by its start and ended by the move out of the join,
 // so the end rule holds none of them over while the task stands there (runOverByStanding).
 func standingSteps(s TaskScope) []standing {
 	first, ok := standingStep(s)

@@ -493,15 +493,8 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", err
 	}
-	// The retry settles the review's round only where the reviewer's step runs: in reviewing, and
-	// at a join whose reviewer's step runs (TaskScope.reviewOpen). At a join whose reviewer waits
-	// for its agent or has reported, the round settles at the fact that ends it - the reviewer's
-	// completion, a review, a pull request event or a merge-state read (settleReview, which reports
-	// the reviewer's step through reportJoined) - and the join moves at settleJoin once each of its
-	// steps has reported; the hand-on only starts the step. At a join the round's end is the
-	// review step's report (settleReview), which moves the task only once each step of the join has
-	// reported: where the task still stands at the join after it, the retry goes on and starts the
-	// steps that have not reported, on the plan as that report left it.
+	// Retry can settle a review only while its step is open; at a join, starting the unreported
+	// steps must not take a waiting or already reported review a second time.
 	stuck := ""
 	if s.reviewOpen() {
 		reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)

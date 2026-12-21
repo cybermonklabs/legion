@@ -224,9 +224,8 @@ func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
 }
 
 // The reviewer of task c, joined with its tester, reports first, failing input a: the group takes
-// the report and returns nothing while the tester has not reported (R25: Legion returns the task
-// "once, after each of them reported on that head ... and the return carries every report"). The
-// tester's failure of a then returns a once, its implementer's start carrying both reports. A report
+// the report and returns nothing while the tester has not reported. The tester's failure of
+// a then returns a once, its implementer's start carrying both reports. A report
 // the tester sends again after the group's settle, changed, names the generation of the run the
 // settle ended (claimServes); c waits for its attestation, and the tester's step attests, so the
 // route refuses it ATTESTATION_WAITING before the core reads it, as it refuses any completion of an
