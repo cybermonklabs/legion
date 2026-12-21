@@ -223,12 +223,12 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 }
 
 // ActionsJob reads the job GitHub associates with a selection producer's check run.
-func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, id int64) (githubapp.ActionsJob, error) {
+func (c *Reads) ActionsJob(ctx context.Context, reader *Repository, checkRunID int64) (githubapp.ActionsJob, error) {
 	token, err := reader.installationToken(ctx)
 	if err != nil {
 		return githubapp.ActionsJob{}, err
 	}
-	return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, id)
+	return reader.github.ActionsJobOfCheckRun(ctx, token, reader.owner, reader.name, checkRunID)
 }
 
 // ActionsPullRequestHead reads the head repository from the authenticated attempt, not the
