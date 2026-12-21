@@ -181,14 +181,13 @@ const noRecordReadAgain = 7 * 24 * time.Hour
 // expiry to wait for and still needs a next read: dueHeadsQuery compares the deadline with the
 // database's clock, on which a deadline of the process's clock can already have passed, and it
 // takes a stamp with no deadline at once, which would read the head again at the next pass. On
-// such a row the deadline names no record's expiry: it is when the pass reads the head again
-// (packages/envoy/cmd/dispatch/README.md, "ci_record_expires_at"). The issues that hold the
-// pull request are marked first (markHead), as leftUnstamped marks them at a read that brings no
-// record, so the check states settler withdraws a state computed from a record that is gone. It
-// writes no stamp where the pass has ended, where a read of the bucket or of MaxAge fails, where
-// the mark fails, where the record's expiry is unknown, where the write fails, and where the row no
-// longer holds the head (a push moved it); a failed read of the bucket, of MaxAge or of the mark,
-// and a failed write, are logged, unless the pass's own end failed them.
+// such a row the deadline names no record's expiry: it is when the pass reads the head again.
+// The issues that hold the pull request are marked first (markHead), as leftUnstamped marks
+// them at a read that brings no record, so the check states settler withdraws a state computed
+// from a record that is gone. It writes no stamp where the pass has ended, where a read of the
+// bucket or of MaxAge fails, where the mark fails, where the record's expiry is unknown, where
+// the write fails, and where the row no longer holds the head (a push moved it). A failed read of
+// the bucket, of MaxAge or of the mark, and a failed write, are logged, unless the pass itself ended.
 func (r *Reconciler) stampAnswered(ctx context.Context, writer Writer, head unreadHead) (expires pgtype.Timestamptz, ok bool) {
 	if ctx.Err() != nil {
 		return pgtype.Timestamptz{}, false

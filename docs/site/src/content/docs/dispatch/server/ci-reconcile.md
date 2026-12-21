@@ -80,9 +80,10 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   When the pass reads such a head again depends on the listener it runs beside (next item).
   Beside a listener that marks records, the pass reads such a head again after a wait, 10 minutes doubled at each such read up to 6 hours (`cireconcile.UnrecordedRetry`, `UnrecordedRetryMax`), for as long as its pull request is open at that commit, so a rerun, a reopen, a `workflow_run` chain or a late App's check reaches the record at the next read.
   A nonempty answer with no check run follows the same wait if it has an unmatched suite or only commit statuses.
+  A head also waits if its unmarked record still shows a run in progress after the read.
+  It waits until a read records the run's end or writes the run into a marked record, which the listener's read requests then cover.
   A wholly empty answer is stamped.
   On a fork whose later checks send no usable webhook, those checks may not appear until this stamp expires.
-  So is a head whose records still fold to a run in progress in a record no webhook marked after its read, until a read writes that run's end, or writes the run into a marked record, which the listener's read requests then cover.
   Each waiting head costs a read at 10, 30, 70, 150, 310 and 630 minutes after its first, then one each 6 hours.
   A stamped head with no record costs one read at its deadline instead.
   A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`);
@@ -152,7 +153,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **A head whose record expired.**
   The CI bucket keeps a record for its `MaxAge` after the record's latest put, and a state the check states settler computed from a record that has gone no longer stands ([Background loops](/legion/dispatch/server/background-loops/)).
   Each open row keeps when the record of its current head leaves the bucket, `pull_request_heads.ci_record_expires_at` ([migration `20261206090013`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261206090013_pull_request_heads_ci_record_expires_at.up.sql)): the record's latest put plus the bucket's `MaxAge`, `infinity` where the bucket keeps records for ever.
-  For a head stamped after an empty answer, this column is the next read deadline, not a record expiry.
+  For a head stamped from its read with no record in the bucket, this column is the next read deadline, not a record expiry.
   The deadline only moves later: the pass moves it when it stamps or reads a head (`stampRead`, `keepExpiry`), the check states settler when it reads a record (`recordCIExpiry`), and the delivery intake's CI record watch at each put of a record ([Background loops](/legion/dispatch/server/background-loops/)); an update that moves the row's head to another commit clears it, through the trigger `pull_request_heads_ci_record_expiry`, whichever build writes the head.
   Before it takes up any head, each pass reads at most 500 open heads whose deadline has passed, or that are stamped with no deadline, the deadline longest passed first (`dueHeadsQuery`, through the partial index `pull_request_heads_ci_expiry`), and asks the bucket of each, with no GitHub call, whether the record is still there (`checkExpired`).
   A row whose deadline has not passed is never read, so a record the listener keeps writing is never looked at, and a head given up (`ci_gave_up_sha`) never comes back.

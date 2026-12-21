@@ -141,3 +141,53 @@ func TestARunNamesItsPullRequestOnlyThroughItsOwnSuite(t *testing.T) {
 			len(asked), h.ciReadSHA(gitHubRepository, 7))
 	}
 }
+
+func TestACompletedReadKeepsTheListenerAttributionOfEachCheck(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	h.besideAListenerThatMarksRecords()
+	const completed = "2026-11-05T03:01:00Z"
+	refListsOther, branchListsHead := head(9), head(12)
+	h.listHeads(refListsOther, branchListsHead)
+
+	// The run on #9 can use its suite's ref; the suite itself names only #43.
+	suite := listsPulls(atHead(gitHubRepository, refListsOther.sha, checkSuite(909, "completed", "success", githubActionsApp, completed)), gitHubRepository, 43)
+	suite["head_branch"] = "refs/pull/9/head"
+	suite["latest_check_runs_count"] = 1
+	run := atHead(gitHubRepository, refListsOther.sha, checkRun(1, "test", "completed", "success", githubActionsApp, completed))
+	run["pull_requests"] = []any{}
+	run["check_suite"] = object{"id": 909}
+	h.github.setCheckSuites(gitHubRepository, refListsOther.sha, suite)
+	h.github.setCheckRuns(gitHubRepository, refListsOther.sha, run)
+
+	// The suite on an ordinary branch names #12; the run cannot inherit its list.
+	suite = listsPulls(atHead(gitHubRepository, branchListsHead.sha, checkSuite(912, "completed", "success", githubActionsApp, completed)), gitHubRepository, 12)
+	suite["head_branch"] = "ordinary"
+	suite["latest_check_runs_count"] = 1
+	run = atHead(gitHubRepository, branchListsHead.sha, checkRun(2, "test", "completed", "success", githubActionsApp, completed))
+	run["pull_requests"] = []any{}
+	run["check_suite"] = object{"id": 912}
+	h.github.setCheckSuites(gitHubRepository, branchListsHead.sha, suite)
+	h.github.setCheckRuns(gitHubRepository, branchListsHead.sha, run)
+
+	h.pass()
+	for _, pull := range []fakePull{refListsOther, branchListsHead} {
+		if got := len(h.github.sincePath(0, runsOf(pull))); got != 1 {
+			t.Errorf("the first pass read the check runs of #%d %d times, want once", pull.number, got)
+		}
+		if read := h.ciReadSHA(gitHubRepository, pull.number); read != "" {
+			t.Errorf("the head of #%d is stamped at %q, want it unread", pull.number, read)
+		}
+	}
+	wantStampLines(t, h, map[int64]string{})
+
+	advance(UnrecordedRetry)
+	sent := h.github.count()
+	h.pass()
+	for _, pull := range []fakePull{refListsOther, branchListsHead} {
+		if got := len(h.github.sincePath(sent, runsOf(pull))); got != 1 {
+			t.Errorf("the pass after UnrecordedRetry read the check runs of #%d %d times, want once", pull.number, got)
+		}
+	}
+}
