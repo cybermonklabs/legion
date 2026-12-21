@@ -269,6 +269,7 @@ theorem rejoinAttester_tasks (x : Stepping) (n : Nat) :
     cases ok
     · simp [hi']
     · simp only [hi', Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self]
+      rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
       show (putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n _) = _
       rw [SettleFrame.mootOwed_tasks]
       rfl
