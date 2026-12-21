@@ -708,6 +708,16 @@ jobs:
           path: ${{ runner.temp }}/worker-tar-cache
           key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
           lookup-only: true
+      - id: restore-prior
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tar-cache
+          key: ${{ steps.lookup.outputs.cache-primary-key }}
+          restore-keys: worker-tar-v1-${{ runner.arch }}-
+      - name: Keep the imported archive separate from the new export
+        if: steps.restore-prior.outputs.cache-matched-key != ''
+        run: mv -- "$RUNNER_TEMP/worker-tar-cache" "$RUNNER_TEMP/worker-tar-cache-prior"
       - if: steps.lookup.outputs.cache-hit != 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -728,6 +738,7 @@ jobs:
           target: tar
           provenance: false
           outputs: type=cacheonly
+          cache-from: ${{ steps.restore-prior.outputs.cache-matched-key && format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}
           cache-to: type=local,dest=${{ runner.temp }}/worker-tar-cache,mode=min
       - if: github.ref == 'refs/heads/main' && steps.lookup.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

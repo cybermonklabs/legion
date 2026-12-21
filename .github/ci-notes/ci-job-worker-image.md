@@ -361,9 +361,11 @@ The Envoy listener measured 136.8 MB a run with `mode=min` against 1.6 GB with `
 
 ## How CI reuses the tar compile
 
-After a push to `main`, the CI caches workflow builds the `tar` stage and saves the BuildKit export. It
-does not build or publish an image. The export stops after patching and compiling GNU tar
-and passing its upstream suite, before the checks that use the running kernel.
+After a push to `main`, the CI caches workflow looks up the exact archive key. On a miss
+it restores the newest archive in the same architecture's family, if one exists, and gives
+it to BuildKit when it builds the `tar` stage. The new export stops after patching,
+compiling and passing GNU tar's upstream suite, before the checks that use the running
+kernel. It saves under the exact key and does not publish an image.
 
 The x86-64 leg that selects the worker image restores the export, except on cold
 runs. The archive key finds a candidate; BuildKit decides which layers match the

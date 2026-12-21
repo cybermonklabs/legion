@@ -1687,7 +1687,7 @@ class EmptyLegs(unittest.TestCase):
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
 
-    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
+    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", tar_cache_match="", **tools):
         """The steps of a leg of job that run on the case (a pull request unless named), where
         restores wrote empty, docker and, for each variable tool named (uv, docker_plugin), its
         output."""
@@ -1697,7 +1697,11 @@ class EmptyLegs(unittest.TestCase):
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
                                           "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
-        evaluator = Evaluator({**case.context(document), "matrix": {"leg": leg}, "steps": outputs})
+        if "worker-tar-cache" in outputs:
+            outputs["worker-tar-cache"]["outputs"]["cache-matched-key"] = tar_cache_match
+        context = case.context(document)
+        pair_env = evaluated_env({"env": {"CI_DAILY_PAIR": document["env"]["CI_DAILY_PAIR"]}}, Evaluator(context))
+        evaluator = Evaluator({**context, "env": pair_env, "matrix": {"leg": leg}, "steps": outputs})
         return [step for index, step in enumerate(steps) if runs(step, evaluator, f"{job} step {index}")]
 
     def test_an_empty_leg_runs_only_its_own_steps(self):
@@ -1741,6 +1745,27 @@ class EmptyLegs(unittest.TestCase):
                         # set up already.
                         self.assertEqual([step["name"] for step in ran
                                           if str(step.get("name", "")).endswith("for the graph checks")], [])
+
+    def test_worker_tar_cache_is_restored_only_for_ordinary_image_builds(self):
+        document = load(CI_TEXT)
+        for route, wanted, matched, restore in (
+            ("merge group", "true", "archive-key", True),
+            ("merge group", "true", "", True),
+            ("merge group", "false", "", False),
+            ("schedule", "true", "", False),
+            ("train with daily-comparison", "true", "", False),
+            ("named test-x86_64 on a branch", "true", "", False),
+        ):
+            with self.subTest(route=route, wanted=wanted, matched=matched):
+                ran = self.ran(document, "test-x86_64", 1, "false", case_name=route,
+                               worker_tar_cache=wanted, tar_cache_match=matched)
+                self.assertEqual(any(step.get("id") == "worker-tar-cache" for step in ran), restore)
+                self.assertEqual(any(step.get("name") == "Give the worker image build its restored tar cache"
+                                     for step in ran), bool(matched))
+        step = next(step for step in document["jobs"]["test-x86_64"]["steps"] if step.get("id") == "worker-tar-cache")
+        step["if"] = step["if"].replace("env.CI_DAILY_PAIR", "env.UNMODELLED")
+        with self.assertRaisesRegex(Refused, "env.UNMODELLED is outside the modelled contexts"):
+            self.ran(document, "test-x86_64", 1, "false", case_name="merge group", worker_tar_cache="true")
 
     def graph_runs(self, document, job, variables):
         steps = document["jobs"][job]["steps"]

@@ -1523,7 +1523,22 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        if re.search(r"type=local\b", cache):
+        # This one archive is the previous output of the cache-only tar fill on main.
+        # BuildKit checks its records against the same Dockerfile and context we read below.
+        tar_cache_only = (
+            str(workflow) == ".github/workflows/ci-caches.yaml"
+            and job_name == "worker-tar-cache"
+            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
+            and options.get("target") == "tar"
+            and options.get("outputs") == "type=cacheonly"
+            and options.get("push", False) is False
+            and options.get("load", False) is False
+            and cache == (
+                "${{ steps.restore-prior.outputs.cache-matched-key && "
+                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
+            )
+        )
+        if re.search(r"type=local\b", cache) and not tar_cache_only:
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "
