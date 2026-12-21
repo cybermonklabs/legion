@@ -512,12 +512,12 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
 // named, a check state stored before the process that publishes it started (the backlog a release
-// that withheld check.state_changed left), a check's state of no result where the check held no
-// state at the head or after a state of no result there, an issue update that moved only the
-// priority the issue resolves to or the issue that priority comes from: a write to another issue
-// above it appends that one, which asks nobody anything and which one write appends on every
-// issue under it that takes its priority from it, or an issue update whose cause is another
-// issue's board move, which rewrote its rank and kept its place.
+// that withheld check.state_changed left), a check's first state of no result that the settler
+// marks quiet (the switch below gives the rule), an issue update that moved only the priority the
+// issue resolves to or the issue that priority comes from: a write to another issue above it
+// appends that one, which asks nobody anything and which one write appends on every issue under
+// it that takes its priority from it, or an issue update whose cause is another issue's board
+// move, which rewrote its rank and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
