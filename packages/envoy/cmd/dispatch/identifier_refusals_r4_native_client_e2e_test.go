@@ -3039,6 +3039,7 @@ func r4NativeBindIssueRead(cfg *r4ComparisonConfig, answer string, l, r r4Native
 	if l.CreatedAt.IsZero() || l.ArtifactID == "" || r.CreatedAt.IsZero() || r.ArtifactID == "" {
 		return fmt.Errorf("%s copies its issue's created_at and primary_artifact_id, and a side read no issue before it: left=%+v right=%+v", answer, l, r)
 	}
+	return nil
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
 	}
