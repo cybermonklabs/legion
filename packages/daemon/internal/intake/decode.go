@@ -516,7 +516,7 @@ func decodeForeignIssueEvent(key, project string, payload []byte, watch func(str
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
 	}
 	var ancestors []string
-	if statusChanged(event.Type, event.Payload.Changed) || slices.Contains(event.Payload.Changed, "parent") {
+	if event.Type == "issue.created" || statusChanged(event.Type, event.Payload.Changed) || slices.Contains(event.Payload.Changed, "parent") {
 		for _, ancestor := range event.Payload.Ancestors {
 			if claim.KeyOfProject(project, ancestor) {
 				ancestors = append(ancestors, ancestor)

@@ -82,6 +82,39 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	}
 }
 
+func TestDispatchDescendantCuesReachTheParentsProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		typ, status, changed string
+		cues                 bool
+	}{
+		{"issue.created", "triage", `[]`, true},
+		{"issue.updated", "icebox", `["status"]`, true},
+		{"issue.closed", "done", `[]`, true},
+		{"issue.updated", "in_progress", `["parent"]`, true},
+		{"issue.updated", "in_progress", `["title"]`, false},
+	} {
+		t.Run(tc.typ+" "+tc.changed, func(t *testing.T) {
+			const foreign = "OTHER-7"
+			raw := fmt.Sprintf(`{"id":301,"issue_key":"OTHER-7","seq":31,"type":%q,"payload":{"status":%q,"ancestors":["OTHER-3","CAPTURE-4","UNRELATED-1","CAPTURE-2"],"changed":%s}}`, tc.typ, tc.status, tc.changed)
+			got, err := decodeForeignIssueEvent(foreign, "CAPTURE", []byte(raw), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.cues {
+				if got.fact != nil {
+					t.Fatalf("unrelated event yielded %#v, want no cue", got.fact)
+				}
+				return
+			}
+			want := ForeignIssue{Key: foreign, Seq: 31, Status: tc.status, CloseAncestors: []string{"CAPTURE-4", "CAPTURE-2"}}
+			if !reflect.DeepEqual(got.fact, want) {
+				t.Fatalf("foreign issue event yielded %#v, want %#v", got.fact, want)
+			}
+		})
+	}
+}
+
 func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 	t.Parallel()
 	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)
