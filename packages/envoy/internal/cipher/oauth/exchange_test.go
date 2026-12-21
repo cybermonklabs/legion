@@ -829,19 +829,19 @@ func (f *exchangeFixture) devBoxTokenOf(t *testing.T, key *ecdsa.PrivateKey, per
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
 	if err := f.provider.ApproveDevice(context.Background(), userCode, true,
-		map[string]any{"operator": person, "credential_id": credential}); err != nil {
+		oauthwire.Claims{Operator: person, CredentialID: credential}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
 	return accessTokenOf(t, status, body)
 }
 
-// devBoxTokenWith is devBoxToken for a login whose approval gave its session extra, as
-// machine.Service.decideDevice writes it.
-func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, extra map[string]any) string {
+// devBoxTokenWith is devBoxToken for a login whose approval gave its session the claims named, as
+// machine.Service.decideDevice writes them.
+func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, claims oauthwire.Claims) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, extra); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, claims); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -854,7 +854,7 @@ func (f *exchangeFixture) devBoxTokenWith(t *testing.T, key *ecdsa.PrivateKey, e
 func (f *exchangeFixture) signInToken(t *testing.T, key *ecdsa.PrivateKey, person string, scopes []string) string {
 	t.Helper()
 	credential := f.newSignInCredential(t, scopes)
-	return f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: scopes})
+	return f.devBoxTokenWith(t, key, oauthwire.Claims{Operator: person, CredentialID: credential, DispatchScopes: &scopes})
 }
 
 // TestADevBoxSessionExchangesItsMachineToken: the machine access token's subject type never
@@ -1474,7 +1474,7 @@ func TestIntrospectionAnswersOnlyAnAccessToken(t *testing.T) {
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
 	if err := f.provider.ApproveDevice(ctx, userCode, true,
-		map[string]any{"operator": person, "credential_id": f.newCredential(t)}); err != nil {
+		oauthwire.Claims{Operator: person, CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -1933,8 +1933,8 @@ func TestANamedTradeIsRefusedWhenItsEntryPersonCannotSeeTheProject(t *testing.T)
 		access.set(func(a *fakeAccess) { a.sees[person] = []string{project} })
 		f.introspectsProjects(t, f.exchanged(t, exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), key),
 			oauthwire.ProjectScopeNamed, []string{project})
-		if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Extra[oauth.ClaimProjectScope] != oauthwire.ProjectScopeResults || grant.Extra[oauth.ClaimProjects] != project {
-			t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Extra[oauth.ClaimProjectScope], grant.Extra[oauth.ClaimProjects], oauthwire.ProjectScopeResults, project)
+		if grant := f.grantOf(t, f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "9")), key)); grant.Claims.ProjectScope != oauthwire.ProjectScopeResults || !slices.Equal(grant.Claims.Projects, []string{project}) {
+			t.Errorf("the result grant's project scope and projects = %v and %v, want %s and %s", grant.Claims.ProjectScope, grant.Claims.Projects, oauthwire.ProjectScopeResults, project)
 		}
 	})
 	t.Run("a Google entry", func(t *testing.T) {
@@ -2530,15 +2530,22 @@ func TestAResultPlaceholderIsNoSubjectToken(t *testing.T) {
 // TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError: a login's session whose
 // dispatch_scopes is not a list of words is no session the broker writes, so its token's trade is
 // the broker's fault, 500 server_error, and mints nothing, rather than a token read as a machine
-// login's. Control: the same session with a list trades.
+// login's. The typed writer cannot store such a session, so the stored row of a sound sign-in's
+// token is rewritten to hold a string where the list was. Control: the same session with a list
+// trades.
 //
 // The named revert: read an unreadable dispatch_scopes as none, and the trade mints a person token.
 func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn = true })
 	key := newKey(t)
-	credential := f.newSignInCredential(t, []string{oauthwire.ScopePerson})
-	token := f.devBoxTokenWith(t, key, map[string]any{"operator": person, "credential_id": credential, oauthwire.ExtraDispatchScopes: oauthwire.ScopePerson})
+	token := f.signInToken(t, key, person, []string{oauthwire.ScopePerson})
+	_, signature, _ := strings.Cut(token, ".")
+	if tag, err := f.pool.Exec(context.Background(), `update oauth_access_tokens
+		set request = jsonb_set(request, '{session,extra,dispatch_scopes}', to_jsonb($2::text)) where signature = $1`,
+		signature, oauthwire.ScopePerson); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("rewrite the sign-in token's stored scopes as a string = %v, %v; want its one row updated", tag, err)
+	}
 	status, body := f.exchange(t, exchangeForm(token, oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), key)
 	if status != http.StatusInternalServerError || body["error"] != "server_error" || body["access_token"] != nil {
 		t.Fatalf("a trade of a session whose dispatch_scopes is a string = %d %v, want 500 server_error and no token", status, body)
@@ -2547,14 +2554,22 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
-func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
 	t.Parallel()
 	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	const controllerPod = "example-project-controller"
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = append(id.accounts, kubernetes.AccountEntry{
-			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+			Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod,
 		})
 	})
+	// controllerToken is the token of controllerAccount's pod named controllerPod, of uid.
+	controllerToken := func(uid string) string {
+		return f.podToken(t, uid, func(claims map[string]any) {
+			claims["sub"] = controllerAccount
+			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": controllerPod}}
+		})
+	}
 	key := newKey(t)
 	jkt := thumbprint(t, key)
 
@@ -2567,8 +2582,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		{"request naming machine scope still grants issue-create alone", "pod-uid-ctrl-3", "ses_ctrl_2", oauthwire.Scope},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			f.registers(t, controllerAccount, step.uid, step.session)
-			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			f.registersBound(t, controllerAccount, step.uid, step.session, jkt)
+			form := exchangeForm(controllerToken(step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
 			if step.askScope != "" {
 				form.Set("scope", step.askScope)
 			}
@@ -2592,8 +2607,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	}
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
-		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
+		readForm := exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
 		readForm.Set("scope", oauthwire.ScopeRead)
 		answer := f.introspected(t, f.exchanged(t, readForm, key))
 		want := oauthwire.Introspection{
@@ -2617,10 +2632,10 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	f.registers(t, account, workerUID, workerSession)
 
 	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
-			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
 			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
 		} {
 			form.Set("scope", oauthwire.ScopeIssueCreate)
@@ -2642,6 +2657,51 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
 		}
 	})
+}
+
+// TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate: the controller and an issue pod
+// run as one account whose entry names the controller's pod. The issue pod holds no scope. The
+// controller pod must have a registration bound to the key it proves to get issue-create.
+func TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate(t *testing.T) {
+	t.Parallel()
+	const controllerPod = "example-project-controller"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) { id.accounts[0].IssueCreatePod = controllerPod })
+	trade := func(uid, name, session string) url.Values {
+		return exchangeForm(f.podToken(t, uid, func(c map[string]any) {
+			c["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": name}}
+		}), oauthwire.SubjectTokenTypeKubernetes, session)
+	}
+	ctrlKey, issueKey := newKey(t), newKey(t)
+	f.registersBound(t, account, "uid-ctrl-1", "ses_ctrl", thumbprint(t, ctrlKey))
+	f.registersBound(t, account, "uid-issue-7", "ses_issue", thumbprint(t, issueKey))
+	if got := f.introspected(t, f.exchanged(t, trade("uid-ctrl-1", controllerPod, "ses_ctrl"), ctrlKey)); got.Scope != oauthwire.ScopeIssueCreate {
+		t.Fatalf("controller pod's scope = %q, want %q", got.Scope, oauthwire.ScopeIssueCreate)
+	}
+	if got := f.introspected(t, f.exchanged(t, trade("uid-issue-7", "example-project-issue-7", "ses_issue"), issueKey)); got.Scope != "" {
+		t.Errorf("issue pod of the same account holds %q, want no scope", got.Scope)
+	}
+	const unboundUID, unboundSession = "uid-ctrl-unbound", "ses_ctrl_unbound"
+	f.registers(t, account, unboundUID, unboundSession)
+	if got := f.introspected(t, f.exchanged(t, trade(unboundUID, controllerPod, unboundSession), ctrlKey)); got.Scope != "" || got.ProjectScope != oauthwire.ProjectScopeNamed {
+		t.Errorf("named pod with an unbound registration has scope %q and project scope %q, want no scope and named project scope", got.Scope, got.ProjectScope)
+	}
+	readForm := trade(unboundUID, controllerPod, unboundSession)
+	readForm.Set("scope", oauthwire.ScopeRead)
+	if got := f.introspected(t, f.exchanged(t, readForm, ctrlKey)); got.Scope != oauthwire.ScopeRead {
+		t.Fatalf("read from an unbound registration has scope %q, want %q", got.Scope, oauthwire.ScopeRead)
+	}
+	for _, c := range []struct {
+		name string
+		form url.Values
+		key  *ecdsa.PrivateKey
+	}{
+		{"controller pod's token proved with another key", trade("uid-ctrl-1", controllerPod, "ses_ctrl"), newKey(t)},
+		{"a pod of the controller's name nobody registered", trade("uid-ctrl-2", controllerPod, "ses_ctrl"), ctrlKey},
+	} {
+		if status, body := f.exchange(t, c.form, c.key); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Errorf("%s: %d %v, want 400 invalid_grant and no token", c.name, status, body)
+		}
+	}
 }
 
 // storedExpiry is the expiry the store keeps for access token token, read from the token's own row

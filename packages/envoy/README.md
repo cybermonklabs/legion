@@ -234,7 +234,8 @@ CI's former priority check, `.github/scripts/priority-conflicts.sh` at commit `0
 whether a head's new commits only merge the base in; `GET /livez` answers while it serves.
 A request carries at most 64 questions or pairs, and
 the Go client sends any number of forward-merge pairs 64 at a time; a repository that is not
-`<owner>/<name>` in GitHub's characters, or a commit that is not a full 40-digit SHA, is refused
+`<owner>/<name>` in GitHub's characters, or a commit that is not a full SHA (40 lowercase hex
+digits, or 64 in a SHA-256 repository), is refused
 `400` before any git runs.
 Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares the same production `conflicts.Client` instance as the merge window evaluator to answer one pair against a freshly resolved base branch commit.
 
@@ -267,7 +268,8 @@ date. The worker keeps up to 200,000 answers in memory, keyed by `MethodVersion`
 every verdict, and that `error`, which is a fact about the commits. It keeps no other `error`, so
 the next request asks git again.
 
-It keeps one bare, blobless clone per repository and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+It keeps one bare, blobless clone per repository, made in the object format the repository's commits are named in (40 hex digits, sha1, or 64, sha256: git fetches into no repository of another format), and fetches, once for a request, only the commits it lacks, each under a ref of its own (`refs/fetched/<fetch time>/<sha>`), so the server sends only what the clone does not hold.
+A request that names no commit, a staging-ref delete, makes the clone in the format already known, else sha1; the first request that names commits of the other format replaces that clone while it is still empty, under the objects lock, with its pooled comparison repositories, and a clone that holds objects stays as it is, so a request of the wrong length fails at its fetch.
 The existence probe cannot fetch: it runs without a promisor remote.
 If the batch fetch fails, each question fetches its own commits.
 A commit the origin no longer serves then fails only the questions that name it.
@@ -485,7 +487,7 @@ Every other listener answers the path `404`, an upgrade included, so no shared l
   The connection probe is never forwarded or answered, and a message on the relay subject whose reply is no receipt of the session's own frame (the receipt family, a machine id, a relay's nuid, the session and a token: `relayReceiptOf`) is not forwarded either, so a client is handed no other session's receipt to publish.
 
 - **While it is open**: every 20 seconds, and once at its token's expiry, the socket asks the broker about its token again, from a copy of the upgrade request, spending nothing of the source address's introspection budget (`Verifier.LiveUntil`); every 20 seconds it also pings its client.
-  It closes `4401 credential_expired` at the token's expiry, also while the broker still answers it live with that `exp` for up to a second after it, `4403 credential_refused` when the broker no longer holds the token live (a revoke of the token or of the device login it was traded from) or its answer names another caller, `4403 membership_held` when the broker answers the token's person held (an upgrade with the token is then refused `401 MEMBERSHIP_HELD`), `1013 deadline_passed` when the broker answers that person not held only until a deadline that has passed (`Verifier.Lapsed`; an upgrade is then refused `503 BROKER_UNAVAILABLE`), and `1013 broker_unavailable` when the broker cannot be asked.
+  It closes `4401 credential_expired` at the token's expiry, also while the broker still answers it live with that `exp` for up to a second after it, `4403 credential_refused` when the broker no longer holds the token live (a revoke of the token or of the device login it was traded from) or its answer names another caller, `4403 membership_held` when the broker answers the token's person held (an upgrade with the token is then refused `401 MEMBERSHIP_HELD`), `1013 deadline_passed` when the broker answers that person not held only until a deadline that has passed (`ciphertoken.ErrStandingLapsed`, an answer that holds for no time; an upgrade is then refused `503 BROKER_UNAVAILABLE`), and `1013 broker_unavailable` when the broker cannot be asked.
   It closes `1013 nats_unavailable` when its subscription is lost, and `1013 slow_consumer` when its client reads its frames slower than they come: past 32 frames or 16 MiB that the socket holds for it, past 64 MiB that one person's sockets on the replica hold together (`relaySocketCallerPendingBytes`, a quarter of the replica's budget), or past 256 MiB that all of the replica's sockets hold together, whoever opened them (`relaySocketReplicaPendingBytes`, a quarter of the listener container's default 1Gi).
   Each socket holds its frames in a queue of its own, which one writer drains in order, so the replica's count of what its sockets' queues hold is exact, a frame blocked on a client that reads nothing included; a frame still in the NATS client's own buffer ahead of a queue is not in the count.
   The listener's stop closes every socket `1012 listener_stopping`.

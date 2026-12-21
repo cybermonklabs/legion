@@ -168,12 +168,12 @@ func TestAReleaseWhoseRequestEndedIsNoFailure(t *testing.T) {
 				t.Fatalf("reread HELD_LOGIN = %d %s", status, body)
 			}
 		}, func(ts *testServer, entered chan<- struct{}) {
-			ts.machine.Minters = map[string]requests.Minter{
-				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+			ts.machine.Minters = map[string]requests.TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 					entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google was cancelled before it answered", secrets.ErrMintUpstream)
-				},
+				}},
 			}
 		}},
 	} {
