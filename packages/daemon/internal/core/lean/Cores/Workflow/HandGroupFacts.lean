@@ -84,12 +84,19 @@ theorem mootOwed_owed (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal)
       rw [h2, List.filter_append, List.filter_cons_of_neg (p := fun o => !m o) hm, List.filter_nil,
         List.append_nil]
   obtain ⟨h1, h2⟩ := hP
+  rcases r with ⟨r1, r2⟩
+  change r1.s.owed = q.s.owed at h1
+  change r2 = q.s.owed.filter (fun o => !m o) at h2
   split
   · exact h2
   · rename_i hlen
-    have hk : r.2.length = r.1.s.owed.length := by simp at hlen; exact hlen
+    have hk : r2.length = r1.s.owed.length := by
+      have h := hlen
+      simp at h
+      exact h
+    rw [h1, h2] at hk
+    show r1.s.owed = q.s.owed.filter (fun o => !m o)
     rw [h1]
-    rw [h2, h1] at hk
     exact (List.filter_eq_self.2 (List.length_filter_eq_length_iff.1 hk)).symm
 
 theorem mootOwed_fields (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
@@ -434,12 +441,14 @@ theorem enterReady_split (q : Stepping) (t : Task) (step : LineStep) (claim : St
       · simp only [hrv, Bool.false_eq_true, ↓reduceIte]
         all_goals rfl
   · unfold enterReady readyRest
-    simp only [readyHead, handRows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+    simp only [readyHead, handRows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind,
+      Rows.id_pure, Rows.id_run, Rows.id_bind]
     rcases hrow : rowOf q.s.rows t.id t.«at» step.role with ⟨row, stands⟩
     cases hrv : (step.role == Reviewer) <;> cases stands <;> cases hp : row.decision.person <;>
       cases hq : (row.decision.state != "") <;>
       simp only [hrv, hp, hq, hm', Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false, Bool.not_true,
-        Bool.not_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind] <;>
+        Bool.not_false, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind, Rows.id_pure, Rows.id_run,
+        Rows.id_bind] <;>
       rfl
 
 theorem readyHead_known_agents (q : Stepping) (t : Task) (step : LineStep) (fa : Bool) :
@@ -1042,7 +1051,7 @@ theorem only_remember (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
   · exact Only.refl _ _ _
   · refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => Iff.rfl, fun _ _ => Iff.rfl,
       ⟨[{ task := t.id, place := t.«at», agent := (startIdentity st.s t step claim).planned,
-        claimAgent := (startIdentity st.s t step claim).claim, childrenHeld := false }], ?_, rfl⟩⟩
+          claimAgent := (startIdentity st.s t step claim).claim, childrenHeld := false }], ?_, rfl⟩⟩
     intro v hv
     rw [List.mem_singleton] at hv
     subst hv
@@ -1302,12 +1311,14 @@ theorem handMembers_only (ti : Nat) (start : Owe) :
 
 /-! ## Item 4: what a member's entry leaves at its own place -/
 
-/-- The free read of a member: where `memberBusy` is false, so is `agentBusy`. -/
-theorem agentBusy_of_memberBusy (s : State) (view : Task) (step : LineStep) (claim : String)
-    (h : memberBusy s view step claim = false) : agentBusy s view step claim = false := by
+/-- The free read of a member: where `memberBusy` is false, so is the busy read of its start under the agent it runs
+as (`startBusy`, `startIdentity`). Not `agentBusy`: that reads the line's agents (`agentOfStep`), which differ from the
+start's where the record stores another claim agent for the member's own run at its place. -/
+theorem startBusy_of_memberBusy (s : State) (view : Task) (step : LineStep) (claim : String)
+    (h : memberBusy s view step claim = false) : startBusy s view step claim = false := by
   unfold memberBusy at h
   by_cases hg : (view.id == "" || claim == "" || step.phase == Merging || step.owner) = true
-  · unfold agentBusy agentBusyUnder
+  · unfold startBusy agentBusyUnder
     simp only [hg, ↓reduceIte, Id.run_pure, Id.run_bind] <;> rfl
   · rw [if_neg hg] at h
     exact (Bool.or_eq_false_iff.1 h).1
@@ -1316,7 +1327,7 @@ theorem busy_has_wait (q : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Han
     (told : Notice) (fd : FailedInput) :
     ∃ w ∈ (Rows.EnterExact.memberBusyBlock q t p mb c reason told fd).s.agentWaiters,
       w.task = t.id ∧ w.place = p := by
-  obtain ⟨-, -, -, -, w, _cmp, -, -, -, -, -, -, hw, -, -, -, hwt, hwp, -⟩ :=
+  obtain ⟨_, _, _, _, w, _, -, -, -, -, -, -, hw, -, -, -, hwt, hwp, -⟩ :=
     Rows.EnterExact.memberBusyBlock_shape q t p mb c reason told fd
   exact ⟨w, by rw [hw]; exact (Rows.EnterExact.mem_put _ _ _).1, hwt, hwp⟩
 
@@ -1484,9 +1495,7 @@ theorem memberStarted_of_wait {s : State} {t : Task} {p : Int64} {w : AgentWaite
   have hc : (s.agentWaiters.any fun w => w.task == t.id && w.place == p && w.episode != 0) = true :=
     List.any_eq_true.2 ⟨w, hw, by simp [ht, hp, he]⟩
   unfold Workflow.memberStarted
-  split
-  · rfl
-  · rw [if_pos hc]
+  simp [hc]
 
 theorem memberStarted_of_owed {s : State} {t : Task} {p : Int64} {o : Owed} (ho : o ∈ s.owed)
     (ht : o.task = t.id) (hp : o.place = p) : Workflow.memberStarted s t p = true := by
@@ -1686,16 +1695,16 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 
 /-! ## Axioms -/
 
-/-- info: 'Workflow.HandGroup.Only.refl' does not depend on any axioms -/
+/-- info: 'Workflow.HandGroup.Only.refl' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Only.refl
 
-/-- info: 'Workflow.HandGroup.Only.trans' depends on axioms: [propext] -/
+/-- info: 'Workflow.HandGroup.Only.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Only.trans
 
-/-- info: 'Workflow.HandGroup.Only.mono' does not depend on any axioms -/
+/-- info: 'Workflow.HandGroup.Only.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Only.mono
 
-/-- info: 'Workflow.HandGroup.Only.memberStarted' depends on axioms: [propext] -/
+/-- info: 'Workflow.HandGroup.Only.memberStarted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Only.memberStarted
 
 /-- info: 'Workflow.HandGroup.Adds.refl' does not depend on any axioms -/
@@ -1704,7 +1713,7 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 /-- info: 'Workflow.HandGroup.Adds.trans' does not depend on any axioms -/
 #guard_msgs in #print axioms Adds.trans
 
-/-- info: 'Workflow.HandGroup.Adds.memberStarted' depends on axioms: [propext] -/
+/-- info: 'Workflow.HandGroup.Adds.memberStarted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Adds.memberStarted
 
 /-- info: 'Workflow.HandGroup.enterMember_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1722,8 +1731,8 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 /-- info: 'Workflow.HandGroup.enterMembers_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enterMembers_only
 
-/-- info: 'Workflow.HandGroup.agentBusy_of_memberBusy' depends on axioms: [propext] -/
-#guard_msgs in #print axioms agentBusy_of_memberBusy
+/-- info: 'Workflow.HandGroup.startBusy_of_memberBusy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms startBusy_of_memberBusy
 
 /-- info: 'Workflow.HandGroup.enterMember_at' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enterMember_at
@@ -1731,7 +1740,7 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 /-- info: 'Workflow.HandGroup.handMembers_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handMembers_only
 
-/-- info: 'Workflow.HandGroup.handMembers_started_id' does not depend on any axioms -/
+/-- info: 'Workflow.HandGroup.handMembers_started_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handMembers_started_id
 
 /-- info: 'Workflow.HandGroup.handMembers_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1740,10 +1749,10 @@ theorem handGroup_started (st : Stepping) (ti : Nat) (start : Owe)
 /-- info: 'Workflow.HandGroup.memberStarted_accepting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms memberStarted_accepting
 
-/-- info: 'Workflow.HandGroup.handGroup_out' does not depend on any axioms -/
+/-- info: 'Workflow.HandGroup.handGroup_out' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handGroup_out
 
-/-- info: 'Workflow.HandGroup.handGroup_started_id' does not depend on any axioms -/
+/-- info: 'Workflow.HandGroup.handGroup_started_id' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms handGroup_started_id
 
 /-- info: 'Workflow.HandGroup.handGroup_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/

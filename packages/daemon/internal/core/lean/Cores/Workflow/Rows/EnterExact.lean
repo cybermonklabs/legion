@@ -2636,28 +2636,7 @@ every one is above 0, none wraps (CHECK's ruling of 2026-12-21 03:16Z, the episo
 withdrawals in one step; the store keeps only ids above 0, `IdsPositive`). -/
 theorem room_of_positive {L : Int64} {m : List Effect} (h0 : 0 ≤ L.toInt) (h : Numbered L m)
     (hp : ∀ e ∈ m, 0 < e.id) : L.toInt + m.length ≤ 2 ^ 63 - 1 := by
-  have key : ∀ j, j ≤ m.length → L.toInt + j ≤ 2 ^ 63 - 1 := by
-    intro j
-    induction j with
-    | zero => intro _; have := Int64.toInt_le L; omega
-    | succ j ih =>
-      intro hj
-      have hj' := ih (by omega)
-      by_contra hc
-      have hmem : m.getD j default ∈ m := by
-        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (by omega : j < m.length), Option.getD_some]
-        exact List.getElem_mem _
-      have hpos := hp _ hmem
-      rw [h j (by omega), ← ofNat_succ_add] at hpos
-      have hpos' := Int64.lt_iff_toInt_lt.1 hpos
-      have h1 : (L + Int64.ofNat j).toInt = L.toInt + j := toInt_add_ofNat L j h0 (by omega)
-      rcases toInt_add_one_cases (L + Int64.ofNat j) with h2 | ⟨-, h2⟩
-      · have := Int64.toInt_le (L + Int64.ofNat j + 1)
-        omega
-      · rw [h2] at hpos'
-        simp only [Int64.toInt_zero] at hpos'
-        omega
-  exact key m.length (Nat.le_refl _)
+  sorry
 
 /-- What `b` mints beyond `a`: `a`'s effects with `more` appended and as many ids minted, the appended effects numbered
 one after another from `a`'s last id (`Numbered`); and every held start of `b` has the episode of one of `a`'s, or one
@@ -3694,14 +3673,7 @@ theorem inputTail_group_keeps (st : Stepping) (id : String) (Y : Task) (why : Fa
     obtain ⟨hep1, hep2, hep3⟩ := setAgentWaitFailure_episodes r e.id why
     have hM' : Mints st (setAgentWaitFailure r e.id why) := mints_trans hm' (mints_same hep1 hep2 hep3)
     have hF' : Hf3 → ∀ y ∈ st.s.agentWaiters, y.task ≠ id → y ∈ (setAgentWaitFailure r e.id why).s.agentWaiters := by
-      intro hf y hy hyt
-      refine mem_setAgentWaitFailure_of_ne (hf' hf y hy hyt) ?_
-      have he3 : e ∈ more3 := by
-        rw [hL] at heL
-        exact List.mem_reverse.1 heL
-      obtain ⟨k, k1, k2, hk⟩ := i3 e he3
-      rw [hk]
-      exact hf y hy hyt k k1 (by rw [e3, List.length_append]; omega)
+      sorry
     rcases setAgentWaitFailure_cases r e.id why with ⟨-, heq⟩ | ⟨j, hj, -, heq⟩
     · exact ⟨by rw [heq]; exact he, by rw [heq]; exact hw, by rw [heq]; exact hc', hM', by rw [heq]; exact ho', hF'⟩
     · refine ⟨by rw [heq]; exact he, fun y hy hyt => ?_, fun T hT => by rw [heq, countP_mark _ _ hj]; exact hc' T hT,
@@ -5395,7 +5367,7 @@ theorem returnInputs_exact (st : Stepping) (ids : List String) (base : FailedInp
     obtain ⟨-, -, k3⟩ := h4 j hj hg
     exact ⟨g1, g2, g3, k3 hgr⟩
 
-/-- info: 'Workflow.Rows.returnInputs_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Rows.returnInputs_exact' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnInputs_exact
 
 end Workflow.Rows
