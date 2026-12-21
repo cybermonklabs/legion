@@ -344,7 +344,7 @@ func assembleDocumentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (
 		blocks:     content.blocks,
 		paths:      paths,
 		holdsAsk:   pmdoc.HoldsAskBlock(tree.Node()),
-		ownerTasks: holdsOwnerPlanTask(tree.Node()),
+		ownerTasks: content.ownerTasks,
 	}, nil
 }
 

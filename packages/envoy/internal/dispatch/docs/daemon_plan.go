@@ -17,10 +17,6 @@ func isOwnerPlanTask(node *pmdoc.Node) bool {
 	return node.Type == "plan_task" && node.Attrs.Block["run"] == "none"
 }
 
-func holdsOwnerPlanTask(tree *pmdoc.Node) bool {
-	return isOwnerPlanTask(tree) || slices.ContainsFunc(tree.Children, holdsOwnerPlanTask)
-}
-
 // Cut the tree before rendering so nested ranges, enclosing fences and block metadata agree.
 func withoutOwnerPlanTasks(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	return withoutBlocksFilled(tree, isOwnerPlanTask)

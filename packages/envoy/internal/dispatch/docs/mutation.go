@@ -2051,11 +2051,14 @@ func renderDocumentTree(tree *pmdoc.Node) (renderedDocument, error) {
 // encode outside every block still renders, so the document token's error is the caller's to
 // weigh rather than the rendering's.
 type renderedDocument struct {
-	markdown string
-	blocks   []model.ArtifactBlock
-	token    string
-	tokenErr error
+	markdown   string
+	blocks     []model.ArtifactBlock
+	token      string
+	tokenErr   error
+	ownerTasks bool
 }
+
+var ownerPlanTaskChecks atomic.Pointer[atomic.Uint64]
 
 // assembleRenderedBlocks assembles the document's blocks and token. It takes exact markdown and offsets
 // from rendered when given one, or renders them from tree. Descendants and tokens always come
@@ -2083,6 +2086,7 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 	}
 	tables := make(map[string]*model.BlockTable, len(rows))
 	blocks := make([]model.ArtifactBlock, len(offsets))
+	var ownerTasks bool
 	for index, offset := range offsets {
 		blocks[index] = model.ArtifactBlock{
 			ID:            offset.ID,
@@ -2093,17 +2097,27 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 			Attributes:    offset.Attributes,
 			DescendantIDs: tableDescendants[offset.ID],
 		}
-		if offset.Type != "table" {
-			continue
+		switch offset.Type {
+		case "plan_task":
+			// The renderer already read the run attribute, including on nested tasks.
+			if !ownerTasks {
+				if checks := ownerPlanTaskChecks.Load(); checks != nil {
+					checks.Add(1)
+				}
+				ownerTasks = slices.ContainsFunc(offset.Attributes, func(attr model.BlockAttributeValue) bool {
+					return attr.Name == "run" && attr.Value == "none"
+				})
+			}
+		case "table":
+			table, listed := tables[offset.ID]
+			if !listed {
+				table = blockTable(rows[offset.ID])
+				tables[offset.ID] = table
+			}
+			blocks[index].Table = table
 		}
-		table, listed := tables[offset.ID]
-		if !listed {
-			table = blockTable(rows[offset.ID])
-			tables[offset.ID] = table
-		}
-		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr, ownerTasks: ownerTasks}, nil
 }
 
 // blockTable is a table's rows as the API carries them.
