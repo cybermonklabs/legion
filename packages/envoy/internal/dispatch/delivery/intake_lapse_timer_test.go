@@ -514,6 +514,7 @@ func (a *leftAtRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 		a.mu.Lock()
 		a.sent, a.ran = leaseExec{rows: tag.RowsAffected(), err: err}, true
 		a.mu.Unlock()
+		time.Sleep(14 * time.Second) // CONTROL ONLY: a loaded machine's 14 s stall between the set and the timer's read
 	}
 	return a.holdReads.QueryRow(ctx, sql, args...)
 }
