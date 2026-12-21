@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The merge bot reads the design gate only for pull requests named by a step of the
+  issue's Legion daemon. If the ruleset requires the Dispatch check under either of
+  its names, the bot relies on that check for the design gate instead.
+time: 2026-12-21T02:31:28Z
+custom:
+    Issue: INFRA-7964

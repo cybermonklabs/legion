@@ -104,18 +104,18 @@ func readinessFact(r Readiness) string {
 	return string(r.Reason)
 }
 
-// readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
-// of its base branch. In stage, drain and land mode it reads the issue's design gate first while
-// required, the base ruleset's required checks, does not name Legion verification: that check
-// carries the gate once the ruleset requires it, and the bot then holds no gate of its own. Print
-// mode reads no design gate. A gate read that fails answers its error, as a failed results read
-// does.
+// readIssue reads readiness for a pull request at head against the judged head of its base.
+// In stage, drain and land mode the bot reads the design gate for Legion pull requests unless
+// the ruleset requires the Dispatch check under either name.
 func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullRequest, head, base string, required []string) (IssueResults, error) {
 	if !pr.Rank.HasIssue {
 		return IssueResults{Read: true}, nil
 	}
-	if mode := b.Modes.Of(repo); (mode == ModeStage || finishesLanding(mode)) && !slices.Contains(required, LegionVerificationCheck) {
-		open, err := b.designGateReady(ctx, pr.Rank.IssueKey)
+	mode := b.Modes.Of(repo)
+	if (mode == ModeStage || finishesLanding(mode)) && !slices.ContainsFunc(required, func(name string) bool {
+		return name == LegionVerificationCheck || name == "Dispatch verification"
+	}) {
+		open, err := b.designGateReady(ctx, pr.Rank.IssueKey, repo, pr.Number)
 		if err != nil {
 			return IssueResults{}, err
 		}
@@ -129,13 +129,18 @@ func (b *Bot) readIssue(ctx context.Context, repo string, pr mergewindow.PullReq
 	return b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, head, repo, base, pr.Number, SnapshotChecksOf(pr))
 }
 
-// designGateReady is whether issue's design gate reads open in the verdict its Legion daemon
-// published. No publication, a publication from a daemon older than the verdict, and an unknown
-// verdict are not open. A read that fails answers its error and no verdict: a gate not read is no
-// closed gate, and the window must not take it for the bot's refusal of the pull request.
-func (b *Bot) designGateReady(ctx context.Context, issue string) (bool, error) {
+// designGateReady reports whether the design gate allows this pull request. A failed
+// classification or gate read is unread, not a closed gate.
+func (b *Bot) designGateReady(ctx context.Context, issue, repo string, number int) (bool, error) {
 	if issue == "" {
 		return false, nil
+	}
+	legion, err := b.Stagings.IsLegionPR(ctx, issue, repo, number)
+	if err != nil {
+		return false, fmt.Errorf("classify %s#%d for its design gate: %w", repo, number, err)
+	}
+	if !legion {
+		return true, nil
 	}
 	open, published, openPresent, err := b.Stagings.DesignGate(ctx, issue)
 	if err != nil {
