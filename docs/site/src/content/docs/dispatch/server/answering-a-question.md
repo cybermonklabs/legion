@@ -8,6 +8,7 @@ The model the server answers with is the command bar's model group, the `DISPATC
 
 `POST /api/v2/going-requests` takes a question, the project to ask it of, and optional page context. It records the request and returns `201`.
 `GET /api/v2/going-requests/{id}/stream` streams the answer. Each server-sent event carries `id:` for the sequence, `event:` for the frame type, and `data:` for the frame's JSON. `packages/contracts/src/going.ts` defines the frame types.
+The short-answer stream sends `text`, `item`, `cut`, `changed`, `none`, `replace`, `wait`, `end`, and `error`. It does not send structured chart or table frames. The command bar reads past other event names, then continues with the next frame it recognizes.
 The two are separate requests because the server wraps this keyed `POST` in its [idempotency layer](/legion/dispatch/server/keyed-writes/) and that layer holds a whole answer rather than streaming it, and because a deployment of more than one pod spreads two requests across pods:
 the run's frames are rows of `going_events`, so any pod serves any reader, and a reader that drops resumes with `Last-Event-ID` after the last sequence it saw.
 A repeat of the `POST` under one `Idempotency-Key` answers the first run's id, and its stream replays the same stored frames.

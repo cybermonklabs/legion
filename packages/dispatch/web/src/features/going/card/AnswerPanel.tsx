@@ -23,7 +23,6 @@ import { MarkdownBody } from "../../refs/MarkdownBody";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
-import { AnswerBlock } from "../../search/blocks/AnswerBlock";
 import { failureWords } from "../run-states";
 import { useWaitWords } from "../useWaitWords";
 import { answerSettled, type GoingAnswer } from "./useGoingAnswer";
@@ -123,10 +122,9 @@ function issueOf(href: string): string | undefined {
  * comes of anything the model wrote. The text's links are its `item` frames: an issue an item
  * frame names is its chip (design v3, state 4), once, in the text where the text writes its key -
  * the one reference the renderer reads in it - and beneath the text where it does not, as is every
- * other item, by its title, but for an item of an issue the text draws as its chip. The block,
- * where the answer draws one, follows the text, as its frame follows the text's; a table's column
- * of issue keys links each issue too (`TableBlock`), a key the server's steps put there from the
- * run's own reads. Each line below says what the stream said about the answer: that it waits for
+ * other item, by its title, but for an item of an issue the text draws as its chip. A caller
+ * that has a structured result supplies its own rendered content below the prose. Each line
+ * below says what the stream said about the answer: that it waits for
  * the model service until a time, while it does and answers the words in the box now, until that
  * time has passed (`useWaitWords`), that it was cut, that the server changed it, that the model
  * wrote none, that it rests on no source, that it failed, or that the person stopped it. A
@@ -143,12 +141,14 @@ function issueOf(href: string): string | undefined {
  */
 export function AnswerPanel({
   answer,
+  children,
   onOpenInPanel,
   onPaint,
   onStop,
   stale,
 }: {
   readonly answer: GoingAnswer;
+  readonly children?: ReactNode;
   /** Submits the words in the box as a run in the panel; undefined where the card offers none,
    *  as the bar passes it for a `stale` answer. */
   readonly onOpenInPanel: (() => void) | undefined;
@@ -182,7 +182,9 @@ export function AnswerPanel({
         className={`max-h-[28vh] overflow-y-auto px-3 pt-3 text-sm ${offered || stoppable ? "pb-1" : "pb-3"}`}
         data-testid="going-answer-body"
       >
-        <AnswerBody answer={answer} offered={offered} stale={stale} />
+        <AnswerBody answer={answer} offered={offered} stale={stale}>
+          {children}
+        </AnswerBody>
       </div>
       {offered || stoppable ? (
         <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
@@ -218,10 +220,12 @@ export function AnswerPanel({
 
 function AnswerBody({
   answer,
+  children,
   offered,
   stale,
 }: {
   readonly answer: GoingAnswer;
+  readonly children?: ReactNode;
   /** Whether the card offers Open in panel, the step a failure names. */
   readonly offered: boolean;
   readonly stale: boolean;
@@ -236,10 +240,7 @@ function AnswerBody({
   // One the model wrote no text for says that instead, and its end frame's count of nothing says
   // nothing more.
   const restsOnNothing =
-    answer.end !== undefined &&
-    answer.end.items === 0 &&
-    answer.block === undefined &&
-    !answer.none;
+    answer.end?.items === 0 && (children === undefined || children === null) && !answer.none;
   // The issues of the item frames whose keys the text writes are drawn there, as their chips,
   // each once however often the text writes its key (`MarkdownBody`); every other item is drawn
   // beneath it, but for an item of an issue the text draws as its chip, such as that issue's spec:
@@ -308,12 +309,7 @@ function AnswerBody({
             </div>
           </div>
         )}
-        {answer.block === undefined ? null : (
-          // The block is its answer's: what the reader did with it - a table's Show all - goes
-          // with that answer, so the next run's table, whose first words and block can reach
-          // the page in one render, starts as a table of its own, at its first rows.
-          <AnswerBlock block={answer.block} key={answer.runId} />
-        )}
+        {children}
         {beneath.length === 0 ? null : (
           <ul
             aria-label="Sources"

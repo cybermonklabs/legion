@@ -10,7 +10,7 @@ import {
   GOING_ERROR_NO_MODEL_CONFIGURED,
 } from "@legion/contracts";
 
-import { clockWords } from "../search/blocks/block-cells";
+import { clockWords } from "../../lib/clock-words";
 import { NO_MODEL_WORDS } from "./answer-status";
 
 /** Where a run stands: none started yet (idle), working, waiting for the person's approval of its

@@ -14,6 +14,7 @@ import {
   freshAnswer,
   GOING_STREAM_REOPEN_MS,
   GOING_STREAM_REOPENS,
+  type ShortGoingEvent,
   streamGoingAnswer,
   withFrame,
 } from "./useGoingAnswer";
@@ -26,7 +27,7 @@ const item = {
 } satisfies Extract<GoingEvent, { event: typeof GOING_EVENT_ITEM }>["data"];
 
 test("an item the stream names twice is one source of the answer", () => {
-  const frames: readonly GoingEvent[] = [
+  const frames: readonly ShortGoingEvent[] = [
     { data: item, event: GOING_EVENT_ITEM },
     { data: { text: "DEMO\\-12" }, event: GOING_EVENT_TEXT },
     { data: item, event: GOING_EVENT_ITEM },

@@ -76,13 +76,3 @@ export function columnWords(column: string): string {
 export function cellNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
-
-/** A time of day as the person's locale writes one: "16:40", or "4:40 PM". */
-const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-
-/** The time of day of `at`, a time in milliseconds, as the person's locale writes one: what a
- *  block's caption says it is "as of", when a plan's changes were applied, and until when a run or
- *  a short answer waits for the model service (`waitWords`). */
-export function clockWords(at: number): string {
-  return CLOCK.format(at);
-}

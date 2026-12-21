@@ -1,5 +1,5 @@
 import {
-  GOING_EVENT_BLOCK,
+  type GOING_EVENT_BLOCK,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
@@ -13,8 +13,11 @@ import {
 import { sleep } from "@legion/contracts/dispatch-api-constants";
 
 import { readEventStream } from "../../../api/event-stream";
-import type { GoingBlockData, GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
+import type { GoingEndEvent, GoingEvent, GoingItemEvent } from "../../../api/types";
 import { waitUntil } from "../answer-status";
+
+/** The short-answer route does not emit a structured block. */
+export type ShortGoingEvent = Exclude<GoingEvent, { event: typeof GOING_EVENT_BLOCK }>;
 
 /** Where one answer stands: asked and not yet streaming, streaming, ended with its `end` frame,
  *  failed - an `error` frame, or a request that never reached the stream - or stopped by the
@@ -42,8 +45,7 @@ export interface GoingAnswer {
   readonly state: GoingAnswerState;
   /** The answer's text so far: plain text whose every ASCII punctuation byte is escaped. */
   readonly text: string;
-  /** What the answer cites, each its own link: the only links of its text. A table the answer
-   *  draws (`block`) links the issue keys of its issue column too (`TableBlock`). */
+  /** What the answer cites, each its own link: the only links of its text. */
   readonly items: readonly GoingItemEvent["data"][];
   /** The words the answer was cut to, where it was cut. */
   readonly cut: number | undefined;
@@ -62,18 +64,16 @@ export interface GoingAnswer {
   /** Why the page could not ask or read the answer: a request that failed short of the stream. */
   readonly unreachable: string | undefined;
   readonly stopFailed?: boolean;
-  readonly block: GoingBlockData | undefined;
   /** The moment the answer's wait on a 429 the model service answered ends, as its newest `wait`
    *  frame says it (RFC 3339, UTC), while its model call waits it out; undefined for an answer
    *  that waits on nothing: a `wait` frame with no `until` says its wait ended, and a later
-   *  `text`, `replace`, `none`, `block`, `end` or `error` frame says it went on or ended. */
+   *  `text`, `replace`, `none`, `end` or `error` frame says it went on or ended. */
   readonly waitingUntil: string | undefined;
 }
 
 /** The answer to `words` before any frame of it: asked, with nothing drawn. */
 export function freshAnswer(words: string, replayed: boolean, runId?: string): GoingAnswer {
   return {
-    block: undefined,
     changed: undefined,
     cut: undefined,
     end: undefined,
@@ -92,7 +92,7 @@ export function freshAnswer(words: string, replayed: boolean, runId?: string): G
 }
 
 /** The answer with one more frame of its stream. */
-export function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
+export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAnswer {
   switch (frame.event) {
     case GOING_EVENT_TEXT:
       return {
@@ -124,8 +124,6 @@ export function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
       };
     case GOING_EVENT_WAIT:
       return { ...answer, waitingUntil: waitUntil(frame.data.until) };
-    case GOING_EVENT_BLOCK:
-      return { ...answer, block: frame.data, waitingUntil: undefined };
     case GOING_EVENT_END:
       return { ...answer, end: frame.data, state: "ended", waitingUntil: undefined };
     case GOING_EVENT_ERROR:
@@ -135,7 +133,7 @@ export function withFrame(answer: GoingAnswer, frame: GoingEvent): GoingAnswer {
 
 /** The frames of the card's stream by name: a frame of any other name is one a later Dispatch
  *  added, which this page does not draw and reads past. */
-const GOING_FRAMES: ReadonlySet<string> = new Set<GoingEvent["event"]>([
+const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([
   GOING_EVENT_TEXT,
   GOING_EVENT_ITEM,
   GOING_EVENT_CUT,
@@ -143,7 +141,6 @@ const GOING_FRAMES: ReadonlySet<string> = new Set<GoingEvent["event"]>([
   GOING_EVENT_NONE,
   GOING_EVENT_REPLACE,
   GOING_EVENT_WAIT,
-  GOING_EVENT_BLOCK,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
 ]);
@@ -169,7 +166,7 @@ export const GOING_STREAM_REOPEN_MS = 500;
  */
 export async function streamGoingAnswer(
   id: string,
-  onFrame: (frame: GoingEvent) => void,
+  onFrame: (frame: ShortGoingEvent) => void,
   signal: AbortSignal
 ): Promise<void> {
   const path = `/api/v2/going-requests/${encodeURIComponent(id)}/stream`;
@@ -182,7 +179,7 @@ export async function streamGoingAnswer(
       path,
       (event) => {
         if (GOING_FRAMES.has(event.name)) {
-          const frame = { data: JSON.parse(event.data), event: event.name } as GoingEvent;
+          const frame = { data: JSON.parse(event.data), event: event.name } as ShortGoingEvent;
           onFrame(frame);
           ended = frame.event === GOING_EVENT_END || frame.event === GOING_EVENT_ERROR;
         }
