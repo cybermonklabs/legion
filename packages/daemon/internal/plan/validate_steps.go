@@ -1,8 +1,7 @@
 package plan
 
 // validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
-// one join (joinKeyReasons), Supported's causes in the steps of a task (stepReasons, entered
-// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
+// one join (joinKeyReasons) and Supported's causes in the steps of a task (stepReasons),
 // and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
 
 import (
@@ -37,18 +36,9 @@ func joinKeyReasons(t Task, found *reasons) {
 	}
 }
 
-// readsPullRequest is each role whose step reads the pull request of its task: the tester and the
-// reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an
-// implementer, that is the pull request the implementer's step opens, and the implementer's move on
-// waits for it (the workflow's guard hasOpenOrMergedPR), so such a step before the implementer's
-// has no pull request to read, and this release refuses it. A task that needs other tasks and has
-// no step of the type implementation gets its pull request from Legion (the daemon's
-// openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs.
-var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
-
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	implementerAt := 0
+	firstImplementation, lastImplementation := 0, 0
 	for i, step := range t.Steps {
 		at := i + 1
 		switch {
@@ -63,29 +53,44 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		if implementerAt == 0 && step.Role == "implementer" {
 			implementerAt = at
 		}
+		if defs[step.Role].Type == TypeImplementation {
+			if firstImplementation == 0 {
+				firstImplementation = at
+			}
+			lastImplementation = at
+		}
 	}
 	if implementerAt == 0 {
-		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
 		switch {
 		case len(t.Needs) == 0:
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
 			})
-		case implementsAt > 0:
+		case firstImplementation > 0:
 			found.yet(noImplementer, t.ID, func() string {
 				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
-					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
+					t.ID, quoted(t.Steps[firstImplementation-1].Role), firstImplementation)
 			})
 		}
-	} else {
-		for i, step := range t.Steps[:implementerAt-1] {
-			if readsPullRequest[step.Role] {
+	}
+	acceptanceSeen := false
+	for i, step := range t.Steps {
+		at := i + 1
+		if step.Role == "acceptance" && step.Key == "owner" {
+			if acceptanceSeen {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
-					word := quoted(step.String())
-					return fmt.Sprintf("step %d of task %s names %s, and no step before it names the role implementer, whose pull request %s reads; a role of this deployment that reports pass or fail needs none.",
-						i+1, t.ID, word, word)
+					return fmt.Sprintf("step %d of task %s names a second acceptance step; a later sign-off needs its own step.", at, t.ID)
 				})
+				continue
 			}
+			acceptanceSeen = true
+		}
+		typ := defs[step.Role].Type
+		if at < lastImplementation && (typ == TypeTesting || typ == TypeReview) {
+			found.yet(readsBeforeImplementer, t.ID, func() string {
+				return fmt.Sprintf("step %d of task %s names %s before step %d (%s), its last implementation step; a test or review there must run again at the final head.",
+					at, t.ID, quoted(step.String()), lastImplementation, quoted(t.Steps[lastImplementation-1].String()))
+			})
 		}
 	}
 	for _, j := range joins(t.Steps) {

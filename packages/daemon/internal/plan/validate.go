@@ -143,7 +143,7 @@ var causeWords = [causes]string{
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
-	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
+	readsBeforeImplementer: "testing or review steps before the last implementation step, or extra acceptance steps",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",

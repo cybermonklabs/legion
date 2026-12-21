@@ -1,7 +1,7 @@
 kind: Added
 body: |-
     A task can repeat a role. Steps with no key use separate agents, and steps of the same role with the same key reuse one agent and session.
-    A custom implementation role may run after the built-in implementer. The task's built-in tester, reviewer and acceptance still follow its first implementer step.
+    A custom implementation role may run after the built-in implementer. Testing and review steps follow the last implementation, and a task can have only one acceptance step.
     A failed test or review of the task returns to its last earlier implementation step unless the report names an earlier step. The last implementation step's agent does the retro.
 time: 2026-12-21T09:16:21Z
 custom:

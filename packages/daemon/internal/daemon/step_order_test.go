@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -20,13 +21,11 @@ func TestRepeatedRoleRunsEachPosition(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			t.Parallel()
 			r := newTasksRig(t, false)
-			r.givePlan(word, "tester", word, "reviewer", "acceptance:owner")
+			r.givePlan(word, word, "tester", "reviewer", "acceptance:owner")
 			r.openGate(phase.Implementing)
 			first, step := expectOrderedStep(r, "a", 1, phase.Implementing)
-			r.implement(first, step)
-			tester, step := expectOrderedStep(r, "a", 2, phase.Testing)
-			r.test(tester, step)
-			second, step := expectOrderedStep(r, "a", 3, phase.Implementing)
+			firstRequest := r.implement(first, step)
+			second, step := expectOrderedStep(r, "a", 2, phase.Implementing)
 			if (first.token == second.token) != keyed || (first.session == second.session) != keyed {
 				t.Fatalf("first implementation ran on %s in %s; second on %s in %s; want same worker and session = %t",
 					first.token, first.session, second.token, second.session, keyed)
@@ -41,38 +40,76 @@ func TestRepeatedRoleRunsEachPosition(t *testing.T) {
 				}
 				late := api.HandoffCompleteRequest{Summary: "implemented task a", Commit: r.lasts["a"], Report: r.report(first.session, "implement")}
 				if status, body := r.complete(first, late); status != http.StatusConflict {
-					t.Fatalf("late completion of step 1 while step 3 runs = %d %s, want 409", status, body)
+					t.Fatalf("late completion of step 1 while step 2 runs = %d %s, want 409", status, body)
 				}
-				assertOrderedPlace(r, "a", 3)
+				assertOrderedPlace(r, "a", 2)
 			}
+			if keyed {
+				status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", firstRequest, false)
+				assertOrderedPlace(r, "a", 2)
+				var open bool
+				if err := r.st.Pool().QueryRow(t.Context(), `select exists (
+					select 1 from step_starts
+					where issue = $1 and generation = 1 and task = 'a' and kind = 'step'
+						and place = 2 and starts = 1 and run = 'open'
+				)`, r.key).Scan(&open); err != nil || !open {
+					t.Fatalf("replaying the first turn returned %d %s; step 2 must still have its first run open (error: %v)", status, body, err)
+				}
+				if status != http.StatusConflict && status != http.StatusOK {
+					t.Fatalf("replaying the first turn returned %d %s, want a conflict or the previous result", status, body)
+				}
+			}
+			r.lasts["a"] = r.repo.Commit(t, step.branch, map[string]string{"second.txt": "the second implementation\n"}, "Implement the second step")
 			finishOrderedImplementation(r, second, r.lasts["a"])
+			tester, step := expectOrderedStep(r, "a", 3, phase.Testing)
+			r.test(tester, step)
 			reviewer, step := expectOrderedStep(r, "a", 4, phase.Reviewing)
 			r.requestChanges(reviewer, step)
-			returned, step := expectOrderedStep(r, "a", 3, phase.Implementing)
+			returned, step := expectOrderedStep(r, "a", 2, phase.Implementing)
 			if returned.token != second.token || returned.session != second.session {
 				t.Fatalf("review returned to %s in %s, want %s in %s", returned.token, returned.session, second.token, second.session)
 			}
 			finishOrderedImplementation(r, returned, r.lasts[step.task])
+			tester, step = expectOrderedStep(r, "a", 3, phase.Testing)
+			r.test(tester, step)
 			reviewer, step = expectOrderedStep(r, "a", 4, phase.Reviewing)
 			r.review(reviewer, step)
 			r.waitPhase(phase.Accepting)
 			r.signOff(r.key)
 			finishOrderedRetro(r, second)
 			r.waitSteps("both implementation runs and the review's return", func(read stepRecordsRead) error {
-				one, three, again := read.find("step", 1, 1), read.find("step", 3, 1), read.find("step", 3, 2)
-				if one.EndedAt == nil || three.EndedAt == nil || again.EndedAt == nil || one.ID == three.ID || three.ID == again.ID {
-					return fmt.Errorf("want distinct ended runs at 1/1, 3/1 and 3/2, got %+v, %+v and %+v", one, three, again)
+				one, two, again := read.find("step", 1, 1), read.find("step", 2, 1), read.find("step", 2, 2)
+				if one.EndedAt == nil || two.EndedAt == nil || again.EndedAt == nil || one.ID == two.ID || two.ID == again.ID {
+					return fmt.Errorf("want distinct ended runs at 1/1, 2/1 and 2/2, got %+v, %+v and %+v", one, two, again)
 				}
-				if one.Agent != string(first.token) || one.Session != first.session || three.Agent != string(second.token) || three.Session != second.session || again.Agent != three.Agent || again.Session != three.Session {
-					return fmt.Errorf("recorded run workers differ from the agents that did the work: %+v, %+v and %+v", one, three, again)
+				if one.Agent != string(first.token) || one.Session != first.session || two.Agent != string(second.token) || two.Session != second.session || again.Agent != two.Agent || again.Session != two.Session {
+					return fmt.Errorf("recorded run workers differ from the agents that did the work: %+v, %+v and %+v", one, two, again)
 				}
-				if failed := read.find("step", 4, 1); failed.ReturnedTo == nil || *failed.ReturnedTo != 3 {
-					return fmt.Errorf("the first review record did not return to step 3: %+v", failed)
+				if failed := read.find("step", 4, 1); failed.ReturnedTo == nil || *failed.ReturnedTo != 2 {
+					return fmt.Errorf("the first review record did not return to step 2: %+v", failed)
 				}
 				return nil
 			})
 			checkOrderedRetro(r, second, "implementer")
 		})
+	}
+}
+
+func TestAReaderBeforeTheLastImplementationIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	document := r.document("plan.md", planOf("implementer", "tester", "implementer", "reviewer", "acceptance:owner"))
+	if status, body := r.registerPlan(document, 1); status != http.StatusConflict || !strings.Contains(body, "last implementation step") {
+		t.Fatalf("register_plan with a tester between implementations = %d %s, want a refusal naming the last implementation step", status, body)
+	}
+}
+
+func TestASecondAcceptanceStepIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	document := r.document("plan.md", planOf("implementer", "acceptance:owner", "tester", "acceptance:owner"))
+	if status, body := r.registerPlan(document, 1); status != http.StatusConflict || !strings.Contains(body, "second acceptance step") {
+		t.Fatalf("register_plan with two acceptance steps = %d %s, want a refusal naming the second acceptance step", status, body)
 	}
 }
 

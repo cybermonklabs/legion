@@ -89,10 +89,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
-  A task that implements work still puts its built-in tester, reviewer and acceptance after its first `implementer` step, which opens the task's pull request. It may name other implementation roles too.
-  A task with no implementation step must need other tasks. Legion opens its pull request, and its testing and review steps attest the work it needs.
-  An unnamed return from a test or review of its own task goes to the last implementation step before it. An unnamed return from a non-attesting step still goes to the first.
-  The last implementation step's agent does the retro. For a task with no implementation step, the owner does it.
+  A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
+  All testing and review steps follow its last implementation step.
+  Each task can name `acceptance:owner` once.
+  A task with no implementation step must need other tasks.
+  Legion opens its pull request, and its testing and review steps attest the work it needs.
+  An unnamed return from a test or review of its own task goes to the last implementation step before it.
+  An unnamed return from a non-attesting step goes to the first.
+  The last implementation step's agent does the retro.
+  For a task with no implementation step, the owner does it.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.

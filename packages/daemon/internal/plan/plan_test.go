@@ -531,3 +531,14 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		}
 	}
 }
+
+func TestCanMoveBackBetweenStepsOfTheSamePhase(t *testing.T) {
+	for _, p := range []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing} {
+		if !CanMoveBack(p, p) {
+			t.Errorf("a task may have two places at %s, want a move back between those places", p)
+		}
+	}
+	if CanMoveBack(phase.Accepting, phase.Accepting) {
+		t.Error("a task has at most one acceptance step")
+	}
+}

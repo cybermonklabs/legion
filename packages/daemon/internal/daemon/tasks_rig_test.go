@@ -1284,7 +1284,7 @@ func (r *tasksRig) workOf(task string) map[string]string {
 // working copy of its branch, it brings that branch up to origin, repairs the join its task names
 // (repairJoin), commits the task's work, pushes the branch, opens its pull request against the
 // base its task names, writes its handoff record and completes.
-func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
+func (r *tasksRig) implement(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	t := r.t
 	t.Helper()
 	at := r.local(r.key, step.dir)
@@ -1324,12 +1324,13 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 		r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
-	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.Report = r.report(c.session, "implement")
-	if status, body := r.complete(c, req); status != http.StatusOK {
+	req := api.HandoffCompleteRequest{GrantID: c.grant(), Summary: "implemented task " + step.task, Commit: last,
+		Report: r.report(c.session, "implement")}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", req, false); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
 	c.endTurn()
+	return req
 }
 
 // repairJoin is the repair of the join that the first step of d is told, where it is told one

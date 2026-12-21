@@ -313,6 +313,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue, intake.LookIDRule))
 		return
 	}
+	// A keyed session can work a later step under the same claim. Its old grant must not
+	// authorize a completion against the snapshot of that later assignment.
+	if _, keyed := c.SessionAgent.Key(); keyed && c.WorkRevision != grant.WorkRevision {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_ENTRY", "this grant is for different work; report from the turn serving this step. Nothing was recorded.")
+		return
+	}
 	// One snapshot supplies the stored claim, the served retro, the phase this completion is of,
 	// and the run and entry of a phase completion: two reads could straddle a delivery's
 	// confirmation. The retro the claim serves chooses the retro's route (the doc above), but for a
