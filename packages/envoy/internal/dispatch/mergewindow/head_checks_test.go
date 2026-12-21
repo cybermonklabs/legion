@@ -2,6 +2,7 @@ package mergewindow_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -33,6 +34,78 @@ func TestRequiredHeadChecksKeepsDispatchVerification(t *testing.T) {
 	if got := mergewindow.RequiredHeadChecks(rules); !slices.Equal(got, want) {
 		t.Fatalf("RequiredHeadChecks(%v) = %v, want %v", rules, got, want)
 	}
+}
+
+func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T) {
+	t.Parallel()
+	const (
+		number       = 70
+		verification = "Dispatch verification"
+		dispatchApp  = 5341305
+	)
+	snapshot := func() mergewindow.Snapshot {
+		s := window(pull(number, issueAt("ACME", 30)))
+		s.RequiredChecks = []string{"ci-ok", verification, "merge-bot"}
+		s.PullRequests[0].SuccessfulChecks = []string{"ci-ok"}
+		return s
+	}
+	readiness := func(t *testing.T, s mergewindow.Snapshot) string {
+		t.Helper()
+		for _, a := range mergewindow.Evaluate(s, answer(s)).Admissions {
+			if a.Number == number {
+				return a.Readiness
+			}
+		}
+		t.Fatalf("no admission entry for #%d", number)
+		return ""
+	}
+	requireReadiness := func(t *testing.T, s mergewindow.Snapshot, want string) {
+		t.Helper()
+		if got := readiness(t, s); got != want {
+			t.Errorf("#%d readiness = %q, want %q", number, got, want)
+		}
+	}
+
+	for _, mode := range []struct {
+		name          string
+		botHeadChecks bool
+	}{
+		{"bot head checks", true},
+		{"review mode", false},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			s := snapshot()
+			s.BotHeadChecks = mode.botHeadChecks
+			const missing = "not ready: the required check Dispatch verification"
+			if mode.botHeadChecks {
+				if got := readiness(t, s); !strings.HasPrefix(got, missing) {
+					t.Errorf("#%d readiness = %q, want prefix %q", number, got, missing)
+				}
+			} else {
+				requireReadiness(t, s, missing+" has no passing run at h70")
+			}
+
+			p := &s.PullRequests[0]
+			p.PassedChecks = append(p.PassedChecks, verification)
+			if mode.botHeadChecks {
+				requireReadiness(t, s, missing+" has no successful run at h70")
+			}
+			p.SuccessfulChecks = append(p.SuccessfulChecks, verification)
+			requireReadiness(t, s, "approved at h70")
+		})
+	}
+
+	t.Run("check mode", func(t *testing.T) {
+		s := snapshot()
+		s.ApprovalCheck = mergewindow.ApprovalCheck{Name: verification, AppID: dispatchApp}
+		p := &s.PullRequests[0]
+		p.Approvals = nil
+		p.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: p.Head, AppID: dispatchApp, ID: 41, Conclusion: "failure"}
+		requireReadiness(t, s, "not ready: the approval check Dispatch verification concluded failure at h70")
+
+		p.ApprovalCheck.Conclusion = "success"
+		requireReadiness(t, s, "approval check Dispatch verification passed at h70")
+	})
 }
 
 func TestFirstUnsuccessfulCheckNamesTheFirstRequiredCheckWithoutStrictSuccess(t *testing.T) {
