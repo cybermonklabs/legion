@@ -615,6 +615,36 @@ func TestRenameRetainsTheEarlierPassThatALaterReadDidNotReplace(t *testing.T) {
 	})
 }
 
+func TestRenameDoesNotRepublishAnEntryWithoutASavedVerdict(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "Acme/Renamed"
+	pull := AttestationPull{Repo: from, Number: 41, Head: "read-x"}
+	withAttestationPublications(t, func(f *attestationPublicationFixture) {
+		ctx := t.Context()
+		must(t, f.records.PutPullRequest(ctx, f.tx, PullRequest{Issue: f.issue.Key, Repo: from,
+			Number: pull.Number, HeadSHA: pull.Head, State: PullRequestOpen, Branch: "fix/x"}))
+		f.report("pass", pull)
+		f.checkQueued("the original queued verdict", "pass", pull)
+
+		tag, err := f.tx.Exec(ctx, `update task_attestations set publication_pulls = publication_pulls #- '{0,last_publication}'
+			where issue = $1 and publication_pulls->0 ? 'last_publication'`, f.issue.Key)
+		must(t, err)
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("removed the saved verdict from %d rows, want one", tag.RowsAffected())
+		}
+		written, err := RenameIssueRepository(ctx, f.tx, f.issue.Key, from, to)
+		must(t, err)
+		var renamed string
+		must(t, f.tx.QueryRow(ctx, `select publication_pulls->0->>'repo' from task_attestations where issue = $1`, f.issue.Key).Scan(&renamed))
+		if renamed != strings.ToLower(to) {
+			t.Fatalf("saved publication repository = %q, want %q", renamed, strings.ToLower(to))
+		}
+		if queued := f.takeQueued(); written.AttestationsQueued != 0 || len(queued) != 0 {
+			t.Errorf("rename queued %d writes %+v, want none without a saved verdict", written.AttestationsQueued, queued)
+		}
+	})
+}
+
 func TestAnAttestationWithoutAStepDoesNotBorrowOneOnRename(t *testing.T) {
 	t.Parallel()
 	const from, to = "acme/widgets", "Acme/Renamed"

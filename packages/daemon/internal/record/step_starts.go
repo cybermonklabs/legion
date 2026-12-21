@@ -137,16 +137,11 @@ type RunPullRequest struct {
 	Number int
 }
 
-// AttestationPull is a pull request and the head the attesting step was given at launch. In a
-// verdict's publication list (task_attestations.publication_pulls), Carried marks a pull request
-// only an earlier verdict of the key named: it takes this verdict only when it is a fail.
-// LastPublication keeps the verdict and run that actually queued a write for this pull request.
+// AttestationPull is a pull request and the head the attesting step was given at launch.
 type AttestationPull struct {
-	Repo            string                 `json:"repo"`
-	Number          int                    `json:"pull_request"`
-	Head            string                 `json:"head"`
-	Carried         bool                   `json:"carried,omitempty"`
-	LastPublication attestationPublication `json:"last_publication,omitzero"`
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+	Head   string `json:"head"`
 }
 
 // Named reports whether the snapshot has both a canonical pull request and a head.

@@ -414,7 +414,7 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		and task_block_id = $6 and attester_block_id = $7`
 	args := []any{a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.TaskBlockID, a.AttesterBlockID}
 	var due time.Time
-	var pulls []AttestationPull
+	var pulls []attestationPublicationEntry
 	if err := tx.QueryRow(ctx, `select now(), publication_pulls from task_attestations where `+key, args...).Scan(&due, &pulls); err != nil {
 		return 0, fmt.Errorf("read the saved attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
 	}
@@ -424,7 +424,7 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		previous := saved
 		if previous == nil {
 			// A NULL list predates named publications. Its earlier verdict used the unnamed key.
-			previous = []AttestationPull{{Head: a.ReadHead, Carried: true}}
+			previous = []attestationPublicationEntry{{AttestationPull: AttestationPull{Head: a.ReadHead}, Carried: true}}
 		}
 		next, err := attestationPublicationPulls(ctx, tx, a, previous)
 		if err != nil {
@@ -434,7 +434,7 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	}
 	changed := false
 	for i := range pulls {
-		if a.publishesPull(pulls[i]) {
+		if a.publishesPull(pulls[i].Carried) {
 			p := a.publication(pulls[i].Head)
 			if pulls[i].LastPublication != p {
 				pulls[i].LastPublication = p
@@ -450,7 +450,15 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 			return 0, fmt.Errorf("save the attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
 		}
 	}
-	return s.enqueueAttestationPublications(ctx, tx, a, due, pulls)
+	return s.enqueueAttestationPublications(ctx, tx, &a, due, pulls)
+}
+
+// attestationPublicationEntry is a pull request in task_attestations.publication_pulls.
+// Carried marks one only an earlier verdict named. LastPublication holds its last queued verdict.
+type attestationPublicationEntry struct {
+	AttestationPull
+	Carried         bool                   `json:"carried,omitempty"`
+	LastPublication attestationPublication `json:"last_publication,omitzero"`
 }
 
 // attestationPublication keeps what changes between writes to one pull request. Generation and
@@ -468,7 +476,7 @@ type attestationPublication struct {
 	Report          string `json:"report,omitempty"`
 }
 
-func (a Attestation) publication(head string) attestationPublication {
+func (a *Attestation) publication(head string) attestationPublication {
 	return attestationPublication{
 		Generation: a.Generation, TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
 		Step: a.Step, Entry: a.Entry, Attempt: a.Attempt, SourceHead: a.SourceHead, ReadHead: head,
@@ -476,11 +484,11 @@ func (a Attestation) publication(head string) attestationPublication {
 	}
 }
 
-func (p attestationPublication) matches(a Attestation) bool {
+func (p *attestationPublication) matches(a *Attestation) bool {
 	return p.Generation == a.Generation && p.TaskBlockID == a.TaskBlockID && p.AttesterBlockID == a.AttesterBlockID
 }
 
-func (p attestationPublication) record(a Attestation, pull AttestationPull) AttestationRecord {
+func (p *attestationPublication) record(a *Attestation, pull AttestationPull) AttestationRecord {
 	return AttestationRecord{
 		Generation: p.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position,
 		TaskBlockID: p.TaskBlockID, AttesterBlockID: p.AttesterBlockID, Repo: pull.Repo, PullRequest: pull.Number,
@@ -490,17 +498,18 @@ func (p attestationPublication) record(a Attestation, pull AttestationPull) Atte
 }
 
 // A pass or read names only what the current run read. A failure also revokes earlier passes.
-func (a Attestation) publishesPull(pull AttestationPull) bool {
-	return !pull.Carried || a.Verdict == "fail"
+func (a *Attestation) publishesPull(carried bool) bool {
+	return !carried || a.Verdict == "fail"
 }
 
-func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a Attestation, due time.Time, pulls []AttestationPull) (int, error) {
+func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a *Attestation, due time.Time, pulls []attestationPublicationEntry) (int, error) {
 	queued := 0
-	for _, pull := range pulls {
-		if !a.publishesPull(pull) {
+	for i := range pulls {
+		pull := &pulls[i]
+		if !a.publishesPull(pull.Carried) {
 			continue
 		}
-		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, a.publication(pull.Head).record(a, pull), due); err != nil {
+		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, pull.LastPublication.record(a, pull.AttestationPull), due); err != nil {
 			return 0, err
 		}
 		queued++
@@ -513,7 +522,7 @@ func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx
 // the pull request rather than an implementation report. Otherwise use the implementation's
 // end-run pull request: unlike the attester's launch selection, the implementation can open or
 // replace its pull request after it starts. Other pull requests keep their recorded heads.
-func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, previous []AttestationPull) ([]AttestationPull, error) {
+func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, previous []attestationPublicationEntry) ([]attestationPublicationEntry, error) {
 	var launch []AttestationPull
 	own, target := AttestationPull{Head: a.ReadHead}, AttestationPull{Head: a.SourceHead}
 	if a.Task != a.Attester {
@@ -556,32 +565,46 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 	if !haveTarget {
 		target.Repo, target.Number = ended.Repo, ended.Number
 	}
-	pulls := make([]AttestationPull, 0, len(launch)+len(previous)+2)
-	add := func(pull AttestationPull, carried bool) {
-		pull.Repo, pull.Carried = strings.ToLower(pull.Repo), carried
-		if pull.Named() && !slices.ContainsFunc(pulls, func(held AttestationPull) bool {
-			return held.Repo == pull.Repo && held.Number == pull.Number
-		}) {
-			pulls = append(pulls, pull)
+	pulls := make([]attestationPublicationEntry, 0, len(launch)+len(previous)+2)
+	add := func(pull AttestationPull, previous *attestationPublicationEntry) {
+		pull.Repo = strings.ToLower(pull.Repo)
+		if !pull.Named() {
+			return
 		}
+		for i := range pulls {
+			if pulls[i].Repo == pull.Repo && pulls[i].Number == pull.Number {
+				return
+			}
+		}
+		entry := attestationPublicationEntry{AttestationPull: pull}
+		if previous != nil {
+			entry.Carried, entry.LastPublication = true, previous.LastPublication
+		}
+		pulls = append(pulls, entry)
 	}
-	add(target, false)
-	add(own, false)
+	add(target, nil)
+	add(own, nil)
 	for _, pull := range launch {
-		add(pull, false)
+		add(pull, nil)
 	}
-	if len(pulls) == 0 {
-		pulls = append(pulls, AttestationPull{Head: a.ReadHead})
+	unnamed := len(pulls) == 0
+	if unnamed {
+		pulls = append(pulls, attestationPublicationEntry{AttestationPull: AttestationPull{Head: a.ReadHead}})
 	}
 	// Every pull request an earlier verdict of this key named stays in the list at the head last
 	// published there, so a later fail revokes its pass though this run did not read it; an earlier
 	// record that named no pull request is carried as one that names none.
-	for _, pull := range previous {
+	for i := range previous {
+		pull := &previous[i]
 		if pull.Named() {
-			add(pull, true)
-		} else if !slices.ContainsFunc(pulls, func(held AttestationPull) bool { return !held.Named() }) {
-			pull.Repo, pull.Number, pull.Carried = "", 0, true
-			pulls = append(pulls, pull)
+			add(pull.AttestationPull, pull)
+		} else if !unnamed {
+			pulls = append(pulls, attestationPublicationEntry{
+				AttestationPull: AttestationPull{Head: pull.Head},
+				Carried:         true,
+				LastPublication: pull.LastPublication,
+			})
+			unnamed = true
 		}
 	}
 	return pulls, nil

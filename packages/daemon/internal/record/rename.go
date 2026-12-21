@@ -349,8 +349,7 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 				(b.issue, b.generation, b.task, b.attester, b.position, b.task_block_id, b.attester_block_id)
 		returning a.*, b.numbers
 	)
-	select a.generation, now(), a.task, a.attester, a.position, a.entry, a.attempt, a.source_head,
-		a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id, republish.pulls
+	select a.generation, now(), a.task, a.attester, a.position, a.task_block_id, a.attester_block_id, republish.pulls
 	from publications a `+currentAttestationTasks+`
 	cross join lateral (
 		select jsonb_agg(pull order by ord) as pulls
@@ -368,13 +367,13 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 	type publication struct {
 		attestation Attestation
 		at          time.Time
-		pulls       []AttestationPull
+		pulls       []attestationPublicationEntry
 	}
 	batches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (publication, error) {
 		p := publication{attestation: Attestation{Issue: issue}}
 		var generation int64
-		fields := [15]any{&generation, &p.at}
-		err := row.Scan(append(p.attestation.appendScanFields(fields[:2]), &p.pulls)...)
+		a := &p.attestation
+		err := row.Scan(&generation, &p.at, &a.Task, &a.Attester, &a.Position, &a.TaskBlockID, &a.AttesterBlockID, &p.pulls)
 		p.attestation.Generation = uint64(generation)
 		return p, err
 	})
@@ -390,19 +389,16 @@ func renamePullReferences(ctx context.Context, tx pgx.Tx, issue, from, to string
 		return 0, 0, fmt.Errorf("write %s over %s on the queued attestations of %s: %w", to, from, issue, err)
 	}
 	records := NewStore()
-	for _, batch := range batches {
-		a := batch.attestation
-		for _, pull := range batch.pulls {
-			published := pull.LastPublication
-			if published.Generation == 0 && a.publishesPull(pull) {
-				// Earlier publication lists did not keep payloads. Only entries the current
-				// verdict wrote can be recovered from that verdict.
-				published = a.publication(pull.Head)
-			}
+	for i := range batches {
+		batch := &batches[i]
+		a := &batch.attestation
+		for j := range batch.pulls {
+			pull := &batch.pulls[j]
+			published := &pull.LastPublication
 			if published.Step == "" || !published.matches(a) {
 				continue
 			}
-			if err := records.enqueueAttestationRecord(ctx, tx, a.Issue, published.record(a, pull), batch.at); err != nil {
+			if err := records.enqueueAttestationRecord(ctx, tx, a.Issue, published.record(a, pull.AttestationPull), batch.at); err != nil {
 				return 0, 0, err
 			}
 			republished++
