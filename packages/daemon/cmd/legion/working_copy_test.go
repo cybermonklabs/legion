@@ -163,6 +163,61 @@ func TestEveryRoleOfATaskReusesItsOneWorkingCopy(t *testing.T) {
 	}
 }
 
+// A task's working copy registered in the shared clone with no file and no checkout marker (its
+// workspace added with no sparse pattern, `jj workspace add --sparse-patterns empty`, as
+// workspace.ProvisionTask adds one before its checkout, by a release that wrote no marker or by
+// hand, and its checkout never run) is checked out where it stands by the task's `legion
+// working-copy --branch legion/<KEY>.<part>`: its files are there, it stands on the branch's head,
+// and its working-copy commit is the one it was registered with, not one of a workspace added
+// again. A second run finds it whole and changes nothing jj records. A copy that carries the marker
+// is reset and added again instead, which internal/workspace's
+// TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout holds.
+//
+// The fault it catches: a ProvisionTask that checks out only a copy it added or one it found
+// marked (prepareCheckoutMarker answering `marked` rather than true for an existing copy with no
+// pattern, or finishCheckout run under `!exists` rather than `unfinished`) leaves the copy with
+// no file, and the first run's read of task.txt fails.
+func TestWorkingCopyChecksOutATaskCopyWhoseCheckoutDidNotRun(t *testing.T) {
+	t.Parallel()
+	v, _, branch, task, head := taskVolume(t)
+	clone := v.clone()
+	v.jj(t, "git", "fetch", "--branch", branch, "--ignore-working-copy", "-R", clone)
+	v.jj(t, "bookmark", "track", branch+"@origin", "--ignore-working-copy", "-R", clone)
+	v.jj(t, "workspace", "add", task, "--name", filepath.Base(task), "--revision", head, "--sparse-patterns", "empty", "-R", clone)
+	if _, err := os.Stat(filepath.Join(task, "task.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the registered working copy %s holds task.txt before any run (%v), want no file: the test's own premise", task, err)
+	}
+	if _, err := os.Lstat(filepath.Join(task, ".jj", "legion-checkout")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the registered working copy %s carries a checkout marker (%v), want none: the test's own premise", task, err)
+	}
+	registered := v.commitAt(t, task, "@")
+
+	run := func(round int) {
+		t.Helper()
+		code, stdout, stderr := v.workingCopy("--branch", branch)
+		if code != 0 || stdout != task+"\n" {
+			t.Fatalf("legion working-copy run %d = exit %d, stdout %q, stderr %q; want exit 0 and the task's working copy %s alone", round, code, stdout, stderr, task)
+		}
+	}
+
+	run(1)
+	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != "the task\n" {
+		t.Fatalf("the task's working copy holds task.txt as %q, %v after the run; want the branch's file, its checkout finished", body, err)
+	}
+	if parent := v.commitAt(t, task, "@-"); parent != head {
+		t.Fatalf("the task's working copy stands on %s, want the head of %s on origin, %s", parent, branch, head)
+	}
+	if at := v.commitAt(t, task, "@"); at != registered {
+		t.Fatalf("the task's working copy is commit %s after the run, want %s, the one it was registered with: a copy with no marker is checked out where it stands, not added again", at, registered)
+	}
+	operation := v.lastOperation(t, task)
+
+	run(2)
+	if again, at := v.lastOperation(t, task), v.commitAt(t, task, "@"); again != operation || at != registered {
+		t.Fatalf("the second run moved the repository from operation %s to %s and the working copy from %s to %s, want neither moved", operation, again, registered, at)
+	}
+}
+
 // In an issue pod the role's shim builds its workspace's CodeGraph index and says so in the
 // agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv); there the command
 // starts the same build of the task's working copy it makes, detached (`legion worker-shim host
@@ -246,19 +301,44 @@ func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 // stands on the head before the merge moved the branch on origin, it starts that workspace on the
 // branch's new head (workspace.StartAtBranch), prints the workspace's directory, and says the move
 // on stderr. The daemon moves nothing.
+//
+// Where origin's base holds a commit the branch does not, one merged into the base after the pull
+// request, stderr says so after the move, naming the base and the branch, so the role merges the
+// base before it starts (StartedAt.BehindBase); where the base is level with the branch, as the
+// squash merge alone leaves it, stderr says the move and nothing more. The faults they catch:
+// startWorkingCopy dropping its BehindBase line, or StartAtBranch fetching the branch alone and so
+// reading the base where provisioning left it, fails the row with the base ahead; the line printed
+// whatever BehindBase holds, or StartAtBranch's read of the base dropping its `~ ::<head>`, fails
+// the row with the base level.
 func TestWorkingCopyStartsTheIssuesWorkspaceAtItsBranchAfterAMerge(t *testing.T) {
 	t.Parallel()
-	v, ws, head := mergedIssue(t)
-	from := v.commitAt(t, ws, "@")
-	merged := v.remoteCommit(t, "refs/heads/main")
+	for _, tc := range []struct {
+		name  string
+		ahead bool
+	}{
+		{name: "the base level with the branch"},
+		{name: "the base ahead of the branch", ahead: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v, ws, head := mergedIssue(t)
+			from := v.commitAt(t, ws, "@")
+			merged := v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
+			moved := fmt.Sprintf("The working copy %s moved from commit %s to %s, the head of legion/%s after the merge.\n", ws, from, merged, workingCopyIssue)
+			behind := fmt.Sprintf("Branch main on origin holds commits that legion/%s does not hold. Merge main into legion/%s before you start this task.\n", workingCopyIssue, workingCopyIssue)
+			if tc.ahead {
+				v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "later.txt", "merged after the change\n")
+			}
 
-	code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
-	said := fmt.Sprintf("The working copy %s moved from commit %s to %s, the head of legion/%s after the merge.\n", ws, from, merged, workingCopyIssue)
-	if code != 0 || stdout != ws+"\n" || !strings.Contains(stderr, said) {
-		t.Fatalf("legion working-copy = exit %d, stdout %q, stderr %q; want exit 0, the workspace %s, and %q on stderr", code, stdout, stderr, ws, said)
-	}
-	if parent := v.commitAt(t, ws, "@-"); parent != merged {
-		t.Fatalf("the workspace stands on %s after the start, want the merged branch's head %s", parent, merged)
+			code, stdout, stderr := v.workingCopy("--branch", "legion/"+workingCopyIssue, "--base", "main", "--merged-head", head)
+			if code != 0 || stdout != ws+"\n" || !strings.Contains(stderr, moved) || strings.Contains(stderr, behind) != tc.ahead {
+				t.Fatalf("legion working-copy = exit %d, stdout %q, stderr %q; want exit 0, the workspace %s, %q on stderr, and %q there only where the base is ahead (%t)",
+					code, stdout, stderr, ws, moved, behind, tc.ahead)
+			}
+			if parent := v.commitAt(t, ws, "@-"); parent != merged {
+				t.Fatalf("the workspace stands on %s after the start, want the merged branch's head %s", parent, merged)
+			}
+		})
 	}
 }
 
