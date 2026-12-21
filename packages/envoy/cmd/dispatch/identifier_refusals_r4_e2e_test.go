@@ -438,6 +438,50 @@ func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win 
 	}
 }
 
+// r4HealthzSent is the request a stack's GET /healthz sends, with no credential, kept on the answer
+// an R4 case observes of it so that the compatibility list sees the answer's route: WB-39 permits
+// B's missing_streams on that route alone.
+func r4HealthzSent() *identifierSentRequest {
+	return &identifierSentRequest{Method: http.MethodGet, Pattern: "/healthz", Path: "/healthz", Credential: credUnauthenticated}
+}
+
+// TestIdentifierR4HealthzAnswersShowWB39TheirRoute holds an R4 observation's /healthz answer to
+// WB-39 through the request r4HealthzSent keeps on it: B's missing_streams [], absent on W, passes
+// W-to-B. Without the request the list sees no route and the member fails, as the R4 /healthz
+// answers of census 22's r02-put-1, r01-post-3 and r02-head shards did; a named missing stream
+// fails with the request too.
+func TestIdentifierR4HealthzAnswersShowWB39TheirRoute(t *testing.T) {
+	t.Parallel()
+	const wBody = `{"ok":true,"db":true,"nats":true,"commit":null}` + "\n"
+	withStreams := func(streams string) string {
+		return strings.Replace(wBody, `"nats":true,`, `"nats":true,"missing_streams":`+streams+`,`, 1)
+	}
+	start := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	win := identifierTimeWindow{Start: start, End: start.Add(time.Second)}
+	sent := r4HealthzSent()
+	compare := func(bBody string, sent *identifierSentRequest) identifierComparisonResult {
+		observe := func(role, body string) r4Observation {
+			return r4Observation{Role: role, Window: win, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+				Answers: map[string]identifierObservedAnswer{"short-lf|healthz": {
+					Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte(body), Window: win, Sent: sent,
+				}}}
+		}
+		cfg := r4ComparisonConfig{Mode: compareWToB, WToB: &identifierWToBObservationCase{CaseID: "TestIdentifierRefusalsLive/r4/cause/architecture_import/short"}}
+		return compareR4ObservationsUnrecorded(observe("W", wBody), observe("B", bBody), cfg)
+	}
+	if res := compare(withStreams("[]"), sent); !res.Equal {
+		t.Fatalf("B's missing_streams [] on an answer that keeps its GET /healthz must pass: %v", res.Differences)
+	}
+	failsNaming := func(name, want string, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, want) }) {
+			t.Errorf("%s must fail naming %q: %v", name, want, res.Differences)
+		}
+	}
+	failsNaming("an answer that keeps no request", "$.missing_streams unexpected member on right", compare(withStreams("[]"), nil))
+	failsNaming("a named missing stream", `B's missing_streams is ["ENVOY_NOTIFICATIONS"]`, compare(withStreams(`["ENVOY_NOTIFICATIONS"]`), sent))
+}
+
 // r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
 // database at pool, so the observed answer carries every row the call made Dispatch write.
 func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {

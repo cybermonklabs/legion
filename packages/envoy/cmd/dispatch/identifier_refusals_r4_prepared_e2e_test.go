@@ -633,7 +633,7 @@ func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name strin
 	obs.Answers[name] = identifierObservedAnswer{
 		Method: http.MethodGet, Status: ans.status, Header: ans.header, Body: ans.body,
 		Window:      identifierTimeWindow{Start: start, End: end},
-		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit,
+		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit, Sent: r4HealthzSent(),
 	}
 	health := s.Health
 	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{health: &health})
