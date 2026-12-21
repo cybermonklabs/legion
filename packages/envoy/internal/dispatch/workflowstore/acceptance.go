@@ -32,8 +32,8 @@ func AcceptanceStepID(issue, repo string, pullRequest int, head string) string {
 // steps route does. A step that has not run has its planned identity and no result or commit.
 // No plan, or a plan without that step, answers none. Default and owner plans are read alike.
 // EndCommit is the accepted head only when Result is passed; an absent commit proves no head.
-// Only a record written by a Legion daemon admitted by the step route can satisfy a planned
-// acceptance step. A record written by a person never stands in for the daemon's run.
+// Select the newest daemon-named run before judging the writer's proof. Dropping an unproven run
+// here would expose an older result. A person's run does not fill a daemon's plan position.
 func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
 	plan, err := NewestPlan(ctx, q, issue)
 	if err != nil || plan == nil {
@@ -63,7 +63,7 @@ func AcceptanceSteps(ctx context.Context, q store.Queryer, issue string) ([]Step
 	}
 	for i := range steps {
 		step := &steps[i]
-		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.MadeByDaemon() {
+		if step.Generation != plan.Generation || step.Kind != StepKindStep || step.Role != RoleAcceptance || !step.madeByDaemonSession() {
 			continue
 		}
 		if index, held := positions[place{step.Task, step.Place}]; held {
