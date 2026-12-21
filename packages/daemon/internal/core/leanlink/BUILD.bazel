@@ -23,7 +23,10 @@ go_library(
 go_test(
     name = "leanlink_test",
     srcs = ["lake_test.go"],
-    data = glob(["testdata/**"], exclude = ["testdata/axioms/.lake/**"]),
+    data = glob(
+        ["testdata/**"],
+        exclude = ["testdata/axioms/.lake/**"],
+    ),
     embed = [":leanlink"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
 )
