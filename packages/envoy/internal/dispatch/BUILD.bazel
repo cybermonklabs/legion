@@ -163,6 +163,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/texttreefill:all_files",
         "//packages/envoy/internal/dispatch/texttrees:all_files",
         "//packages/envoy/internal/dispatch/textversions:all_files",
+        "//packages/envoy/internal/dispatch/textversions/insertentries:all_files",
         "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
         "//packages/envoy/internal/dispatch/toolspec:all_files",
         "//packages/envoy/internal/dispatch/workflowstore:all_files",
