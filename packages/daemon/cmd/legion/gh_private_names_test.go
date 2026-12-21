@@ -639,7 +639,7 @@ func TestPrivateNamesRecorderKeepsUnrecognizedStdin(t *testing.T) {
 			dir := t.TempDir()
 			record := filepath.Join(dir, "lookup")
 			cmd := exec.CommandContext(testwait.Context(t), legionCopy(t), "--test-private-names-graphql-stdin")
-			cmd.Env = append(fixtureenv.Isolated(dir), "GH_STANDIN_NODE_RECORD="+record)
+			cmd.Env = append(fixtureenv.Isolated(dir), testMainEnv+"=1", "GH_STANDIN_NODE_RECORD="+record)
 			code, sent, stderr := runLegionCommand(t, cmd, tc.payload)
 			if code != 0 || sent != "api graphql --input -\n"+tc.payload || stderr != "" {
 				t.Errorf("exit %d, sent %q, stderr %q; want the exact unrecognized input recorded", code, sent, stderr)
