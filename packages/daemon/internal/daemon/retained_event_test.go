@@ -173,7 +173,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			go func() { done <- consumers.Run(run, engine, admission) }()
 			t.Cleanup(func() {
 				cancel()
-				if err := <-done; err != nil {
+				if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 					t.Error(err)
 				}
 			})
@@ -250,7 +250,7 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	go func() { done <- consumers.Run(run, engine, admission) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 			t.Error(err)
 		}
 	})
@@ -334,7 +334,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	t.Cleanup(func() {
 		if !stopped {
 			cancel()
-			<-done
+			testwait.Receive(t, "the consumers to return after the cancel", done)
 		}
 	})
 	testwait.Eventually(t, "the event applied again after its failed apply", func() bool {
@@ -344,7 +344,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	})
 	// Stopping the consumer waits for the redelivery's transaction to end.
 	cancel()
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the consumers to return after the cancel", done); err != nil {
 		t.Fatal(err)
 	}
 	stopped = true

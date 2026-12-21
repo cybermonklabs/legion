@@ -14,6 +14,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -115,7 +116,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			if err := r.runner.execute(r.ctx, row); err != nil {
 				t.Fatalf("run the news-only start: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if delivered := machine.Claim().Pending != nil; delivered != tc.queued {
 				t.Fatalf("the claim holds %+v after the news-only start, want a task delivered: %t", machine.Claim().Pending, tc.queued)
 			}

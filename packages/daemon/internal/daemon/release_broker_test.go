@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The issue pod, the claim's issue, and the session the claim's agent registers and the operator
@@ -257,7 +258,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 				t.Fatalf("handle %T: %v", ev, err)
 			}
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	}
 	handle(
 		supervise.RequestSpawn{Claim: token},

@@ -129,7 +129,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 
 	testwait.Eventually(t, "the held root releases on the quiet stream's idle ticker", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
 // A Dispatch event whose handling fails every time pins the Dispatch consumer's ack floor below
@@ -209,8 +209,8 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	go func() { w.pollHoldRelease(run); close(polled) }()
 	t.Cleanup(func() {
 		cancel()
-		<-polled
-		if err := <-consumed; err != nil {
+		testwait.Receive(t, "the hold-release poll to return after its cancel", polled)
+		if err := testwait.Receive(t, "the consumers' run to return after its cancel", consumed); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})
@@ -269,7 +269,7 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 
 	testwait.Eventually(t, "the poll retries the failed read and eventually releases", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	reader.mu.Lock()
 	calls := reader.calls
@@ -320,7 +320,7 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 
 	testwait.Eventually(t, "the poll retries the failed apply of an unchanged position and eventually releases", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
 // A hold's poll applies no position short of the hold's target, however often the consumer's ack
@@ -386,7 +386,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 
 	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
 	// comes before cancel. Apply that position here, so the counter must omit it on every run.
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
@@ -806,7 +806,7 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	})
 	elapsed := time.Since(started)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	if elapsed > time.Second {
 		t.Fatalf("admission took %s, want it quick", elapsed)
 	}
@@ -884,7 +884,7 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 		return strings.Contains(logBuf.String(), "admission: a hold has not released")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	msg := logBuf.String()
 	if !strings.Contains(msg, "target=5") || !strings.Contains(msg, "ack_floor=0") {
@@ -976,7 +976,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	// The poll alone notices the hold cleared and asks for rank for the newly recorded root.
 	waitPollClosingPass(t, pool)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
@@ -1044,7 +1044,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	// answers rank. A decision from an earlier pass cannot prove the poll retried.
 	waitPollClosingPass(t, pool)
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 	if holders := slotHolders(t, pool); !slices.Equal(holders, []string{"LEGION-RACE"}) {
 		t.Fatalf("slot holders after the closing pass and rank read = %v, want LEGION-RACE alone", holders)
@@ -1173,7 +1173,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	// store when the reply is lost, so once done closes, the slot the release took has its line in
 	// the log.
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
 	text := logged.String()
 	var releaseLine string

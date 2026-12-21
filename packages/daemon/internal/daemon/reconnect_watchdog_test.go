@@ -107,7 +107,7 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 		return strings.Contains(logBuf.String(), "NATS has not reconnected")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 
 	msg := logBuf.String()
 	if !strings.Contains(msg, "downtime=") {
@@ -172,7 +172,7 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 		t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
 	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 }
 
 var reconnectDowntimeRe = regexp.MustCompile(`downtime=(\S+)`)
@@ -203,7 +203,7 @@ func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 		return strings.Contains(logBuf.String(), "NATS has not reconnected")
 	})
 	cancel()
-	<-done
+	testwait.Receive(t, "the watchdog to return after its cancel", done)
 
 	msg := logBuf.String()
 	match := reconnectDowntimeRe.FindStringSubmatch(msg)

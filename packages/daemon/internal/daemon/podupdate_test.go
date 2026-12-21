@@ -1639,7 +1639,7 @@ func (r *podUpdateRig) settle(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("%s is not supervised", role)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 }
 
 // podGone scripts the runtime to answer that the pod the claims of the issue record is not there
@@ -2364,7 +2364,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s is not supervised", role)
 		}
-		m.Wait()
+		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -2835,7 +2835,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	if !ok {
 		t.Fatal("the Claude Code worker is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", m.Wait)
 
 	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady {
 		t.Fatalf("the Claude Code worker is %s outside every round, want it left running for the round over its pod", c.State)
@@ -3053,7 +3053,7 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
-		m.Wait()
+		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}
 }
@@ -3098,7 +3098,7 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 	decided := make(chan error, 1)
 	release = sync.OnceFunc(func() {
 		close(held)
-		if err := <-decided; err != nil {
+		if err := testwait.Receive(t, who+"'s held decision to end", decided); err != nil {
 			t.Errorf("%s's held decision ended with %v, want nil: the probe found the process alive", who, err)
 		}
 	})
