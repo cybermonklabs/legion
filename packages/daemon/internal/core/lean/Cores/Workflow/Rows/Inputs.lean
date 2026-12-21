@@ -47,7 +47,7 @@ theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : Fail
       inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
         why carried := by
   unfold returnInput inputTail
-  simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
+  simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks, Bool.false_eq_true, ↓reduceIte]
 
 theorem setAgentWaitFailure_tasks (st : Stepping) (ep : Core.EffectID) (why : FailedInput) :
     (setAgentWaitFailure st ep why).s.tasks = st.s.tasks ∧ (setAgentWaitFailure st ep why).effects = st.effects := by
@@ -387,7 +387,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       rw [hbX0] at hkey hent
       -- The receipt the marked return writes touches the evidence alone (`returnInput_marked_tasks`,
       -- `returnInput_marked_effects`), so every reading below is the return's own.
-      simp only [returnInput_marked_tasks, returnInput_marked_effects]
+      rw [returnInput_marked_tasks, returnInput_marked_effects]
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0
       · subst hj0'

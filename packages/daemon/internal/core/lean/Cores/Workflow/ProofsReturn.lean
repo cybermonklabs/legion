@@ -851,8 +851,10 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
       let moved := returnedInput st.s id
       let p := enter { q with s.tasks := putTask q.s.tasks (taskIndex st.s.tasks id).1 moved } moved true
         carried "" default
-      markAgentWait { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
-        q.effects.length id (returnWhy st.s t row id) := by
+      let out := markAgentWait
+        { p with effects := oweFailedFrom p.effects q.effects.length id (returnWhy st.s t row id) }
+        q.effects.length id (returnWhy st.s t row id)
+      { out with s.evidence := markReturned out.s.evidence id t.id t.«at» } := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
 theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
@@ -865,11 +867,11 @@ theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carr
     (h : (!revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ||
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) == 0) = false) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default))
-        (returnWhy st.s t row id) carried =
+        (returnWhy st.s t row id) carried true =
       returnInputStep st t row carried id := by
   rw [returnInputStep_moved st t row carried id h]
   unfold returnInput returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, Bool.false_eq_true, ↓reduceIte]
 
 /-- The return of the task `id` to its last implementing place, carrying `why`, as `returnInputStep` writes a return:
 the withdrawal of the place it leaves, the entry of the moved task, the failure written into its owe, then the search
@@ -886,7 +888,7 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
     returnInput st id (lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default)) why default =
       returnMoved st id why := by
   unfold returnInput returnMoved returnedInput
-  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep]
+  simp only [Id.run_bind, Id.run_pure, markAgentWait, markStep, Bool.false_eq_true, ↓reduceIte]
 
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
