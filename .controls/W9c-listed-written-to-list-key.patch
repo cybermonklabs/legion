@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1378,7 +1378,7 @@
+   );
+   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
+     if (!byRoot && listed !== undefined) {
+-      client.setQueryData(focusedOptions.queryKey, [listed]);
++      client.setQueryData(options.queryKey, [listed]);
+     }
+     setReadMark({ root: thread.thread_id, landed: true });
+   });

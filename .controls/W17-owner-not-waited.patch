@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..32997beae8 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -95,7 +95,6 @@ function earlyDecisionOf(
+   const node = readinessNode(readiness);
+   if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
+   if (retirement === "unknown") return { kind: "unreadable" };
+-  if (!ownerRead) return { kind: "waiting" };
+   const served = servedAskOfBlock(
+     [ask],
+     { asks: readiness.ask === null ? [] : [readiness.ask], markdown: "" },

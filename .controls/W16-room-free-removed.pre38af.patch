@@ -1,0 +1,16 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1220,12 +1220,7 @@
+     superseded && earlyItem !== item && keptFooter === undefined ? undefined : readiness.data;
+   // A retired document whose disposition and block the readiness gives is drawn with no room,
+   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
+-  const roomFree =
+-    decision !== undefined &&
+-    readinessAnswer !== undefined &&
+-    (retirementOf(readinessAnswer) === "writable" ||
+-      retirementOf(readinessAnswer) === "read_only") &&
+-    readinessNode(readinessAnswer) !== undefined;
++  const roomFree = false;
+   const document = useDocumentAtBlock({
+     artifactId,
+     blockId,

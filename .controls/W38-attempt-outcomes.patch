@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -813,7 +813,7 @@
+   const markClass = event === undefined ? null : markClassOf(mark);
+   const driverError = press.landed !== press.row.row;
+   const attempt =
+-    !driverError && event === undefined && press.mark === null ? unmarkedAttempt(press) : null;
++    !driverError && event === undefined && press.mark === null ? null : null;
+   const reachedBound = press.inputAt !== null && press.endedAt - press.inputAt >= BOUND_MS;
+   const boundRun =
+     attempt === null &&

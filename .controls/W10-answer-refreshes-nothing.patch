@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1790,7 +1790,7 @@
+       if (queryKey === undefined) {
+         throw new Error("issue-less message event is missing its session target");
+       }
+-      targets.push({ queryKey });
++      if (event.type !== "message.answered") targets.push({ queryKey });
+     }
+     // Every recipient of a broadcast holds an issue-less targeted message, so every event
+     // that moves a broadcast's recipient table arrives here. The open broadcast views are

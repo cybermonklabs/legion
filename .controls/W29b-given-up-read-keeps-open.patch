@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -105,7 +105,6 @@
+           status === "error" &&
+           fetchStatus === "idle"
+         ) {
+-          dropNamedPress(open.press);
+         }
+       }),
+     [client]

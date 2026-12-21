@@ -1,0 +1,19 @@
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 64a133d57f..ec5f7688d4 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -304,6 +304,14 @@ export function startInboxRowRead(
+       );
+     }
+   } else if (thread.issue !== undefined || thread.document !== undefined) {
++    const key = inboxCommentQuery(thread.thread_id).queryKey;
++    for (const [, held] of client.getQueriesData<{ replies?: { id: string }[] | null }>({
++      queryKey: ["comment"],
++    })) {
++      const reply = held?.replies?.find((entry) => entry.id === thread.thread_id);
++      if (reply !== undefined && client.getQueryData(key) === undefined)
++        client.setQueryData(key, { ...held, comment: reply, replies: [] });
++    }
+     start(DISPATCH_TIMING_GET_ROUTES.comment, (read) => inboxCommentQuery(thread.thread_id, read));
+   }
+   startAgentStatesRead(client, { sessions: threadRowSessions(thread) });

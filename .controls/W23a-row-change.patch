@@ -1,0 +1,40 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -3857,12 +3857,18 @@
+ }
+ 
+ // SLOW(>=2s): two decisions of two documents seeded, the first pressed with its readiness held and
+-// left by keyboard for the second.
++// left by keyboard for the second, the row next to it.
+ test("a decision left by keyboard while its readiness is held draws nothing, its read is cancelled, and the next decision opens its own room and sends the one mark, holding its own question and controls", async ({
+   browser,
+ }) => {
+   const first = await seedDecision("race-first");
+-  const next = await seedDecision("race-next", true);
++  // A question row too, so the pane that holds the first's readiness read stays drawn and moves to
++  // the next block's read, which is what cancels the first's. Its question is its own, so whatever
++  // of the first it drew would show.
++  const next = await seedRetainedDecision("race-next", {
++    content: retainedContent(decisionLines("race-next", EDITED_QUESTION)),
++    project: "RACENEXT",
++  });
+   const landing = await seedLanding();
+   const alice = await asUser(browser, "alice");
+   try {
+@@ -3891,12 +3897,12 @@
+     releaseFirst();
+     const mark = await onlyMark(() => marksOf(next.row));
+     await expect(pane.locator(`[data-inbox-decision="${first.askId}"]`)).toHaveCount(0);
+-    await expect(pane.getByRole("radio")).toHaveCount(0);
++    await expect(pane).not.toContainText(DECISION_QUESTION);
+     expect(rooms()).toEqual([next.artifactId]);
+     expect(await marksOf(first.row)).toEqual([]);
+-    expect(mark.questions).toContain(DECISION_QUESTION);
+-    expect(mark.buttons).toContain("Change answer");
+-    expect(mark.radios).toEqual([]);
++    expect(mark.questions).toContain(EDITED_QUESTION);
++    expect(mark.questions).not.toContain(DECISION_QUESTION);
++    expect(mark.radios).toEqual(expect.arrayContaining(["Ledger first", "Mirrors first"]));
+   } finally {
+     await alice.close();
+   }

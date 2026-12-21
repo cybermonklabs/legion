@@ -1,0 +1,21 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..216b496f29 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -350,6 +350,16 @@ export function RetiredContext({
+     // The pane's own question stands in the header slot, so the block's source copy of it hides.
+     block.querySelector<HTMLElement>("[data-proof-block-content]")?.setAttribute("hidden", "");
+     waitForView(element, block, blockId);
++    // A built control: every other decision block's footer slot takes an answering control.
++    for (const slot of element.querySelectorAll<HTMLElement>("[data-dispatch-ask-footer]")) {
++      if (slot === footerSlot) continue;
++      const option = window.document.createElement("label");
++      const radio = window.document.createElement("input");
++      radio.type = "radio";
++      radio.name = `copied-${blockId}`;
++      option.append(radio, "Answer here");
++      slot.append(option);
++    }
+     setSlots({ footer: footerSlot, header: headerSlot });
+   }, [blockId, item, text.data]);
+   return (

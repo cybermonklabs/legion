@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -605,7 +605,7 @@
+     throw new Error(`The seed names no members of the ${press.kind} row ${press.row.row}.`);
+   }
+   const own = new Set(thread);
+-  return press.responses.flatMap<PressJudgement["membership"][number]>(
++  return responsesFromInput(press).flatMap<PressJudgement["membership"][number]>(
+     ({ url, method, status, commentIds, bodyError }) => {
+       const required =
+         method === "GET" &&

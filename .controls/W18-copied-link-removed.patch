@@ -1,0 +1,16 @@
+--- a/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
+@@ -66,13 +66,6 @@
+                 )}
+               </span>
+             )}
+-            {choice.copiedFrom === undefined ? null : (
+-              <CopiedFromLink
+-                blockId={facts.blockId}
+-                copied={choice.copiedFrom}
+-                state={facts.state}
+-              />
+-            )}
+           </>
+         }
+       />

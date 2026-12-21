@@ -1,0 +1,12 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1356,7 +1356,8 @@
+     document.ready &&
+     artifact !== undefined &&
+     user !== undefined &&
+-    (!hasEarly || drawnItem === item || readingItem === item || builtFor === artifactId);
++    (!hasEarly || drawnItem === item || readingItem === item || builtFor === artifactId) &&
++    !(hasEarly && !placed);
+   if (builds && builtFor !== artifactId) setBuiltFor(artifactId);
+   // The footers the blocks received go with the built document whose blocks hold them.
+   const keptFor = builds ? artifactId : undefined;

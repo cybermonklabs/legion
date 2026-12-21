@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -740,8 +740,6 @@
+       const column = scroller.current;
+       const turn = earlyRef.current?.theirTurn.current;
+       if (placement.current?.item !== fallen) return;
+-      if (column !== null && turn !== undefined && writes()) keepTheirTurn(turn, column);
+-      placement.current.hold.release();
+     },
+     [writes]
+   );
