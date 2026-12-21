@@ -55,7 +55,7 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   obtain ⟨-, -, -, hpass1, -⟩ := skip_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
     h.at onMainCase 200 tReport
-  have hR := h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)
+  have hR := (h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR
   dsimp only at hR
