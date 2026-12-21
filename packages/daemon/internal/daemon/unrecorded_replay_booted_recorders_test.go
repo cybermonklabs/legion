@@ -145,7 +145,7 @@ func TestTheTwoBootRecordersOfAPullRequest(t *testing.T) {
 // A boot recorder that skips serialization must not take the global fact lock from its workflow
 // handler. A normal fact can already hold that lock and be waiting for the recorder's identity key.
 func TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact(t *testing.T) {
-	// Keep #86's test hook out of other tests that use the same number.
+	// Not parallel: intake.UseTestHooksFor changes the hook for #86, which other tests use.
 	r := heldReadsRig(t, &atomic.Bool{})
 	ctx, cancel := context.WithTimeout(t.Context(), recorderHoldBound)
 	var facts sync.WaitGroup
