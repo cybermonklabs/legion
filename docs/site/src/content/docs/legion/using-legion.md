@@ -218,14 +218,23 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
-Change lifecycle status in Dispatch. An architect can set its own eligible unstarted,
-unpaused child to `todo`; for example, `dispatch issue-update --issue WIDGETS-13 --status todo`
-from the architect's session. Only a person or the project's controller can park or resume a
-paused child, or close it by hand. Read the issue in Dispatch to see its current status and
-what, if anything, is holding its start.
+Dispatch decides who can write a child's status. The child's managing architect sets an eligible
+unstarted child to `todo`; for example, `dispatch issue-update --issue WIDGETS-13 --status todo`
+from the architect's session. Only a person or the project's controller can park a child, resume
+a paused child, or close it by hand, and an architect asks the controller for those with the
+`legion` tool's `escalate`. Dispatch refuses such a write from any other session. For a `todo`
+child that has not started, Dispatch's issue read names what it waits for: `start_wait` in
+`GET /api/v2/issues/WIDGETS-13?include=legion`, read with your own Dispatch credential.
 
-The daemon writes the statuses of its own workflow phases. If you want running work to stop,
-use `backlog` or `icebox` rather than changing a phase status.
+The daemon sets back a status that an agent session other than the project's controller writes
+on a running root, and tells the root's architect who wrote it when that session is not one of
+the tree's own agents. Only a person's move in the dashboard, or the controller's own write, takes
+a running tree out. A move of your own between the workflow's own statuses — `in_progress`,
+`testing`, `needs_review`, `retro`, and `todo` on a root not in `verifying` (on a closed child, or
+on an issue in `verifying`, `todo` runs the issue again: as one next change where its work merged)
+— on a running issue does not stay either: the daemon's status repair writes back the status of
+the phase the issue stands in, at each boot and then every `controller_wake_interval_seconds` (an
+hour by default). `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 

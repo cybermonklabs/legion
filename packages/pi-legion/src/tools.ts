@@ -6,7 +6,6 @@ import {
   type LegionStepRole,
   STEP_ROLE_PATTERN,
   tokenAgent,
-  zodSchemaApi,
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
@@ -1035,11 +1034,12 @@ export function createLegionTool(deps: {
         "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
         "of it runs. " +
         "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
-        "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
+        "a move of a tree to the backlog, or a park, a resume or a close of a child, which Dispatch takes only from a person " +
+        "or the controller. reason names the agent, the tree or the child, the act and the evidence. The daemon " +
         "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
         "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
         "restart queues one notice. " +
-        "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
+        "register_plan (issue, artifactId, version) gives Legion the plan of an issue of your own live tree: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, deployment roles or roles its `plan_role` blocks define. " +
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
@@ -1076,7 +1076,8 @@ export function createLegionTool(deps: {
         "(PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
         "in force (PLAN_DOCUMENT_CHANGED), a document of another issue (ARTIFACT_NOT_ON_ISSUE), an issue outside your tree " +
-        "(ISSUE_OUTSIDE_TREE), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
+        "(ISSUE_OUTSIDE_TREE; a member of a parked tree takes no plan from you until Dispatch's parent link moves it into your " +
+        "live tree), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
         "(ISSUE_ALREADY_RELEASED), a version that changes a task that is done (TASK_DONE), a plan given for a run of the issue " +
         "that ended before Legion applied it: give it again (PLAN_STALE_GENERATION), and every plan of a recorded issue whose tree " +
         "lingers after it left the workflow, the plan in force among them (TREE_LINGERING). " +

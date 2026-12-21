@@ -134,7 +134,8 @@ func TestTheChildStatusRuleGolden(t *testing.T) {
 	golden(t, "child-status-rule.json", map[string]string{"rule": record.ChildStatusRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// Both the route and the workflow refuse to close a child as a root.
+// Both the route and the workflow refuse to close a child as a root, and say who closes a child,
+// with no word of how to start one.
 func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
@@ -157,8 +158,8 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, record.ChildStatusRule) {
-				t.Errorf("ROOT_REQUIRED from %s says %q, want the Dispatch status guidance", tc.name, text)
+			if !strings.Contains(text, record.ChildCloseRule) || strings.Contains(text, record.ChildStatusRule) {
+				t.Errorf("ROOT_REQUIRED from %s says %q, want who closes a child (record.ChildCloseRule) and not how to start one", tc.name, text)
 			}
 		})
 	}

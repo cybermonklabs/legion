@@ -221,8 +221,8 @@ func (s *server) architectOfRecord(w http.ResponseWriter, r *http.Request, grant
 }
 
 // notOwned answers the refusal of an architect's request on an issue whose read of ownership
-// (ownedIssue, ownedIssueInTree) failed, or found the issue recorded and owned by an architect of
-// another tree, and says whether it refused.
+// (ownedIssue) failed, or found the issue recorded and owned by an architect of another tree, and
+// says whether it refused.
 func (s *server) notOwned(w http.ResponseWriter, r *http.Request, recorded *record.Issue, owned bool, err error) bool {
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
@@ -1631,12 +1631,12 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	var refusal *dispatch.Error
 	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
 		return fmt.Sprintf("%s is not %s while these Dispatch issues below it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
-			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and its own architect or a person moves it. "+
+			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and a person or that project's controller moves it. "+
 			"%s once each one is done",
 			a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
 	}
 	return fmt.Sprintf("%s is not %s while these Dispatch children of it in other projects are open: %s. Dispatch refused the %s write, so nothing was recorded. "+
-		"A parent is %s after its children, a child of another project included; that project's daemon runs the child, and its own architect or a person moves it. "+
+		"A parent is %s after its children, a child of another project included; that project's daemon runs the child, and a person or that project's controller moves it. "+
 		"%s once each one is done or in icebox",
 		a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
 }
@@ -1652,7 +1652,7 @@ var (
 		forChild: "the design gate belongs to the tree root %s; register it there",
 		notOwner: "the design gate belongs to the tree root %s; its root architect registers it"}
 	closeRootRoute = rootRoute{code: "ROOT_REQUIRED",
-		forChild: "close_root ends the tree root %s. ", rule: record.ChildStatusRule,
+		forChild: "close_root ends the tree root %s. ", rule: record.ChildCloseRule,
 		notOwner: "close_root ends the tree root %s; its root architect closes it"}
 )
 

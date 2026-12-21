@@ -152,8 +152,10 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
   A reason that reads `the <role> App's installation on <owner>/<repo> could not be read: …` is
   GitHub not answering, not a missing App: the daemon reads it again on the same backoff. An issue
   handed to Legion on such a repository has nothing said on it, and the daemon recovers it from
-  Dispatch's listing once GitHub answers, with nothing to move. For a child that is still
-  waiting, read its status and start wait in Dispatch.
+  Dispatch's listing once GitHub answers, with nothing to move. For a `todo` child that still
+  waits, read `start_wait` in Dispatch's issue read, `GET /api/v2/issues/<KEY>?include=legion`
+  with your own Dispatch credential, and its Legion record's `why`
+  ([An issue does not start](#an-issue-does-not-start)).
 - **A launch on an issue that names no repository.** `<KEY> names no repository: set the
   repository of <KEY>, or the default repository of project <PROJECT>, in Dispatch`. A claim an
   operator starts on an issue the workflow does not record works the repository Dispatch resolves
@@ -2671,10 +2673,16 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-Dispatch decides who can write a child's status. A managing architect can request `todo` for an
-eligible unstarted, unpaused child, but only a person or the project's controller can park,
-resume a paused child, or close it by hand. To stop a running tree, move its root to `backlog` or
-`icebox` in Dispatch.
+Dispatch decides who can write a child's status. The child's managing architect sets an eligible
+unstarted child to `todo` (`dispatch issue-update --issue <KEY> --status todo`). Only a person or
+the project's controller can park a child, resume a paused child, or close it by hand, and an
+architect asks the controller for those with the `legion` tool's `escalate`. Dispatch refuses such
+a write from any other session (`403 STATUS_WRITE_NOT_PERMITTED`), and the status stays as it was.
+
+The daemon owns a running root's status. A status that an agent session other than the
+project's controller writes on a running root is set back, and where that session is not one of
+the tree's own agents, the tree's architect is told who wrote it. A person's move in the Dispatch
+dashboard, or the controller's own write, of the root to `backlog` or `icebox` takes a tree out.
 
 A person's move between the workflow's own statuses on a running issue does not stick either. The
 daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an

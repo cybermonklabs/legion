@@ -33,6 +33,9 @@ func TestAPlanGivenBeforeAChildsTodoRunsItsFirstStep(t *testing.T) {
 		a.statuses.givePlan(doc, latest, taskBlock("a", "planner implementer"))
 	}
 
+	// An unrecorded child is started by its managing architect's own todo, which Dispatch marks
+	// authorized while the child is unstarted and unpaused. A child parked at done has started, so
+	// only a person or the controller sets it to todo again: a person's todo starts those.
 	for _, tc := range []struct {
 		name, status string
 		parked       bool
@@ -62,7 +65,11 @@ func TestAPlanGivenBeforeAChildsTodoRunsItsFirstStep(t *testing.T) {
 			if waiting := a.planAt(key, 0); waiting == nil || waiting.Version.Version != tc.version {
 				t.Fatalf("the plan of %s at generation 0 = %+v, want version %d waiting there", key, waiting, tc.version)
 			}
-			a.observeTodo(key, tc.todoSeq)
+			if tc.parked {
+				a.observeTodo(key, tc.todoSeq)
+			} else {
+				a.observeArchitectTodo(key, tc.todoSeq)
+			}
 			a.assertJoinedAndPlanning(key, tc.generation)
 			stored := a.planAt(key, tc.generation)
 			if stored == nil || stored.Version.ArtifactID != doc || stored.Version.Version != tc.version || stored.Version.GivenBy != a.architect.token {

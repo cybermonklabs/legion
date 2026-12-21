@@ -20,10 +20,14 @@ type GiveUps interface {
 	Discard(ctx context.Context, selector record.IntakeSelector, caller, reason string) ([]int64, error)
 }
 
-// A controller grant minted with the operator bearer still attributes the give-up to the
-// operator: the grant carries no registered session.
+// operatorCaller is who the record keeps as having closed a give-up through the operator's door,
+// or through the controller's door with a controller grant the operator's bearer minted, which
+// names no controller session.
 const operatorCaller = "operator"
 
+// controllerSessionCaller is who the record keeps as having closed a give-up through the
+// controller's door with a controller grant the controller's registered session minted:
+// `controller session <session>`.
 func controllerSessionCaller(session string) string {
 	return "controller session " + session
 }

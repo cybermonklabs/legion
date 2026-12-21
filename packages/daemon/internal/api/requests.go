@@ -59,6 +59,8 @@ var frozenAcceptedByName = []AcceptedField{
 			"which no daemon at contract 86 or later makes, so true is refused (READY_RETIRED)"},
 }
 
+// parkRouteRemovedContract is the contract of version.go's entry that removed the child park
+// route, which removedRoute now answers. frozenContracts names it, as the entry's constant.
 const parkRouteRemovedContract = 205
 
 // RemovedRoutes is every route a recorded contract's plugin sends a body to that this daemon
@@ -76,14 +78,15 @@ func RemovedRoutes() map[string]int { return registry().removedRoutes }
 
 // frozenRemovedRoutes is the rows of RemovedRoutes that the numbered entries removed.
 var frozenRemovedRoutes = map[string]int{
+	// The child park route, which removedRoute answers.
 	"POST /legion/v1/children/park": parkRouteRemovedContract,
 }
 
 // removedRoute answers an older plugin's call of a route in RemovedRoutes. Each of them wrote an
-// issue's status for its caller, and Dispatch now authorizes that write from the caller's own
-// session. It answers 410 ROUTE_REMOVED: an older plugin's tool gives its agent the code and the
-// reason of any 4xx as the call's result, where a 502 or a 503 would be retried and
-// STALE_PLUGIN_CONTRACT would end the plugin.
+// issue's status for its caller, which the caller writes in Dispatch with its own session. It
+// answers 410 ROUTE_REMOVED: an older plugin's tool gives its agent the code and the reason of any
+// 4xx as the call's result, where a 502 or a 503 would be retried and STALE_PLUGIN_CONTRACT would
+// end the plugin.
 func (s *server) removedRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write the status in Dispatch with your own session; "+
 		"Dispatch decides whether you may, and the daemon takes the write from its event. "+record.ChildStatusRule)

@@ -115,7 +115,10 @@ default, which changed meanwhile). Each ends where its events would have ended h
 answered: a labelled root is admitted, a child of a live tree is recorded under it, parents
 before children, and a person's issue is left as it is, with no one moving anything. A recovery
 whose listing fails is tried again, 30 seconds doubling to 10 minutes; a restart's boot listing is
-that recovery. Read the child in Dispatch for its status and any start wait.
+that recovery. For a `todo` child that still waits, Dispatch's issue read names the wait, whether
+or not the daemon records the child yet: `GET /api/v2/issues/<KEY>?include=legion`, with your own
+Dispatch credential, answers it in `start_wait`. The child's Legion record says why it has not
+started ([An issue does not start](/legion/legion/troubleshooting/#an-issue-does-not-start)).
 
 Beside the two role Apps, each preparation asks Dispatch whether its GitHub App, the Envoy App
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the

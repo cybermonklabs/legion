@@ -1629,11 +1629,11 @@ const legionContract = z.object({
   caller: z.number().int().positive().optional(),
 });
 
-/** `api.BlockedIssue` (`record.BlockedIssue`, and `api.HeldChild` on a wave release) — one issue
- * Legion waits on another issue for, one it has still to start or one it started that gave its
- * admission slot back for the wait, and the issues it waits on that are not done, in the order
- * Dispatch lists them. A blocker the daemon has not yet observed as an issue of its own counts as
- * unfinished, so `blockedBy` can name a key the state's `issues` does not. */
+/** `api.BlockedIssue` (`record.BlockedIssue`) — one issue Legion waits on another issue for, one
+ * it has still to start or one it started that gave its admission slot back for the wait, and the
+ * issues it waits on that are not done, in the order Dispatch lists them. A blocker the daemon has
+ * not yet observed as an issue of its own counts as unfinished, so `blockedBy` can name a key the
+ * state's `issues` does not. */
 const legionBlockedIssue = z.object({
   issue: issueKey.optional(),
   blockedBy: z.array(issueKey).optional(),
@@ -3787,11 +3787,12 @@ export const LegionPhaseRetryRequest = z.strictObject({
 /** `api.EscalateRequest`, an architect's escalation to its project's controller (`POST
  * /legion/v1/escalations`, entry 20261130065724, architect-escalation): its grant; `requestId`, the
  * UUID the call names itself by and keeps across its retries; and `reason`, the architect's words
- * and evidence for what it needs of the controller, an action on an agent or a move of a tree to
- * the backlog. The daemon queues one `architect-escalation` notice on the architect's own issue
- * for the controller, and a request under a `requestId` the same architect already sent queues
- * nothing and is answered the same. It takes an architect's grant alone (`ARCHITECT_REQUIRED`)
- * and a UUID `requestId` (`INVALID_REQUEST_ID`), and answers the empty object. */
+ * and evidence for what it needs of the controller: an action on an agent, a move of a tree to
+ * the backlog, or a park, a resume or a close of a child. The daemon queues one
+ * `architect-escalation` notice on the architect's own issue for the controller, and a request
+ * under a `requestId` the same architect already sent queues nothing and is answered the same. It
+ * takes an architect's grant alone (`ARCHITECT_REQUIRED`) and a UUID `requestId`
+ * (`INVALID_REQUEST_ID`), and answers the empty object. */
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),

@@ -48,6 +48,9 @@ func treeOf(root *cobra.Command) string {
 	return strings.Join(treeLines(root), "\n") + "\n"
 }
 
+// `legion`'s tree is the golden one: `config check` and `config reference` where they are, `start`
+// without --check-config, and the commands a program runs hidden. Each case after the walk is a
+// full invocation against a test double, with its exit code and effect.
 func TestLegionTreeGolden(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
@@ -110,6 +113,9 @@ func TestLegionTreeGolden(t *testing.T) {
 	})
 }
 
+// The command line writes no issue status: Dispatch takes a status from the writer's own session.
+// The two forms that wrote one, `legion issue status` and the `legion status <issue> <status>`
+// before it, are each refused as a usage error, and neither reaches the daemon.
 func TestLegionRejectsIssueStatusWrites(t *testing.T) {
 	// Not parallel: it sets LEGION_DAEMON_URL for the whole process (t.Setenv).
 	daemon := clitest.NewRecorder(t)
@@ -120,6 +126,8 @@ func TestLegionRejectsIssueStatusWrites(t *testing.T) {
 		want string
 	}{
 		{"top-level status", []string{"status", "DEMO-1", "todo"}, "legion status: name one team"},
+		{"issue status", []string{"issue", "status", "DEMO-1", "todo", "--sequence", "3", "--operator-token-file", "operator-token"},
+			`legion issue: unknown command "status" for "legion issue"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			code, stdout, stderr := legionRun(t, row.args...)

@@ -68,17 +68,31 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 		architect: newLiveClaim(t, h, adoptionTree, claim.RoleArchitect)}
 }
 
+// observe applies fact as Dispatch's event of it. A fact that names no session is a person's,
+// the operator's; one that names a session is that session's, as Dispatch marks it.
 func (a *adoptionHarness) observe(fact intake.DispatchIssue) {
 	a.t.Helper()
 	a.shows(fact.Key, fact.Status, fact.Parent, fact.Seq, fact.HandedOver)
 	fact.Type, fact.Title, fact.ResolvedRepo, fact.Rank = "issue.updated", fact.Key, "acme/widgets", "B"
-	fact.PersonActor = "operator"
+	if fact.ActorSession == "" {
+		fact.PersonActor = "operator"
+	}
 	applyStatusMove(a.t, a.harness, a.rankHandlers, fmt.Sprintf("%s-%d", fact.Key, fact.Seq), fact)
 }
 
+// observeTodo is a person's todo on key, a child of the tree.
 func (a *adoptionHarness) observeTodo(key string, seq int64) {
 	a.t.Helper()
 	a.observe(intake.DispatchIssue{Key: key, Seq: seq, Status: "todo", Parent: adoptionTree, StatusChanged: true, StatusRights: true})
+}
+
+// observeArchitectTodo is the tree's architect's own todo on key, a child of the tree, written
+// from its session, which Dispatch marks authorized (status_rights) as its parent-status rule does
+// for the managing architect of an unstarted child.
+func (a *adoptionHarness) observeArchitectTodo(key string, seq int64) {
+	a.t.Helper()
+	a.observe(intake.DispatchIssue{Key: key, Seq: seq, Status: "todo", Parent: adoptionTree, StatusChanged: true, StatusRights: true,
+		ActorSession: a.architect.session})
 }
 
 func (a *adoptionHarness) shows(key, status, parent string, seq int64, handed bool) {
@@ -149,25 +163,39 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 	a := newAdoptionHarness(t, 2)
 	const parked, member = "LEGION-700", "LEGION-701"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03"
-	a.seedParkedMember(parked, member, "in_progress", phase.Planning)
+	// The plan is written before the member is seeded at planning, so that planning stands on its
+	// one task a and the seed writes no plan of the default steps beside it.
+	a.seedParkedMember(parked, member, "in_progress", phase.Admitted)
 	former, err := claim.NewToken(testProject, parked, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		v := record.PlanVersion{Issue: member, Generation: 1, Version: 1, ArtifactID: doc, Source: record.PlanSourceOwner, GivenBy: former, GivenAt: time.Now()}
-		task := record.PlanTask{Issue: member, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Original plan.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
-		step := record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: "planner"}
-		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
+		task := record.PlanTask{Issue: member, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Original plan.", State: record.TaskWaiting}
+		steps := []record.PlanStep{
+			{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
+			{Issue: member, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+		}
+		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}); err != nil {
 		t.Fatalf("seed the original plan: %v", err)
 	}
+	planning := a.record(member)
+	planning.Phase = phase.Planning
+	a.recordIssue(planning)
 	before := a.planAt(member, 1)
+	if before == nil || len(before.Tasks) != 1 || before.Tasks[0].Task != "a" || before.Tasks[0].State != record.TaskRunning {
+		t.Fatalf("the plan of %s at planning = %+v, want its one task a running", member, before)
+	}
+	// Version 2 changes only the text of the running task a, which a later version of a plan may.
+	original := taskBlock("a", "planner implementer")
+	original.Text = "Original plan."
 	a.statuses.documents = map[string]string{doc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(doc, 2, taskBlock("a", "implementer reviewer"))
+	a.statuses.givePlan(doc, 1, original)
+	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	if got := a.planAt(member, 0); got != nil {
@@ -180,6 +208,14 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 	}
 	if got := a.planAt(member, 1); !reflect.DeepEqual(got, before) {
 		t.Fatalf("parent link changed the selected plan: before %+v, after %+v", before, got)
+	}
+	// The link moved the member into the architect's own live tree, so the same registration
+	// is taken now, at the member's own generation, from the tree's architect.
+	if recorder := registerPlan(a.harness, a.architect.grant(t), member, doc, 2); recorder.Code != http.StatusOK {
+		t.Fatalf("register_plan of %s after its parent link = %d %s, want it taken", member, recorder.Code, recorder.Body)
+	}
+	if got := a.planAt(member, 1); got == nil || got.Version.Version != 2 || got.Version.GivenBy != a.architect.token {
+		t.Fatalf("the plan of %s after the register = %+v, want version 2 given by %s", member, got, a.architect.token)
 	}
 }
 

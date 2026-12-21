@@ -417,8 +417,8 @@ var shownReads = []string{"internal/store Store.ShownClaimsTx 1", "internal/stor
 // reads 13 blocks more (19,339 and 20,180 before), from #7128's column issues.gateway_class_seq,
 // which makes every issues row wider: build Job daemon-go-z9hvh, with that column's alter table
 // taken out of its migration, read 19,339 and 20,180 again. Each reads 1 block more again from
-// the column issues.design_news_placement (20261221122153_design_news_placement): 19,352 and
-// 20,193 at f60967e0, and 19,353 and 20,194 at 026d046e, which adds that column.
+// the column issues.design_news_placement (20261221122153_design_news_placement), which makes
+// every issues row wider still: 19,353 and 20,194.
 var shownReadPins = map[string]int64{
 	"internal/store recordedNames 1": 19353,
 	recentClaimIssues:                20194,
@@ -1143,7 +1143,6 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			_, err := records.SessionClaimsTree(ctx, tx, "ALPHA-1", "ses-r115704")
 			return err
 		}),
-
 		"internal/record Postgres.ProjectClaims 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ProjectClaims(ctx, tx, "alpha", members)
 			return err

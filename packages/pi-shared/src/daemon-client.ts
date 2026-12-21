@@ -389,9 +389,11 @@ export interface LegionDaemonClient {
   /** The architect's `escalate` (`POST /legion/v1/escalations`, entry 20261130065724,
    * architect-escalation): the daemon queues one `architect-escalation` notice on the architect's
    * own issue for the project's controller, with `reason`, the architect's words and evidence for
-   * an action on an agent or a move of a tree to the backlog. A request under a `requestId` the
-   * same architect already sent queues nothing and is answered the same, so one call keeps one id
-   * across its retries. Refused for a grant that is no architect's (`ARCHITECT_REQUIRED`). */
+   * an action on an agent, a move of a tree to the backlog, or a park, a resume or a close of a
+   * child, which Dispatch takes only from a person or the controller. A request under a
+   * `requestId` the same architect already sent queues nothing and is answered the same, so one
+   * call keeps one id across its retries. Refused for a grant that is no architect's
+   * (`ARCHITECT_REQUIRED`). */
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;

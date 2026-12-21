@@ -69,6 +69,8 @@ func OutOfWorkflow(status string) bool {
 const ChildStatusRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
 	"Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
 
+const ChildCloseRule = "A person or the project's controller closes the child issue: ask the controller with escalate."
+
 const StatusNotTakenYet = "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
@@ -482,12 +484,12 @@ func HeldForChildren(issue Issue) bool {
 //
 // Which records the caller holds is therefore the one thing that can still make two readers
 // disagree, and the callers do not hold the same ones: the waiting line is read over the
-// project's live records (Store.LiveIssues, which leaves out an issue already done), while the
-// two doors that refuse work beneath an accepted ancestor are read over the whole tree
-// (Store.TreeIssues, AcceptedAncestorOf, OpenBeneath). So the line's pass reads the records of
-// the ancestors its live read leaves out and walks the chain over both (LineFacts.Parents,
-// Store.AncestorsOf): without them a parent already done hid every issue above it, and
-// admission offered a first-phase slot to a child the doors hold.
+// project's live records (Store.LiveIssues, which leaves out an issue already done), while a
+// child's entry beneath an accepted ancestor (AcceptedAncestorOf) and a merged issue's close
+// (OpenBeneath) are read over the whole tree (Store.TreeIssues). So the line's pass reads the
+// records of the ancestors its live read leaves out and walks the chain over both
+// (LineFacts.Parents, Store.AncestorsOf): without them a parent already done hid every issue
+// above it, and admission offered a first-phase slot to a child held beneath an accepted ancestor.
 func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return nil
@@ -661,8 +663,10 @@ const (
 	// handed back to Legion after it finished, and one handed over from another tree. Its
 	// promotion opens the tree lifecycle and hands the architect its tree.
 	LineQueuedRoot
-	// LineFirstPhase is a first phase in an already open tree. Giving a slot to an
-	// admitted Todo child starts its architect with that phase, not at admission.
+	// LineFirstPhase is an issue of a tree that already runs, standing at admitted with its
+	// tree's design gate open, whose first phase can start: a todo child of the tree, and the
+	// root itself once its own work comes round. Its promotion starts that phase, and starts a
+	// child's own architect with it (workflow's StartFirstPhase).
 	LineFirstPhase
 	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue — a
 	// Dispatch blocker of it that is not done, or an open child its own first phase waits for —
@@ -933,11 +937,18 @@ type ChildWait struct {
 	Open   []OpenChild
 }
 
-// A child's blocked_by link to an ancestor can hold both sides of the wait. Only a person
-// decides which link or wait to change.
+// OpenChild is one Dispatch child that holds its parent's first phase: its key, the Dispatch
+// status it holds it with, whether the daemon records the child in the workflow, and, when a
+// Dispatch blocked_by link of the child names an issue above it on its own parent chain, that
+// ancestor. Such a cycle is named and nothing more: breaking the link is a person's decision.
 type OpenChild struct {
-	Key        string
-	Status     string
+	Key    string
+	Status string
+	// InWorkflow says the daemon records the child and that record is in the workflow
+	// (InWorkflow): the daemon runs it. An open child with no record of its own is work its
+	// architect filed and has not set to todo, or whose todo the daemon has not taken yet. It is
+	// set by childWaits, from the same record ChildOpen reads, so that one judgement of the child
+	// answers both.
 	InWorkflow bool
 	Cycle      string
 }

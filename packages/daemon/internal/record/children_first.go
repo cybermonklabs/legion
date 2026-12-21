@@ -21,11 +21,11 @@ import (
 // in.
 //
 // The open gate is what puts the start of the wait where the spec puts it: at the gate's
-// opening, before the architect's design-approved turn releases the wave. Before that opening a
-// root's architect is still writing the spec and its own first phase is nothing the line would
-// offer a slot to, so a root there waits for nothing and is told nothing; from the opening the
-// root and every released member of its tree are issues whose first phase the line does offer a
-// slot to, and each of them waits for whatever Dispatch still shows hanging under it.
+// opening, before the architect's design-approved turn sets the children to todo. Before that
+// opening a root's architect is still writing the spec and its own first phase is nothing the
+// line would offer a slot to, so a root there waits for nothing and is told nothing; from the
+// opening the root and every admitted member of its tree are issues whose first phase the line
+// does offer a slot to, and each of them waits for whatever Dispatch still shows hanging under it.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {

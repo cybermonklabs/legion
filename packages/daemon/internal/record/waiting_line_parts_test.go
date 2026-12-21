@@ -30,7 +30,7 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
 	issues := []Issue{
 		// A live tree whose gate is open: its root's own first phase is still to come, one
-		// released child waits for its first, and a third member owes its tester a start. That
+		// todo child waits for its first, and a third member owes its tester a start. That
 		// member stands at testing and not in accepting, retro or merging: those phases need
 		// none of the cap's slots and so stand in no line at all (SlotRule.PhaseKeepsSlot, NeedsSlot), and
 		// the kind this entry is here for — an issue whose work came back — is a kind of the

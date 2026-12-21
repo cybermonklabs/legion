@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A grant is the credential for one call the `legion` tool or the operator CLI makes, which may
-// reach the daemon more than once (`legion issue status` mints, then posts): it serves every redemption until it expires.
+// A grant is the credential for one call the `legion` tool makes: it serves every redemption until
+// it expires, however many requests present it.
 func TestGrantServesEveryRedemptionUntilItExpires(t *testing.T) {
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	grants := New(func() time.Time { return now })

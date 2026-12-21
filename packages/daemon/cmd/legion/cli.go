@@ -181,6 +181,10 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	return 1
 }
 
+// movedForm answers the refusal of args when they are one of the two forms the command tree
+// moved, and false for anything else. Each is read as the form was before it moved, so the call
+// that used to run is the one refused: `start` given --check-config (Go's flag package also read
+// it with one dash), and `config-reference` in any form.
 func movedForm(args []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false

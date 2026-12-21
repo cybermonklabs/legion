@@ -13,8 +13,8 @@ import (
 )
 
 // The hold under an accepted ancestor, where that ancestor is not the tree's root and a done
-// parent stands between it and the held issue. The doors into the workflow walk the whole tree
-// (AcceptedAncestorOf over Store.TreeIssues) and find it; the waiting line is read over the
+// parent stands between it and the held issue. A child's entry into the tree walks the whole tree
+// (AcceptedAncestorOf over Store.TreeIssues) and finds it; the waiting line is read over the
 // project's live records, which leave out an issue already done, so without the records above
 // the pass (LineFacts.Parents) the walk stopped at the done parent, jumped to the root — which
 // is at admitted and has accepted nothing — and offered the held issue a first-phase slot. The
@@ -81,8 +81,9 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 		}
 		// The two readers answer alike, which is what keeps the hold and the merge from
 		// deadlocking: the issue the line holds is one the merging ancestor does not wait for.
-		if ancestor := AcceptedAncestorIn(members, root, heldAtAdmit, ""); ancestor != merging {
-			t.Fatalf("the doors read the accepted ancestor of %s as %q, want %s", heldAtAdmit, ancestor, merging)
+		ancestor, err := AcceptedAncestorOf(ctx, records, tx, root, heldAtAdmit, "")
+		if err != nil || ancestor != merging {
+			t.Fatalf("a child's entry reads the accepted ancestor of %s as %q (%v), want %s", heldAtAdmit, ancestor, err, merging)
 		}
 		if open := OpenBeneath(recordOf(members, merging), members); len(open) != 0 {
 			t.Fatalf("the issues beneath %s that are still in the workflow = %v, want none: the one the daemon holds is left out", merging, open)
