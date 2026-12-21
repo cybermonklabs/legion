@@ -8,12 +8,13 @@
 ```sh
 gh workflow run e2e.yaml --ref <branch> -f script=answer-runner-kind.sh
 bash scripts/e2e/answer-runner-kind.sh
+ANSWER_RUNNER_KIND_CASE=g1 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=1 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=2 bash scripts/e2e/answer-runner-kind.sh
 ANSWER_RUNNER_KIND_CONTROL=3 bash scripts/e2e/answer-runner-kind.sh
 ```
 
-Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, awk, diff, sha256sum and `timeout`.
+Run on amd64 Linux with Docker, Go, kubectl, git, curl, jq, awk, cmp, diff, sha256sum and `timeout`.
 The branch's worker image must exist at its `sha-<12 hex of HEAD>` tag before the proof runs.
 A run through `e2e.yaml` builds that image first, in its `head-worker-image` job (`.github/ci-notes/ci-job-worker-image.md`).
 A local run needs the tag published already.
@@ -47,6 +48,7 @@ For the watch leg, a test-only extension grows the marked answer's Oh My Pi proc
 | `answer-after-restart` | After a daemon restart, the recorded uncertain claim still refuses an operator resume and admits no new model call. The original controller pass remains once per question, and two unrelated claims answer. |
 | `negative-control-blanket-fence` | A scratch database mutation adds one reservation for the first unrelated claim: only its question is passed on, with no model call, while its unrelated peer answers in the same live batch. |
 | `negative-control-auto-resume` | A scratch database mutation removes only the unresolved claim's reservation. The same real daemon rule that refused to resume it after restart now launches its recorded session. |
+| `daemon-crash-with-live-answer-children` | A test-only Unix socket proxy retains two runner connections when the daemon is killed. Both exact child identities survive. The worker with its reservation stays stopped; deleting only the control reservation before the same crash lets its worker launch while its old child lives. |
 | `disk-peaks` | The script prints the highest sampled disk use across the answer legs for the engine and the runner's writable layer. |
 | `negative-control` | The control's final verdict names `daemon-readiness-through-oom` and reports that the daemon lost readiness or restarted after memory allocation began. |
 | `negative-control-watch-off` | The watch leg fails at the runner restart check with `OOMKilled` after the marked answer starts to grow. |
@@ -64,6 +66,11 @@ It records watch events in `endpoint-watch.jsonl` and watch errors in `endpoint-
 The script counts the watch as ended early only if kubectl has already exited when the script stops the watch.
 `kubectl get --watch` can exit 1 or 0 when the script sends `SIGTERM`, so its exit status does not distinguish an early exit.
 The script reports the approximate time the pod's `Ready` condition reads `False` without requiring a particular value or duration.
+
+`ANSWER_RUNNER_KIND_CASE=g1` runs the crash check with two of the seeded claims and skips the memory and runner-replacement legs.
+The proxy runs in a separate container with the same socket volume, and does not replace the runner.
+It passes ordinary frames unchanged and withholds stop frames only for the first two crash-marked invocations.
+The script compares Linux process IDs and start ticks before and after the kill and checks for an exit frame independently of the claim-state reads.
 
 A default run uses four fresh clusters in sequence, all with the same worker image.
 The isolation arm must pass, and all three controls must fail at their expected checks.
