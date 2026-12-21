@@ -51,10 +51,25 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // arrives late, twice or out of order, which changes nothing, sends nothing.
 const PlansChannel = "dispatch_workflow_plans"
 
-// PutPlan keeps the plan the daemon registered for one generation. A higher document version
-// replaces its plan fact; a default plan counts as version zero. A write of the same version can
-// fill in missing block IDs or attesters without changing the fields already recorded. A write
-// that changes the node sends PlansChannel at the caller's commit.
+// PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
+// The Legion daemon writes it under one ID for the run, at the start and at each later version
+// of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
+// The issue, project and generation are set by the first write that names them. An ID already
+// tied to another issue is refused ErrPlanOtherIssue.
+//
+// A higher document version replaces the source, document, version and tasks together (planFact).
+// A default plan has no document and counts as version zero, so an owner's plan replaces it
+// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
+// A write of the same version, source and document can fill a recorded task's missing block ID
+// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
+// record missing metadata without taking a new plan version.
+//
+// Every write names the generation, source and tasks, and an owner's plan also names its
+// document and version. A task's needs and its attesters each name tasks of the plan, and an
+// attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
+//
+// Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
+// transaction so it reaches listeners at commit, not if the write rolls back.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -79,6 +94,9 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 				return task.BlockID != "" || task.Attesters != nil
 			}) {
 				return nil, nil
+			}
+			if same, err := sameDocument(id, held, stated); err != nil || !same {
+				return nil, err
 			}
 			var heldTasks []PlanTask
 			if err := json.Unmarshal(raw, &heldTasks); err != nil {
@@ -246,6 +264,23 @@ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
 	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
 }
 
+// sameDocument reports whether held records the source and document that stated names.
+func sameDocument(id string, held map[string]json.RawMessage, stated []attribute) (bool, error) {
+	for _, name := range []string{AttributeSource, AttributeArtifactID} {
+		text, err := heldString(held, name)
+		if err != nil {
+			return false, fmt.Errorf("decode the %s of plan %s: %w", name, id, err)
+		}
+		if at := slices.IndexFunc(stated, func(a attribute) bool { return a.name == name }); text != stated[at].text {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// fillPlanTaskMetadata fills only missing metadata of tasks already held, matched by slug.
+// An empty attester list records that none are required, unlike a nil list. An incoming
+// list can fill a nil list only if every attester task is already in the stored plan.
 func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 	byID := make(map[string]*PlanTask, len(held))
 	for i := range held {

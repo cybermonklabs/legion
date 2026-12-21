@@ -363,26 +363,30 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds.
+// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
+// names the attesting run's step record: a carried run gives a verdict in a generation it did not
+// start in, so the run is read in a's generation or the latest earlier one that holds it.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
 	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
-			task_block_id, attester_block_id, step_id)
+			task_block_id, attester_block_id, step_id, publication_pulls)
 		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
 			coalesce((select r.record->>'id' from step_starts r
-				where (r.issue, r.generation, r.task, r.kind, r.place, r.entry) = ($1,$2,$4,'step',$5,$6)
+				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
 					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
 					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
-				order by (r.block_id = attester.block_id) desc, r.starts desc limit 1), '')
+				order by (r.block_id = attester.block_id) desc, r.generation desc, r.starts desc limit 1), ''), '[]'::jsonb
 		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
 		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
 		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
 		left join plan_steps step on (step.issue, step.generation, step.task, step.position) = (key.issue, key.generation, key.attester, key.position)
 		on conflict (issue, generation, task, attester, position, task_block_id, attester_block_id) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
-		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id
+		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id,
+		publication_pulls = coalesce(task_attestations.publication_pulls, jsonb_build_array(
+			jsonb_build_object('repo', '', 'pull_request', 0, 'head', task_attestations.read_head, 'carried', true)))
 		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)
 		returning task_block_id, attester_block_id, step_id`,
 		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.Step).
@@ -410,7 +414,12 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		return 0, fmt.Errorf("read the saved attestation publications for task %s of %s: %w", a.Task, a.Issue, err)
 	}
 	if refresh || len(pulls) == 0 {
-		next, err := attestationPublicationPulls(ctx, tx, a, pulls)
+		previous := pulls
+		if previous == nil {
+			// A NULL list predates named publications. Its earlier verdict used the unnamed key.
+			previous = []AttestationPull{{Head: a.ReadHead, Carried: true}}
+		}
+		next, err := attestationPublicationPulls(ctx, tx, a, previous)
 		if err != nil {
 			return 0, err
 		}
@@ -421,6 +430,10 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 		}
 		pulls = next
 	}
+	return s.enqueueAttestationPublications(ctx, tx, a, due, pulls)
+}
+
+func (s *Postgres) enqueueAttestationPublications(ctx context.Context, tx pgx.Tx, a Attestation, due time.Time, pulls []AttestationPull) (int, error) {
 	payload := AttestationRecord{
 		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: a.Step, Entry: a.Entry,
 		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
@@ -428,9 +441,9 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	}
 	queued := 0
 	for _, pull := range pulls {
-		// A pass names only what this run read: a pull request carried from an earlier verdict
-		// takes a revocation, never a pass the run did not give it.
-		if pull.Carried && a.Verdict == "pass" {
+		// A pass or a read names only what this run read: a pull request carried from an earlier
+		// verdict takes a fail, which revokes its pass, and nothing the run did not give it.
+		if pull.Carried && a.Verdict != "fail" {
 			continue
 		}
 		payload.Repo, payload.PullRequest, payload.ReadHead = pull.Repo, pull.Number, pull.Head
@@ -442,12 +455,25 @@ func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Att
 	return queued, nil
 }
 
-// The attester's verdict proves its own read head and the input's passed head. Neither is
-// a webhook observation. The input's implementation run identifies the pull request of that pass.
-// Other pull requests keep their launch heads or the last head an earlier verdict published.
+// The attester's verdict proves its own read head and the input's passed head. A current input
+// pull request at that verified head takes precedence, including when the core took the head from
+// the pull request rather than an implementation report. Otherwise use the implementation's
+// end-run pull request: unlike the attester's launch selection, the implementation can open or
+// replace its pull request after it starts. Other pull requests keep their recorded heads.
 func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, previous []AttestationPull) ([]AttestationPull, error) {
 	var launch []AttestationPull
 	own, target := AttestationPull{Head: a.ReadHead}, AttestationPull{Head: a.SourceHead}
+	if a.Task != a.Attester {
+		current, err := pullRequestOfTask(ctx, tx, TaskID{issue: a.Issue, generation: a.Generation, id: a.Task}, "attestation input")
+		if err != nil {
+			return nil, err
+		}
+		if current != nil && current.HeadSHA == a.SourceHead {
+			target.Repo, target.Number = strings.ToLower(current.Repo), current.Number
+		}
+	}
+	haveTarget := target.Named()
+	var ended AttestationPull
 	err := tx.QueryRow(ctx, `with launched as (
 		select attestation_pulls, coalesce(nullif(given_pull_repo, ''), pr_repo) as repo,
 			coalesce(nullif(given_pull_number, 0), pr_number) as number
@@ -461,15 +487,18 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 	left join launched on true
 	left join lateral (
 		select pr_repo, pr_number from step_starts
-		where $7 <> $2 and issue = $1 and task = $7 and kind = 'step' and generation <= $5
+		where $10::boolean and $7 <> $2 and issue = $1 and task = $7 and kind = 'step' and generation <= $5
 			and (block_id = $9 or block_id = '' and entry > 0)
 			and record->>'type' = 'implementation' and run = 'ended' and end_commit = $8
 		order by generation desc, place desc, starts desc limit 1
 	) input on true`,
-		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step, a.Task, a.SourceHead, a.TaskBlockID).
-		Scan(&launch, &own.Repo, &own.Number, &target.Repo, &target.Number)
+		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step, a.Task, a.SourceHead, a.TaskBlockID, !haveTarget).
+		Scan(&launch, &own.Repo, &own.Number, &ended.Repo, &ended.Number)
 	if err != nil {
 		return nil, fmt.Errorf("read the launch of attestation step %q for task %s of %s: %w", a.Step, a.Task, a.Issue, err)
+	}
+	if !haveTarget {
+		target.Repo, target.Number = ended.Repo, ended.Number
 	}
 	pulls := make([]AttestationPull, 0, len(launch)+len(previous)+2)
 	add := func(pull AttestationPull, carried bool) {
@@ -489,8 +518,8 @@ func attestationPublicationPulls(ctx context.Context, tx pgx.Tx, a Attestation, 
 		pulls = append(pulls, AttestationPull{Head: a.ReadHead})
 	}
 	// Every pull request an earlier verdict of this key named stays in the list at the head last
-	// published there, so a later fail or read revokes its pass though this run did not read it; an
-	// earlier record that named no pull request is carried as one that names none.
+	// published there, so a later fail revokes its pass though this run did not read it; an earlier
+	// record that named no pull request is carried as one that names none.
 	for _, pull := range previous {
 		if pull.Named() {
 			add(pull, true)
@@ -555,22 +584,24 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	return nil
 }
 
+// Both boot replay and rename leave a key alone if its batch is still queued.
+const noQueuedAttestationBatchSQL = `not exists (select 1 from outbox o
+	where o.kind = '` + string(OutboxKindAttestationRecord) + `' and o.issue = a.issue
+		and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
+		and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
+		and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
+		and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)`
+
 // QueueOpenAttestations sends the current verdicts of open issues without rerunning their steps.
-// A verdict can be present locally without a Dispatch write, for example after a rollback. Skip
-// keys with a pending batch, which the outbox already orders before later writes of that key.
-// Once the batch is gone, a replay can repair a missing Dispatch record without changing a fact
-// Dispatch already holds. It returns the number of outbox rows, not the number of verdicts.
+// Skip verdicts without a step record and keys with a pending batch. A replay can repair a missing
+// Dispatch record without changing a fact Dispatch already holds. The count is of outbox rows.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`
-		where i.project = $1 and i.phase <> 'done'
-			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
-				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
-				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
-				and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
-				and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)
-		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
+		where i.project = $1 and i.phase <> 'done' and a.step_id <> ''
+			and `+noQueuedAttestationBatchSQL+`
+		order by a.issue, a.generation, a.task, a.attester, a.position`, project)
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
 	}

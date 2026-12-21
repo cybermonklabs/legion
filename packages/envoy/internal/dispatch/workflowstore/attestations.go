@@ -14,10 +14,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// Dispatch stores the testing and review verdicts the daemon reports from task_attestations.
+// Each verdict is a node linked to its issue. Its key is fixed when it is made (AttestationID).
+// Named pull requests use KindPullRequestAttestation and order writes by database time, then
+// attempt and entry. Unnamed verdicts use KindAttestation and order by attempt and entry alone.
+// A repeated fact adds no value tuple. Replacing it leaves the old verdict in the tuple log.
+//
+// These attributes supplement the issue, project, generation, task and report. The attester
+// and place name the attesting step in the plan. The two block IDs distinguish tasks that reuse
+// a slug. AttributeRun is the ID of the attesting step record, separate from the run's entry
+// and attempt, the attested task's head and the head the step read.
 const (
 	AttributeAttester        = "attester"
 	AttributeTaskBlockID     = "task_block_id"
@@ -45,9 +56,10 @@ var replaceableAttestationAttributes = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
 
-// AttestationWrite states the whole fact for one key. The optional block IDs distinguish tasks
-// that reuse a slug. PullRequest is nil when the write does not name a pull request.
-// Project comes from the issue, not from the request.
+// AttestationWrite states the whole fact for one key (AttestationID). Step is the attesting run's
+// step record ID, a UUID. Entry and Attempt are its entry and join attempt, zero or more.
+// SourceHead and ReadHead are commits. Report is the handoff UUID or "" where none was named.
+// PullRequest is nil when none was named. The route takes Project from the issue, not the request.
 type AttestationWrite struct {
 	Issue, Project                        string
 	Generation                            int64
@@ -64,6 +76,9 @@ type AttestationWrite struct {
 // Attestation is one attestation as its node holds it, with Writer and WrittenAt, the actor and
 // the moment of the write that last set its fact (the newest of its value tuples). Report is ""
 // where the attesting completion named no handoff.
+//
+// Attestation nodes keep evidence even after a task leaves the plan. With both block IDs in
+// the key, a late report can update its own fact without replacing evidence for a recreated task.
 type Attestation struct {
 	ID, Issue, Project                    string
 	Generation                            int64
@@ -97,9 +112,11 @@ func (attestation Attestation) Record() model.AttestationRecord {
 	return record
 }
 
-// AttestationID preserves the key of every record without a pull request. Escaping each block
-// ID separately keeps delimiters inside those IDs from changing the key. A named pull request
-// appends its lowercase repository and its number.
+// AttestationID keys a verdict by issue, plan generation, attested task, attesting task and the
+// attesting step's place. The task slugs cannot contain `/`. If either block ID is present, the
+// key adds both, escaped separately so delimiters in them cannot change the key's boundaries.
+// A named pull request appends its lowercase repository and number. Omitting both block IDs
+// and the pull request preserves the key older writers use.
 func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID != "" || attesterBlockID != "" {
@@ -176,8 +193,14 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 
 // IssueAttestations reads the plan and evidence in one statement so a plan change cannot pair
 // evidence with a plan from a different snapshot. If the latest plan of a generation has no task
-// block IDs (or no plan has arrived), only evidence without block IDs is visible. A plan with
-// block IDs requires both task slugs and their block IDs to match, without rechecking roles.
+// block IDs (or no plan has arrived), only legacy evidence is visible. Once that plan names any
+// block ID, evidence is visible only where it states both block IDs and they are the IDs that plan
+// gives its task and attester, without rechecking the roles at each place: a task the plan leaves
+// unidentified cannot tell its own legacy evidence from an earlier occurrence's.
+//
+// Verdicts sort by generation, attested task, attesting task, place, repository and pull request
+// number. The `part_of` lookups name the issue kind so they can use workflow_tuples_inbound. Each
+// result gets its writer and time from the newest asserted value tuple, not the `part_of` tuple.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
 	return readAttestations(ctx, q, issueKey, nil)
 }
@@ -199,6 +222,9 @@ func latestAttestationTuple(kind, id string) string {
 		order by seq desc limit 1`
 }
 
+// readAttestations serves IssueAttestations unless readBackNodeID names a single node. A write
+// reads its own node back without the plan filter: the plan that uses the evidence may not have
+// arrived yet or may no longer include the task.
 func readAttestations(ctx context.Context, q store.Queryer, issue string, readBackNodeID *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		with latest_plans as (
@@ -229,8 +255,9 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, readBa
 				or (not coalesce(p.scoped, false)
 					and coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '') = ''
 					and coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', '') = '')
-				or (p.ids->>(n.attributes->>'`+AttributeTask+`') = coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '')
-					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', ''))
+				or (n.attributes->>'`+AttributeTaskBlockID+`' <> '' and n.attributes->>'`+AttributeAttesterBlockID+`' <> ''
+					and p.ids->>(n.attributes->>'`+AttributeTask+`') = n.attributes->>'`+AttributeTaskBlockID+`'
+					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = n.attributes->>'`+AttributeAttesterBlockID+`')
 			)
 	`, issue, readBackNodeID)
 	if err != nil {
@@ -305,7 +332,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 		}
 	}
 	for _, field := range []struct{ name, value string }{{AttributeSourceHead, write.SourceHead}, {AttributeReadHead, write.ReadHead}} {
-		if !commitForm.MatchString(field.value) {
+		if !commitid.Valid(field.value) {
 			return "", nil, refusal(ErrAttestationInput, "%s %q is not a commit: %s", field.name, field.value, commitRule)
 		}
 	}

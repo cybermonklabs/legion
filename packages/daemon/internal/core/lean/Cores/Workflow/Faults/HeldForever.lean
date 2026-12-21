@@ -113,7 +113,7 @@ move, and the plant answers with nothing and leaves `a` none; at the merged head
 theorem controls :
     HasNextMove (step (heldAt mergeEvent) mergeEvent).1 "a" 2 ∧
       ¬ HasNextMove (mergedForever (heldAt mergeEvent) mergeEvent).1 "a" 2 ∧
-      ((step (heldAt mergeEvent) mergeEvent).2.getD 0 default).owe.reason = mergedWords ∧
+      ((step (heldAt mergeEvent) mergeEvent).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧
       (mergedForever (heldAt mergeEvent) mergeEvent).2 = [] ∧
       HasNextMove (step (heldAt closeEvent) closeEvent).1 "a" 2 ∧
       ¬ HasNextMove (closedForever (heldAt closeEvent) closeEvent).1 "a" 2 ∧

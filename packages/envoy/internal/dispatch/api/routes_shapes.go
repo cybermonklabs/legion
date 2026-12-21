@@ -250,8 +250,8 @@ type deliveryWindowQuery struct {
 
 // issueResultsQuery is GET /api/v1/issues/{key}/results's query.
 type issueResultsQuery struct {
-	// At replaces what every check of the issue is compared with by this one commit, 40
-	// lowercase hex characters; any other value is 400 INVALID_QUERY. The only read of GitHub it
+	// At replaces what every check of the issue is compared with by this one commit, a whole
+	// commit id (commitid.Valid); any other value is 400 INVALID_QUERY. The only read of GitHub it
 	// leaves is the check runs of a check CI proves, read at each open pull request head, or with
 	// none open the final head of the newest merged one.
 	At string `query:"at"`
@@ -597,8 +597,12 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
-	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	// CommandOutcomes includes failed accepted commands only for readers that can mark commands.
 	CommandOutcomes bool `query:"command_outcomes"`
+	// After is the cursor of an earlier read of the present (model.SessionAnswersResponse.Cursor):
+	// the read answers what changed since it (model.SessionAnswersChanges), and takes no Since and
+	// no MaxChars.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.
@@ -682,6 +686,9 @@ type artifactChangesQuery struct {
 // /api/v1/projects/{key}/artifacts/{slug}/versions/{number} and GET
 // /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}. None answers as_of.
 // GET /api/v1/artifacts/{id}/versions/{number} does (artifactVersionAsOfQuery).
+//
+// TaskIdentities adds block_id to plan tasks in a JSON response with blocks=true. The suffix is
+// the first version of the task's uninterrupted run up to the version requested.
 type artifactVersionQuery struct {
 	// Download, `true`, answers a download: `Content-Disposition: attachment` with the file's
 	// name, `Cache-Control: private, no-cache`, and a document as its Markdown rather than the
@@ -697,6 +704,9 @@ type artifactVersionQuery struct {
 	TaskIdentities bool `query:"task-identities"`
 }
 
+// artifactVersionAsOfQuery is GET /api/v1/artifacts/{id}/versions/{number}'s query:
+// artifactVersionQuery's keys and as_of. TaskIdentities has the same meaning as in
+// artifactVersionQuery.
 type artifactVersionAsOfQuery struct {
 	// Download is artifactVersionQuery's Download.
 	Download bool `query:"download"`

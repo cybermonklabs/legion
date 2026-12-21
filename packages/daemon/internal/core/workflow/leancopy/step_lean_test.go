@@ -1752,7 +1752,8 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			}
 			c.JoinedInputs = append(c.JoinedInputs, workflow.Input{Key: id, Head: head})
 		}
-		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation)
+		c.Wait = g.pick("", "", "", "", "", workflow.WaitJoin, workflow.WaitAgent, workflow.WaitAttestation,
+			workflow.WaitVerifying)
 		// A late review: the reviewer's request for changes at c1 already failed the first input and
 		// returned its work, and the reviewer has not completed yet.
 		late := phase == workflow.Reviewing && r.IntN(2) == 0
@@ -3008,7 +3009,7 @@ func caseAttesting() workflow.State {
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
 			{Task: "b", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-b", Entry: 2, Given: true},
-			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Entry: 1, StepID: "run-c", Given: true},
 			{Task: "d", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-d", Entry: 3, Given: true},
 		},
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Commit: "a1", Record: "rec-a",
@@ -3171,6 +3172,8 @@ func stepCases() []stepCase {
 	mergedOther := caseAt(2, false)
 	mergedOther.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42,
 		MergedIntoIssueBase: true}
+	mergedToMain := caseAt(2, false)
+	mergedToMain.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h7", Repo: genRepo, Number: 42}
 	mergedInto := caseAt(2, false)
 	mergedInto.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "h2", Repo: genRepo, Number: 42,
 		MergedIntoIssueBase: true}
@@ -3341,6 +3344,11 @@ func stepCases() []stepCase {
 					t.Fatalf("the failure told %+v, owed %+v and left a %s, c waiting %q, %d told; want d told, a's work owed back with its failure at a1, a running, c waiting for attestation and one head told",
 						tell, owed, s.Tasks[0].State, s.Tasks[2].Wait, len(s.Told))
 				}
+				if !slices.ContainsFunc(s.Evidence, func(a workflow.Attestation) bool {
+					return a.Task == "a" && a.Attester == "c" && a.Verdict == workflow.VerdictFail && a.StepID == "run-c"
+				}) {
+					t.Fatalf("evidence %+v: want c's failure of a to name run-c", s.Evidence)
+				}
 			},
 		},
 		{
@@ -3472,7 +3480,7 @@ func stepCases() []stepCase {
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the merge at another head", effects[1], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectEndStep)
 				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-					"If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
 				o, end := effects[1][0].Owe, effects[1][2].Step
 				if o.Place != 2 || o.Role != workflow.Implementer || o.Reason != words || o.Report != (workflow.Handoff{}) ||
 					end.Result != workflow.ResultFailed || end.ReturnedTo != 2 || states[1].Tasks[0].At != 2 {
@@ -3565,7 +3573,25 @@ func stepCases() []stepCase {
 				want := mergedOther
 				want.LastEffect = 1
 				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
-					"If h7 holds your work, complete again with a report whose head is h7; otherwise your architect decides this issue's phase."
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
+				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
+					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
+						r, states[0], words)
+				}
+			},
+		},
+		{
+			// A pull request merged to main at h7 holds no completion at h2; it is refused with words naming h7
+			// and the route that works (tell the architect, stop_task, plan version).
+			name:   "merged_to_main_other_head_refused",
+			start:  mergedToMain,
+			events: []workflow.Event{workflow.NewReport(200, implemented)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the completion at another head than the one merged to main", effects[0], workflow.EffectRefuse)
+				want := mergedToMain
+				want.LastEffect = 1
+				words := "pull request " + genRepo + "#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " +
+					"If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
 				if r := effects[0][0].Refuse; r.Status != 409 || r.Code != "HANDOFF_NO_PULL_REQUEST" || r.Words != words || !reflect.DeepEqual(states[0], want) {
 					t.Fatalf("the completion was answered %+v and left %+v; want 409 HANDOFF_NO_PULL_REQUEST %q and the state as it was but for LastEffect 1",
 						r, states[0], words)

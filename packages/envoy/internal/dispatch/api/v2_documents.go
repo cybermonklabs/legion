@@ -1128,6 +1128,9 @@ func (s *server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // artifactVersionV2Query is GET /api/v2/artifacts/{id}/versions/{number}'s query.
+//
+// TaskIdentities adds block_id to plan tasks in a JSON response with include=blocks. The suffix
+// is the first version of the task's uninterrupted run up to the version requested.
 type artifactVersionV2Query struct {
 	// Download answers a download: Content-Disposition: attachment with the file's name,
 	// Cache-Control: private, no-cache, and a document as its Markdown.

@@ -39,17 +39,13 @@ func replayNamedSubtests(t *testing.T) {
 	// the read's point. A newer live synchronize waits at the start of its apply.
 	// The apply hook releases it once the recorder's handlers have recorded the pull request, inside the recorder's
 	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts take the identity lock
-	// before any fact lock, so pg_locks shows that wait). The kept facts apply before the live
-	// synchronize, and the final record holds its head.
+	// synchronize waits on the pull request's identity lock (the row's facts skip the fact lock
+	// throughout the transaction, so pg_locks shows that wait). The kept facts apply before the
+	// live synchronize, and the final record holds its head.
 	//
-	// The row's facts take no fact lock of their own (TestHooks.Unserialized), but the workflow
-	// runner each applies through takes it (workflowcore's LockComposition) after the identity lock,
-	// inside the fact's transaction, the recorder's included. So the test holds no fact lock: a hold
-	// across the recorder's transaction stops the recorder at the runner while the hold waits for the
-	// live synchronize, which waits on the recorder's identity lock. A replay of the kept facts in a
-	// transaction of its own after the recorder commits takes the identity lock behind the live
-	// synchronize, which waits on it from before the commit, and so applies after it.
+	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
+	// identity lock behind the live synchronize, which waits on it from before the commit, and so
+	// applies after it.
 	//
 	// The live synchronize can overtake the retained facts if replay releases the recorder's key.
 	t.Run("order", func(t *testing.T) {

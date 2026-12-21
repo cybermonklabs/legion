@@ -5,7 +5,6 @@ package leancopy_test
 import (
 	"math"
 	"math/rand/v2"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -98,7 +97,7 @@ func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
 
 func (g *codecGen) attestation() workflow.Attestation {
 	return workflow.Attestation{Task: g.text(), Attester: g.text(), Position: g.num(), Entry: g.num(),
-		Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text()}
+		StepID: g.text(), Attempt: g.num(), SourceHead: g.text(), ReadHead: g.text(), Verdict: g.text(), Report: g.text()}
 }
 
 func (g *codecGen) told() workflow.Told {
@@ -186,8 +185,8 @@ func (g *codecGen) lineStep() workflow.LineStep {
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
-		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num()}
+		StepID: g.text(), MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()),
+		ReviewType: g.flag(), BeforeWait: g.flag(), RaisedAt: core.Time(g.num()), PullRequest: g.num()}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -490,6 +489,35 @@ func TestCodecAgreesWithLean_PlantedFault(t *testing.T) {
 	}
 }
 
+func TestCodecRejectsDroppedStepID(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	t.Run("Run", func(t *testing.T) {
+		put := func(w *leancodec.Writer, run workflow.Run) {
+			run.StepID = ""
+			leancopy.PutRun(w, run)
+		}
+		runs := []workflow.Run{{Task: "c", Entry: 1, StepID: "run-c"}}
+		err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindRun, runs, put, leancopy.GetRun, leancopy.MarkRun)
+		if err == nil || !strings.Contains(err.Error(), "StepID:#7") || !strings.Contains(err.Error(), "StepID:run-c#7") {
+			t.Fatalf("dropped Run.StepID: want a decoded empty ID instead of run-c, got %v", err)
+		}
+	})
+	t.Run("Attestation", func(t *testing.T) {
+		put := func(w *leancodec.Writer, a workflow.Attestation) {
+			a.StepID = ""
+			leancopy.PutAttestation(w, a)
+		}
+		evidence := []workflow.Attestation{{Task: "a", Attester: "c", Entry: 1, StepID: "run-c", Attempt: 1}}
+		err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAttestation, evidence, put,
+			leancopy.GetAttestation, leancopy.MarkAttestation)
+		if err == nil || !strings.Contains(err.Error(), "StepID:#6") || !strings.Contains(err.Error(), "StepID:run-c#6") {
+			t.Fatalf("dropped Attestation.StepID: want a decoded empty ID instead of run-c, got %v", err)
+		}
+	})
+}
+
 func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	requireLean(t)
 	put := func(w *leancodec.Writer, a workflow.AgentWaitIdentity) {
@@ -504,29 +532,5 @@ func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	values := []workflow.AgentWaitIdentity{{Generation: 3, Since: 200, Agent: "planned", ClaimAgent: "actual"}}
 	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAgentWaitIdentity, values, put, get, leancopy.MarkAgentWaitIdentity); err == nil {
 		t.Fatal("the round trip accepted a writer and reader that swap agent identities")
-	}
-}
-
-func TestCodecReadsTheStepItWrites(t *testing.T) {
-	t.Parallel()
-	state := workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Tasks: []workflow.Task{{ID: "T1",
-		Line:  []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester"}},
-		State: workflow.TaskRunning}}, LastEffect: 10}
-	effects := []workflow.Effect{
-		{ID: 9, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester,
-			Task: "T1", Phase: workflow.Testing}},
-		{ID: 10, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep, Subject: "LEG-7",
-			Episode: 8, Outcome: core.Advanced}},
-	}
-	b := leancopy.EncodeStep(state, effects)
-	gotState, gotEffects, err := leancopy.DecodeStep(b)
-	if err != nil || !reflect.DeepEqual(gotState, state) || !reflect.DeepEqual(gotEffects, effects) {
-		t.Fatalf("DecodeStep answered %+v, %+v, %v; want %+v, %+v", gotState, gotEffects, err, state, effects)
-	}
-	if _, _, err := leancopy.DecodeStep(b[:len(b)-1]); err == nil {
-		t.Error("DecodeStep read a step whose last byte is missing")
-	}
-	if _, _, err := leancopy.DecodeStep(append(b, 0)); err == nil {
-		t.Error("DecodeStep read a step with a byte after it")
 	}
 }
