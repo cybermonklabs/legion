@@ -3,7 +3,7 @@ import { askTurn } from "./ask-turn";
 import { answeredWaitingOn, askWaitingOnPerson, type InboxListRow } from "./list-row";
 import { isSnoozed } from "./snooze";
 
-/** Where a row sits: whose turn it is, or the Later band the reader deferred it into. */
+/** Where a row sits: whose turn it is, or the Snoozed band (`later`) the reader deferred it into. */
 export type InboxSection = AskTurn | "later";
 
 /**
@@ -20,7 +20,7 @@ export const INBOX_SECTIONS = ["human", "agent", "later"] as const;
 const SECTION_TITLES: Record<InboxSection, string> = {
   agent: "Waiting on agents",
   human: "Waiting on you",
-  later: "Later",
+  later: "Snoozed",
 };
 
 /** The viewer's own rows: asks the server says wait on their lowercase login
@@ -109,12 +109,12 @@ export function sectionTitles(
 /**
  * Which **Waiting on** band a row belongs to. A snooze the reader set wins over everything: the
  * whole point of deferring an ask is that the agent answering it does not pull it back onto the
- * list, so a row inside its snooze window is in Later whatever its turn, its assignee, or how
+ * list, so a row inside its snooze window is in Snoozed whatever its turn, its assignee, or how
  * recently anyone replied. Every other ask sits under whose turn it is, whoever the filter
  * listed it for; an ask the inbox lists without a turn belongs to no band.
  *
  * A thread row is a write nobody but the reader can deal with, so it waits on them: `human`.
- * Nothing snoozes a thread, so none of them is ever in Later, and nor is an answered ask.
+ * Nothing snoozes a thread, so none of them is ever in Snoozed, and nor is an answered ask.
  */
 export function sectionOf(row: InboxListRow, now: number): InboxSection | undefined {
   if (row.kind !== "ask") return "human";
