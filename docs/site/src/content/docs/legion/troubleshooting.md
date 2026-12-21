@@ -2266,6 +2266,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   When no start or end arrives, the next sweep asks the agent.
   **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
   **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
+- **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
+  with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
+  its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
+  If a suspension was waiting for the turn to end, it takes effect first.
+  If the worker is still streaming or does not answer, the claim stays working and the next sweep
+  asks again while the task is still eligible.
 - **`supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of
   this task, whose result settles the task`** is a re-send of a task whose first prompt Oh My Pi
   acknowledged and is still preparing: its pre-turn work, such as a memory recall, outlasted the

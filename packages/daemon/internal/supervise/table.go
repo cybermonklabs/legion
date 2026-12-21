@@ -1981,10 +1981,8 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 // observe is the runtime's sweep. A live process in a ready or idle claim is also the retry of a
 // delivery that is waiting — after a refusal, a prompt that started no turn, or a missing
 // connection — when nothing else will come: the retry is bounded by the sweep's interval and by
-// the prompt budget, never made on the spot. In a working claim it asks whether the turn is over
-// where a mark arms the question (askTurnOver): the turn an earlier daemon saw start, when the
-// last ask went unanswered, and a turn recorded from the agent's word (recordAgentTurn), at every
-// sweep until the agent says it is not streaming or the turn's own start is read.
+// the prompt budget, never made on the spot. In a working claim the sweep can recover an unread
+// phase task whose turn-end frame never arrives (askTurnOver).
 func observe(m *Machine, ctx context.Context, ev Event) error {
 	return m.judge(ctx, ev.(RuntimeObservation).Observation, func(ctx context.Context) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
@@ -2050,24 +2048,24 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 // process lives, and an operator should see that.
 const unansweredAsksWarn = 3
 
-// askTurnOver asks the agent of a working claim whether its turn is still running, and ends it
-// when the agent says it is not, where one of two marks arms the question: a restored claim's
-// (askFirst), whose turn an earlier daemon saw start, and busyTurn, whose turn the agent said it
-// was in — by a busy answer, or when asked before a phase task's adoption — and whose start no
-// frame has shown (recordAgentTurn). An ask the agent does not answer says nothing about the turn:
+// askTurnOver asks the agent of a working claim whether its turn is still running. askFirst marks
+// a turn restored from the store; busyTurn marks a turn the agent reported before the daemon read
+// its start (recordAgentTurn). An ask the agent does not answer says nothing about the turn:
 // the claim stays working, the question stays armed, and the next sweep asks again. Taken as "not
 // streaming", it would end a turn still running and set the claim idle, and the sweep would then
 // send the task into the busy agent every interval.
 //
-// An agent that says it is streaming answers askFirst's question for good: the agent is still in
-// the turn an earlier daemon saw start, and that turn's own end ends it (turnEnded). It does not
-// answer busyTurn's: the record stands on the agent's word alone, and the turn may send no frame
-// this daemon reads, so the question stays armed and the next sweep asks again, until the turn's
-// own start disarms it (turnStartedWhileBusy) or the agent says it is in no prompt. At the pin a
+// A streaming answer disarms askFirst: the restored turn was still running when asked. Its
+// agent_end normally ends it (turnEnded). That answer does not disarm a check for a held phase task.
+// Nor does it disarm busyTurn: the record stands on the agent's word alone, and the turn may send
+// no frame this daemon reads. The next sweep asks again, until the turn's own start disarms the
+// mark (turnStartedWhileBusy) or the agent says it is in no prompt. At the pin a
 // session counts as streaming from a prompt's admission through its turn, pre-turn work such as a
 // memory recall included, so the ask does not end a turn still being prepared. So a claim recorded
 // working from the agent's word is bounded by one sweep after its agent stops streaming, by the
 // stall backstop from the step the record wrote, and by a death.
+//
+// A turn can lose its end even after the daemon reads its start or restores it from the store.
 //
 // A turn that is over is ended through turnEnded, which clears askFirst and busyTurn with the
 // turn. The agent is in no prompt, so no prompt of the task it acknowledged has a result still to
@@ -2076,28 +2074,36 @@ const unansweredAsksWarn = 3
 // (TurnsEnded), so the daemon posts it to the issue's other claims, whose phase tasks may have
 // been held for this turn (its wakeIssue).
 func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
-	if !m.askFirst && !m.busyTurn {
-		return nil
+	reconcile := !m.askFirst && !m.busyTurn
+	if reconcile {
+		p := m.claim.Pending
+		if p == nil || p.Phase == "" || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() ||
+			m.compacting != nil || m.awaitsResult() {
+			return nil
+		}
+		if _, open := m.claim.OpenTurn(); !m.turnStartRead && !open {
+			return nil
+		}
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
 		// No shim yet (a sweep before its hello): the hello asks.
 		return nil
 	}
-	unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
-	over := "supervise: the turn an earlier daemon saw start is over"
-	if m.busyTurn {
-		unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
-		over = "supervise: the agent is in no prompt; the turn it reported is over"
-	}
 	streaming, answered := m.streaming(ctx, conn)
 	if !answered {
-		m.unansweredAsks++
-		level := slog.LevelInfo
-		if m.unansweredAsks >= unansweredAsksWarn {
-			level = slog.LevelWarn
+		if m.askFirst || m.busyTurn {
+			m.unansweredAsks++
+			level := slog.LevelInfo
+			if m.unansweredAsks >= unansweredAsksWarn {
+				level = slog.LevelWarn
+			}
+			unanswered := "supervise: the agent did not say whether the turn an earlier daemon saw start is over; the claim stays working and the next sweep asks again"
+			if m.busyTurn {
+				unanswered = "supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again"
+			}
+			m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
 		}
-		m.log.Log(ctx, level, unanswered, "unanswered", m.unansweredAsks)
 		return nil
 	}
 	m.unansweredAsks = 0
@@ -2108,10 +2114,20 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		m.askFirst = false
 		return nil
 	}
-	if m.awaitsResult() {
-		m.log.Info(over, "outstanding", m.outstanding)
+	if reconcile {
+		p := m.claim.Pending
+		m.log.Info("supervise: the agent is in no prompt; a turn that held an unread phase task is over",
+			"delivery", p.ID, "phase", string(p.Phase))
 	} else {
-		m.log.Info(over)
+		over := "supervise: the turn an earlier daemon saw start is over"
+		if m.busyTurn {
+			over = "supervise: the agent is in no prompt; the turn it reported is over"
+		}
+		if m.awaitsResult() {
+			m.log.Info(over, "outstanding", m.outstanding)
+		} else {
+			m.log.Info(over)
+		}
 	}
 	m.forgetOutstanding()
 	return turnEnded(m, ctx, ev)
@@ -3044,11 +3060,10 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // decided and recorded as turnStarted decides and records a start (beginTurn): when the turn began
 // (Claim.LastTurnStart), the confirmation of the pending task where the start is its turn —
 // among them the late start of a prompt of the task still outstanding (Machine.outstanding), which
-// is the turn the agent was preparing or running — the durable write and the turn's step. The
-// record's own question is answered by this start, so the mark goes and the sweep stops asking
-// (askTurnOver): the turn's agent_end ends it from here. It writes no second start line, since
-// recordAgentTurn wrote the turn's one, and names the delivery it confirms in a line of its own
-// instead (busyTurnBegun).
+// is the turn the agent was preparing or running — the durable write and the turn's step.
+// This start answers the question armed by the busy report (askTurnOver). It writes no second
+// start line, since recordAgentTurn already wrote one, and names the delivery it confirms in a
+// line of its own (busyTurnBegun).
 //
 // The other two are a claim working for a compaction with no turn under it: the one this daemon
 // took (Machine.compacting), and one a daemon restart restored working with its times showing no

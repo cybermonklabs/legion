@@ -119,6 +119,7 @@ go_test(
         "look_task_test.go",
         "machine_test.go",
         "main_test.go",
+        "missed_turn_end_test.go",
         "news_meets_entry_test.go",
         "nul_event_test.go",
         "nul_session_test.go",
