@@ -289,6 +289,29 @@ theorem starts_waitMember_eq (id : String) (st : Stepping) (t : Task) (place : I
 
 /-! ## A group's entry removes no task's start -/
 
+private theorem starts_endUnnamedGroupRun (id : String) (named : Nat) (st : Stepping) (r : OpenRun) :
+    starts id (endUnnamedGroupRun named st r) = starts id st := by
+  unfold endUnnamedGroupRun
+  split
+  · rfl
+  · unfold endRunStopped
+    dsimp only
+    split <;> simp only [starts, count_emit, count_mootOwed _ (moot_not_start id)] <;> kinds
+
+/-- Retirement emits only withdrawals and stopped run ends, not starts. -/
+theorem starts_endGroupEntryRuns (id : String) (st : Stepping) (t : Task) (last : Int64) :
+    starts id (endGroupEntryRuns st t last) = starts id st := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping),
+      starts id (rs.foldl (endUnnamedGroupRun st.effects.length) x) = starts id x := by
+    intro rs
+    induction rs with
+    | nil => intro x; rfl
+    | cons r rs ih =>
+      intro x
+      exact (ih _).trans (starts_endUnnamedGroupRun id _ x r)
+  exact walk _ _
+
+
 theorem starts_enterMember_ge (id : String) (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
     (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) :
     starts id st ≤ starts id (enterMember st t p mb c reason told fa fd) := by
@@ -318,7 +341,7 @@ theorem starts_enterGroup_ge (id : String) (st : Stepping) (t : Task) (mb : Bool
   dsimp only
   refine Nat.le_trans ?_ (starts_enterMembers_ge id _ _ _ _ _ _ _)
   rw [starts_mootAgentTask]
-  exact Nat.le_refl _
+  exact Nat.le_of_eq (starts_endGroupEntryRuns id st t _).symm
 
 /-- A member's entry at a step that is neither its acceptance nor its merge owes or holds the task's start: a held
 start where its agent is busy (`waitMember`), else the start `enterReady` owes. -/
@@ -342,20 +365,19 @@ it remove no start, and the members after it remove none (`starts_enterMembers_g
 theorem starts_enterGroup_lt (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enterGroup st t mb c reason ended) := by
-  obtain ⟨ps, hps⟩ : ∃ ps, groupOf { t with groupTaken := [], groupReturnTo := 0 } = t.«at» :: ps := by
-    unfold groupOf
-    split
-    · exact ⟨[], rfl⟩
-    · exact ⟨_, rfl⟩
+  obtain ⟨ps, hps⟩ := groupOf_head t
   unfold enterGroup
   simp only [hps, enterMembers]
   refine Nat.lt_of_lt_of_le ?_ (starts_enterMembers_ge _ _ _ _ _ _ _ _)
+  let B := endGroupEntryRuns st t ((t.«at» :: ps).getLastD t.«at»)
   have h := starts_enterMember_lt
-    (mootAgentTask { st with
-      s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
+    (mootAgentTask { B with
+      s.tasks := putTask B.s.tasks (taskIndex B.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } }
       t.id Core.EntrySuperseded)
     { t with groupTaken := [], groupReturnTo := 0 } t.«at» mb c reason ended false default ha hm
   rw [starts_mootAgentTask] at h
+  change starts t.id B < _ at h
+  rw [starts_endGroupEntryRuns] at h
   exact h
 
 /-- Entering a task at a step place that is neither its acceptance, its retro nor its merge owes or holds the task's
