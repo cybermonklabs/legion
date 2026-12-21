@@ -110,6 +110,7 @@ REPO.bazel     quality-class=config
 *.bzl          quality-class=config
 
 # Single files that their kind does not name.
+.github/ci-tools/gh                               quality-class=shell
 tests/models/**/faults/*.patch                     quality-class=test-data
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script

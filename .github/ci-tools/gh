@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stock gh discovers repositories through git remote -v. Hide only the
+# cache route from gh and its children, without changing the caller's Git.
+count=${GIT_CONFIG_COUNT-0}
+case "$count" in
+    ''|*[!0-9]*) ;;
+    *)
+        i=0
+        while [ "$i" -lt "$count" ] 2>/dev/null; do
+            # Only the generated index is parsed by eval, not the pair's data.
+            eval "key=\${GIT_CONFIG_KEY_$i-} value=\${GIT_CONFIG_VALUE_$i-}"
+            if [ "$key" = include.path ] && [ "$value" = /etc/git-cache/routes.gitconfig ]; then
+                export "GIT_CONFIG_VALUE_$i=/dev/null"
+            fi
+            i=$((i + 1))
+        done
+        ;;
+esac
+exec /usr/local/libexec/gh-real "$@"

@@ -118,7 +118,7 @@ RUN set -eu; \
     fetch "$t/gh.tar.gz" "$gh_url"; \
     echo "${gh_sha256}  $t/gh.tar.gz" | sha256sum --check --strict; \
     tar -xzf "$t/gh.tar.gz" -C "$t" "gh_${GH_VERSION}_linux_${gh_arch}/bin/gh"; \
-    install -m 0755 "$t/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/bin/gh; \
+    install -D -m 0755 "$t/gh_${GH_VERSION}_linux_${gh_arch}/bin/gh" /usr/local/libexec/gh-real; \
     fetch "$t/yq" "$yq_url"; \
     echo "${yq_sha256}  $t/yq" | sha256sum --check --strict; \
     install -m 0755 "$t/yq" /usr/local/bin/yq; \
@@ -131,6 +131,11 @@ RUN set -eu; \
     rm -rf "$t"
 
 ENV LANG=C.UTF-8
+
+COPY --chmod=0755 gh /usr/local/bin/gh
+RUN --network=none --mount=type=tmpfs,target=/etc/git-cache \
+    --mount=type=bind,source=gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
+    bash /tmp/gh-routing_test.sh
 
 # The image's own test: every program this file installs runs, at the version it pins where it
 # pins one, for the architecture the build is for. A program a later edit drops from a list above
@@ -153,7 +158,7 @@ RUN set -eu; \
     scratch=$(mktemp -d); \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     rm -rf "$scratch"; \
-    for program in /usr/bin/file /usr/local/bin/gh /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
+    for program in /usr/bin/file /usr/local/libexec/gh-real /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
       file -L "$program" | grep -F "$(case "$machine" in x86_64) echo x86-64 ;; aarch64) echo aarch64 ;; esac)" \
         || { echo "$program is not built for $machine" >&2; exit 1; }; \
     done; \
