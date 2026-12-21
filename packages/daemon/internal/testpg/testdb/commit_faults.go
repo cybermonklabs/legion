@@ -40,7 +40,7 @@ const (
 // and a test waits on it only through Met. Arming a fault while another is still pending fails the
 // test.
 //
-// The URL comes from listenProxy, as Delayed's does, and its refusals print no value of the DSN.
+// The URL comes from listenProxy, whose refusals print no value of the DSN.
 // Every connection through the proxy closes when the test's context ends, before any cleanup
 // runs, and the close drops any bytes a fault holds, so a hold of an hour never holds the test's
 // end, even where a cleanup waits for the connection a held Commit has (a pool's Close). The

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -176,6 +177,23 @@ func windowStatusContexts(s cistore.Summary) []string {
 		contexts[index] = status.Context
 	}
 	return contexts
+}
+
+// windowPullRequestCheckRuns is each check run of the reduced view s as the window's readiness
+// reads one (mergewindow.CheckRun), in name order: its App (cistore.CheckRunRef.AppID, 0 for
+// none), its conclusion, and whether s groups it failed or cancelled. A required check that the
+// rules pin to an App is judged by its App's run alone, which the four lists of
+// windowCheckResults, merging every producer of a name, cannot tell. nil where s holds no run.
+func windowPullRequestCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
+	if len(s.CheckRuns) == 0 {
+		return nil
+	}
+	runs := make([]mergewindow.CheckRun, len(s.CheckRuns))
+	for k, ref := range s.CheckRuns {
+		runs[k] = mergewindow.CheckRun{Name: ref.Name, Conclusion: ref.Conclusion, App: int64(ref.AppID),
+			Failed: slices.Contains(s.Failed.Checks, ref.Name) || slices.Contains(s.Cancelled.Checks, ref.Name)}
+	}
+	return runs
 }
 
 // applyWindowChecks is held once in, a newer or mixed observation, is applied whole.

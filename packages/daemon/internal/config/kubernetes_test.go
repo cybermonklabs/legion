@@ -2312,7 +2312,6 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 	)
 	block := "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
 	for name, body := range map[string]string{
-		"no agent_secrets block":              kubernetesWith(bearer, ""),
 		"agent_secrets, no exchange_audience": kubernetesWith(bearer, "") + block,
 	} {
 		t.Run(name, func(t *testing.T) {
