@@ -286,7 +286,7 @@ type Runtime struct {
 	dispatchTokenClaims map[claim.Token]string
 	// dispatchTokenUnread is, by claim, the incarnation a reconciliation adopted whose generation no
 	// observation has yet read running (adopt, observeDispatchToken): until it is read, its claim's
-	// entry of dispatchTokenClaims is unknown. A launch's start, forget and forgetIf drop it with the
+	// entry of dispatchTokenClaims is unknown. A launch's join, forget and forgetIf drop it with the
 	// rest of the claim's entries. dispatchTokensReconciled is whether a reconciliation has adopted
 	// every known claim that names a process (ReconcileOrphans). Both say whether LiveLaunches is
 	// complete (DispatchTokens' Complete), under dispatch_token_broker alone.

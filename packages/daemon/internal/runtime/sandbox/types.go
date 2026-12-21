@@ -695,10 +695,13 @@ type DispatchCredential struct {
 // launcher deletes those files with the generation, so a token handed to a role lives exactly as
 // long as the generation it was handed to.
 //
-// Complete is whether LiveLaunches counts every live generation: true once a reconciliation has
-// adopted every known claim that names a process, and each claim it adopted has been read running
-// or has left the watch. A restarted daemon learns an earlier daemon's generations only from those
-// reads, so until then LiveLaunches can be lower than the generations that carry a token.
+// Complete is whether LiveLaunches counts the current generation of every claim: true once a
+// reconciliation has adopted every known claim that names a process, and each claim it adopted has
+// been read running, has left the watch or has been launched again. A restarted daemon learns an
+// earlier daemon's generations only from those reads, so until then LiveLaunches can be lower than
+// the generations that carry a token. It can be true for a short time while a process its claim has
+// let go still holds a token: between a relaunch's start and the earlier process's stop, or after
+// a daemon stopped in the middle of a launch. The claim's next launch stops that process.
 type DispatchTokens struct {
 	TransitionLaunches   int
 	LastTransitionLaunch time.Time

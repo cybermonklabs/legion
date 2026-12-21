@@ -456,3 +456,27 @@ func TestALaunchOfThisDaemonCompletesAnUnreadClaim(t *testing.T) {
 		t.Fatalf("after this daemon launched both adopted claims, with no observation, the count is %+v, want 2, complete, and 2 transition launches", got)
 	}
 }
+
+// The minute sweep reads its claims before it reconciles, so it can adopt a claim's earlier
+// locator after a relaunch let the claim go (forget) and before the relaunch records its own. A
+// relaunch whose pod ended records its locator with no start (Launch's ended path, which calls
+// join alone), and that leaves no unread entry of the earlier locator to keep the count
+// incomplete until the next restart.
+func TestARelaunchAfterAStaleAdoptionLeavesNoUnreadClaim(t *testing.T) {
+	t.Parallel()
+	g, tester, _ := beforeTheBroker(t)
+	r2 := restartedUnder(t, g, dispatchBroker(testTransitionToken), tester)
+	r2.forget(tester.Claim)
+	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: tester.Claim, Locator: &tester}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if got := r2.DispatchTokens(); got.Complete {
+		t.Fatalf("with the earlier locator adopted and not read the count is %+v, complete", got)
+	}
+	relaunched := tester
+	relaunched.Incarnation = tester.Incarnation + "-relaunched"
+	r2.join(relaunched)
+	if got := r2.DispatchTokens(); !got.Complete {
+		t.Fatalf("after the relaunch recorded its own locator the count is %+v, not complete: the earlier locator's unread entry is left", got)
+	}
+}

@@ -28,11 +28,15 @@ func (o *observer) mark(token claim.Token) {
 
 // join records loc as its claim's incarnation and, under a running Observe, evaluates it at once
 // against the synced stores: a process that died while no runtime watched it is reported the
-// moment the runtime is told of it.
+// moment the runtime is told of it. It drops the claim's unread entry (dispatchTokenUnread), which
+// named an incarnation this one replaces: a launch that starts counts its own generation
+// (launchedDispatchToken), one whose pod ended starts none, and a sweep that read its claims
+// before this launch may have adopted the earlier locator after the launch let it go.
 func (r *Runtime) join(loc runtime.Locator) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.watch[loc.Claim] = loc
+	delete(r.dispatchTokenUnread, loc.Claim)
 	if r.observer != nil {
 		r.observer.mark(loc.Claim)
 	}
@@ -195,7 +199,6 @@ func (r *Runtime) launchedDispatchToken(loc runtime.Locator, carried bool) {
 		return
 	}
 	r.mu.Lock()
-	delete(r.dispatchTokenUnread, loc.Claim)
 	live, moved := r.keepDispatchToken(loc.Claim, loc.Incarnation, carried)
 	if carried {
 		r.transitionLaunches++
