@@ -382,10 +382,8 @@ func issueWriteLocks[Step plannedWrite](steps []Step) []string {
 	return slices.Compact(keys)
 }
 
-// locksHeld reports whether held, in key order, holds every owner lock that steps need
-// (issueWriteLocks).
-func locksHeld[Step plannedWrite](held []string, steps []Step) bool {
-	for _, lock := range issueWriteLocks(steps) {
+func locksHeld(held, needed []string) bool {
+	for _, lock := range needed {
 		if _, locked := slices.BinarySearch(held, lock); !locked {
 			return false
 		}

@@ -81,16 +81,26 @@ it, at any depth and in any project. The deployment lists those projects
 
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
-In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
+A child runs in Legion if it or a same-project ancestor carries the `legion` label.
+In a project on the parent-status rule's list, Dispatch limits who can change a Legion child's status.
 The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
 Repeating Todo on a child already in Todo does not start another run.
-Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
-Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
+Dispatch applies the same status checks to each issue in an `include_children` cascade.
+In listed projects, only a person or the project's proven controller can park a Legion child or move a Legion root to Backlog.
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
+In all other projects, Dispatch refuses proven agent sessions that move Legion work to Done, Triage, Backlog or Icebox.
+The project's proven daemon, its proven controller and a person keep their status authority there.
 Removing the `legion` label from any issue also needs a person or the project's controller.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
 When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
+
+In every project, an architect can move an issue within one Legion tree only if its broker credential proves the current architect of both parent chains.
+An architect cannot detach a Legion child, give it to another tree, or use `unlink_children` to detach it.
+A person or the project's proven controller can make those moves.
+To bring unheld work into a live tree, use Legion's `take_in`, not a change to the issue's `parent` field.
+Use `include_children` if the issue has open descendants.
+The issue keeps its agreed checks. The move does not record a passing result.
 
 Before the page closes an issue with an open child, it asks Dispatch what the close would do,
 even in a project that does not enforce the rule. If the close needs no confirmation, the page

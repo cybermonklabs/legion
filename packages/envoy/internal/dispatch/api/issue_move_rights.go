@@ -1,0 +1,95 @@
+package api
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const issueMoveRightsText = "In every project, an architect cannot detach or give away a Legion child, including with unlink_children. " +
+	"Use Legion's take_in to attach work to a Legion tree. A move within a tree needs the proven current architect of both parent chains. " +
+	"A person or the project's proven controller can move, attach or detach work. A refusal is 403 TREE_MOVE_NOT_PERMITTED. "
+
+var issueMoveRefusal = apicode.Refusal{Condition: apicode.TreeMoveForbidden, Code: apicode.TreeMoveNotPermitted}
+
+func authorizeIssueMove(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, knownController bool) (controller bool, err error) {
+	if !step.changesParent() || personOrStatusRepair(writer) || writer.provesProjectDaemon(step.project) {
+		return false, nil
+	}
+	var session string
+	if writer.callerProject == "" || writer.callerProject == step.project {
+		session = provenIssueWriterSession(writer)
+	}
+	before, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentBefore, nil, session)
+	if err != nil {
+		return false, err
+	}
+	after, err := readIssueTreeScope(ctx, q, moveScopeSQL, step.key, step.parentAfter, labels, session)
+	if err != nil {
+		return false, err
+	}
+	if (!before.managed && !after.managed) || (before.root == after.root && before.architect && after.architect) {
+		return false, nil
+	}
+	if knownController {
+		return true, nil
+	}
+	if controller, err := readStatusController(ctx, q, writer, step.project); err != nil || controller {
+		return controller, err
+	}
+	switch {
+	case before.managed && before.root != step.key && before.root != after.root:
+		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: an architect cannot detach work or give it away; a person or the project's controller can.", step.key)
+	case after.managed && after.root != step.key && before.root != after.root:
+		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: use Legion's take_in to attach work to your tree.", step.key)
+	default:
+		return false, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: a move within a Legion tree needs the proven current architect of both parent chains.", step.key)
+	}
+}
+
+func provenIssueWriterSession(writer issueWriter) string {
+	if writer.actor.Proven && credentialProvesSession(writer.actor) && writer.credential != nil && writer.credential.Session == writer.actor.ID {
+		return writer.actor.ID
+	}
+	return ""
+}
+
+func needsUnlistedStatusCheck(writer issueWriter, status string) bool {
+	switch status {
+	case "done", model.IssueStatusTriage, "backlog", "icebox":
+		return !personOrStatusRepair(writer) && provenIssueWriterSession(writer) != ""
+	default:
+		return false
+	}
+}
+
+func authorizeUnlistedLegionStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string) (statusAuthorization, error) {
+	status := *step.statusAfter
+	if !needsUnlistedStatusCheck(writer, status) || writer.provesProjectDaemon(step.project) {
+		return statusAuthorization{}, nil
+	}
+	before, err := readChildStatusScope(ctx, q, step.key, step.parentBefore, nil, "")
+	if err != nil {
+		return statusAuthorization{}, err
+	}
+	if !before.managed && (step.changesParent() || labels != nil) {
+		parent := step.parentBefore
+		if step.reparent {
+			parent = step.parentAfter
+		}
+		before, err = readChildStatusScope(ctx, q, step.key, parent, labels, "")
+		if err != nil {
+			return statusAuthorization{}, err
+		}
+	}
+	if !before.managed {
+		return statusAuthorization{}, nil
+	}
+	controller, err := readStatusController(ctx, q, writer, step.project)
+	if err != nil || controller {
+		return statusAuthorization{controller: controller}, err
+	}
+	return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.key, step.statusBefore, status))
+}

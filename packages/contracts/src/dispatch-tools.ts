@@ -1668,6 +1668,12 @@ export const dispatchToolSpecs = [
       "by its managing architect on a proven session. Other agent status changes on those children and " +
       "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
       "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "In other projects, proven agent sessions cannot set Legion work to done, triage, backlog or icebox. " +
+      "The project's proven daemon, proven controller and a person keep their rights there. " +
+      "In every project, an architect cannot detach Legion work, give it away or use unlink_children on it. " +
+      "Use Legion's take_in to attach work. Moving within one tree requires the proven current architect " +
+      "of both parent chains. A refusal is TREE_MOVE_NOT_PERMITTED. A person or the project's proven " +
+      "controller can move, attach or detach the work. " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +
       "expected_sequence when it is not, and include_children does not go with unlink_children. " +
@@ -1708,7 +1714,7 @@ export const dispatchToolSpecs = [
       unlink_children: z
         .boolean()
         .describe(
-          "With status, also remove each open child from this issue, so that it has no parent. Each child keeps its status, and a done child stays."
+          "With status, remove each open direct child without changing its status. Only a person or the project's proven controller can unlink Legion children."
         )
         .optional(),
       title: z
@@ -1783,7 +1789,8 @@ export const dispatchToolSpecs = [
             "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
             "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
-            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
+            "the registered session. A move that leaves priorities unchanged or sets no parent needs no p0 scope. " +
+            "Do not use parent to attach, detach or give away Legion work as its architect. Use Legion's take_in to attach it."
         ),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })

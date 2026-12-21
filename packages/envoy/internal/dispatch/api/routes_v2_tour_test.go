@@ -120,6 +120,16 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	As    *tourCaller
+}
+
+func (missing tourMissing) request(request tourRequest) tourRequest {
+	request.Path = maps.Clone(request.Path)
+	request.Path[missing.Param] = missing.Value
+	if missing.As != nil {
+		request.As = *missing.As
+	}
+	return request
 }
 
 // tourCaller is the credential a step's request carries: a person signed in at a browser
@@ -345,8 +355,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
+					request = missing.request(request)
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						// Every caller of the route is project-scoped, so the project check answers a

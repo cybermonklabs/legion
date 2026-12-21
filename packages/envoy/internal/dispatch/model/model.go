@@ -3018,13 +3018,21 @@ type IssueEventPayload struct {
 	WriteID string `json:"write_id,omitempty"`
 	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
-	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
+	AcceptancePreviousStatus string         `json:"acceptance_previous_status,omitempty"`
+	TakenIn                  *TakeInReceipt `json:"taken_in,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
 	// move's writer and whose Cause is {kind: "rank", issue: the moved issue}. The rewrite keeps the
 	// issue's place, so such an event asks nobody anything (events.Quiet).
 	Cause *IssueEventCause `json:"cause,omitempty"`
+}
+
+type TakeInReceipt struct {
+	Operation string `json:"operation" format:"uuid"`
+	Session   string `json:"session"`
+	BlockID   string `json:"block_id"`
+	Tree      string `json:"tree"`
 }
 
 // IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between

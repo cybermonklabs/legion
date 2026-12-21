@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/Issue"
+    },
+    "taken_in": {
+      "$ref": "#/components/schemas/TakeInReceipt"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "issue",
+    "taken_in",
+    "changed"
+  ],
+  "type": "object"
+}

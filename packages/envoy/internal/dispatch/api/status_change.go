@@ -367,6 +367,25 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 	return out
 }
 
+func statusPlanOwnerLocks(ctx context.Context, q queryer, steps []statusChangeStep, checkAncestors bool) ([]string, error) {
+	keys := issueWriteLocks(steps)
+	if !checkAncestors || len(keys) == 0 {
+		return keys, nil
+	}
+	var ancestors []string
+	err := q.QueryRow(ctx, `
+		select array(select distinct a.key from issues i
+			cross join lateral unnest(`+refs.IssueAncestorsTerm("i.parent_key")+`) a(key)
+			where i.key = any($1))
+	`, keys).Scan(&ancestors)
+	if err != nil {
+		return nil, fmt.Errorf("read the ancestor locks of the status plan: %w", err)
+	}
+	keys = append(keys, ancestors...)
+	slices.Sort(keys)
+	return slices.Compact(keys), nil
+}
+
 // planStatusChange is the plan of change on the issue key, checked under its owner locks before
 // any step writes. It reads the plan with plain reads, then, in a transaction of its own that
 // writes nothing, takes the owner locks of every step's issue and of each step's current and
@@ -433,7 +452,11 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	held := issueWriteLocks(read.steps(change))
+	checkAncestors := !personOrStatusRepair(writer) && (change.unlinkChildren || needsUnlistedStatusCheck(writer, change.status))
+	held, err := statusPlanOwnerLocks(ctx, tx, read.steps(change), checkAncestors)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
 	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -476,7 +499,11 @@ func (s *server) planStatusChangeUnderLocks(
 		return statusChangePlan{}, nil, err
 	}
 	steps := slices.DeleteFunc(again.steps(change), func(step statusChangeStep) bool { return resumed.holds(step.key) })
-	if !locksHeld(held, steps) {
+	needed, err := statusPlanOwnerLocks(ctx, tx, steps, checkAncestors)
+	if err != nil {
+		return statusChangePlan{}, nil, err
+	}
+	if !locksHeld(held, needed) {
 		return statusChangePlan{}, &again, nil
 	}
 	// A credential that names one project writes, in a step, an issue of every project that
@@ -525,7 +552,11 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	for _, write := range writes.steps {
-		if _, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false); err != nil {
+		authority, err := s.authorizeChildStatus(ctx, tx, writer, write, nil, false)
+		if err != nil {
+			return statusChangePlan{}, nil, err
+		}
+		if _, err := authorizeIssueMove(ctx, tx, writer, write, nil, authority.controller); err != nil {
 			return statusChangePlan{}, nil, err
 		}
 	}

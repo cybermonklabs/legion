@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "operation": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "session": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "operation",
+    "session",
+    "block_id",
+    "tree"
+  ],
+  "type": "object"
+}

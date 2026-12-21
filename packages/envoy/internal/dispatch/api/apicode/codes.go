@@ -551,6 +551,10 @@ var (
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
 	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
+	TreeMoveNotPermitted    = both("TREE_MOVE_NOT_PERMITTED", http.StatusForbidden)
+	TakeInNotPermitted      = v2Only("TAKE_IN_NOT_PERMITTED", http.StatusForbidden)
+	TakeInHeld              = v2Only("TAKE_IN_HELD", http.StatusConflict)
+	TakeInChildren          = v2Only("TAKE_IN_CHILDREN", http.StatusConflict)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or

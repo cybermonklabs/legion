@@ -1,0 +1,197 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type issueTakeInInput struct {
+	Parent          json.RawMessage `json:"parent" required:"true"`
+	ExpectedParent  json.RawMessage `json:"expected_parent" required:"true"`
+	Session         string          `json:"session" required:"true"`
+	Operation       string          `json:"operation" required:"true" format:"uuid"`
+	BlockID         string          `json:"block_id"`
+	IncludeChildren bool            `json:"include_children"`
+}
+
+type issueTakeInWrite struct {
+	expectedParent  *string
+	session         string
+	operation       string
+	blockID         string
+	includeChildren bool
+}
+
+type issueTakeInAnswer struct {
+	Issue   model.Issue         `json:"issue"`
+	TakenIn model.TakeInReceipt `json:"taken_in"`
+	Changed bool                `json:"changed"`
+}
+
+func isIssueTakeInRoute(route apiRoute) bool {
+	return route.Method == http.MethodPost && route.Pattern == "/api/v2"+issueTakeInPattern
+}
+
+func (s *server) gateIssueTakeIn(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	if !isIssueTakeInRoute(route) {
+		return handler
+	}
+	// A key belongs to the caller's login, not the daemon's session. Prove the daemon even on replay.
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		caller, _, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if !s.requireIssueV2(w, r, key) {
+			return
+		}
+		project, _ := s.callerProject(r)
+		writer := issueWriter{actor: caller.Recorded(), credential: caller.Credential, callerProject: project}
+		if !writer.provesProjectDaemon(legionProjectOf(key)) {
+			s.writeHandlerError(w, r, takeInDaemonRefusal(key))
+			return
+		}
+		handler(w, r)
+	}
+}
+
+func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	body := v2Body[issueTakeInInput](r)
+	if len(body.Parent) == 0 || string(body.Parent) == "null" || strings.TrimSpace(body.Session) == "" || !isWriteID(body.Operation) {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "take-in needs a parent key, an architect session and an operation UUID"))
+		return
+	}
+	expected, provided, err := parseIssueParent(body.ExpectedParent)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !provided {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "expected_parent is required; send null if the issue has no parent"))
+		return
+	}
+	written, err := s.writeIssue(r.Context(), issueWriteCall{
+		key: r.PathValue("key"), writer: writer, fields: updateIssueInput{Parent: body.Parent},
+		takeIn: &issueTakeInWrite{expectedParent: expected, session: body.Session, operation: body.Operation,
+			blockID: body.BlockID, includeChildren: body.IncludeChildren},
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, issueTakeInAnswer{Issue: written.issue, TakenIn: *written.takenIn, Changed: written.wrote})
+}
+
+func (s *server) replayIssueTakeIn(w http.ResponseWriter, _ *http.Request, answer issueTakeInAnswer, _ []byte) {
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func takeInDaemonRefusal(key string) error {
+	return errorf(apicode.TakeInNotPermitted, "only %s's proven project daemon can take it into a Legion tree", key)
+}
+
+// The dependency lock fixes the subtree. The issue owner locks fix its statuses and role holders,
+// including those of a closed descendant that another request could otherwise reopen.
+func (take issueTakeInWrite) decide(ctx context.Context, q queryer, writer issueWriter, issue model.Issue, parent *string, oldChain, descendants []string) (*model.TakeInReceipt, error) {
+	if !writer.provesProjectDaemon(issue.Project) {
+		return nil, takeInDaemonRefusal(issue.Key)
+	}
+	if legionProjectOf(*parent) != issue.Project {
+		return nil, errorf(apicode.TakeInNotPermitted, "%s cannot join %s: the parent is in another project", issue.Key, *parent)
+	}
+	scope, err := readChildStatusScope(ctx, q, issue.Key, parent, nil, take.session)
+	if err != nil {
+		return nil, err
+	}
+	if !scope.managed || scope.root == issue.Key {
+		return nil, errorf(apicode.TakeInNotPermitted, "%s cannot join %s: the parent is not in a Legion tree", issue.Key, *parent)
+	}
+	if !scope.architect {
+		return nil, errorf(apicode.TakeInNotPermitted, "session %s does not hold the current architect role on %s's parent chain in the Legion tree", take.session, *parent)
+	}
+	receipt := &model.TakeInReceipt{Operation: take.operation, Session: take.session, BlockID: take.blockID, Tree: scope.root}
+	if stringPointersEqual(issue.Parent, parent) {
+		return receipt, nil
+	}
+	if !stringPointersEqual(issue.Parent, take.expectedParent) {
+		return nil, errorf(apicode.IssueChanged, "%s's parent changed since the take-in read", issue.Key)
+	}
+	var closed bool
+	if err := q.QueryRow(ctx, `select status = 'done' from issues where key = $1`, scope.root).Scan(&closed); err != nil {
+		return nil, fmt.Errorf("read the status of the receiving Legion tree %s: %w", scope.root, err)
+	}
+	if closed {
+		return nil, errorf(apicode.IssueClosed, "the receiving Legion tree %s is closed", scope.root)
+	}
+	if err := refuseTakeInHolder(ctx, q, issue, descendants, oldChain); err != nil {
+		return nil, err
+	}
+	if !take.includeChildren && len(descendants) > 0 {
+		if err := refuseTakeInChildren(ctx, q, issue, descendants); err != nil {
+			return nil, err
+		}
+	}
+	return receipt, nil
+}
+
+func refuseTakeInHolder(ctx context.Context, q queryer, issue model.Issue, descendants, ancestors []string) error {
+	var key, role, session string
+	var visible bool
+	err := q.QueryRow(ctx, `
+		select h.issue_key, h.role, h.session, i.project_key = $5 or p.visibility <> 'private'
+		from issue_role_session_holders h
+		join issues i on i.key = h.issue_key
+		join projects p on p.key = i.project_key
+		where h.issue_key = $1
+		   or (h.issue_key = any($2) and i.status <> 'done')
+		   or (h.issue_key = any($3) and h.role = $4)
+		order by h.issue_key, h.role, h.session
+		limit 1
+	`, issue.Key, descendants, ancestors, specWriterArchitectRole, issue.Project).Scan(&key, &role, &session, &visible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the take-in holders of %s: %w", issue.Key, err)
+	}
+	if !visible {
+		return errorf(apicode.TakeInHeld, "%s stays where it is because an issue not visible to this credential has a role holder", issue.Key)
+	}
+	return errorf(apicode.TakeInHeld, "%s stays where it is: %s on %s is held by session %s", issue.Key, role, key, session)
+}
+
+func refuseTakeInChildren(ctx context.Context, q queryer, issue model.Issue, descendants []string) error {
+	var open bool
+	var visible []string
+	err := q.QueryRow(ctx, `
+		select count(*) > 0, array_agg(i.key order by i.key) filter (where i.project_key = $2 or p.visibility <> 'private')
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1) and i.status <> 'done'
+	`, descendants, issue.Project).Scan(&open, &visible)
+	if err != nil {
+		return fmt.Errorf("read the open descendants of %s: %w", issue.Key, err)
+	}
+	if !open {
+		return nil
+	}
+	if len(visible) == 0 {
+		return errorf(apicode.TakeInChildren, "%s has open descendants not visible to this credential. Send include_children to take them with it.", issue.Key)
+	}
+	return errorf(apicode.TakeInChildren, "%s has open descendants: %s. Send include_children to take them with it.", issue.Key, strings.Join(visible, ", "))
+}

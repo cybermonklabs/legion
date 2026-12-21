@@ -52,7 +52,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
 			childReopenRuleText+
-			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
+			acceptanceUndoRuleText+childStatusRightsText+issueMoveRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
@@ -134,6 +134,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.AdvancesRevisionMoved, Code: apicode.AdvancesRevision},
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			issueStatusInvalidRefusal,
+			issueMoveRefusal, legionStatusRefusal,
 			parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.AcceptanceUndoAfterPersonClose, Code: apicode.AcceptanceUndoSuperseded},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},

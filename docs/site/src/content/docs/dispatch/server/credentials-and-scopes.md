@@ -108,8 +108,9 @@ A move under another parent or a clear of the issue's own priority needs the sam
 A new child with no priority of its own under a P0 parent needs the same authority, unless the writer qualifies as the parent's architect.
 The controller must use its own broker credential, and the project's daemon must publish its session.
 The shared agent token never qualifies for the controller exception, even if the project does not require proven sessions for other writes.
-A move that sets no parent, and the `unlink_children` of a status change, need no scope: a detach makes no issue P0.
-Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resolved priority as it was need no scope.
+A move that sets no parent, including `unlink_children`, needs no `p0` scope.
+The [Legion move rules](/legion/dispatch/issues-and-projects/#statuses) still decide who can detach work.
+Keeping P0, lowering it, setting priority `1` to `3` and moving without changing any resolved priority need no `p0` scope.
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
@@ -336,7 +337,9 @@ The broker grants that scope only to the token of an account entry whose fixed s
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
 Dispatch reads it as the proof of the daemon's own token when writing an issue's step records, their ratings and experiments, its plans and its role holders.
 [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go) defines which credentials may write those records; a broker token that proves the daemon's session but holds no `legion-status` writes none of them.
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+Only the proven daemon of the issue's project can call `POST /api/v2/issues/{key}/take-in`.
+The daemon names a session that holds the current architect role above the issue in the receiving tree.
+The [Legion issue rules](/legion/dispatch/issues-and-projects/#statuses) describe who can change the status, parent or `legion` label on other routes.
 
 ## Project scope
 
@@ -408,7 +411,7 @@ So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does n
 Then they make the same check for the check's issue once, before anything is written.
 `POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
-A status change's cascade can write a descendant of another project: `include_children` moves it or `unlink_children` unlinks it.
+A status change can include a descendant of another project, subject to the same [Legion move and status rules](/legion/dispatch/issues-and-projects/#statuses).
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).
 The cascade leaves out each issue of a private project that the credential does not name, and each descendant that it reaches only through such an issue.
 It does not move or unlink those issues, and neither its answer nor its dry run names them.

@@ -165,6 +165,7 @@ type issueWriteCall struct {
 	// outageEnd binds the dedicated outage close's effect and recovery to this standard issue
 	// write. It is nil for every ordinary status write.
 	outageEnd *outageEndWrite
+	takeIn    *issueTakeInWrite
 	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
 	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
 	// on no other event it appends: not on the asks' events of a close or a reopen, nor on the
@@ -255,7 +256,8 @@ type issueWriteResult struct {
 	previousLastSeq int
 	// wrote is false for a write that found nothing to change and wrote nothing, and for a step
 	// of a status change that left its issue as it stands (issueWriteCallStep.leaves).
-	wrote bool
+	wrote   bool
+	takenIn *model.TakeInReceipt
 	// appended is each event the write appended, with its owner and its id, in the order the
 	// write queued them.
 	appended []*model.Event
@@ -586,18 +588,28 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// while waiting for another that a second write holds. Validation, the dependency walk and the
 	// rank reads below are plain reads of issues whose locks it holds, and a move's check of the
 	// issues above its new parent is a plain read under the dependency lock taken above.
-	named := make([]string, 0, 3+len(inheriting))
+	var descendants []string
+	if call.takeIn != nil {
+		rows, err := refs.IssueDescendantRows(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		descendants = make([]string, len(rows))
+		for i, row := range rows {
+			descendants[i] = row.Key
+		}
+	}
+	named := make([]string, 0, 3+len(inheriting)+len(descendants))
+	named = append(named, descendants...)
 	if parent != nil {
 		named = append(named, *parent)
-		if checkStatusRights {
-			// The dependency lock holds the proposed parent's chain still while we collect the
-			// owner locks that keep its labels and role holders in place.
-			ancestors, err := refs.IssueAncestors(ctx, tx, *parent)
-			if err != nil {
-				return issueWriteResult{}, err
-			}
-			named = append(named, ancestors...)
+		// The dependency lock holds the proposed parent's chain still while we collect the
+		// owner locks that keep its labels and role holders in place.
+		ancestors, err := refs.IssueAncestors(ctx, tx, *parent)
+		if err != nil {
+			return issueWriteResult{}, err
 		}
+		named = append(named, ancestors...)
 	}
 	if input.Rank != nil {
 		if input.Rank.After != nil {
@@ -617,11 +629,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A listed child's status depends on the whole chain even when the child is open. A reopen
-	// can also change the chain in a project that does not itself hold the rule.
+	wholeChain := parentProvided || checkStatusRights ||
+		(needsUnlistedStatusCheck(call.writer, status) && !call.writer.provesProjectDaemon(legionProjectOf(key)))
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, wholeChain, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -645,12 +657,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
-	// Check explicit P0 first against the issue's own priority, then moves and clears
-	// against the effective priority held still by the dependency lock. These are the
-	// first refusals that read the issue. Recheck a controller grant in the write phase.
-	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
-	if err != nil {
-		return issueWriteResult{}, err
+	var p0Decision patchP0Decision
+	if call.takeIn == nil {
+		// Check explicit P0 first against the issue's own priority, then moves and clears
+		// against the effective priority held still by the dependency lock. These are the
+		// first refusals that read the issue. Recheck a controller grant in the write phase.
+		// A take-in decides its authority first and checks P0 after it.
+		p0Decision, err = decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
 		if call.step == nil {
@@ -762,6 +778,26 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	var takenIn *model.TakeInReceipt
+	var moveController bool
+	if call.takeIn != nil {
+		takenIn, err = call.takeIn.decide(ctx, tx, call.writer, before, parent, chain, descendants)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if !parentChanged {
+			return issueWriteResult{issue: before, previousLastSeq: before.LastSeq, takenIn: takenIn}, nil
+		}
+		p0Decision, err = decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	} else {
+		moveController, err = authorizeIssueMove(ctx, tx, call.writer, plan.steps[0], labelsAfter, statusAuthority.controller)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	var labelController bool
 	if input.Labels != nil {
@@ -949,10 +985,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if labelsAfter != nil {
 		afterRow.labels = *labelsAfter
 	}
-	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: scopedAskIDs(closingAsks.asks),
-		opened:   scopedAskIDs(restore.restored),
-	})
+	var advice *writeAdvice
+	if takenIn == nil {
+		advice = s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
+			excluded: scopedAskIDs(closingAsks.asks),
+			opened:   scopedAskIDs(restore.restored),
+		})
+	}
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
 	// refused before the transaction takes its id, and the write phase rewrites the links in one
@@ -971,7 +1010,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err := reopen.recheck(ctx, tx, call.writer, before.Project); err != nil {
 		return issueWriteResult{}, err
 	}
-	if reopen != reopenAsController && (statusAuthority.controller || labelController) {
+	if reopen != reopenAsController && (statusAuthority.controller || labelController || moveController) {
 		matched, err := lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -979,6 +1018,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if !matched {
 			if labelController {
 				return issueWriteResult{}, legionLabelRefusal(key)
+			}
+			if moveController {
+				return issueWriteResult{}, errorf(apicode.TreeMoveNotPermitted, "%s keeps its parent: the writer no longer holds the project's controller role.", key)
 			}
 			return issueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
 		}
@@ -1132,6 +1174,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
+	payload.TakenIn = takenIn
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
 	// person they reach after it: the assignee on each side, and the project's default, read
@@ -1390,6 +1433,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if takenIn != nil {
+		// The daemon must be able to recover this receipt if Dispatch stops after the commit.
+		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
+			answered := after
+			answered.LastSeq = appendedIssueLastSeq(key, appended)
+			return queueRequestKeyRecovery(ctx, b, issueTakeInAnswer{Issue: answered, TakenIn: *takenIn, Changed: true})
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
@@ -1426,7 +1479,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
 		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved, needsChange: needsChange,
-		reopenedAbove: movedAbove,
+		reopenedAbove: movedAbove, takenIn: takenIn,
 	}, nil
 }
 

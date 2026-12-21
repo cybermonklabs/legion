@@ -18,8 +18,13 @@ const childStatusRightsText = "In projects the parent-status rule lists, a statu
 	"needs a person, the child's proven project controller, or (while it is still unstarted and unpaused) " +
 	"a proven architect above it in its Legion tree setting it to todo. The daemon keeps lifecycle writes " +
 	"for children already in Todo or in flight, not moves to backlog, icebox or triage. A move of a Legion " +
-	"root to backlog also needs a person or its proven controller. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
+	"root to backlog also needs a person or its proven controller. " +
+	"In other projects, proven agent sessions cannot move Legion work to done, triage, backlog or icebox. " +
+	"The proven project daemon, the proven controller and a person keep their authority there. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
+
+var legionStatusRefusal = apicode.Refusal{Condition: apicode.LegionStatusForbidden, Code: apicode.StatusWriteNotPermitted}
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person or the issue's proven " +
 	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
@@ -64,34 +69,49 @@ type statusAuthorization struct {
 	marked, controller bool
 }
 
-var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
+const statusScopeStart = `
 	select i.key, $2::text as parent_key, coalesce($3::text[], i.labels) as labels, i.project_key, 0 as depth
 	from issues i where i.key = $1
-`) + `, root as (
-	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
+`
+
+const statusScopeResult = `, root as (
+	select c.key, c.depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
+	order by c.depth desc limit 1
 )
-select root.depth is not null, exists (
+select coalesce((select key from root), ''), exists (
 	select from chain c join issue_role_session_holders h on h.issue_key = c.key
-	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
-) from root`
+	where c.depth between 1 and (select depth from root) and h.session = $4 and h.role = $5
+)`
+
+var childStatusScopeSQL = `with recursive ` + issueChainSQL(statusScopeStart) + statusScopeResult
+var moveScopeSQL = `with recursive ` + issueChainScopeSQL(statusScopeStart, false) + statusScopeResult
 
 type childStatusScope struct {
+	root               string
 	managed, architect bool
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
+	return readIssueTreeScope(ctx, q, childStatusScopeSQL, key, parent, labels, session)
+}
+
+func readIssueTreeScope(ctx context.Context, q queryer, statement, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.managed, &scope.architect); err != nil {
-		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
+	if err := q.QueryRow(ctx, statement, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.root, &scope.architect); err != nil {
+		return childStatusScope{}, fmt.Errorf("read the Legion tree authority on %s: %w", key, err)
 	}
+	scope.managed = scope.root != ""
 	return scope, nil
 }
 
 // The cascade preflights without locks on the controller row. The issue write keeps the issue
 // and ancestor locks throughout, and rechecks the controller binding when the write phase starts.
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
-	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
+	if !step.changesStatus() {
 		return statusAuthorization{}, nil
+	}
+	if !s.deps.ParentStatusRule.holds(step.project) {
+		return authorizeUnlistedLegionStatus(ctx, q, writer, step, labels)
 	}
 	var authorization statusAuthorization
 	status := *step.statusAfter
@@ -189,7 +209,9 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 // that already lacks permission must not cause that settlement. The write still rechecks under
 // its locks; this read grants nothing.
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
-	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
+	if personOrStatusRepair(call.writer) ||
+		(!s.deps.ParentStatusRule.On() && replacement == nil && !parentProvided &&
+			(!needsUnlistedStatusCheck(call.writer, "done") || call.writer.provesProjectDaemon(legionProjectOf(call.key)))) {
 		return nil
 	}
 	status := "done"
@@ -220,5 +242,9 @@ func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, ca
 		replacement = &added
 	}
 	_, err = s.authorizeChildStatus(ctx, q, call.writer, step, replacement, false)
+	if err != nil {
+		return err
+	}
+	_, err = authorizeIssueMove(ctx, q, call.writer, step, replacement, false)
 	return err
 }

@@ -80,13 +80,21 @@ var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::t
 // in the subject's project and stops at parentDepthCap links. Set the same collation on both
 // recursive terms: the seed can take labels from a parameter with a different collation.
 func issueChainSQL(start string) string {
+	return issueChainScopeSQL(start, true)
+}
+
+func issueChainScopeSQL(start string, sameProject bool) string {
+	project := ""
+	if sameProject {
+		project = " and p.project_key = c.project_key"
+	}
 	return `chain as (
 		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
 			` + start + `
 		) s
 		union
 		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
+		from issues p join chain c on p.key = c.parent_key` + project + `
 		where c.depth < ` + parentDepthCapSQL + `
 	)`
 }
