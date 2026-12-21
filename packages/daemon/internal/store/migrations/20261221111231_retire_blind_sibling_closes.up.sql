@@ -1,4 +1,4 @@
--- Retire queued number-only sibling pull request closes. Keep plan-removal closes. No schema changes.
+-- Retire queued number-only sibling closes and record default-ref movements. Keep plan removals.
 --
 -- Before a downgrade, let the current daemon finish every sibling close with a `closing_head`
 -- checkpoint. If recovery cannot finish, check that pull request at GitHub. Reopen it if it is
@@ -6,6 +6,9 @@
 -- before running this rollback. It refuses to discard any `closing_head` checkpoint. It deletes
 -- rows with `sibling_heads` or `sibling_done`, which the old daemon cannot decode, and their new
 -- notice kind. Sibling rows never hold legacy `numbers`. The rollback cannot restore blind rows.
+-- The old daemon does not hold an issue for a close at an unproved head that GitHub's events did
+-- not attribute. Before rolling back, settle each pull request this query names:
+-- select event_id from processed_events where source = 'unconfirmed-sibling-pr-close' and event_id like '%/closed/%';
 --
 -- begin;
 -- do $$ begin
@@ -15,9 +18,19 @@
 -- end $$;
 -- delete from outbox where kind = 'task_pull_requests_close' and (payload ? 'sibling_heads' or payload ? 'sibling_done');
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'close-unmerged-task-head';
+-- drop table close_default_refs;
 -- delete from schema_version where version = 20261221111231;
 -- commit;
 delete from outbox
  where kind = 'task_pull_requests_close'
    and payload->>'comment' ~ '^Merged in #[0-9]+[.]$'
    and not (payload ? 'sibling_heads' or payload ? 'closing_head' or payload ? 'sibling_done');
+
+-- Each default branch an ancestry read observed, with the count of its pushes the daemon has
+-- processed since. A proof read at one count does not count after a push changes it.
+create table close_default_refs (
+  repo text not null,
+  branch text not null,
+  revision bigint not null check (revision > 0),
+  primary key (repo, branch)
+);

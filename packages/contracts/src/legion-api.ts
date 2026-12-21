@@ -1001,7 +1001,8 @@ const legionCloseWaitIssue = z.object({
  * (pull-requests)): its repository and number, why it holds the close and since when. `hold` is a
  * string, not an enum. For a linked pull request it is `open`, `unread`, `unserved` or `unreadable`.
  * For a task pull request it names the task and head and says whether proof on the default branch
- * is missing, a close is unconfirmed or a cleanup check is pending. */
+ * is missing, a close is unconfirmed, a close GitHub did not attribute keeps it closed, or a cleanup
+ * check is pending. */
 const legionCloseWaitPullRequest = z.object({
   repo: z.string().optional(),
   number: z.number().int().positive().optional(),

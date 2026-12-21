@@ -62,7 +62,7 @@ func TestAnUnprovedTaskHeadNoticeKeepsEachPartOfItsIdentity(t *testing.T) {
 	} {
 		issue.Generation = tc.generation
 		seedRecord(t, r.pool, func(tx pgx.Tx) error {
-			return r.engine.tellUnmergedTaskHeads(t.Context(), tx, *issue, tc.heads, nil)
+			return r.engine.tellUnmergedTaskHeads(t.Context(), tx, *issue, tc.heads, nil, nil)
 		})
 		if n := noticesOfKind(t, r.pool, closeTaskIssue, "close-unmerged-task-head"); len(n) != tc.want {
 			t.Fatalf("notice count for generation %d and %+v = %d, want %d", tc.generation, tc.heads, len(n), tc.want)

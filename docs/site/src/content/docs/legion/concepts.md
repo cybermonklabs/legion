@@ -979,7 +979,8 @@ The issue's `close-wait.md` lists what holds the close, with linked and task pul
 `Pull requests` section. `legion state` shows the checks in `closeWait` and lists both kinds of
 pull request in `closeWait.pullRequests`. For a linked pull request, the `hold` string is `open`,
 `unread`, `unserved` or `unreadable`. For a task pull request, it names the task and head and says
-whether proof on the default branch is missing, a close is unconfirmed or a cleanup check is pending.
+whether proof on the default branch is missing, a close is unconfirmed, a close GitHub did not
+attribute keeps it closed, or a cleanup check is pending.
 Legion writes the document again whole at each change of the wait, and posts no message for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.

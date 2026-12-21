@@ -153,12 +153,17 @@ func TestAVerifyingCloseTakesOnlyProofOfTheCurrentTaskHead(t *testing.T) {
 	passCloseTaskCheck(t, r)
 	issueStandsIn(t, r.pool, closeTaskIssue, phase.Verifying)
 	proof := record.CloseTaskHead{Task: "t", Repo: closeTaskRepo, Number: 44, Head: "old-t", DefaultBranch: "main"}
-	readCloseTaskChecks(t, r, "stale head", 3*time.Second, record.CheckReadAnswer{TaskHeadsOnDefault: []record.CloseTaskHead{proof}})
+	readCloseTaskChecks(t, r, "stale head", 3*time.Second, record.CheckReadAnswer{TaskHeadProofs: provedOnUnmovedMain(proof)})
 	issueStandsIn(t, r.pool, closeTaskIssue, phase.Verifying)
 	assertCloseTaskNotice(t, r)
 	proof.Head = closeTaskHead
-	readCloseTaskChecks(t, r, "current head", 4*time.Second, record.CheckReadAnswer{TaskHeadsOnDefault: []record.CloseTaskHead{proof}})
+	readCloseTaskChecks(t, r, "current head", 4*time.Second, record.CheckReadAnswer{TaskHeadProofs: provedOnUnmovedMain(proof)})
 	issueStandsIn(t, r.pool, closeTaskIssue, phase.Done)
+}
+
+// provedOnUnmovedMain is a read's proof of head against a main no processed push has moved.
+func provedOnUnmovedMain(head record.CloseTaskHead) []record.CloseTaskHeadProof {
+	return []record.CloseTaskHeadProof{{Head: head, Ref: record.CloseDefaultRef{Repo: head.Repo, Branch: head.DefaultBranch, Tip: "main-tip"}}}
 }
 
 func assertCloseTaskNotice(t *testing.T, r *retroRig) {

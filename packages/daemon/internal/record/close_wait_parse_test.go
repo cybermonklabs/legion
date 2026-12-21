@@ -134,7 +134,8 @@ func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 // new heading before it can return the next change.
 const (
 	taskHeadWaitOpenItems = "- acme/widgets#44, task `revise`, head `abc123` not proved on `main`, since 2026-12-05 09:00:00 UTC\n" +
-		"- acme/widgets#45, task `export`, open at `bcd234` after an unconfirmed close, since 2026-12-05 09:00:00 UTC\n"
+		"- acme/widgets#45, task `export`, open at `bcd234` after an unconfirmed close, since 2026-12-05 09:00:00 UTC\n" +
+		"- acme/widgets#47, task `import`, closed at `def456` by an actor GitHub did not show, since 2026-12-05 09:00:00 UTC\n"
 	taskHeadWaitCleanupItem      = "- acme/widgets#46, task `assemble`, head `cde345` awaiting pull request cleanup, since 2026-12-05 09:00:00 UTC\n"
 	taskHeadWaitDraftCleanupItem = "- acme/widgets#46, task `assemble`, head `cde345`, since 2026-12-05 09:00:00 UTC\n"
 	taskHeadWaitPRSection        = "\n## Pull requests\n\n"

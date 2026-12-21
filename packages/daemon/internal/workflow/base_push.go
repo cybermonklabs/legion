@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -130,8 +131,12 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 }
 
 func (e *Engine) refreshTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, fact intake.BasePush) error {
-	if fact.Repo == "" || fact.Branch == "" || fact.Before == fact.After || commitid.Zero(fact.After) {
+	repo := record.CloseRefRepository(fact.Repo, e.cfg.RepositoryRenames)
+	if repo == "" || fact.Branch == "" || fact.Before == fact.After {
 		return nil
+	}
+	if err := record.AdvanceDefaultRef(ctx, tx, repo, fact.Branch); err != nil {
+		return fmt.Errorf("record movement of %s's %s for close ancestry: %w", repo, fact.Branch, err)
 	}
 	names := []string{strings.ToLower(fact.Repo)}
 	if other, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
@@ -154,6 +159,9 @@ func (e *Engine) refreshTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, fact int
 		}
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
+		}
+		if commitid.Zero(fact.After) {
+			continue
 		}
 		merge, err := e.store.MergeRunPullRequestRow(ctx, tx, key)
 		if err != nil {

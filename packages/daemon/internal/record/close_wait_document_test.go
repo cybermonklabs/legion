@@ -75,6 +75,7 @@ func TestCloseWaitDocumentKeepsTaskHeadHoldsUnderPullRequests(t *testing.T) {
 		UnmergedTaskHeads: []WaitTaskHead{
 			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 44, Task: "revise", Head: "abc123", DefaultBranch: "main"}, Since: since},
 			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 45, Task: "export", Head: "bcd234", DefaultBranch: "main"}, Since: since, UnconfirmedClose: true},
+			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 47, Task: "import", Head: "def456", DefaultBranch: "main"}, Since: since, UnattributedClose: true},
 		},
 		CleaningTaskHeads: []WaitTaskHead{
 			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 46, Task: "assemble", Head: "cde345", DefaultBranch: "main"}, Since: since},

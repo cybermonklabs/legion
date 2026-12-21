@@ -110,10 +110,14 @@ type WaitPullRequest struct {
 	Since  time.Time       `json:"since"`
 }
 
+// WaitTaskHead is a task's own pull request that holds the close at Head. UnconfirmedClose marks
+// one open after a close Legion could not confirm; UnattributedClose marks one closed at an
+// unproved head in the second of Legion's close, by an actor GitHub's events did not show.
 type WaitTaskHead struct {
 	CloseTaskHead
-	Since            time.Time `json:"since"`
-	UnconfirmedClose bool      `json:"unconfirmedClose,omitempty"`
+	Since             time.Time `json:"since"`
+	UnconfirmedClose  bool      `json:"unconfirmedClose,omitempty"`
+	UnattributedClose bool      `json:"unattributedClose,omitempty"`
 }
 
 // WaitReason is one reason of a next change, or a reported defect that holds the close: its id,
@@ -346,13 +350,17 @@ func CloseWaitDocument(issue Issue) (string, error) {
 			fmt.Fprintf(&doc, itemMark+"%s#%d (%s), since %s\n", held.Repo, held.Number, held.Hold, waitTime(held.Since))
 		}
 		for _, held := range wait.UnmergedTaskHeads {
-			if held.UnconfirmedClose {
+			switch {
+			case held.UnconfirmedClose:
 				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, open at %s after an unconfirmed close, since %s\n",
 					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
-				continue
+			case held.UnattributedClose:
+				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, closed at %s by an actor GitHub did not show, since %s\n",
+					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), waitTime(held.Since))
+			default:
+				fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",
+					held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), codeSpan(held.DefaultBranch), waitTime(held.Since))
 			}
-			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s not proved on %s, since %s\n",
-				held.Repo, held.Number, codeSpan(held.Task), codeSpan(held.Head), codeSpan(held.DefaultBranch), waitTime(held.Since))
 		}
 		for _, held := range wait.CleaningTaskHeads {
 			fmt.Fprintf(&doc, itemMark+"%s#%d, task %s, head %s awaiting pull request cleanup, since %s\n",

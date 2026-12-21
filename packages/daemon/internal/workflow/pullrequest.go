@@ -1989,14 +1989,16 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	closedAt, closedHead := row.ClosedAt, row.ClosedHead
 	row.SiblingHeads = slices.DeleteFunc(row.SiblingHeads, func(head record.CloseTaskHead) bool { return head == fact.Candidate })
 	row.SiblingDone = len(row.SiblingHeads) == 0
-	row.ConfirmedClosed, row.CloseRevision = false, 0
+	row.ConfirmedClosed, row.CommentFailure, row.CloseRevision = false, "", 0
 	row.ClosingHead, row.ClosedAt, row.ClosedHead = nil, nil, ""
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
 	}
-	if closedAt != nil && (fact.Missing || fact.Pull != nil && fact.Pull.Number == fact.Candidate.Number) {
+	if closedAt != nil && !fact.PersonClose && !fact.HeldClose &&
+		(fact.Missing || fact.Pull != nil && fact.Pull.Number == fact.Candidate.Number) {
 		// This binds a GitHub webhook, not a task. Keep the mark even if the issue has
-		// changed generation since the cleanup began.
+		// changed generation since the cleanup began. A close that may be a person's in the
+		// same second gets no mark, so its own webhook still counts.
 		head := fact.Candidate
 		head.Head = closedHead
 		if _, err := e.store.MarkProcessed(ctx, tx, record.CompensatedSiblingClose, record.SiblingCloseEvent(head, *closedAt)); err != nil {
@@ -2045,6 +2047,13 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 				if fact.UnconfirmedOpen && pr.State == record.PullRequestOpen {
 					head := record.CloseHeadOf(*issue, *pr, e.cfg.RepositoryRenames)
 					if _, err := e.store.MarkProcessed(ctx, tx, record.UnconfirmedSiblingClose, record.TaskHeadWaitKey(*issue, head)); err != nil {
+						return err
+					}
+				}
+				if fact.HeldClose && pr.State == record.PullRequestClosed {
+					head := record.CloseHeadOf(*issue, *pr, e.cfg.RepositoryRenames)
+					key := record.UnattributedCloseKey(*issue, head, pr.HeadUpdatedAt)
+					if _, err := e.store.MarkProcessed(ctx, tx, record.UnconfirmedSiblingClose, key); err != nil {
 						return err
 					}
 				}

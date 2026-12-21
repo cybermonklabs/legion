@@ -41,7 +41,15 @@ func TestTheSiblingCloseRollbackRefusesToDiscardRecovery(t *testing.T) {
 	t.Parallel()
 	const version = 20261221111231
 	st := emptyStore(t)
+	const refTable = `select coalesce(to_regclass('close_default_refs')::text, 'missing')`
+	if got := rowsAsText(t, st, refTable); !slices.Equal(got, []string{"missing"}) {
+		t.Fatalf("default-ref revision table on the old database: %q, want missing", got)
+	}
 	migrateThrough(t, st, version)
+	if got := rowsAsText(t, st, refTable); !slices.Equal(got, []string{"close_default_refs"}) {
+		t.Fatalf("default-ref revision table after upgrade: %q, want close_default_refs", got)
+	}
+	execAll(t, st, `insert into close_default_refs (repo, branch, revision) values ('acme/widgets', 'main', 3)`)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('task_pull_requests_close', 'LEGION-208', '{"generation": 1, "numbers": [46], "comment": "Task t was removed from the plan."}', 0, now(), ''),
 		('task_pull_requests_close', 'LEGION-208', '{"generation": 1, "sibling_heads": [{"number": 44}], "closing_head": {"number": 44}}', 0, now(), ''),
@@ -58,11 +66,17 @@ func TestTheSiblingCloseRollbackRefusesToDiscardRecovery(t *testing.T) {
 	}) {
 		t.Fatalf("refused rollback changed the outbox: %q", got)
 	}
+	if got := rowsAsText(t, st, `select revision::text from close_default_refs`); !slices.Equal(got, []string{"3"}) {
+		t.Fatalf("refused rollback changed the revision: %q", got)
+	}
 	execAll(t, st, `update outbox set payload = payload - 'closing_head' where payload ? 'closing_head'`)
 	if err := runWayBack(t, st, block); err != nil {
 		t.Fatalf("rollback after settling the close: %v", err)
 	}
 	if got := rowsAsText(t, st, read); !slices.Equal(got, []string{"task_pull_requests_close: Task t was removed from the plan."}) {
 		t.Fatalf("rollback kept %q, want only the plan-removal close", got)
+	}
+	if got := rowsAsText(t, st, refTable); !slices.Equal(got, []string{"missing"}) {
+		t.Fatalf("default-ref revision table after rollback: %q, want missing", got)
 	}
 }

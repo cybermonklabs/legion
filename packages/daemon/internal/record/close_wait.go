@@ -178,36 +178,36 @@ func (h CloseTaskHead) Complete() bool {
 // CloseHeadOf normalizes the repository before constructing the tuple. Serving-name routing can
 // use either spelling, but the pure close predicate only compares tuples for exact equality.
 func CloseHeadOf(issue Issue, pr PullRequest, renames ghrepo.Renames) CloseTaskHead {
-	repo, err := ghrepo.Parse("the task's pull request repository", pr.Repo)
-	if to, moved := renames.MovedTo(repo); moved {
-		repo = to
-	}
-	name := ""
-	if err == nil {
-		name = strings.ToLower(repo.String())
-	}
-	return CloseTaskHead{Task: pr.Task, Repo: name, Number: pr.Number, Head: pr.HeadSHA, DefaultBranch: issue.DefaultBranch}
+	return CloseTaskHead{Task: pr.Task, Repo: CloseRefRepository(pr.Repo, renames), Number: pr.Number,
+		Head: pr.HeadSHA, DefaultBranch: issue.DefaultBranch}
 }
 
-// OpenOwnTaskPullRequests selects one row per task before testing its state. TaskPullRequestRows
-// puts the selected own row first for each task, including one already closed or merged.
-func OpenOwnTaskPullRequests(ctx context.Context, records Store, tx pgx.Tx, issue string) ([]PullRequest, error) {
+// OwnTaskPullRequests selects one row per task, in whatever state: TaskPullRequestRows puts the
+// selected own row first for each task, including one already closed or merged.
+func OwnTaskPullRequests(ctx context.Context, records Store, tx pgx.Tx, issue string) ([]PullRequest, error) {
 	prs, err := records.TaskPullRequestRows(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
-	open := prs[:0]
+	own := prs[:0]
 	var task string
 	for _, pr := range prs {
 		if pr.Task == task {
 			continue
 		}
 		task = pr.Task
-		if task != "" && pr.State == PullRequestOpen {
-			open = append(open, pr)
+		if task != "" {
+			own = append(own, pr)
 		}
 	}
-	return open, nil
+	return own, nil
+}
+
+// OpenOwnTaskPullRequests is each task's selected own row that is open. The row is selected
+// before its state is tested, so an older open row never stands in for a closed newer one.
+func OpenOwnTaskPullRequests(ctx context.Context, records Store, tx pgx.Tx, issue string) ([]PullRequest, error) {
+	own, err := OwnTaskPullRequests(ctx, records, tx, issue)
+	return slices.DeleteFunc(own, func(pr PullRequest) bool { return pr.State != PullRequestOpen }), err
 }
 
 // HeldPullRequest is a pull request of an issue's set that holds its close (workflow's setHolds,
@@ -288,7 +288,9 @@ type CheckWait struct {
 // lists it (dispatch.Client.IssueChildren). Approval is the Verification document's newest
 // approval and what it approved, nil where the issue has no Verification document. MergeAncestry
 // is positive directed evidence collected by the daemon, bound to the recorded merge and the
-// selected after_merge basis.
+// selected after_merge basis. TaskHeadProofs is the read's positive task-head comparisons, each
+// bound to the ref it used; the read's fact keeps the heads whose ref has not moved since as
+// TaskHeadsOnDefault, the only form the stored answer holds and the close predicate reads.
 type CheckReadAnswer struct {
 	Results            dispatch.IssueResults  `json:"results"`
 	AtMergeHead        *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -296,6 +298,7 @@ type CheckReadAnswer struct {
 	Approval           *CheckApproval         `json:"approval,omitempty"`
 	MergeAncestry      []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	TaskHeadsOnDefault []CloseTaskHead        `json:"task_heads_on_default,omitempty"`
+	TaskHeadProofs     []CloseTaskHeadProof   `json:"task_head_proofs,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.

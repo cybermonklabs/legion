@@ -293,12 +293,20 @@ webhook or a separate read:
   through another issue's join branch does not start this cleanup.
   Legion closes a pull request only if its exact head is on the default branch and GitHub still
   shows that head. GitHub does not make the close conditional on the head.
-  Legion checks the head again after closing. If it changed during the close, Legion reopens
-  the pull request. The new head still needs its own evidence.
-  If the close response is lost and GitHub shows the pull request open, Legion does not close it
-  again at that head. The issue waits for its architect to settle the open pull request.
-  A pull request GitHub reports absent does not hold the close. Legion attempts the `Merged in #<n>.`
-  comment after it confirms the closure. A failed comment is logged and does not hold the issue open.
+  A push to the default branch that Legion processes between that proof and the close sends the
+  cleanup back to prove the head again, and a read's proof made against the old tip does not count.
+  Legion checks the head again after closing. If it changed, Legion reads the pull request's close
+  and reopen events once, because GitHub's clocks count whole seconds. It reopens the pull request
+  only if the events show the close as Legion's own. It never undoes a person's close or reopen.
+  If the events do not show who closed it, Legion leaves the pull request closed, keeps the issue
+  in verifying while that close stands, and tells the architect once for that head.
+  A lost close response and a fresh read that shows the pull request open do not by themselves
+  authorize another close. After a server error (5xx) followed by a read with the same head and
+  clock, Legion reads the events once. It closes again only if they show no close since the
+  attempt began. Otherwise it keeps the issue open and tells the architect once.
+  A write that answers 404 does not settle the pull request unless a new read confirms its absence.
+  Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
+  settlement must read GitHub again. The comment does not hold the issue open.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict

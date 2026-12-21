@@ -187,7 +187,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.MergeAncestry = ancestry
 	if issue.Phase == phase.Verifying && results.Issue == issue.Key {
-		answer.TaskHeadsOnDefault, err = r.readTaskHeadsOnDefault(ctx, issue)
+		answer.TaskHeadProofs, err = r.readTaskHeadProofs(ctx, issue)
 		if err != nil {
 			return record.CheckReadAnswer{}, err
 		}
@@ -195,9 +195,9 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	return answer, nil
 }
 
-// readTaskHeadsOnDefault keeps only positive comparisons, without making the Dispatch checks
-// unread when GitHub cannot answer. The fact rechecks the tuple against the current plan.
-func (r *outbox) readTaskHeadsOnDefault(ctx context.Context, issue record.Issue) ([]record.CloseTaskHead, error) {
+// readTaskHeadProofs keeps positive comparisons and the exact ref used, without making Dispatch
+// unread when GitHub cannot answer. The fact checks the ref revision and the current task tuple.
+func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]record.CloseTaskHeadProof, error) {
 	if issue.DefaultBranch == "" || issue.Generation == 0 || r.tokens == nil {
 		return nil, nil
 	}
@@ -222,10 +222,10 @@ func (r *outbox) readTaskHeadsOnDefault(ctx context.Context, issue record.Issue)
 	if r.repositories != nil {
 		renames = r.repositories.renames
 	}
-	var proved []record.CloseTaskHead
+	var proved []record.CloseTaskHeadProof
 	var lastRepo ghrepo.Repository
 	var github githubrest.Client
-	var tip string
+	var ref record.CloseDefaultRef
 	for _, pr := range candidates {
 		head := record.CloseHeadOf(issue, pr, renames)
 		if !head.Complete() {
@@ -236,24 +236,32 @@ func (r *outbox) readTaskHeadsOnDefault(ctx context.Context, issue record.Issue)
 			continue
 		}
 		repo := r.repositories.serving(recorded)
-		if repo != lastRepo {
-			lastRepo, tip = repo, ""
+		if repo != lastRepo || head.Repo != ref.Repo {
+			lastRepo = repo
+			ref = record.CloseDefaultRef{Repo: head.Repo, Branch: head.DefaultBranch}
+			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				ref.Revision, err = record.ObserveDefaultRef(ctx, tx, ref.Repo, ref.Branch)
+				return err
+			}); err != nil {
+				return nil, err
+			}
 			github, err = implementClient(ctx, r.tokens, r.githubAPI, repo)
 			if err == nil {
-				tip, err = ghbranch.Head(ctx, github, repo, head.DefaultBranch)
+				ref.Tip, err = ghbranch.Head(ctx, github, repo, ref.Branch)
 			}
 			if err != nil {
 				r.log.Warn("outbox could not read the default branch for task ancestry", "issue", issue.Key, "repo", repo, "error", err)
 			}
 		}
-		if tip == "" {
+		if ref.Tip == "" {
 			continue
 		}
-		holds, err := ghbranch.Holds(ctx, github, repo, tip, head.Head)
+		holds, err := ghbranch.Holds(ctx, github, repo, ref.Tip, head.Head)
 		if err != nil {
 			r.log.Warn("outbox could not prove a task head on its default branch", "issue", issue.Key, "pullRequest", head.Number, "error", err)
 		} else if holds {
-			proved = append(proved, head)
+			proved = append(proved, record.CloseTaskHeadProof{Head: head, Ref: ref})
 		}
 	}
 	return proved, nil

@@ -17,15 +17,18 @@ import (
 // pull request if its head moved during the write.
 type TaskPullRequestsClose struct {
 	// Generation is the issue generation the pull requests were recorded at. A row of an earlier
-	// generation finishes without acting.
+	// generation makes no new close; it can still finish the recovery of a close it checkpointed.
 	Generation uint64 `json:"generation"`
 	// Numbers is the number of each pull request the row closes, in the order it closes them.
 	Numbers []int `json:"numbers,omitempty"`
 	// Comment is the plan-removal comment or the comment for a confirmed sibling close.
-	Comment         string          `json:"comment"`
-	SiblingHeads    []CloseTaskHead `json:"sibling_heads,omitempty"`
-	ClosingHead     *CloseTaskHead  `json:"closing_head,omitempty"`
-	ConfirmedClosed bool            `json:"confirmed_closed,omitempty"`
+	Comment      string          `json:"comment"`
+	SiblingHeads []CloseTaskHead `json:"sibling_heads,omitempty"`
+	ClosingHead  *CloseTaskHead  `json:"closing_head,omitempty"`
+	// ConfirmedClosed is set before the one attempt of the comment, so a retry does not post it
+	// again. CommentFailure keeps that attempt's refusal for the settlement to log once.
+	ConfirmedClosed bool   `json:"confirmed_closed,omitempty"`
+	CommentFailure  string `json:"comment_failure,omitempty"`
 	// ClosedAt and ClosedHead identify the close GitHub reported for this attempt. They still
 	// name that close if the pull request has since reopened or been closed again.
 	ClosedAt      *time.Time `json:"closed_at,omitempty"`
@@ -102,6 +105,14 @@ func TaskHeadWaitKey(issue Issue, head CloseTaskHead) string {
 	return fmt.Sprintf("%q/%d/%q/%q/%d/%q", issue.Key, issue.Generation, head.Task, head.Repo, head.Number, head.Head)
 }
 
+// UnattributedCloseKey holds the close while the pull request stays closed at head with the
+// lifecycle clock at. Any later reopen or close changes that clock and ends the hold.
+func UnattributedCloseKey(issue Issue, head CloseTaskHead, at time.Time) string {
+	return TaskHeadWaitKey(issue, head) + "/closed/" + at.UTC().Format(time.RFC3339Nano)
+}
+
+// UnconfirmedSiblingCloses lists both kinds of hold marks: TaskHeadWaitKey for an open head and
+// UnattributedCloseKey for a closed one.
 func UnconfirmedSiblingCloses(ctx context.Context, tx pgx.Tx, issue Issue) ([]string, error) {
 	return ProcessedUnder(ctx, tx, UnconfirmedSiblingClose, fmt.Sprintf("%q/%d/", issue.Key, issue.Generation))
 }

@@ -58,9 +58,12 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		}
 		for _, held := range stored.UnmergedTaskHeads {
 			var hold string
-			if held.UnconfirmedClose {
+			switch {
+			case held.UnconfirmedClose:
 				hold = fmt.Sprintf("open at %s after an unconfirmed close (task %s)", held.Head, held.Task)
-			} else {
+			case held.UnattributedClose:
+				hold = fmt.Sprintf("closed at %s by an actor GitHub did not show (task %s)", held.Head, held.Task)
+			default:
 				hold = fmt.Sprintf("open at %s without proof on %s (task %s)", held.Head, held.DefaultBranch, held.Task)
 			}
 			view.PullRequests = append(view.PullRequests, api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Since: held.Since, Hold: hold})

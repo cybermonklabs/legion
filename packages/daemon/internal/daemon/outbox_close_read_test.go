@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -459,11 +460,17 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			}
 			var wire struct {
 				Proof []struct {
-					Task, Repo    string
-					Number        int
-					Head          string
-					DefaultBranch string `json:"default_branch"`
-				} `json:"task_heads_on_default"`
+					Head struct {
+						Task, Repo    string
+						Number        int
+						Head          string
+						DefaultBranch string `json:"default_branch"`
+					} `json:"head"`
+					Ref struct {
+						Repo, Branch, Tip string
+						Revision          int64
+					} `json:"ref"`
+				} `json:"task_head_proofs"`
 			}
 			encoded, err := json.Marshal(answer)
 			if err != nil {
@@ -481,9 +488,135 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			if len(wire.Proof) != 1 {
 				t.Fatalf("proofs = %s, want one", encoded)
 			}
-			proof := wire.Proof[0]
+			proof, used := wire.Proof[0].Head, wire.Proof[0].Ref
 			if proof.Task != "t" || proof.Repo != "current/widgets" || proof.Number != 44 || proof.Head != ownHead || proof.DefaultBranch != "trunk" {
 				t.Fatalf("proof = %+v, want task t's selected #44 at %s in current/widgets on trunk", proof, ownHead)
+			}
+			if used.Repo != "current/widgets" || used.Branch != "trunk" || used.Tip != defaultTip || used.Revision < 1 {
+				t.Fatalf("proof's ref = %+v, want trunk of current/widgets at %s with the count of pushes read before it", used, defaultTip)
+			}
+		})
+	}
+}
+
+func TestCloseReadDoesNotUseProofFromARewoundDefaultBranch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		rewind bool
+	}{
+		{name: "unchanged_default"},
+		{name: "rewind_during_comparison", rewind: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			git := fixturegit.Isolated(t, t.TempDir())
+			rewindTip := rig.github.Head(t, "main")
+			taskHead := rig.github.Commit(t, "main", map[string]string{"task.txt": "task work\n"}, "Include task t")
+			oldTip := rig.github.Commit(t, "main", map[string]string{"later.txt": "later work\n"}, "Advance main")
+			branch := rig.branch(t, "t")
+			git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, taskHead)
+
+			// Keep the merge snapshot but no sibling cleanup. The selected pull request
+			// appeared after the merge, so ancestry alone can let verifying finish.
+			head := record.CloseTaskHead{Task: "t", Repo: "acme/widgets", Number: 44, Head: taskHead, DefaultBranch: "main"}
+			entered := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+			issue := waitingIssue(t, entered, record.StoredWait{Entered: entered,
+				UnmergedTaskHeads: []record.WaitTaskHead{{CloseTaskHead: head, Since: entered}}})
+			issue.Generation = taskBranchIssue.Generation
+			putOutboxIssue(t, rig.pool, rig.records, issue)
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := rig.records.PutMergeSnapshot(ctx, tx, issue.Key, record.Merge{
+					Number: 42, Head: rewindTip, SHA: rewindTip, Base: "main", Repo: issue.Repo, MergedAt: entered,
+				}); err != nil {
+					return err
+				}
+				task := storedTaskID(t, tx, rig.records, issue.Key, issue.Generation, "t")
+				if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
+					return err
+				}
+				return rig.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo,
+					Number: 44, State: record.PullRequestOpen, Branch: branch, Base: "main", HeadSHA: taskHead,
+					BaseMoved: oldTip, Failing: []string{}})
+			}); err != nil {
+				t.Fatalf("record the merge and the open pull request: %v", err)
+			}
+
+			// Delay the comparison by commit ID, not the default-ref response. Git still
+			// answers positively for these two commits after main no longer contains taskHead.
+			requested, release := make(chan struct{}), make(chan struct{})
+			var observed sync.Once
+			compare := "/repos/acme/widgets/compare/" + taskHead + "..." + oldTip
+			rig.serve(t, func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method != http.MethodGet {
+					githubtest.Unexpected(t, w, req)
+					return true
+				}
+				if req.URL.Path == compare {
+					observed.Do(func() { close(requested) })
+					select {
+					case <-release:
+					case <-req.Context().Done():
+						return true
+					}
+				}
+				return false
+			})
+			rig.runner.dispatch = &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}}
+			row := leasedOutboxRow(t, rig.pool, rig.records,
+				mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, time.Now()))
+			done := make(chan error, 1)
+			go func() { done <- rig.runner.execute(ctx, row) }()
+			select {
+			case <-requested:
+			case err := <-done:
+				t.Fatalf("close read returned before comparing the task head to the old default tip: %v", err)
+			case <-ctx.Done():
+				t.Fatalf("wait for the old comparison: %v", ctx.Err())
+			}
+
+			wantPhase, wantTask, wantProofs := phase.Done, record.TaskDone, 1
+			if tc.rewind {
+				git.Run(rig.github.Dir(), "git", "update-ref", "refs/heads/main", rewindTip, oldTip)
+				result, err := intake.ApplyFact(ctx, rig.pool, "github", "default-rewind", intake.BasePush{
+					Repo: issue.Repo, Branch: "main", Before: oldTip, After: rewindTip,
+				}, rig.runner.handlers...)
+				if err != nil || result.Refusal != nil || result.Duplicate {
+					t.Fatalf("record the default-branch rewind: result %+v, error %v", result, err)
+				}
+				if got := outboxRowsOfKind(t, rig.pool, issue.Key, record.OutboxKindCloseRead); got != 2 {
+					t.Fatalf("close reads after the rewind = %d, want the held read and its queued replacement", got)
+				}
+				wantPhase, wantTask, wantProofs = phase.Verifying, record.TaskPassed, 0
+			}
+			if got := outboxRowsOfKind(t, rig.pool, issue.Key, record.OutboxKindTaskPullRequestsClose); got != 0 {
+				t.Fatalf("fixture has %d cleanup rows, want none to hold the close independently of ancestry", got)
+			}
+			close(release)
+			if err := testwait.Receive(t, "the old comparison's close read", done); err != nil {
+				t.Fatalf("apply the close read: %v", err)
+			}
+
+			var answer record.CheckReadAnswer
+			if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				read, err := rig.records.NewestCheckRead(ctx, tx, issue.Key)
+				if err != nil || read == nil || len(read.Answer) == 0 {
+					return err
+				}
+				return json.Unmarshal(read.Answer, &answer)
+			}); err != nil {
+				t.Fatalf("read the stored check answer: %v", err)
+			}
+			after := recordOf(t, rig.pool, rig.records, issue.Key)
+			task := rig.task(t, "t")
+			proofs := answer.TaskHeadsOnDefault
+			if after.Phase != wantPhase || (after.ClosedOnChecksAt != nil) != (wantPhase == phase.Done) ||
+				task.State != wantTask || len(proofs) != wantProofs || (wantProofs == 1 && proofs[0].Head != taskHead) {
+				t.Fatalf("after the old comparison: issue %s (closed on checks: %t), task %s, proofs %+v; want issue %s, task %s, %d current proofs",
+					after.Phase, after.ClosedOnChecksAt != nil, task.State, proofs, wantPhase, wantTask, wantProofs)
 			}
 		})
 	}

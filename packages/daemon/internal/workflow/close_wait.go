@@ -31,6 +31,8 @@ type closeView struct {
 	holds           []heldLink
 	cleaning        []record.CloseTaskHead
 	unconfirmedOpen []record.CloseTaskHead
+	// unattributed is each closed head whose close GitHub did not show as Legion's or a person's.
+	unattributed []record.CloseTaskHead
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -89,13 +91,21 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
+	var closed []record.CloseTaskHead
+	var closedAt []time.Time
 	if issue.Phase == phase.Verifying {
-		open, err := record.OpenOwnTaskPullRequests(ctx, e.store, tx, issue.Key)
+		own, err := record.OwnTaskPullRequests(ctx, e.store, tx, issue.Key)
 		if err != nil {
 			return closeView{}, err
 		}
-		for _, pr := range open {
-			facts.OpenTaskHeads = append(facts.OpenTaskHeads, record.CloseHeadOf(issue, pr, facts.Renames))
+		for _, pr := range own {
+			switch pr.State {
+			case record.PullRequestOpen:
+				facts.OpenTaskHeads = append(facts.OpenTaskHeads, record.CloseHeadOf(issue, pr, facts.Renames))
+			case record.PullRequestClosed:
+				closed = append(closed, record.CloseHeadOf(issue, pr, facts.Renames))
+				closedAt = append(closedAt, pr.HeadUpdatedAt)
+			}
 		}
 	}
 	view := closeView{facts: facts, members: members, holds: holds}
@@ -114,33 +124,46 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	view.wait = record.CloseWaitOf(view.facts)
-	if len(facts.OpenTaskHeads) != 0 {
+	if len(facts.OpenTaskHeads)+len(closed) != 0 {
 		marks, err := record.UnconfirmedSiblingCloses(ctx, tx, issue)
 		if err != nil {
 			return closeView{}, err
 		}
-		if len(marks) != 0 {
-			for _, head := range facts.OpenTaskHeads {
-				if slices.Contains(marks, record.TaskHeadWaitKey(issue, head)) {
-					view.unconfirmedOpen = append(view.unconfirmedOpen, head)
-					if !slices.Contains(view.wait.UnmergedTaskHeads, head) {
-						view.wait.UnmergedTaskHeads = append(view.wait.UnmergedTaskHeads, head)
-					}
-				}
+		hold := func(head record.CloseTaskHead) {
+			if !slices.Contains(view.wait.UnmergedTaskHeads, head) {
+				view.wait.UnmergedTaskHeads = append(view.wait.UnmergedTaskHeads, head)
+			}
+		}
+		for _, head := range facts.OpenTaskHeads {
+			if slices.Contains(marks, record.TaskHeadWaitKey(issue, head)) {
+				view.unconfirmedOpen = append(view.unconfirmedOpen, head)
+				hold(head)
+			}
+		}
+		for i, head := range closed {
+			if slices.Contains(marks, record.UnattributedCloseKey(issue, head, closedAt[i])) {
+				view.unattributed = append(view.unattributed, head)
+				hold(head)
 			}
 		}
 	}
-	if len(facts.OpenTaskHeads) > len(view.wait.UnmergedTaskHeads) {
-		pending, err := record.SiblingCloseHeads(ctx, tx, issue)
-		if err != nil {
-			return closeView{}, err
+	var pending []record.CloseTaskHead
+	var pendingRead bool
+	for _, head := range facts.OpenTaskHeads {
+		if slices.Contains(view.wait.UnmergedTaskHeads, head) {
+			continue
 		}
-		for _, head := range facts.OpenTaskHeads {
-			if !slices.Contains(view.wait.UnmergedTaskHeads, head) && slices.ContainsFunc(pending, func(candidate record.CloseTaskHead) bool {
-				return head.Task == candidate.Task && head.Repo == candidate.Repo && head.Number == candidate.Number
-			}) {
-				view.cleaning = append(view.cleaning, head)
+		if !pendingRead {
+			var err error
+			if pending, err = record.SiblingCloseHeads(ctx, tx, issue); err != nil {
+				return closeView{}, err
 			}
+			pendingRead = true
+		}
+		if slices.ContainsFunc(pending, func(candidate record.CloseTaskHead) bool {
+			return head.Task == candidate.Task && head.Repo == candidate.Repo && head.Number == candidate.Number
+		}) {
+			view.cleaning = append(view.cleaning, head)
 		}
 	}
 	return view, nil
@@ -303,7 +326,9 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	}
 	stored.UnmergedTaskHeads = waitTaskHeads(wait.UnmergedTaskHeads, old.UnmergedTaskHeads, now)
 	for i := range stored.UnmergedTaskHeads {
-		stored.UnmergedTaskHeads[i].UnconfirmedClose = slices.Contains(view.unconfirmedOpen, stored.UnmergedTaskHeads[i].CloseTaskHead)
+		head := stored.UnmergedTaskHeads[i].CloseTaskHead
+		stored.UnmergedTaskHeads[i].UnconfirmedClose = slices.Contains(view.unconfirmedOpen, head)
+		stored.UnmergedTaskHeads[i].UnattributedClose = slices.Contains(view.unattributed, head)
 	}
 	stored.CleaningTaskHeads = waitTaskHeads(view.cleaning, old.CleaningTaskHeads, now)
 	for _, id := range wait.Defects {
@@ -689,13 +714,22 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	read := record.CheckRead{Issue: fact.Issue, Generation: fact.Generation, ReadAt: fact.ReadAt.UTC().Truncate(time.Microsecond),
 		Failure: fact.Failure, RecordedAt: e.now()}
 	var answer *record.CheckReadAnswer
+	var stale bool
 	if fact.Answer != nil && fact.Failure == "" {
-		encoded, err := json.Marshal(fact.Answer)
+		checked := *fact.Answer
+		checked.TaskHeadsOnDefault, checked.TaskHeadProofs = nil, nil
+		if fact.Generation == issue.Generation && issue.Phase == phase.Verifying {
+			checked.TaskHeadsOnDefault, stale, err = record.CurrentTaskHeads(ctx, tx, fact.Answer.TaskHeadProofs)
+			if err != nil {
+				return intake.Result{}, err
+			}
+		}
+		encoded, err := json.Marshal(checked)
 		if err != nil {
 			return intake.Result{}, fmt.Errorf("store the read of %s's checks: %w", fact.Issue, err)
 		}
 		read.Answer = encoded
-		answer = fact.Answer
+		answer = &checked
 	} else if read.Failure == "" {
 		read.Failure = "the read carried no answer"
 	}
@@ -709,6 +743,13 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	kept, err := e.store.PutCheckRead(ctx, tx, read)
 	if err != nil || !kept {
 		return intake.Result{}, err
+	}
+	if stale {
+		// A push of the default branch was processed while the read compared a head with the
+		// old tip, so the head may no longer be there. Compare it again at the current tip.
+		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	if keepsFailure {
 		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
@@ -1309,7 +1350,7 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
 	}
-	if err := e.tellUnmergedTaskHeads(ctx, tx, issue, view.wait.UnmergedTaskHeads, view.unconfirmedOpen); err != nil {
+	if err := e.tellUnmergedTaskHeads(ctx, tx, issue, view.wait.UnmergedTaskHeads, view.unconfirmedOpen, view.unattributed); err != nil {
 		return err
 	}
 	if err := e.storeWait(ctx, tx, issue, view, withdrawn); err != nil {
@@ -1319,7 +1360,7 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	return err
 }
 
-func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, heads, unconfirmed []record.CloseTaskHead) error {
+func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, heads, unconfirmed, unattributed []record.CloseTaskHead) error {
 	for _, head := range heads {
 		key := record.TaskHeadWaitKey(issue, head)
 		first, err := e.store.MarkProcessed(ctx, tx, "close-unmerged-task-head", key)
@@ -1334,11 +1375,17 @@ func (e *Engine) tellUnmergedTaskHeads(ctx context.Context, tx pgx.Tx, issue rec
 			pull = fmt.Sprintf("[%s](https://github.com/%s/pull/%d)", pull, head.Repo, head.Number)
 		}
 		var reason string
-		if slices.Contains(unconfirmed, head) {
+		switch {
+		case slices.Contains(unconfirmed, head):
 			reason = fmt.Sprintf("%s cannot close while task %q's pull request %s is open at %q after a close Legion could not confirm. "+
 				"Legion will not try to close it again at this head. Merge or explicitly close the pull request to finish the issue.",
 				issue.Key, head.Task, pull, head.Head)
-		} else {
+		case slices.Contains(unattributed, head):
+			reason = fmt.Sprintf("%s cannot close while task %q's pull request %s stays closed at %q, a head not proved on the default branch. "+
+				"It was closed in the same second as Legion's own close, and GitHub's events do not show who closed it. "+
+				"Legion will not reopen it. If its work is still needed, reopen the pull request. "+
+				"If not, reopen it and close it again to finish the issue.", issue.Key, head.Task, pull, head.Head)
+		default:
 			reason = fmt.Sprintf("%s cannot close while task %q has open pull request %s at head %q without proof on the default branch. "+
 				"Register a plan version with a tester for this head or a task that carries it into a merge. "+
 				"Or explicitly close the pull request if the work is no longer needed.", issue.Key, head.Task, pull, head.Head)
@@ -1452,7 +1499,7 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 		}
 	}
 	for _, head := range stored.UnmergedTaskHeads {
-		if !head.UnconfirmedClose {
+		if !head.UnconfirmedClose && !head.UnattributedClose {
 			take(head.Since)
 		}
 	}
