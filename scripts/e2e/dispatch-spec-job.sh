@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# One Playwright spec file of packages/dispatch, run alone in Chromium with --workers=1 against a
-# Dispatch that the repository's e2e harness (packages/dispatch/e2e/playwright.config.ts and its
-# global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI image.
+# One Playwright spec file of packages/dispatch, run alone with --workers=1 in one Playwright
+# project (chromium unless --project names another), or the rows of it whose titles --grep matches,
+# against a Dispatch that the repository's e2e harness (packages/dispatch/e2e/playwright.config.ts
+# and its global setup) builds from one commit, as one Kubernetes Job under gVisor on the browser CI
+# image.
 # A check that runs a spec this way before a merge runs it again after the merge with this script
 # at the merged commit, so both results come from the same bytes of it.
 #
@@ -15,14 +17,22 @@
 #                               against b's code: a negative control. A c that deletes or renames
 #                               a file there is refused, since the copy would leave it in place.
 #
+# With --client <k>, a negative control of the client alone, the Job also checks out the commit k
+# into a tree of its own, builds its web client there (`bun install --frozen-lockfile
+# --ignore-scripts`, `build:contracts` and `build:web`) and hands that dist to the harness as
+# DISPATCH_E2E_SERVER_WEB_DIST, which e2e/run-server.sh serves in place of the tree's own: the
+# tree's server and specs run against k's client. It goes with --commit alone or with --merge-main,
+# never with --base, and with no stub project (stub, stub-…), whose file server
+# (e2e/stub/static-server.ts) serves the tree's own dist and reads no such variable.
+#
 # It downloads Go and Bun at the versions that tree pins and checks each against the SHA-256 the
 # tree pins beside it (below), then runs `bun install --frozen-lockfile --ignore-scripts`, the Go
 # build of the server, `build:contracts` and `build:web`, and then, from packages/dispatch, with
 # the image's PostgreSQL 18:
 #
 #   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
-#     --config e2e/playwright.config.ts --project=chromium --workers=1 \
-#     --reporter=list,json,html,./e2e/failure-reporter.ts e2e/<the spec>
+#     --config e2e/playwright.config.ts --project=<the project> --workers=1 \
+#     --reporter=list,json,html,./e2e/failure-reporter.ts [--grep <regex>] e2e/<the spec>
 #
 # The pod's environment sets no CI, so the configuration gives each row no retry. The Job prints
 # each row with its errors and attachments, read from the JSON report, and writes its report
@@ -32,7 +42,8 @@
 # ran at, the command and Playwright's exit status. This script reads that object back with its
 # own credential and prints it: the worker deletes the Job's pods seconds after the Job ends, and
 # the cluster that takes the Job may let this pod read neither its pods nor their logs. A Job holds
-# no checkout, so the shell its container runs is written into the manifest here.
+# no checkout, so the shell its container runs, lib/dispatch-spec-job-container.sh beside this
+# script, is written into the manifest here.
 #
 # The toolchain is the checked-out tree's own, so a run after the merge builds with what the merged
 # commit pins and no value of the caller's can drift from it. Go is `ARG GO_VERSION` of
@@ -54,10 +65,21 @@
 #                                   with PyYAML.
 #   --spec <path>                   required: the spec file, packages/dispatch/e2e/<file>.e2e.ts,
 #                                   from the repository's root; the tree the Job builds must hold it.
+#   --project <name>                the Playwright project of e2e/playwright.config.ts the spec runs
+#                                   in (default chromium), such as stub for a *.stub.e2e.ts.
+#   --grep <regex>                  Playwright's --grep: only the rows of the spec whose titles this
+#                                   JavaScript regular expression matches run.
 #   --commit <commit>               required: the full commit the Job checks out, or with --base
 #                                   the commit whose e2e files it copies.
 #   --merge-main                    merge the tip of main into --commit in the Job's clone.
 #   --base <commit>                 check out this full commit and copy --commit's e2e files over it.
+#   --client <commit>               build this full commit's web client in the Job and serve it in
+#                                   place of the tree's: a negative control of the client alone
+#                                   (above); not with --base, --commit's own commit or a stub
+#                                   project.
+#   --expect-fail <regex>           read the run as a negative control (Exit statuses, below): the
+#                                   regular expression, as jq's test reads it, that the first line
+#                                   of each failed row's first error must match.
 #   --namespace <namespace>         required: the namespace the Job is created in.
 #   --kubeconfig <path>             the kubeconfig of the cluster the Job is created on, set as
 #                                   KUBECONFIG for every kubectl; the default is kubectl's own.
@@ -84,7 +106,8 @@
 # --kubeconfig where that cluster is not the pod's own), kubectl, curl, jq, tar and gzip, and a
 # Cloud Storage prefix that pod and the Job's pod may both write and read with their own
 # credentials. It starts one Job and nothing of its own; a spec of ten rows takes about seven
-# minutes from the Job's start to its end, five of them before Playwright starts.
+# minutes from the Job's start to its end, five of them before Playwright starts, and --client's
+# build of its client about two minutes more.
 #
 # Fixed here: gVisor; uid and gid 1001, the browser image's pwuser, since initdb refuses root and a
 # uid with no passwd entry, with fsGroup 1001 so that user may write the disk, runAsNonRoot, no
@@ -107,6 +130,16 @@
 #          Nothing is proved.
 #   3      the Job reached no report inside its deadline. Nothing is proved.
 #   other  Playwright's own exit status, passed on.
+#
+# With --expect-fail the run is a negative control. Its verdict, read from the JSON report, takes
+# the place of 0, 1 and Playwright's own status, and 2 and 3 keep their meanings:
+#
+#   0      the control held: Playwright exited 1, the report holds at least one failed row, the
+#          last result of each failed row ended failed and its first error is an assertion whose
+#          message's first line the regex matches, an assertion of a locator or a page having
+#          waited out its timeout (a `Timeout:` line) and ended on no error (no `Error: ` line
+#          after the matcher's line), and no row was interrupted, skipped, flaky or not run.
+#   1      the control did not hold; the script prints why, for each row and for the run.
 #
 # The line `PLAYWRIGHT EXIT STATUS: <n>` tells Playwright's own status apart from this script's.
 #
@@ -144,12 +177,19 @@ shm=1Gi                  # Chromium's shared memory, more than the runtime's 64M
 # $TMPDIR, which may be a volume that other roles share or a /tmp that is memory in a gVisor pod.
 report_max_bytes=$((256 * 1024 * 1024))
 report_file_max_bytes=$((report_max_bytes / 4))
+# The files this script reads from lib/ beside it: the shell the Job's container runs and the
+# negative control's verdict.
+lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib
 
 image=""
 spec=""
+project=chromium
+grep_regex=""
 commit=""
 merge_main=0
 base=""
+client=""
+expect_fail=""
 namespace=""
 kubeconfig=""
 node_selector=""
@@ -165,6 +205,8 @@ usage() {
 usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
                                         --spec packages/dispatch/e2e/<file>.e2e.ts
                                         --commit <commit> [--merge-main | --base <commit>]
+                                        [--project <name>] [--grep <regex>]
+                                        [--client <commit>] [--expect-fail <regex>]
                                         --namespace <namespace> [--kubeconfig <path>]
                                         --node-selector <key=value>[,<key=value>…]
                                         --storage-class <name>
@@ -174,11 +216,20 @@ usage: scripts/e2e/dispatch-spec-job.sh --image <ref>@sha256:<64 hex>
 
   --image          the browser CI image, by digest.
   --spec           the spec file, from the repository's root.
+  --project        the Playwright project the spec runs in (default chromium).
+  --grep           Playwright's --grep: run only the rows whose titles this regular expression
+                   matches.
   --commit         the full commit the Job checks out, or with --base the one whose e2e files it
                    copies.
   --merge-main     merge the tip of main into --commit in the Job's clone.
   --base           check out this full commit and copy --commit's files under
                    packages/dispatch/e2e/ over it: a negative control.
+  --client         build this full commit's web client in the Job and serve it in place of the
+                   tree's: a negative control of the client alone; not with --base, with
+                   --commit's own commit or with a stub project, whose file server serves the
+                   tree's dist.
+  --expect-fail    read the run as a negative control, whose failed rows' first errors are
+                   assertions whose first lines this regular expression (jq's) matches.
   --namespace      the namespace the Job is created in.
   --kubeconfig     the kubeconfig of the cluster the Job is created on.
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
@@ -194,7 +245,8 @@ annotations are the deployment's own; this public repository carries none of the
 
 exit statuses: 0 Playwright exited 0 and every row passed; otherwise Playwright's own status, or 1
 where it exited 0 with a row that did not pass; 2 the harness could not run, or the report holds
-no row, and nothing is proved; 3 the Job reached no report inside its deadline.
+no row, and nothing is proved; 3 the Job reached no report inside its deadline. With
+--expect-fail: 0 the negative control held, 1 it did not, and 2 and 3 as above.
 USAGE
 }
 
@@ -217,8 +269,12 @@ while [ $# -gt 0 ]; do
   case "$option" in
     --image) image=$value ;;
     --spec) spec=$value ;;
+    --project) project=$value ;;
+    --grep) [ -n "$value" ] || refuse "--grep takes a regular expression, and an empty one matches every row"; grep_regex=$value ;;
     --commit) commit=$value ;;
     --base) base=$value ;;
+    --client) client=$value ;;
+    --expect-fail) [ -n "$value" ] || refuse "--expect-fail takes a regular expression, and an empty one matches every error"; expect_fail=$value ;;
     --namespace) namespace=$value ;;
     --kubeconfig) kubeconfig=$value ;;
     --node-selector) node_selector=$value ;;
@@ -253,6 +309,9 @@ commit_shape='^[0-9a-f]{40}$'
 case "/$spec/" in
   */../* | */./*) refuse "--spec [$spec] holds a . or .. segment" ;;
 esac
+[[ $project =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] ||
+  refuse "--project [$project] is no Playwright project name of letters, digits, ., _ and -"
+[[ ! $grep_regex =~ [[:cntrl:]] ]] || refuse "--grep holds a control character, which the manifest does not carry"
 [[ $commit =~ $commit_shape ]] || refuse "--commit [$commit] is no full commit id of 40 lower-case hex digits"
 mode=commit
 if [ -n "$base" ]; then
@@ -262,6 +321,21 @@ if [ -n "$base" ]; then
   mode=base
 elif [ "$merge_main" -eq 1 ]; then
   mode=merge-main
+fi
+if [ -n "$client" ]; then
+  [[ $client =~ $commit_shape ]] || refuse "--client [$client] is no full commit id of 40 lower-case hex digits"
+  [ -z "$base" ] || refuse "--client and --base are two negative controls: pass one of them"
+  [ "$client" != "$commit" ] || refuse "--client is --commit: the negative control needs another commit's client"
+  case "$project" in
+    stub | stub-*) refuse "--client with the project $project, whose file server serves the tree's own client, never --client's" ;;
+  esac
+fi
+if [ -n "$expect_fail" ]; then
+  command -v jq > /dev/null 2>&1 || refuse "no jq on PATH: it reads --expect-fail's regular expression and the report"
+  jq -n --arg re "$expect_fail" '"" | test($re)' > /dev/null 2>&1 ||
+    refuse "--expect-fail [$expect_fail] is no regular expression that jq's test reads"
+  [ -r "$lib/dispatch-spec-job-verdict.jq" ] ||
+    refuse "lib/dispatch-spec-job-verdict.jq, the negative control's verdict, is not beside this script in $lib"
 fi
 [[ $prefix =~ ^[a-z0-9][-a-z0-9]*-$ ]] ||
   refuse "the prefix $prefix is no lower-case name ending in a hyphen; the API server appends five characters to it"
@@ -336,236 +410,20 @@ for pair in "${annotations[@]}"; do
   seen["annotation:$key"]=1
 done
 
-# ---------------------------------------------------------------------------------------------
-# What the Job's container runs. Every value comes from its environment (DSJ_*), which the
-# manifest sets. `steps` runs the Job's steps up to and with Playwright, stopping at the first
-# that fails (its own errexit), and records the stage it reached; whatever happened, the container
-# then uploads the report directory with the Job's whole log and exits 0, so a failed row or a
-# failed step does not make the Job run again. Only a failed upload exits non-zero: then nothing
-# came back, and the Job's next attempt starts from the beginning.
-# ---------------------------------------------------------------------------------------------
-read -r -d '' job_body << 'SH' || true
-set -uo pipefail
-S=/scratch
-OUT=$S/out
-mkdir -p "$OUT"
-printf '%s\n' "run=$DSJ_RUN" "pod=${HOSTNAME:-}" "mode=$DSJ_MODE" "commit=$DSJ_COMMIT" \
-  "base=$DSJ_BASE" "spec=$DSJ_SPEC" > "$OUT/run.txt"
-
-steps() {
-  set -euo pipefail
-  export HOME=$S/home TMPDIR=$S/tmp
-  export GOPATH=$S/gopath GOCACHE=$S/gocache GOTOOLCHAIN=local
-  export BUN_INSTALL_CACHE_DIR=$S/bun-cache
-  mkdir -p "$HOME" "$TMPDIR" "$S/tools/bin"
-  export PATH="$S/tools/bin:$S/tools/go/bin:$PATH"
-  # phase <stage> <text>: a heading in the log, and the stage the run has reached.
-  phase() { echo "$1" > "$OUT/stage"; printf '\n=== %s %s\n' "$(date -u +%FT%TZ)" "$2"; }
-  disk() { df -h "$S" | sed 's/^/disk: /'; }
-
-  phase start "run $DSJ_RUN, pod ${HOSTNAME:-}: mode $DSJ_MODE, commit $DSJ_COMMIT${DSJ_BASE:+, base $DSJ_BASE}, spec $DSJ_SPEC"
-  id
-  nproc
-  free -g || true
-  disk
-
-  # 1. The tree, from GitHub.
-  phase checkout "checkout ($DSJ_MODE)"
-  git init -q "$S/src"
-  cd "$S/src"
-  git remote add origin "$DSJ_REPO_URL"
-  git config advice.detachedHead false
-  case "$DSJ_MODE" in
-    commit)
-      git fetch -q --depth 1 origin "$DSJ_COMMIT"
-      git checkout -q --detach "$DSJ_COMMIT"
-      ;;
-    merge-main)
-      # main's whole history, without its blobs, so the merge finds its base.
-      git fetch -q --filter=blob:none origin "$DSJ_COMMIT" +refs/heads/main:refs/remotes/origin/main
-      git checkout -q --detach "$DSJ_COMMIT"
-      echo "tip of main: $(git rev-parse origin/main)"
-      echo "main=$(git rev-parse origin/main)" >> "$OUT/run.txt"
-      git -c user.name=dispatch-spec-job -c user.email=dispatch-spec-job@invalid merge --no-edit origin/main
-      for parent in $(git log -1 --format=%P HEAD); do
-        echo "--- git log -1 $parent (a parent of the merge)"
-        git log -1 --format=fuller "$parent"
-      done
-      ;;
-    base)
-      git fetch -q --depth 1 origin "$DSJ_BASE" "$DSJ_COMMIT"
-      git checkout -q --detach "$DSJ_BASE"
-      deleted=$(git diff --no-renames --name-only --diff-filter=D "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
-      if [ -n "$deleted" ]; then
-        echo "$DSJ_COMMIT deletes files under packages/dispatch/e2e/ that the copy would leave in place: $deleted"
-        return 1
-      fi
-      mapfile -t copied < <(git diff --no-renames --name-only --diff-filter=AMT "$DSJ_BASE" "$DSJ_COMMIT" -- packages/dispatch/e2e/)
-      if [ "${#copied[@]}" -eq 0 ]; then
-        echo "$DSJ_COMMIT adds and changes no file under packages/dispatch/e2e/ against $DSJ_BASE"
-        return 1
-      fi
-      git checkout "$DSJ_COMMIT" -- "${copied[@]}"
-      echo "copied from $DSJ_COMMIT: ${copied[*]}"
-      echo "copied=${copied[*]}" >> "$OUT/run.txt"
-      echo "--- git log -1 $DSJ_COMMIT (the commit the e2e files are copied from)"
-      git log -1 --format=fuller "$DSJ_COMMIT"
-      ;;
-    *)
-      echo "DSJ_MODE is $DSJ_MODE, which is none of commit, merge-main and base"
-      return 1
-      ;;
-  esac
-  ran_at=$(git rev-parse HEAD)
-  echo "--- git log -1 HEAD (the tree the spec runs at)"
-  git log -1 --format=fuller HEAD
-  echo "--- git status --short"
-  git status --short
-  echo "ran_at=$ran_at" >> "$OUT/run.txt"
-  if [ ! -f "$DSJ_SPEC" ]; then
-    echo "the tree at $ran_at holds no $DSJ_SPEC"
-    return 1
-  fi
-  sha256sum "$DSJ_SPEC" | tee -a "$OUT/run.txt"
-
-  # 2. Go and Bun, at the versions the tree pins, each held to the digest it pins beside it.
-  phase tools "Go and Bun, as the tree pins them"
-  dockerfile=packages/daemon/docker/worker.Dockerfile
-  go_version=$(awk -F= '$1 == "ARG GO_VERSION" { print $2; exit }' "$dockerfile")
-  go_sha256=$(awk -F= '$1 == "ARG GO_SHA256" { print $2; exit }' "$dockerfile")
-  if ! [[ $go_version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ && $go_sha256 =~ ^[0-9a-f]{64}$ ]]; then
-    echo "$dockerfile pins no ARG GO_VERSION and ARG GO_SHA256 this run reads: [$go_version] [$go_sha256]"
-    return 1
-  fi
-  bun_version=$(tr -d '[:space:]' < .bun-version)
-  # The tree's one reader of .github/ci-tools.yaml, as .github/actions/setup-bun reads it. It reads
-  # the manifest with python3's yaml, which the image carries.
-  . .github/scripts/ci-tools.sh
-  bun_row_version=$(ci_tools_field bun-linux-x64 version)
-  bun_sha256=$(ci_tools_digest bun-linux-x64)
-  if [ "$bun_row_version" != "$bun_version" ]; then
-    echo ".github/ci-tools.yaml's bun-linux-x64 row pins Bun [$bun_row_version], not .bun-version's $bun_version"
-    return 1
-  fi
-  echo "go=$go_version sha256 $go_sha256 (the tarball)" | tee -a "$OUT/run.txt"
-  echo "bun=$bun_version sha256 $bun_sha256 (the binary)" | tee -a "$OUT/run.txt"
-  curl -fsSL --retry 3 -o "$S/tools/go.tgz" "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz"
-  echo "$go_sha256  $S/tools/go.tgz" | sha256sum -c -
-  tar -C "$S/tools" -xzf "$S/tools/go.tgz"
-  rm -f "$S/tools/go.tgz"
-  go version
-  curl -fsSL --retry 3 -o "$S/tools/bun.zip" "https://github.com/oven-sh/bun/releases/download/bun-v${bun_version}/bun-linux-x64.zip"
-  unzip -q -o "$S/tools/bun.zip" -d "$S/tools"
-  ci_tools_verify bun-linux-x64 "$S/tools/bun-linux-x64/bun" "$(ci_tools_source_name bun-linux-x64 primary)"
-  mv "$S/tools/bun-linux-x64/bun" "$S/tools/bin/bun"
-  ln -sf bun "$S/tools/bin/bunx"
-  rm -rf "$S/tools/bun.zip" "$S/tools/bun-linux-x64"
-  bun --version
-  node --version
-  ls /ms-playwright
-
-  # 3. The builds the harness reads: the JavaScript workspace, the server, the contracts and the
-  #    web app. run-server.sh builds ./dispatch-e2e again and the harness runs the connections
-  #    command with `go run`; building both here first leaves their packages in the cache.
-  phase install "bun install"
-  bun install --frozen-lockfile --ignore-scripts
-  phase server "go build (packages/envoy)"
-  (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch && go build -o /dev/null ./internal/dispatch/store/cmd/connections)
-  cd packages/dispatch
-  phase contracts "build:contracts"
-  bun run build:contracts
-  phase web "build:web"
-  bun run build:web
-  disk
-
-  # 4. The spec, alone.
-  phase playwright "playwright"
-  export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
-  export PLAYWRIGHT_JSON_OUTPUT_NAME="$OUT/report.json"
-  export PLAYWRIGHT_HTML_OUTPUT_DIR="$OUT/playwright-report"
-  export PLAYWRIGHT_HTML_OPEN=never
-  # shellcheck disable=SC2054 # the commas separate the reporters of one --reporter option
-  cmd=(bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1
-    --reporter=list,json,html,./e2e/failure-reporter.ts "${DSJ_SPEC#packages/dispatch/}")
-  echo "cwd: $PWD"
-  echo "command=DISPATCH_E2E_PG_BIN=$DISPATCH_E2E_PG_BIN ${cmd[*]}" | tee -a "$OUT/run.txt"
-  set +e
-  "${cmd[@]}" 2>&1 | tee "$OUT/playwright-output.txt"
-  status=${PIPESTATUS[0]}
-  set -e
-  echo "playwright_status=$status" >> "$OUT/run.txt"
-  echo "PLAYWRIGHT EXIT STATUS: $status"
-  mv e2e/test-results "$OUT/test-results" 2> /dev/null || true
-  disk
-
-  # 5. Each row, with its errors and every attachment, read from the JSON report.
-  phase rows "rows"
-  if [ ! -s "$OUT/report.json" ]; then
-    echo "Playwright wrote no JSON report"
-    return 0
-  fi
-  python3 - "$OUT/report.json" << 'PY' | tee "$OUT/rows.txt" || echo "the rows could not be read from report.json"
-import base64, json, re, sys
-report = json.load(open(sys.argv[1]))
-ansi = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-def walk(suite):
-    for child in suite.get("suites", []) or []:
-        yield from walk(child)
-    for spec in suite.get("specs", []) or []:
-        for test in spec.get("tests", []):
-            yield spec, test
-print("STATS", json.dumps(report.get("stats", {})))
-for top in report.get("suites", []):
-    for spec, test in walk(top):
-        for result in test.get("results", []):
-            print(f"\n##### ROW [{test.get('projectName')}] {spec['title']}")
-            print(f"##### status={result.get('status')} outcome={test.get('status')} retry={result.get('retry')} duration_ms={result.get('duration')}")
-            for error in result.get("errors", []) or []:
-                print("##### ERROR:\n" + ansi.sub("", error.get("message") or error.get("value") or json.dumps(error)))
-            for att in result.get("attachments", []) or []:
-                body = att.get("body")
-                text = base64.b64decode(body).decode("utf-8", "replace") if body is not None else f"(file {att.get('path')})"
-                print(f"----- attachment: {att.get('name')} ({att.get('contentType')})")
-                print(text)
-for error in report.get("errors", []) or []:
-    print("REPORT ERROR:\n" + ansi.sub("", error.get("message") or json.dumps(error)))
-PY
-}
-
-steps 2>&1 | tee "$OUT/job.log"
-worked=${PIPESTATUS[0]}
-if [ "$worked" -ne 0 ]; then
-  stage=$(cat "$OUT/stage" 2> /dev/null || echo start)
-  echo "stopped=$stage, exit $worked" >> "$OUT/run.txt"
-  echo "THE RUN STOPPED IN STAGE $stage, EXIT $worked"
-fi
-
-# 6. The report directory, as one tarball, with the pod's own credential, which no process's
-#    arguments carry.
-token() {
-  curl -sS -H 'Metadata-Flavor: Google' \
-    "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
-    jq -r .access_token
-}
-object="$DSJ_OUT_PREFIX/$DSJ_RUN/report.tgz"
-if tar -C "$OUT" -czf "$S/report.tgz" . &&
-  name=$(jq -rn --arg n "$object" '$n|@uri') &&
-  stored=$(curl -sS -f --retry 3 -X POST --data-binary @"$S/report.tgz" -H 'Content-Type: application/gzip' \
-    -H @/dev/fd/3 "https://storage.googleapis.com/upload/storage/v1/b/$DSJ_OUT_BUCKET/o?uploadType=media&name=$name" \
-    3< <(printf 'Authorization: Bearer %s\n' "$(token)")); then
-  echo "UPLOADED: gs://$DSJ_OUT_BUCKET/$object#$(jq -r .generation <<< "$stored")"
-  exit 0
-fi
-echo "the upload of gs://$DSJ_OUT_BUCKET/$object failed"
-exit 1
-SH
+# What the Job's container runs: lib/dispatch-spec-job-container.sh, whose header says what it does.
+# A Job holds no checkout, so the manifest carries that file, all of it after its header, which ends
+# at its first blank line.
+[ -r "$lib/dispatch-spec-job-container.sh" ] ||
+  refuse "lib/dispatch-spec-job-container.sh, the script the Job's container runs, is not beside this script in $lib"
+job_body=$(< "$lib/dispatch-spec-job-container.sh")
+job_body=${job_body#*$'\n\n'}
 
 # ---------------------------------------------------------------------------------------------
 # The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
 # in the cluster from a role", or one the namespace's admission requires; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <file>: the Job of the run $run
-  local pair
+  local pair value
   {
     cat << YAML
 apiVersion: batch/v1
@@ -621,9 +479,13 @@ ${selector_yaml}      securityContext:
               ephemeral-storage: "${ephemeral_storage}"
           env:
 YAML
+    # Kubernetes expands $(NAME) in an env value and reduces $$ to $, so each $ is doubled to reach
+    # the container as written, such as the end anchor of a --grep.
     for pair in "DSJ_RUN=$run" "DSJ_REPO_URL=$repo_url" "DSJ_MODE=$mode" "DSJ_COMMIT=$commit" \
-      "DSJ_BASE=$base" "DSJ_SPEC=$spec" "DSJ_OUT_BUCKET=$out_bucket" "DSJ_OUT_PREFIX=$out_prefix"; do
-      printf '            - name: %s\n              value: %s\n' "${pair%%=*}" "$(yaml_quote "${pair#*=}")"
+      "DSJ_BASE=$base" "DSJ_SPEC=$spec" "DSJ_PROJECT=$project" "DSJ_GREP=$grep_regex" \
+      "DSJ_CLIENT=$client" "DSJ_OUT_BUCKET=$out_bucket" "DSJ_OUT_PREFIX=$out_prefix"; do
+      value=${pair#*=}
+      printf '            - name: %s\n              value: %s\n' "${pair%%=*}" "$(yaml_quote "${value//\$/\$\$}")"
     done
     cat << 'YAML'
           volumeMounts:
@@ -661,11 +523,15 @@ echo "== dispatch-spec-job"
 echo "namespace:     $namespace${kubeconfig:+ (KUBECONFIG=$kubeconfig)}"
 echo "image:         $image"
 echo "spec:          $spec"
+[ "$project" = chromium ] || echo "project:       $project"
+[ -z "$grep_regex" ] || echo "grep:          $grep_regex"
 case "$mode" in
   commit) echo "tree:          $commit, from $repo_url" ;;
   merge-main) echo "tree:          $commit with the tip of main merged in, from $repo_url" ;;
   base) echo "tree:          $base with $commit's files under packages/dispatch/e2e/ copied over it, from $repo_url" ;;
 esac
+[ -z "$client" ] || echo "client:        the web client of $client, built in the Job and served in place of the tree's"
+[ -z "$expect_fail" ] || echo "expect fail:   $expect_fail, the first line of each failed row's first error"
 echo "out:           gs://$out_bucket/$out_prefix/<run>/report.tgz"
 echo "storage class: $storage_class"
 echo "selector:"
@@ -938,7 +804,10 @@ def rows($path):
   ((.specs // [])[] as $s | ($s.tests // [])[] as $t
     | {title: ($path + [$s.title] | join(" › ")), at: "\($s.file):\($s.line)",
        project: ($t.projectName // ""), outcome: ($t.status // "none"),
-       status: ((($t.results // []) | last | .status?) // "none")}),
+       status: ((($t.results // []) | last | .status?) // "none"),
+       ran: (($t.results // []) | length),
+       interrupted: any(($t.results // [])[]; .status? == "interrupted"),
+       error: (($t.results // []) | last | .errors?[0]? | (.message? // .value?))}),
   ((.suites // [])[] as $c | $c | rows($path + [$c.title]));
 [(.suites // [])[] | rows([])]
 JQ
@@ -963,6 +832,34 @@ echo "PLAYWRIGHT EXIT STATUS: $playwright_status"
 if [ "$total" -eq 0 ]; then
   echo "Playwright exited $playwright_status with no row in its report: nothing ran, so this run exits 2"
   exit 2
+fi
+if [ -n "$expect_fail" ]; then
+  # Each row's verdict: lib/dispatch-spec-job-verdict.jq, whose header says what holds a control.
+  echo
+  echo "======== the negative control: --expect-fail $expect_fail"
+  verdicts=$(jq -c --arg re "$expect_fail" -f "$lib/dispatch-spec-job-verdict.jq" <<< "$rows") || {
+    echo "the report's rows could not be judged, so this run exits 2"
+    exit 2
+  }
+  jq -r '.[] | "\(if .held then "ok     " else "AGAINST" end) \(.row): \(.why)"' <<< "$verdicts"
+  failed=$(jq '[.[] | select(.failed)] | length' <<< "$verdicts")
+  against=$(jq '[.[] | select(.held | not)] | length' <<< "$verdicts")
+  held=1
+  [ "$against" -eq 0 ] || held=0
+  if [ "$playwright_status" -ne 1 ]; then
+    echo "AGAINST Playwright exited $playwright_status, not 1"
+    held=0
+  fi
+  if [ "$failed" -eq 0 ]; then
+    echo "AGAINST the report holds no row that failed at an assertion the regex matches"
+    held=0
+  fi
+  if [ "$held" -eq 0 ]; then
+    echo "the negative control did not hold, so this run exits 1"
+    exit 1
+  fi
+  echo "the negative control held: Playwright exited 1, $failed of $total rows failed, each first at an assertion the regex matches, and no row was interrupted, skipped, flaky or not run, so this run exits 0"
+  exit 0
 fi
 if [ "$playwright_status" -eq 0 ] && [ "$passed" -ne "$total" ]; then
   echo "Playwright exited 0, and $((total - passed)) of $total rows did not pass, so this run exits 1"

@@ -37,19 +37,29 @@
  * <answer>` with that version as C2's plan request, in the stand-in's own environment, so the
  * entry finds the binaries its RIG_TEXTS_BIN names. It answers the entry's answer, its status and
  * its body. Before it reads a block it refuses what the label's route refuses before it reads one
- * (`api/plan.go`, planOwner and documentOfIssue): 403 `ISSUE_OUTSIDE_TREE` for an issue outside the
- * claim's tree (the claim's issue, and each issue of `--issues` in its tree), and 404
- * `ARTIFACT_NOT_ON_ISSUE` for a document Dispatch does not hold, holds on no issue, or holds on
- * another issue than the request's. Neither runs the entry. An entry that exits non-zero is
- * answered 500, naming its exit and one line of its stderr: the first line that names the plan
- * request's field `roles` as unknown (`unknown field "roles"`, a label whose plan-check takes no
- * deployment roles), else its last line, else that it printed nothing. So is an entry that leaves
- * no answer, an answer whose status no response carries (below 200, or a body on a status that
- * has none), and a stand-in started without `--label` or `--dispatch`: it never answers a plan on
- * its own. A read of the run's Dispatch that fails, and a version whose blocks cannot be read, are
- * answered 502. A version Dispatch answers with a stored file's bytes, a 2xx whose
- * `Content-Disposition` names an attachment, is refused unread 409 `PLAN_VERSION_STORED_FILE`, as
- * the label's route refuses it (`api/plan.go` planAt), and runs no entry.
+ * (`api/plan.go`, planOwner and documentOfIssue), in the daemon's codes and words. An issue the
+ * stand-in records (the claim's, and each issue of `--issues` in a phase) is the claim's where it
+ * is in the claim's tree, and is refused 403 `ISSUE_OUTSIDE_TREE` otherwise. An issue it records
+ * nothing of it reads from the run's Dispatch at the call, as the daemon does
+ * (`GET /api/v1/issues/<key>`, the form of the daemon's issue reads that the replay serves; it reads
+ * no project listing): 404 `ISSUE_NOT_FOUND` where Dispatch holds no such issue, 403
+ * `ISSUE_OUTSIDE_TREE` where its Dispatch parent chain, each ancestor read the same way, does not
+ * reach the claim's tree or first reaches an issue of another project (`api/architect.go`
+ * treeChain), and 409 `ISSUE_ALREADY_RELEASED` where Dispatch shows it neither triage, backlog,
+ * icebox nor todo; without `--dispatch` it is answered 500 `DISPATCH_UNAVAILABLE`. A plan taken
+ * for such an issue records nothing, as the daemon gives it at generation 0: the state and the
+ * record route name no such issue after it either. Then 404 `ARTIFACT_NOT_ON_ISSUE` for a document
+ * Dispatch does not hold, holds on no issue, or holds on another issue than the request's. None of
+ * these runs the entry. An entry that exits non-zero is answered 500, naming its exit and one line
+ * of its stderr: the first line that names the plan request's field `roles` as unknown (`unknown
+ * field "roles"`, a label whose plan-check takes no deployment roles), else its last line, else
+ * that it printed nothing. So is an entry that leaves no answer, an answer whose status no response
+ * carries (below 200, or a body on a status that has none), and a stand-in started without
+ * `--label` or `--dispatch`: it never answers a plan on its own. A read of the run's Dispatch that
+ * fails, and a version whose blocks cannot be read, are answered 502. A version Dispatch answers
+ * with a stored file's bytes, a 2xx whose `Content-Disposition` names an attachment, is refused
+ * unread 409 `PLAN_VERSION_STORED_FILE`, as the label's route refuses it (`api/plan.go` planAt),
+ * and runs no entry.
  *
  * A request whose path net/http cannot unescape (a `%` that two hex digits do not follow) is
  * answered as the daemon's net/http server answers it before any route sees it, 400 with `400 Bad
@@ -62,7 +72,8 @@
  * activity, with no claim token, session id or secret.
  *
  * Usage: `bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role>
- * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>]
+ * <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>]
+ * [--generation <n> [<issue>]]
  * [--label <checkout>] [--roles <file>] [--dispatch <url> [<token file>]] [--agent-file <file>]
  * [--dispatch-writes <file>]`
  *
@@ -90,12 +101,15 @@
  *   tester-proof world, or the world an owner's run walks.
  * - `--issues` names the world's issues, `{key, tree, phase, status}` (`StandinIssues`), which the
  *   state and the record route answer beside the claim's. An issue in no phase is one the daemon
- *   records nothing of, so neither names it. A file that gives the claim's issue another tree or
- *   phase than the command line does is refused.
- * - `--generation` is the generation the daemon records the claim's issue at, which the state and
- *   the record route answer, 1 without it: an owner's catch-up states its issue's generation. Every
- *   other issue stands at 1, as the label's world records it. The registration's generation is the
- *   launch's, 1, as that world's catch-up states its launch.
+ *   records nothing of, so neither names it, and `register_plan` reads it from the run's Dispatch,
+ *   whatever tree the file gives it. A file that gives the claim's issue another tree or phase than
+ *   the command line does is refused.
+ * - `--generation` is the generation the daemon records an issue at, the claim's issue without a
+ *   key after the number, which the state and the record route answer, 1 without the option: an
+ *   owner's catch-up states its issue's generation, and a sub-owner's stand-in holds the owner's
+ *   issue at it, which the key names. It names an issue the daemon records, else it is refused.
+ *   Every other issue stands at 1, as the label's world records it. The registration's generation
+ *   is the launch's, 1, as that world's catch-up states its launch.
  * - `--label` is the run's label checkout: the `Legion-Daemon-Contract` header states the contract
  *   that label's plugin speaks, and `register_plan` runs its entry. Without it the header states
  *   this checkout's own.
@@ -104,8 +118,9 @@
  *   LaunchRoles), which owner-cases-run.ts writes for a case of B3. `register_plan` sends them in
  *   each plan request. Without it a plan request names no role but Legion's.
  * - `--dispatch` is the run's Dispatch and the file of its bearer token, which `register_plan`
- *   reads the plan from. With no token file it reads with no bearer: an owner-cases run's Dispatch
- *   is its case's replay stand-in (rebuild.ts), which takes none.
+ *   reads the plan from, and each issue the stand-in records nothing of. With no token file it
+ *   reads with no bearer: an owner-cases run's Dispatch is its case's replay stand-in (rebuild.ts),
+ *   which takes none.
  * - `--dispatch-writes` names an owner-cases replay's write log. A successful `register_plan`
  *   records its complete-line count before returning, so the planning boundary does not depend
  *   on the next poll or the precision of timestamps from two processes.
@@ -185,6 +200,7 @@ const options: {
   tree?: string;
   issues?: string;
   generation?: number;
+  generationIssue?: string;
   agentFile?: string;
   notices?: string;
   label?: string;
@@ -218,6 +234,8 @@ while (optionWords.length > 0) {
       if (!Number.isSafeInteger(generation) || generation < 1)
         refuse(`--generation ${value} is no positive whole number`);
       options.generation = generation;
+      if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
+        options.generationIssue = take(option);
       break;
     }
     case "--label":
@@ -264,8 +282,10 @@ const ROLE_TOKEN = controller
 const SESSION_SECRET = fixtureSecret("reg");
 /** The root of the claim's tree. */
 const TREE = options.tree ?? issue;
-/** The generation the daemon records the claim's issue at; every other issue stands at 1. */
+/** The generation the daemon records GENERATION_ISSUE at; every other issue stands at 1. */
 const GENERATION = options.generation ?? 1;
+/** The issue GENERATION is of: the one `--generation` names, else the claim's. */
+const GENERATION_ISSUE = options.generationIssue ?? issue;
 
 const startedAt = new Date().toISOString();
 /** The phase the issue is in and the word of the handoff record it ends with, empty when none: the
@@ -341,8 +361,8 @@ interface StandinDispatch {
   readonly token: string | undefined;
 }
 
-/** The run's Dispatch, which `register_plan` reads the plan from, and its bearer token, none
- * without a token file. */
+/** The run's Dispatch, which `register_plan` reads the plan and each issue the stand-in records
+ * nothing of from, and its bearer token, none without a token file. */
 const DISPATCH =
   options.dispatchUrl === undefined
     ? undefined
@@ -389,12 +409,14 @@ const RECORDED = controller
         each.key === issue || each.phase === null ? [] : [{ ...each, phase: each.phase }]
       ),
     ];
-
-/** The issues of the claim's tree: the claim's own, and each issue of the world in that tree. */
-const TREE_ISSUES: ReadonlySet<string> = new Set([
-  issue,
-  ...WORLD.filter((each) => each.tree === TREE).map((each) => each.key),
-]);
+if (
+  options.generationIssue !== undefined &&
+  !RECORDED.some((each) => each.key === GENERATION_ISSUE)
+) {
+  refuse(
+    `--generation ${GENERATION} ${GENERATION_ISSUE}: this stand-in records nothing of ${GENERATION_ISSUE}, so no record of it states that generation`
+  );
+}
 
 /** `GET /legion/v1/state`: the issues the daemon records, each admitted in its phase, in its tree,
  * on the repository and default branch the command line names; the claim's in PHASE (the phase
@@ -423,7 +445,7 @@ const stateParse = LegionStateResponse.safeParse({
       each.key,
       {
         key: each.key,
-        generation: each.key === issue ? GENERATION : 1,
+        generation: each.key === GENERATION_ISSUE ? GENERATION : 1,
         phase: each.phase,
         status: each.status,
         tree: each.tree,
@@ -610,6 +632,104 @@ async function dispatchRead<T>(
 function attachment(headers: Headers): boolean {
   const [disposition = ""] = (headers.get("Content-Disposition") ?? "").split(";");
   return disposition.trim().toLowerCase() === "attachment";
+}
+
+/** An issue as the daemon's planOwner reads it from Dispatch (`dispatch.Issue`): its status, and
+ *  its parent's key, none for an issue at the top of Dispatch's tree. */
+const DispatchIssue = z.looseObject({
+  status: z.string(),
+  parent: z.string().nullable().optional(),
+});
+type DispatchIssue = z.infer<typeof DispatchIssue>;
+
+/** Issue `key` as the daemon's planOwner reads it (cachedIssueReader), from the run's Dispatch, or
+ * the daemon's refusal: 404 `ISSUE_NOT_FOUND` where Dispatch answers 404, and the read's 502
+ * `DISPATCH_FAILED` for any other failure, where the daemon reads the project's listing before it
+ * answers 502 (the stand-in reads no listing, which the replay would log as a read of the run's).
+ * A replay answers a read it holds no record of `404 REBUILD_NOT_CAPTURED` (dispatchRead's
+ * `missing`), and this answers that as Dispatch's "no such issue", as the document read beside it
+ * does; the read stays in the run's `case/dispatch-reads.jsonl`, so a row's `uncaptured` names it
+ * as the owner's reads are named. */
+async function issueOf(dispatch: StandinDispatch, key: string): Promise<DispatchIssue | Response> {
+  const read = await dispatchRead(
+    dispatch,
+    `/api/v1/issues/${encodeURIComponent(key)}`,
+    DispatchIssue
+  );
+  if (!("refusal" in read)) return read.data;
+  return read.missing
+    ? failure(404, "ISSUE_NOT_FOUND", `${key} is not a Dispatch issue`)
+    : read.refusal;
+}
+
+/**
+ * The daemon's treeChain (`api/architect.go`) of `key`, an issue the stand-in records nothing of,
+ * as Dispatch shows it (`issue`): undefined where its parent chain reaches the claim's tree, each
+ * ancestor below the tree read from the run's Dispatch (`issueOf`, whose refusal it answers), else
+ * 403 `ISSUE_OUTSIDE_TREE`. A chain that ends, or comes round on itself, before the tree ends
+ * outside it; so does one that reaches an issue of another project than `key`'s (the part of a key
+ * before its first `-`, in any letter case, claim.KeyOfProject), and that refusal says why, naming
+ * the issue at the top of a tree of its own just below that issue.
+ */
+async function treeChain(
+  dispatch: StandinDispatch,
+  key: string,
+  issue: DispatchIssue
+): Promise<Response | undefined> {
+  const project = key.split("-", 1)[0] ?? "";
+  const below: string[] = [];
+  let why = "";
+  for (
+    let parent = issue.parent ?? null;
+    parent !== null && parent !== key && !below.includes(parent);
+  ) {
+    if ((parent.split("-", 1)[0] ?? "").toLowerCase() !== project.toLowerCase()) {
+      const top = below.at(-1) ?? key;
+      const under =
+        below.length === 0
+          ? `its parent ${parent} is of another project`
+          : `it is under ${top}, whose parent ${parent} is of another project`;
+      why = `: ${under}, so ${top} is at the top of a tree of its own, which the daemon of its own project, ${project}, runs once ${top} has the legion label and is todo`;
+      break;
+    }
+    if (parent === TREE) return undefined;
+    below.push(parent);
+    const ancestor = await issueOf(dispatch, parent);
+    if (ancestor instanceof Response) return ancestor;
+    parent = ancestor.parent ?? null;
+  }
+  return failure(403, "ISSUE_OUTSIDE_TREE", `${key} is outside the architect tree ${TREE}${why}`);
+}
+
+/**
+ * `register_plan`'s owner check, the daemon's planOwner (`api/plan.go`) once the grant is redeemed:
+ * undefined where the claim gives `key` a plan, else the daemon's refusal. An issue the stand-in
+ * records (RECORDED) is the claim's where it is in the claim's tree (record.ArchitectOfTree), and
+ * is refused 403 `ISSUE_OUTSIDE_TREE` otherwise (notOwned). One it records nothing of is read from
+ * the run's Dispatch at the call (`issueOf`): its parent chain must reach the claim's tree
+ * (`treeChain`), and Dispatch must show it triage, backlog, icebox or todo, else 409
+ * `ISSUE_ALREADY_RELEASED`; without `--dispatch` it is answered 500 `DISPATCH_UNAVAILABLE`.
+ */
+async function planOwner(key: string): Promise<Response | undefined> {
+  const recorded = RECORDED.find((each) => each.key === key);
+  if (recorded !== undefined) {
+    return recorded.tree === TREE
+      ? undefined
+      : failure(403, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree");
+  }
+  if (DISPATCH === undefined) {
+    return failure(500, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable");
+  }
+  const unrecorded = await issueOf(DISPATCH, key);
+  if (unrecorded instanceof Response) return unrecorded;
+  const outside = await treeChain(DISPATCH, key, unrecorded);
+  if (outside !== undefined) return outside;
+  if (["triage", "backlog", "icebox", "todo"].includes(unrecorded.status)) return undefined;
+  return failure(
+    409,
+    "ISSUE_ALREADY_RELEASED",
+    `${key} is ${unrecorded.status} in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo`
+  );
 }
 
 /** `register_plan`'s answer: the version from the run's Dispatch, given to the label's own route
@@ -837,26 +957,34 @@ function noPostRoute(route: string): Answer {
   return { response: json(404, { error: `no route for ${route}` }) };
 }
 
-/** The greatest row id an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
- *  parses the id into. */
-const OUTBOX_ID_MOST = 9_223_372_036_854_775_807n;
+/** The greatest number an outbox key names: Go's math.MaxInt64, the bound of the int64 the daemon
+ *  parses the row's id and its created_at into. */
+const OUTBOX_NUMBER_MOST = 9_223_372_036_854_775_807n;
 
 /**
- * Whether `key` is an outbox key as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`
- * and a positive int64 written as `strconv.FormatInt` writes it, with no sign and no leading zero.
- * An id past the int64 range is no key, as the daemon's parse of it fails.
+ * The row an outbox key names as the daemon reads one (record.ParseOutboxKey): `legion-outbox:`,
+ * the row's id, and after it `:` and the row's created_at in microseconds since the epoch, or no
+ * time at all, the form of a release before; each number a positive int64 written as
+ * `strconv.FormatInt` writes it, with no sign and no leading zero. A number past the int64 range is
+ * no key, as the daemon's parse of it fails.
  */
-function isOutboxKey(key: string): boolean {
-  const digits = /^legion-outbox:([1-9][0-9]*)$/.exec(key)?.[1];
-  return digits !== undefined && BigInt(digits) <= OUTBOX_ID_MOST;
+function outboxKeyRow(key: string): { id: bigint; timed: boolean } | undefined {
+  const parts = /^legion-outbox:([1-9][0-9]*)(?::([1-9][0-9]*))?$/.exec(key);
+  if (parts?.[1] === undefined) return undefined;
+  const id = BigInt(parts[1]);
+  if (id > OUTBOX_NUMBER_MOST) return undefined;
+  if (parts[2] !== undefined && BigInt(parts[2]) > OUTBOX_NUMBER_MOST) return undefined;
+  return { id, timed: parts[2] !== undefined };
 }
 
 /**
  * `POST /legion/v1/controller/notice`, in the daemon's order (`api/controller_notice.go`): the body
  * (a 400 naming its schema), an outbox key (`400 INVALID_KEY`), a live grant (the 403 every grant
  * route gives), then the notice the label's launch published under the key, read from `--notices`
- * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A launch answer that cannot be read is the
- * daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
+ * now, `{issue, notice}`, or `404 NOTICE_NOT_FOUND`. A key that names the row's created_at reads
+ * the notice published under that very key; one of a release before, the row's id alone, reads the
+ * notice of that row whatever its key (store.PublishedControllerNotice). A launch answer that
+ * cannot be read is the daemon's failed read of its store, `500 NOTICE_READ_FAILED`.
  */
 async function controllerNotice(body: unknown): Promise<Response> {
   const parsed = parseBody(
@@ -865,8 +993,13 @@ async function controllerNotice(body: unknown): Promise<Response> {
   );
   if ("refusal" in parsed) return parsed.refusal;
   const { grantId, key } = parsed.data;
-  if (!isOutboxKey(key)) {
-    return failure(400, "INVALID_KEY", "key must be an outbox key, legion-outbox:<id>");
+  const asked = outboxKeyRow(key);
+  if (asked === undefined) {
+    return failure(
+      400,
+      "INVALID_KEY",
+      "key must be an outbox key, legion-outbox:<id>:<created_at>"
+    );
   }
   const refused = resolveGrant(grantId);
   if (refused) return refused;
@@ -882,7 +1015,9 @@ async function controllerNotice(body: unknown): Promise<Response> {
       );
     }
   }
-  const kept = published.find((each) => each.key === key);
+  const kept = published.find((each) =>
+    asked.timed ? each.key === key : outboxKeyRow(each.key)?.id === asked.id
+  );
   if (kept?.issue === undefined || kept.notice === undefined) {
     return failure(
       404,
@@ -960,16 +1095,8 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
         LegionPlanRegisterRequest.safeParse(body)
       );
       if ("refusal" in parsed) return { response: parsed.refusal };
-      // The route's order: the grant, the issue's tree (planOwner), then the document's issue.
-      const refused =
-        resolveGrant(parsed.data.grantId) ??
-        (TREE_ISSUES.has(parsed.data.issue)
-          ? undefined
-          : failure(
-              403,
-              "ISSUE_OUTSIDE_TREE",
-              `${parsed.data.issue} is outside the architect tree ${TREE}`
-            ));
+      // The route's order: the grant, the issue's owner (planOwner), then the document's issue.
+      const refused = resolveGrant(parsed.data.grantId) ?? (await planOwner(parsed.data.issue));
       return { response: refused ?? (await planCheck(parsed.data)), logged: parsed.data };
     }
     default: {

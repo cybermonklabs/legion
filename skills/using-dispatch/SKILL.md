@@ -135,10 +135,10 @@ A data dependency inside the existing credential authority boundary orders the t
 
 A reported defect's fix is its own delivery: ordinary CI, not the fix, decides the dependent's merge, and the dependent's acceptance does not wait on it.
 
-## 5. Store files outside Dispatch
+## 5. Put each file where it belongs
 
-Dispatch holds what a person reads.
 Code and scripts belong on a branch of their repository, under that repository's rules.
-Logs, evidence files, data, HTML, build inputs and outputs, and large files belong in storage the deployment names.
-Link those files from the work's Dispatch record.
-Neither a Dispatch upload nor a public gist substitutes for the repository branch or deployment storage.
+Attach any other file the work cites to its Dispatch record with `dispatch artifact`, within the size limits that `dispatch artifact --help` gives.
+Search reads Markdown documents and no other file, so put text that a reader should find by search in a Markdown document.
+Put a file larger than the most Dispatch takes for any file (25 MiB) in storage the deployment names, and link it from the work's Dispatch record.
+A public gist substitutes for neither the repository branch nor the Dispatch record.

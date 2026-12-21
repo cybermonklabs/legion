@@ -36,7 +36,7 @@ default_image=ghcr.io/cybermonklabs/legion/ci@sha256:65645c7bb6a0661892a8b03b89d
 daemon_dir=packages/daemon/internal/daemon
 driver_files=(
   broker_boot_recovery_diagnostics_test.go
-  broker_boot_recovery_capture_test.go
+  broker_boot_recovery_diagnostics_live_test.go
   broker_boot_recovery_origin_test.go
   broker_boot_recovery_proxy_test.go
   broker_boot_recovery_kernel_test.go

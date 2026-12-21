@@ -60,17 +60,19 @@ func onRepository(t *testing.T, w *workflowRuntime, key, repo, before string) re
 	return *got
 }
 
-// handOverRaceRoot is the done root lingering after its sign-off, and handOverRaceChild the member
-// it hands to Legion as a root of its own.
+// handOverRaceRoot is the done root whose linger after its sign-off has ended, and
+// handOverRaceChild the member it hands to Legion as a root of its own.
 const handOverRaceRoot, handOverRaceChild = "LEGION-1151", "LEGION-1152"
 
-// seedHandOverRace records handOverRaceRoot lingering and handOverRaceChild in its tree, both on
-// acme/widgets, the child at Dispatch sequence 4, with the durable fence the linger's hand-over
-// wrote for it.
+// seedHandOverRace records handOverRaceRoot done, its linger ended, and handOverRaceChild in its
+// tree, both on acme/widgets, the child at Dispatch sequence 4, with the durable fence the linger's
+// hand-over wrote for it.
 func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired), so
+	// the deadline is now, not after it.
+	until := time.Now()
 	parent := handOverRaceRoot
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",

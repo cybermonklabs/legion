@@ -3,9 +3,6 @@
 # svcinit has started its services and their health checks have passed: it runs the rules_go test
 # binary `<name>_inner` with the arguments and the environment svcinit hands it, which are the
 # service_test's, each server's URL among them.
-#
-# Where the go_test also names tools, SERVICE_TEST_TOOLS is bazel/tools/with-tools.sh, which
-# resolves the tools this target's env declares and then execs what LEGION_WRAPPED_TEST names.
 set -euo pipefail
 
 # rules_go gives a go_test that Bazel runs GO_TEST_RUN_FROM_BAZEL=1, which makes the binary change

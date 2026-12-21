@@ -396,8 +396,8 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
-		// A stage, drain or land bot built without its staging or tree store stays dormant, as
-		// stageStep and treeStep do, rather than calling a method of a nil interface.
+		// A stage, drain or land bot built without its staging store stays dormant, as stageStep
+		// does, rather than calling a method of a nil interface.
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
 			if err != nil {
@@ -527,7 +527,7 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
 			admission.Kind = mergewindow.Free
 		}
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
 		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)

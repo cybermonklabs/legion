@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  To prevent TCP send stalls on GKE Sandbox nodes at `1.37.2-gke.1606000`, the daemon set `virtio_net.gso=0` in microVM pod templates, turning off the guest NIC's segmentation offload.
+  A later change removes that workaround from newly rendered templates; pods recreated from an existing template keep its parameters.
+time: 2026-12-19T00:40:45Z
+custom:
+  Issue: INFRA-898

@@ -64,13 +64,16 @@ type PullRequestReview struct {
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact.
+// it is sorted, each name once. UnreadCauses keeps the last failed read's answer beside its fact,
+// and, for reviews unread only for an opinion no writers-only read has returned, names that
+// opinion and its reviewer.
 // Mergeable is GitHub's answer for the current head and base branch.
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
 // which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none.
+// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
+// view's check runs, each with its App (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -87,6 +90,7 @@ type WindowFacts struct {
 	RunningChecks         []string
 	SuccessfulChecks      []string
 	StatusContexts        []string
+	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
 	StackNumber           *int
@@ -921,8 +925,9 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // settlement asks a read of a later change of run, so the window takes the stored read until a read
 // of the pull request reads run from GitHub, at the latest the next pass that reads the repository
 // whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and ends within windowPassTimeout (4 minutes), and a pass that a rate limit, its
-// deadline or a failed read stops does not read the repository whole. Where no pass reads it whole,
+// minutes) and takes at most windowPassMost, its repository reads, the choosing of its file reads
+// and their least time, and a pass that a rate limit, its deadline or a failed read stops does not
+// read the repository whole. Where no pass reads it whole,
 // the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
 // and then holds no head (mergewindow.BuildSnapshot).
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
@@ -1030,7 +1035,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			f.ChecksHead = *checksHead
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts = windowStatusContexts(view)
+			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
 			f.checkRuns = view.CheckRuns
 		}
 		if checksUnread {
@@ -1078,6 +1083,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			}
 			if k, found := slices.BinarySearch(p.Facts.Unread, mergewindow.UnreadReviews); !found {
 				p.Facts.Unread = slices.Insert(p.Facts.Unread, k, mergewindow.UnreadReviews)
+			}
+			if _, given := p.Facts.UnreadCauses[mergewindow.UnreadReviews]; !given {
+				opinion := "approval"
+				if r.State == "CHANGES_REQUESTED" {
+					opinion = "request for changes"
+				}
+				p.Facts.addCause(mergewindow.UnreadReviews, fmt.Sprintf("%s's %s, which a review event recorded, is one no writers-only read has returned yet", r.Reviewer, opinion))
 			}
 		}
 		return nil

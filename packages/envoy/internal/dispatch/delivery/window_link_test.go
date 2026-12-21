@@ -838,14 +838,6 @@ func windowVerdictsBy(t *testing.T, ctx context.Context, pool *store.Pool, a *At
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}
-	// These attribution fixtures have no Git graph. Supply their independent head proofs
-	// explicitly; the evaluator/real-worker approval tests establish those proofs in production.
-	for i := range s.PullRequests {
-		for j := range s.PullRequests[i].Approvals {
-			approval := &s.PullRequests[i].Approvals[j]
-			approval.Proof = mergewindow.Readiness{Ready: approval.Commit == s.PullRequests[i].Head}
-		}
-	}
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{

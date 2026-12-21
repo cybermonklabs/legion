@@ -62,6 +62,17 @@ var passed = []string{"PATH", "TMPDIR", "LANG", "HTTPS_PROXY", "HTTP_PROXY", "NO
 //     Pi's own caches, kept between answers;
 //   - OMP_SESSION_EXCLUSIVE=1 (runtime.SessionExclusiveVariable): a session another process holds
 //     ends this one rather than moving the answer to a new session id (Lease);
+//   - OMP_MCP_STARTUP_TIMEOUT_MS=0 and OMP_MCP_TIMEOUT_MS=0, so Oh My Pi is ready only once each
+//     MCP server it starts has listed its tools or failed, and the tool list run.checkTools reads
+//     from get_state holds every tool a server lists at its start. With Oh My Pi's start window,
+//     250 ms by default, a slower server is left connecting after the process is ready, and its
+//     tools reach the model's next request but no list the engine read; with a connect timeout, a
+//     server whose first connection fails by time is connected again in the background, after the
+//     start's wait (connectServers in mcp/manager.ts and mcp/timeout.ts at the pin). The first
+//     variable outranks the mcp.startupTimeoutMs setting, the second the timeout a server's own
+//     entry sets. The engine's configuration directory holds no MCP server, so no answer waits on
+//     one; a server placed there whose first connection stays pending holds its answer from the
+//     prompt until the answer's time bound;
 //   - for a database store, OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming the store's
 //     DSN file (ompsessions' variables, session-storage-config.ts at the pin), and
 //     OMP_SESSION_SQL_CREATE_TABLE=0, since the agent's session is a row of tables that exist;
@@ -93,6 +104,8 @@ func (e *Engine) process(req Request, work string) process {
 		"HOME="+e.home,
 		"PI_CODING_AGENT_DIR="+e.agentDir(),
 		runtime.SessionExclusiveVariable+"="+runtime.SessionExclusiveValue,
+		"OMP_MCP_STARTUP_TIMEOUT_MS=0",
+		"OMP_MCP_TIMEOUT_MS=0",
 		"AWS_EC2_METADATA_DISABLED=true",
 	)
 	if req.Store.DSNFile != "" {

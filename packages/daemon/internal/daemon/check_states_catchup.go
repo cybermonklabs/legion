@@ -7,10 +7,12 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -30,6 +32,19 @@ import (
 // of the migration that adds the cursor, so the first catch-up of each issue after the release
 // reads its log from the start, and an issue the workflow records only later is read from the
 // start at the boot after that.
+//
+// Only the logs that ran past their cursor are read. Every event Dispatch appends to an issue's
+// log raises the issue's last_seq in the append's own transaction, so the boot's listing
+// (workflowRuntime.reconcile, dispatch.IssueSummary.LastSeq) says which logs hold an event after
+// their cursor; the listing is read after the durable consumers were opened, so an event appended
+// after it is theirs to deliver. An issue the listing does not name is read from its cursor.
+
+// checkStatesReaders is how many issues' logs the boot's catch-up of check states reads side by
+// side. The catch-up's time is its waits for Dispatch's answers, at least one per issue it reads,
+// so it overlaps them: each issue's pages stay in order on one reader, every fact a reader applies
+// still takes intake's one fact lock, and each reader holds at most one pooled connection at a
+// time.
+const checkStatesReaders = 16
 
 // checkStatesIssue is one issue the boot's catch-up of check states reads: its key and its cursor.
 type checkStatesIssue struct {
@@ -61,10 +76,11 @@ func (p checkStatesProgress) cursor() int64 {
 }
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
-// records, is not done and does not linger, one after another, before the durable consumers start.
-// An issue in any phase is read: the workflow's handler holds the state of an issue in any phase
-// it records, and moves none (workflow's checkState). A done or lingering issue has no head left
-// to test.
+// records, is not done and does not linger, before the durable consumers start. An issue in any
+// phase is read: the workflow's handler holds the state of an issue in any phase it records, and
+// moves none (workflow's checkState). A done or lingering issue has no head left to test. An issue
+// whose log, as the boot's listing read it, runs no further than its cursor has nothing to read
+// (listedSeqs) and is finished without a read; the others are read checkStatesReaders at a time.
 //
 // Each page of an issue's log follows the retry rule of every boot catch-up (readWithRetries): a
 // page Dispatch refuses is read again for an error Dispatch may stop giving, then the issue is
@@ -72,7 +88,8 @@ func (p checkStatesProgress) cursor() int64 {
 // on from there; Dispatch not answering at all, a page's own deadline passing or a deadline of the
 // listing makes the attempt transient, and the boot's readiness retry waits it out. How far it read
 // each issue, and whether it finished it, caught up or passed over, is remembered across those
-// retries (checkStatesRead), so a retry reads on after the last event it handled.
+// retries (checkStatesRead), so a retry reads on after the last event it handled. The first read
+// that fails the attempt ends the others at their next read or fact, each keeping what it applied.
 func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	if w.dispatch == nil {
 		return nil
@@ -111,20 +128,46 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	if w.checkStatesRead == nil {
 		w.checkStatesRead = map[string]*checkStatesProgress{}
 	}
+	unread := make([]string, 0, len(issues))
 	for _, issue := range issues {
 		progress, ok := w.checkStatesRead[issue.key]
 		if !ok {
+			// The listing is judged against the cursor as the boot found it, once: an issue an
+			// earlier attempt began reading is read on from where that attempt left it.
 			progress = &checkStatesProgress{after: issue.cursor, saved: issue.cursor}
+			if listed, named := w.listedSeqs[issue.key]; named && listed <= issue.cursor {
+				progress.done = true
+			}
 			w.checkStatesRead[issue.key] = progress
 		}
-		if progress.done {
-			continue
+		if !progress.done {
+			unread = append(unread, issue.key)
 		}
-		if err := w.catchUpIssueStates(ctx, issue.key, progress); err != nil {
-			return err
-		}
-		progress.done = true
 	}
+	// Each reader owns the progress of the issues it reads; the map itself is only read here, and
+	// written above, before any reader starts. Each takes a hold mark of its own (pg.Worker), so
+	// one reader's transaction does not refuse another its connection. Every issue is handed out,
+	// and one handed out after the attempt ended fails with that end, so the attempt succeeds only
+	// when every reader read its issue.
+	group, reading := errgroup.WithContext(ctx)
+	group.SetLimit(checkStatesReaders)
+	for _, key := range unread {
+		progress := w.checkStatesRead[key]
+		group.Go(func() error {
+			if err := reading.Err(); err != nil {
+				return err
+			}
+			if err := w.catchUpIssueStates(pg.Worker(reading, pg.ClassBoot), key, progress); err != nil {
+				return err
+			}
+			progress.done = true
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	w.listedSeqs = nil
 	return nil
 }
 

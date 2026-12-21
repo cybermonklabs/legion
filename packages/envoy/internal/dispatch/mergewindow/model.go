@@ -59,9 +59,9 @@ const GitHubCaller = "merge_window"
 const MergeWindowChannel = "dispatch_merge_window"
 
 // The facts a pull request's Unread can name: each one whose last read failed, until a read or
-// an event carries it again. Approval.Proof holds the evaluator's derived proof separately. Which
-// approval fact holds readiness depends on the repository's mode (Ready): an unread reviews fact
-// in review mode alone, an unread approval check in check mode alone.
+// an event carries it again. Which approval fact holds readiness depends on the repository's mode
+// (Ready): an unread reviews fact in review mode alone, an unread approval check in check mode
+// alone.
 const (
 	UnreadState         = "state"          // the head the facts were read at and its draft flag
 	UnreadReviews       = "reviews"        // the reviewers' opinions
@@ -70,10 +70,6 @@ const (
 	UnreadQueue         = "queue"          // whether it is in the merge queue
 	UnreadApprovalCheck = "approval_check" // the approval check at the head
 )
-
-// UnreadCarry identifies a derived approval proof that the evaluator could not read.
-// It is a Readiness.Fact, never a stored PullRequest.Unread entry.
-const UnreadCarry = "approval_carry"
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
 // require a code owner's review and the code owners of the pull request's change were not read:
@@ -120,16 +116,13 @@ type DeliveryRank struct {
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
 // given (At, GitHub's submission time; zero where no record holds it). ReviewID changes when the
-// reviewer approves the same commit again, making that a new input to the evaluator.
-// Proof is derived, never a loader fact or part of a completed-input fingerprint. Its Ready
-// means this approval stands at Head, or carries to Head because every commit since it merges the
-// base, a merge that resolved a conflict included (carry). Unread and Reason distinguish missing
-// evidence from a settled refusal. Basis and Since are unused.
+// reviewer approves the same commit again, making that a new input to the evaluator. It counts at
+// that commit and at every later head of its pull request, whatever commits follow it, as GitHub
+// counts it, until GitHub dismisses it.
 type Approval struct {
 	Reviewer, Commit string
 	ReviewID         int64
 	At               time.Time
-	Proof            Readiness `json:"-"`
 }
 
 // ReviewRules is what the pull_request rules of a pull request's base require of its reviews, as
@@ -180,7 +173,9 @@ type StackPlace struct {
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
 // strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
 // whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. StackKnown says the stack was read at Head and
+// runs alone can tell a name a status shares. CheckRuns holds the latest run of each name and
+// its App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
+// says the stack was read at Head and
 // BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
@@ -220,7 +215,8 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string `json:",omitempty"`
+	StatusContexts                    []string   `json:",omitempty"`
+	CheckRuns                         []CheckRun `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -235,19 +231,29 @@ type PullRequest struct {
 	ReviewDecision                    string
 }
 
+// CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name, as
+// the view the four lists of checks come from holds it: its name, the App that posted it (App, 0
+// where the CI record names none), GitHub's conclusion of it ("" while it runs), and whether the
+// view groups it failed or cancelled (Failed), which the conclusion alone can hide, as a skipped
+// run does when an older run of its name failed. A commit status is no check run.
+type CheckRun struct {
+	Name, Conclusion string
+	App              int64
+	Failed           bool
+}
+
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in
-// review mode "approved at <sha7>", or "approved at <sha7>, carried across merges of <base>" for
-// an approval of an earlier head that Head carries; in check mode "approval check <name> passed
-// at <sha7>"), or, when a fact Ready needs was not read, which one, and Cause, the answer of the
-// read that left that fact unread where one is recorded. Reason explains a settled
-// refusal: a conflict with the base; in review mode an approval of an earlier head whose base
-// branch's head is not known when no approval makes the pull request ready; in check mode no run
-// of the approval check by its App at the head, or one still running or concluded otherwise than
-// success; or a required check that failed, still runs or has no run at the head. Basis is for
-// ready only. Since is when a
-// pull request ready on its approval became ready: in review mode the time of the earliest
-// standing approval whose proof makes it ready, in check mode the time the approval check's run
-// completed; zero on the queued basis or where no such time is recorded.
+// review mode "approved at <sha7>", the approved commit, Head's or an earlier head's; in check mode
+// "approval check <name> passed at <sha7>"), or, when a fact Ready needs was not read, which one,
+// and Cause, the answer of the read that left that fact unread where one is recorded. Reason
+// explains a settled refusal: a conflict with the base; in review mode a writer's request for
+// changes that stands, or too few standing approvals, or none by an owner of a changed file; in
+// check mode no run of the approval check by its App at the head, or one still running or
+// concluded otherwise than success; or a required check that failed, still runs or has no run at
+// the head. Basis is for ready only. Since is when a pull request ready on its approval became
+// ready: in review mode the time of the earliest standing approval that makes it ready, in check
+// mode the time the approval check's run completed; zero on the queued basis or where no such time
+// is recorded.
 // Fact identifies an unread fact, and Failed names a required check that did not pass.
 type Readiness struct {
 	Ready                              bool

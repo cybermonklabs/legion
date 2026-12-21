@@ -230,11 +230,14 @@ withholds() {
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+# shellcheck source=scripts/e2e/lib/host-tools.sh
+source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/node_modules/nats/package.json" ] || refuse "$root/node_modules has no nats package: run bun install"
+# The drivers ($drivers, packages/pi-envoy/scripts/role-takeover) import nats from pi-envoy's own install.
+[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
 # lib/model-endpoint.sh's own messages go out through these two.
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
@@ -390,6 +393,15 @@ cleanup() {
 trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
+
+# Every session, client, stand-in and the stack's servers run under a HOME of their own, or none,
+# and start bun, python3 and, with --real-hosts, tmux by name: a plugin's hooks and MCP server
+# among them. So those programs go first on PATH, each by its own path (lib/host-tools.sh).
+host_names=(bun python3)
+[ "$hosts" = plugins ] || host_names+=(tmux)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  refuse "a program the sessions start has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
 
 # ---- the real hosts' pieces, built from this checkout before anything starts ------------------
 if [ "$hosts" = real ]; then
@@ -664,7 +676,7 @@ else
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" --argjson named "$told_file" \
     '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
-  jq -n --arg bun "$(command -v bun)" --arg entry "$claude_plugin/dist/envoy-channel.js" \
+  jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
