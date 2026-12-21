@@ -228,6 +228,9 @@ type RunPhase struct {
 	ReplayRatePerS *float64           `yaml:"replay_rate_per_s"`
 	Events         []PhaseEvent       `yaml:"events"`
 	Fault          *PhaseFault        `yaml:"fault"`
+	// DecisionTrace is a native phase's fanoutproto decision trace, on or off; the defaults make it
+	// on where the file leaves it out.
+	DecisionTrace string `yaml:"decision_trace,omitempty"`
 }
 
 // PhaseEvent is one entry of a phase's events: {event: <name>, at: <time from the phase's start>,
@@ -389,7 +392,8 @@ type EffectiveNative struct {
 // EffectivePhase is one phase as the driver runs it. Profiles holds the resolved profile of its
 // scale, or of each of its steps; QuestionMapPerS is the highest question-map rate among them.
 // Each event's At is its time from the phase's start, as the run file writes it. Length is the
-// phase's ramp and duration, or each step's ramp and step duration.
+// phase's ramp and duration, or each step's ramp and step duration. DecisionTrace is whether a
+// native phase runs with fanoutproto's decision trace on.
 type EffectivePhase struct {
 	Name            string
 	Profiles        []ResolvedProfile
@@ -400,6 +404,7 @@ type EffectivePhase struct {
 	QuestionMapPerS float64
 	Events          []ScheduledEvent
 	Fault           *ScheduledEvent
+	DecisionTrace   bool
 }
 
 // Meta is the record's run: the file's name and SHA-256, and the run as the driver applies it.
@@ -731,6 +736,9 @@ func (rf RunFile) withDefaults() RunFile {
 	for i := range rf.Phases {
 		if len(rf.Phases[i].Steps) == 0 {
 			rf.Phases[i].Scale = cmp.Or(rf.Phases[i].Scale, "1")
+		}
+		if rf.Driver == DriverNative {
+			rf.Phases[i].DecisionTrace = cmp.Or(rf.Phases[i].DecisionTrace, decisionTraceOn)
 		}
 	}
 	return rf
@@ -1279,6 +1287,15 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		}
 		if slices.ContainsFunc(p.Events, func(e PhaseEvent) bool { return e.Event == fillMailboxes }) && (len(p.Events) > 1 || p.Fault != nil) {
 			c.add("%s: fill_mailboxes is the one event of its phase, with no planted fault beside it: the full-store phase measures no fault", where)
+		}
+		switch {
+		case rf.Driver != DriverNative && p.DecisionTrace != "":
+			c.add("%s: decision_trace is refused on a run on the listener: it switches fanoutproto's decision trace", where)
+		case rf.Driver != DriverNative:
+		case p.DecisionTrace == decisionTraceOn:
+			ep.DecisionTrace = true
+		case p.DecisionTrace != decisionTraceOff:
+			c.add("%s: decision_trace %q is not on or off", where, p.DecisionTrace)
 		}
 		out = append(out, ep)
 	}

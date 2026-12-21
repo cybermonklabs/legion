@@ -1288,6 +1288,21 @@
             }
           ]
         },
+        "decision_trace": {
+          "$comment": "A native step's fan-out decision trace: intended, its phase's decision_trace, and observed, what the replicas' own \"fan-out decision trace\" lines since the phase's switch say, unknown where they say no one state (README, \"The native driver\"); null on a run on the listener. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["intended", "observed"],
+              "additionalProperties": false,
+              "properties": {
+                "intended": { "enum": ["on", "off"] },
+                "observed": { "enum": ["on", "off", "unknown"] }
+              }
+            }
+          ]
+        },
         "settled_at": {
           "$comment": "When the step's drain and settle ended; null where the step ended before them, as at a failure, so its count holds what was owed at comparison_cut_at, not what was lost.",
           "$ref": "#/$defs/nullable_time"

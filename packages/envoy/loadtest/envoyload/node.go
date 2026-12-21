@@ -33,14 +33,14 @@ const (
 var errNodeNotRunning = errors.New("the server is not running")
 
 // NodeSupervisor supervises one server process of the cluster, or one program of a replica: it
-// starts, kills, stops, continues, reloads, restarts and shuts it down, and reads its container's
-// cgroup and its /proc files. Args is the process's command line, empty for the route-proxies
-// container's supervisor, which runs proxies and no process (RunProxiesCommand); EnvFile, where
-// set, is a JSON object of the settings each start adds to the supervisor's own environment; Grace
-// is how long Shutdown waits after SIGTERM before SIGKILL (DefaultNodeGrace where 0); CgroupDir and
-// ProcRoot are /sys/fs/cgroup and /proc where empty. ProxyFile, where set, names the delay proxies
-// a replica's program dials its NATS servers through (replicaProxyConfig), which the first start
-// starts.
+// starts, kills, stops, continues, reloads, restarts and shuts it down, switches a replica's
+// fanoutproto decision trace, and reads its container's cgroup and its /proc files. Args is the
+// process's command line, empty for the route-proxies container's supervisor, which runs proxies
+// and no process (RunProxiesCommand); EnvFile, where set, is a JSON object of the settings each
+// start adds to the supervisor's own environment; Grace is how long Shutdown waits after SIGTERM
+// before SIGKILL (DefaultNodeGrace where 0); CgroupDir and ProcRoot are /sys/fs/cgroup and /proc
+// where empty. ProxyFile, where set, names the delay proxies a replica's program dials its NATS
+// servers through (replicaProxyConfig), which the first start starts.
 type NodeSupervisor struct {
 	Args      []string
 	EnvFile   string
@@ -405,6 +405,12 @@ func (s *NodeSupervisor) Continue() error { return s.signal(syscall.SIGCONT) }
 // Reload asks the server to reload its configuration with SIGHUP.
 func (s *NodeSupervisor) Reload() error { return s.signal(syscall.SIGHUP) }
 
+// TraceOn turns a replica's fanoutproto decision trace on with SIGUSR1.
+func (s *NodeSupervisor) TraceOn() error { return s.signal(syscall.SIGUSR1) }
+
+// TraceOff turns a replica's fanoutproto decision trace off with SIGUSR2.
+func (s *NodeSupervisor) TraceOff() error { return s.signal(syscall.SIGUSR2) }
+
 // Kill ends the server with SIGKILL and returns how it ended.
 func (s *NodeSupervisor) Kill(ctx context.Context) (*os.ProcessState, error) {
 	p := s.current()
@@ -633,9 +639,10 @@ func RunNodeCommand(args []string) error {
 // writes, over its own environment, behind the delay proxies of <control-dir>/proxy.json, which
 // the driver writes too; the program's standard output and error go to the -log file. A term
 // request ends the program with SIGTERM, and SIGKILL after -grace, and answers how it ended;
-// take-requests hands over what the proxies kept of the requests they relay, take-all-requests
-// also those still awaiting their answers, and a reach request, whose targets follow its command's
-// line, reaches NATS addresses through the proxies and directly.
+// trace-on and trace-off send it SIGUSR1 and SIGUSR2, which turn fanoutproto's decision trace on
+// and off; take-requests hands over what the proxies kept of the requests they relay,
+// take-all-requests also those still awaiting their answers, and a reach request, whose targets
+// follow its command's line, reaches NATS addresses through the proxies and directly.
 func RunReplicaCommand(args []string) error {
 	fs := flag.NewFlagSet("envoy-replica", flag.ContinueOnError)
 	name := fs.String("name", "", "the replica's instance id, as fanoutproto-0")
@@ -789,6 +796,10 @@ func (s *NodeSupervisor) do(ctx context.Context, command string, body []byte) (a
 		cmdErr = s.Continue()
 	case "reload":
 		cmdErr = s.Reload()
+	case "trace-on":
+		cmdErr = s.TraceOn()
+	case "trace-off":
+		cmdErr = s.TraceOff()
 	case "restart":
 		cmdErr = s.Restart(ctx)
 	case "status":

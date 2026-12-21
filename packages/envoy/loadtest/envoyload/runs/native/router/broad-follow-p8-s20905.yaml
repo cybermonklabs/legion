@@ -17,5 +17,6 @@ phases:
     scale: "fanout"
     ramp: 2m
     duration: 15m
+    decision_trace: off
 settle:
   bound: 2m

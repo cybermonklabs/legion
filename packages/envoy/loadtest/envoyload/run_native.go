@@ -18,12 +18,12 @@ var (
 
 // fanoutDriverSettings are the settings of cmd/fanoutproto's table the driver sets on each
 // replica: the run's resources (its cluster, credentials, holder name and the broker stand-in
-// that answers as Cipher), its arm, and the measured version's native inputs. A fanoutproto
-// build that sets one is refused.
+// that answers as Cipher), its arm, the measured version's native inputs, and the decision trace
+// of the phase the replica starts in. A fanoutproto build that sets one is refused.
 var fanoutDriverSettings = []string{
 	"ENVOY_FANOUT_LAYOUT", "ENVOY_FANOUT_NATS_URLS", "ENVOY_FANOUT_CREDENTIALS_FILE", "ENVOY_FANOUT_HOLDER",
 	"ENVOY_FANOUT_PARTITIONS", "ENVOY_FANOUT_CONTEXT_CAP", "ENVOY_FANOUT_PROJECTS", "ENVOY_FANOUT_CIPHER_URL",
-	"ENVOY_FANOUT_CIPHER_TOKEN_FILE",
+	"ENVOY_FANOUT_CIPHER_TOKEN_FILE", fanoutDecisionTraceSetting,
 }
 
 // nativeInputEnv are the settings of each replica that come from the measured version's native

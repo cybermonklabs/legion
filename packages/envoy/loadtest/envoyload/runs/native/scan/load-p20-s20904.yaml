@@ -17,9 +17,11 @@ phases:
     scale: "1"
     ramp: 2m
     duration: 15m
+    decision_trace: off
   - name: ten-times
     scale: "10"
     ramp: 2m
     duration: 15m
+    decision_trace: off
 settle:
   bound: 2m

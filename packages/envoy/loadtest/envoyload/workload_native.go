@@ -127,6 +127,10 @@ type nativeWorkload struct {
 	// gauges are the 10-second samples of the absent contexts registered and of the contexts of
 	// each live session.
 	gauges []nativeGauge
+	// traceOn is the decision trace a replica starts with, its phase's (switchDecisionTrace), and
+	// traceSwitches each phase's switch so far.
+	traceOn       bool
+	traceSwitches []decisionTraceSwitch
 }
 
 // nativeGauge is one 10-second sample of a native step's contexts.
@@ -150,12 +154,17 @@ func (n *nativeWorkload) markFault(name string, at time.Time) {
 	n.mu.Unlock()
 }
 
-// newNativeWorkload is the native state of a run of driver native, nil for any other.
+// newNativeWorkload is the native state of a run of driver native, nil for any other. Its replicas
+// start with the first phase's decision trace.
 func newNativeWorkload(eff *EffectiveRun) *nativeWorkload {
 	if eff == nil || eff.Native == nil {
 		return nil
 	}
-	return &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}, ended: map[string]nodeAnswer{}}
+	n := &nativeWorkload{run: eff.Native, sessions: map[string]nkeyUser{}, ended: map[string]nodeAnswer{}}
+	if len(eff.Phases) > 0 {
+		n.traceOn = eff.Phases[0].DecisionTrace
+	}
+	return n
 }
 
 // nativeMaxima are the most sessions, absent contexts and GitHub audiences of every phase's
@@ -350,13 +359,16 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 }
 
 // nativeFanoutEnv names the run's servers, fan-out's isolated account user, its holder and broker,
-// its arm, and the measured version's native inputs.
+// its arm, the measured version's native inputs, and the decision trace of the phase it starts in.
 func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, error) {
 	seed := filepath.Join(w.oc.WorkDir, "fanout-credentials")
 	if err := os.WriteFile(seed, []byte(w.native.fanout.seed), 0o600); err != nil {
 		return nil, err
 	}
 	setup := w.native.run.Setup
+	w.native.mu.Lock()
+	trace := onOff(w.native.traceOn)
+	w.native.mu.Unlock()
 	env := map[string]string{
 		"ENVOY_FANOUT_LAYOUT":            setup.Layout,
 		"ENVOY_FANOUT_NATS_URLS":         strings.Join(w.nativeURLs(), ","),
@@ -366,6 +378,7 @@ func (w *loadWorkload) nativeFanoutEnv(instanceID string) (map[string]string, er
 		"ENVOY_FANOUT_PROJECTS":          workloadProject,
 		"ENVOY_FANOUT_CIPHER_URL":        w.brokerURL,
 		"ENVOY_FANOUT_CIPHER_TOKEN_FILE": w.brokerFile,
+		fanoutDecisionTraceSetting:       trace,
 	}
 	maps.Copy(env, nativeInputEnv(w.native.run.Settings))
 	return env, nil

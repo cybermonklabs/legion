@@ -48,9 +48,11 @@ phases:
 `, seed, layout, partitions, stopped, benchmarkCommitWord)
 }
 
-// nativeRunPhase is one phase of a native run file at scale, with its events or fault.
+// nativeRunPhase is one phase of a native run file at scale, with its events or fault. It runs with
+// fanoutproto's decision trace off: each such phase is compared across the two arms, and the
+// trace's cost falls unequally on them.
 func nativeRunPhase(name, scale, extra string) string {
-	return fmt.Sprintf("  - name: %s\n    scale: %q\n    ramp: 2m\n    duration: %s\n%s", name, scale, nativeRunPhaseDuration, extra)
+	return fmt.Sprintf("  - name: %s\n    scale: %q\n    ramp: 2m\n    duration: %s\n    decision_trace: off\n%s", name, scale, nativeRunPhaseDuration, extra)
 }
 
 const nativeRunSettle = "settle:\n  bound: 2m\n"
@@ -61,8 +63,8 @@ const nativeFullStoreSeed = 20903
 
 // nativeFullStorePhase is the full-store phase: one-times load with no ramp for 11 minutes, its
 // fill_mailboxes event at its start holding ENVOY_MAILBOXES full for a minute, with a drain bound of
-// 10, and no fault.
-const nativeFullStorePhase = "  - name: full-store\n    scale: \"1\"\n    ramp: 0s\n    duration: 11m\n" +
+// 10, no fault, and fanoutproto's decision trace on, since no criterion reads the phase.
+const nativeFullStorePhase = "  - name: full-store\n    scale: \"1\"\n    ramp: 0s\n    duration: 11m\n    decision_trace: on\n" +
 	"    events:\n      - event: fill_mailboxes\n        at: 0s\n        hold: 1m\n        drain_bound: 10m\n"
 
 // nativeRunKind is a stress profile or planted fault of one phase, with the replicas its file stops.
@@ -142,13 +144,16 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // them. The first load file of seed 20903 at each count holds, after its ten-times phase, the
 // full-store phase: one-times load with no ramp for 11 minutes, its fill_mailboxes event at its
 // start holding the store full for a minute with a drain bound of 10, and no fault; no other file
-// holds one. Each replica's proxy file the driver writes for the run adds no delay between fan-out
-// and any server, and each server's route proxy file adds production's reading of its link alone;
-// the driver writes both from the run alone, so every phase runs through the same proxies.
+// holds one. Fan-out's decision trace is off in every measured phase, the load files' one-times and
+// ten-times phases and each stress profile's and fault's phase, and on in the full-store phase.
+// Each replica's proxy file the driver writes for the run adds no delay between fan-out and any
+// server, and each server's route proxy file adds production's reading of its link alone; the
+// driver writes both from the run alone, so every phase runs through the same proxies.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
 		scale, event, owner, fault string
+		trace                      bool
 	}
 	cases := []struct {
 		file       string
@@ -158,9 +163,9 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		stopped    int
 		phases     []phase
 	}{
-		{"runs/native/scan/load-p3-s20903.yaml", NativeLayoutScan, 3, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/scan/load-p3-s20903.yaml", NativeLayoutScan, 3, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes", trace: true}}},
 		{"runs/native/scan/load-p3-s20904.yaml", NativeLayoutScan, 3, 20904, 1, []phase{{scale: "1"}, {scale: "10"}}},
-		{"runs/native/router/load-p32-s20903.yaml", NativeLayoutRouter, 32, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes"}}},
+		{"runs/native/router/load-p32-s20903.yaml", NativeLayoutRouter, 32, 20903, 1, []phase{{scale: "1"}, {scale: "10"}, {scale: "1", event: "fill_mailboxes", trace: true}}},
 		{"runs/native/router/load-p32-s20905.yaml", NativeLayoutRouter, 32, 20905, 1, []phase{{scale: "1"}, {scale: "10"}}},
 		{"runs/native/scan/broad-follow-p8-s20903.yaml", NativeLayoutScan, 8, 20903, 1, []phase{{scale: "fanout"}}},
 		{"runs/native/router/reconnect-all-p2-s20904.yaml", NativeLayoutRouter, 2, 20904, 1, []phase{{scale: "1", event: "reconnect_all"}}},
@@ -173,20 +178,7 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
 			t.Parallel()
-			job := renderJobForTest(t, nativeTestOptions(t, c.file))
-			staged, err := base64.StdEncoding.DecodeString(driverEnv(t, job)["RUN_FILE_B64"].(string))
-			if err != nil {
-				t.Fatal(err)
-			}
-			rf, err := ParseRunFile(staged)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rf.Harness.Commit = testHarnessCommit
-			eff, err := ValidateRunFile(rf, nil)
-			if err != nil {
-				t.Fatalf("the rendered run does not validate: %v", err)
-			}
+			eff := renderedNativeRun(t, nativeTestOptions(t, c.file))
 			if eff.Run.Seed != c.seed || eff.Native == nil || eff.Native.Setup.Layout != c.layout || eff.Native.Setup.Partitions != c.partitions || eff.Native.StoppedReplicas != c.stopped {
 				t.Errorf("the rendered run is seed %d, native %+v; want seed %d, layout %s, %d partitions, %d replicas stopped", eff.Run.Seed, eff.Native, c.seed, c.layout, c.partitions, c.stopped)
 			}
@@ -241,6 +233,9 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 					t.Errorf("the full-store phase is %s at %d, ramp %s, duration %s, its event %+v; want full-store after ten-times, no ramp, 11m, fill_mailboxes at 0 with hold 1m and drain_bound 10m",
 						got.Name, i, got.Ramp, got.Duration, got.Events[0])
 				}
+				if got.DecisionTrace != want.trace {
+					t.Errorf("phase %s runs with fan-out's decision trace %t, want %t", got.Name, got.DecisionTrace, want.trace)
+				}
 			}
 		})
 	}
@@ -291,4 +286,90 @@ func TestAFillMailboxesEventIsRefusedOutsideItsPhaseAndBounds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A native phase's decision_trace is on or off, and on where the run file leaves it out, as a smoke
+// run's own file does; each replica starts with the first phase's state in
+// ENVOY_FANOUT_DECISION_TRACE. decision_trace is refused on a run on the listener and as any other
+// value, and so is a fanoutproto build that sets ENVOY_FANOUT_DECISION_TRACE, which the driver sets.
+func TestAPhasesDecisionTraceDefaultsOnAndTheFirstPhaseStartsEachReplica(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		edit   func(string) string
+		traces []bool
+		env    string
+	}{
+		{"as generated", func(s string) string { return s }, []bool{false, false, true}, "off"},
+		{"left out", strings.NewReplacer("    decision_trace: off\n", "", "    decision_trace: on\n", "").Replace, []bool{true, true, true}, "on"},
+		{"on in the first phase", func(s string) string { return strings.Replace(s, "decision_trace: off", "decision_trace: on", 1) }, []bool{true, false, true}, "on"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := nativeTestOptions(t, nativeTestRunFiles[0])
+			opts.RunFileData = []byte(row.edit(string(opts.RunFileData)))
+			eff := renderedNativeRun(t, opts)
+			var traces []bool
+			for _, phase := range eff.Phases {
+				traces = append(traces, phase.DecisionTrace)
+			}
+			if !slices.Equal(traces, row.traces) {
+				t.Errorf("the phases run with fan-out's decision trace %v, want %v", traces, row.traces)
+			}
+			w := &loadWorkload{oc: &ObserverContext{WorkDir: t.TempDir()}, native: newNativeWorkload(eff)}
+			env, err := w.nativeFanoutEnv(fanoutInstanceID(0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := env["ENVOY_FANOUT_DECISION_TRACE"]; got != row.env {
+				t.Errorf("a replica starts with ENVOY_FANOUT_DECISION_TRACE %q, want %q", got, row.env)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name, from, to, refusal string
+		listener                bool
+	}{
+		{"on the listener", "    duration: 10m\n", "    duration: 10m\n    decision_trace: on\n", "decision_trace is refused on a run on the listener", true},
+		{"neither on nor off", "decision_trace: off", "decision_trace: yes", `decision_trace "yes" is not on or off`, false},
+		{"a build setting", "    commit: benchmark\n", "    commit: benchmark\n    settings:\n      ENVOY_FANOUT_DECISION_TRACE: \"on\"\n",
+			"setting ENVOY_FANOUT_DECISION_TRACE", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			opts := nativeTestOptions(t, nativeTestRunFiles[0])
+			if row.listener {
+				opts = jobTestOptions(jobTestLoadRun)
+			}
+			changed := strings.Replace(string(opts.RunFileData), row.from, row.to, 1)
+			if changed == string(opts.RunFileData) {
+				t.Fatalf("the run file holds no %q", row.from)
+			}
+			opts.RunFileData = []byte(changed)
+			if _, err := RenderJobManifest(opts); err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("the run file renders: %v, want a refusal naming %q", err, row.refusal)
+			}
+		})
+	}
+}
+
+// renderedNativeRun is the run the driver executes from the Job opts renders: the run file it
+// stages, validated as the driver validates it.
+func renderedNativeRun(t *testing.T, opts JobRenderOptions) *EffectiveRun {
+	t.Helper()
+	job := renderJobForTest(t, opts)
+	staged, err := base64.StdEncoding.DecodeString(driverEnv(t, job)["RUN_FILE_B64"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf, err := ParseRunFile(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf.Harness.Commit = testHarnessCommit
+	eff, err := ValidateRunFile(rf, nil)
+	if err != nil {
+		t.Fatalf("the rendered run does not validate: %v", err)
+	}
+	return eff
 }

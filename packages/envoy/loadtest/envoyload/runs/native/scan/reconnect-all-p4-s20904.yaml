@@ -17,6 +17,7 @@ phases:
     scale: "1"
     ramp: 2m
     duration: 15m
+    decision_trace: off
     events:
       - event: reconnect_all
         at: 9m

@@ -17,6 +17,7 @@ phases:
     scale: "1"
     ramp: 2m
     duration: 15m
+    decision_trace: off
     fault:
       fault: paused_former_holder
 settle:

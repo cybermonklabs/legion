@@ -3752,6 +3752,11 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	// A return before the run's end leaves the sessions as the run's end does.
 	defer w.abandonSessions()
 	for phaseIndex, phase := range w.oc.Run.Phases {
+		if w.native != nil {
+			if err := w.switchDecisionTrace(workCtx, phaseIndex, phase); err != nil {
+				return out, err
+			}
+		}
 		if err := w.moment(workCtx, MomentPhaseStart, phase.Name); err != nil {
 			return out, err
 		}
@@ -5147,7 +5152,8 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"prepared_at": prepared, "started_at": started, "ramp_end_at": rampEnd, "ended_at": ended, "replay_rate_per_s": replayRatePerS,
 			"sessions": cameBy,
 			"offered":  w.phaseOffered(rampEnd, ended, eligibleByFamily), "counts": counts,
-			"lost_deliveries": lost, "lost_copies": lostCopies, "settled_at": settledAt, "comparison_cut_at": comparisonCut,
+			"lost_deliveries": lost, "lost_copies": lostCopies, "decision_trace": w.decisionTraceRecord(phase.Name),
+			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
