@@ -122,10 +122,11 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // caller that answers for the forward needs: the publish route answers its sender with what the
 // forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
-// that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward). The forward carries ctx's values, the kept
-// lane's mark of a call made under the role's guard among them (bus.WithLockHeld), and none of its
-// cancellation or deadline: window bounds it.
+// that it stored the forward, nothing more: the holder reads the stored copy from its session
+// consumer (startRoleForward), and a receipt the forward owes its sender goes once the holder's
+// session answers the frame done to its relay (sessionRelays.settleOwedReceipt). The forward
+// carries ctx's values, the kept lane's mark of a call made under the role's guard among them
+// (bus.WithLockHeld), and none of its cancellation or deadline: window bounds it.
 func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
 	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {

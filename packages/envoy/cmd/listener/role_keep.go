@@ -1678,8 +1678,8 @@ func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (k
 // A forward's whole answer is the stream's acknowledgement that it stored the copy on the
 // holder's agent subject (startRoleForward), which the holder's own session consumer delivers:
 // no holder answers the walk, so a forward is acknowledged or it failed, and there is no third
-// outcome the walk goes on past. The walk sends the copy's sender nothing. A forward of a copy
-// whose sender asked for receipts carries the receipt it owes in its headers (keptCopyReceipt),
+// outcome the walk goes on past. A forward of a copy whose sender asked for receipts sends that
+// sender nothing itself: it carries the receipt it owes in its headers (keptCopyReceipt),
 // and the relay that sends the frame to the holder's session sends that receipt once the session
 // answers the frame done (sessionRelays.settleOwedReceipt): the stream's acknowledgement says the
 // frame is on the holder's subject, not that the session read it. It also carries when the
