@@ -321,11 +321,12 @@ func identifierNamedPathValues(pattern string, values []string) map[string]strin
 
 // identifierRefusalBuildFixture is fixture with the prediction of right, B's answer to the request
 // refusal-build sent it, in a W-to-B comparison: its route's class where the route has one, else
-// the builder's seeds (identifierSeededPrediction) where it filled them, each delivery whose item
-// is "" taking the message the write minted (identifierMintedMessage). Fixture unchanged in any
-// other mode or with neither. An error names a route with both, seeds the selection predictor
-// cannot follow, a seeded kind outside the route's reach in the census, or a minted message the
-// answer and the write's window do not agree on.
+// the builder's seeds (identifierSeededPrediction) where it filled them and B accepted the write,
+// each delivery whose item is "" taking the message the write minted (identifierMintedMessage).
+// Fixture unchanged in any other mode, with neither, or where B refused a seeded write, which
+// minted no message and appended no event. An error names a route with both, seeds the selection
+// predictor cannot follow, a seeded kind outside the route's reach in the census, or a minted
+// message the answer and the write's window do not agree on.
 func identifierRefusalBuildFixture(mode identifierComparisonMode, right identifierObservedAnswer, seeds *identifierRecipientSeeds, fixture identifierWToBFixture) (identifierWToBFixture, error) {
 	sent := right.Sent
 	if mode != compareWToB || sent == nil {
@@ -345,6 +346,9 @@ func identifierRefusalBuildFixture(mode identifierComparisonMode, right identifi
 			if !slices.Contains(census[route], ev.Kind) {
 				return fixture, fmt.Errorf("%s: the builder's seeds name %s, which its handler cannot reach", route, ev.Kind)
 			}
+		}
+		if !wtobFxSucceeded(right) {
+			return fixture, nil
 		}
 		resolved := *seeds
 		if seeds.MintedMessage != "" {
@@ -614,7 +618,7 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		"seeds-on-a-classed-route":          {sent, seeds, "POST /api/v1/issues/{key}/comments has a route class and the builder's recipient seeds"},
 		"seeds-the-predictor-cannot-follow": {&asks, &roleRoute, "POST /api/v1/issues/{key}/asks: the route \"role:reviewer\""},
 	} {
-		if _, err := identifierRefusalBuildFixture(compareWToB, identifierObservedAnswer{Sent: c.sent}, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
+		if _, err := identifierRefusalBuildFixture(compareWToB, identifierObservedAnswer{Status: http.StatusCreated, Sent: c.sent}, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
 			t.Errorf("%s: got %v, want an error naming %q", name, err, c.names)
 		}
 	}
@@ -630,6 +634,7 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 			rows = append(rows, r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{"id": id}}})
 		}
 		return identifierObservedAnswer{
+			Status:         http.StatusCreated,
 			Sent:           &identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v2/broadcasts", Path: "/api/v2/broadcasts"},
 			Body:           []byte(`{"recipients":[{"session_id":"ses-live","message":{"id":"` + answered + `"}}]}`),
 			RequestEffects: wtobTestDelta(1, map[string][]r4TableRow{"messages": rows}, nil),
@@ -655,6 +660,17 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		if _, err := identifierRefusalBuildFixture(compareWToB, c.right, c.seeds, identifierWToBFixture{}); err == nil || !strings.Contains(err.Error(), c.names) {
 			t.Errorf("%s: got %v, want an error naming %q", name, err, c.names)
 		}
+	}
+
+	// A refused write minted no message, so the seeds give it no prediction; the census still holds
+	// the seeds to the route's reach.
+	refused := broadcast("")
+	refused.Status, refused.Body = http.StatusBadRequest, []byte(`{"code":"BROADCAST_INPUT","error":"x"}`+"\n")
+	if f, err := identifierRefusalBuildFixture(compareWToB, refused, sendSeeds, identifierWToBFixture{}); err != nil || f.Predicted != nil {
+		t.Errorf("B's refusal of a seeded write must leave the fixture unseeded, got %+v err=%v", f.Predicted, err)
+	}
+	if _, err := identifierRefusalBuildFixture(compareWToB, identifierObservedAnswer{Status: http.StatusBadRequest, Sent: &asks}, &unreachable, identifierWToBFixture{}); err == nil {
+		t.Error("a refused write's seeds naming a kind outside the route's reach must still fail")
 	}
 }
 
