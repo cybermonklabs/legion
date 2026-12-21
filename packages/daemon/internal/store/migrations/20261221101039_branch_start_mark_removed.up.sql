@@ -1,4 +1,4 @@
--- 20261218152000_branch_start_mark_removed.up.sql — no mark of a next change's start at the branch.
+-- 20261221101039_branch_start_mark_removed.up.sql — no mark of a next change's start at the branch.
 --
 -- issues.branch_started_generation was the newest generation of the issue in which a turn ran of a
 -- task whose prompt carried the start of the working copy at the issue's branch, so later tasks of
@@ -25,6 +25,6 @@
 -- begin;
 -- alter table issues add column branch_started_generation bigint not null default 0
 --   constraint issues_branch_started_generation_check check (branch_started_generation >= 0);
--- delete from schema_version where version = 20261218152000;
+-- delete from schema_version where version = 20261221101039;
 -- commit;
 alter table issues drop column branch_started_generation;

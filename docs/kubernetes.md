@@ -491,7 +491,7 @@ Moved to [`docs/kubernetes/a-pod-no-reader-can-read.md`](kubernetes/a-pod-no-rea
 
 #### Rolling back the release with no idle pod release
 
-This section is a file of its own: [`docs/rollbacks/20261218150000_idle_release_removed.md`](rollbacks/20261218150000_idle_release_removed.md#rolling-back-the-release-with-no-idle-pod-release).
+This section is a file of its own: [`docs/rollbacks/20261221101034_idle_release_removed.md`](rollbacks/20261221101034_idle_release_removed.md#rolling-back-the-release-with-no-idle-pod-release).
 
 #### Rolling back idle release
 

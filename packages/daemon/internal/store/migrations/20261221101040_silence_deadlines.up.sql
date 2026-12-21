@@ -1,4 +1,4 @@
--- 20261218152500_silence_deadlines.up.sql — the daemon's two obligation rows: one silence deadline
+-- 20261221101040_silence_deadlines.up.sql — the daemon's two obligation rows: one silence deadline
 -- for each claim between turns, and one quiet replacement for each issue whose pod may run an
 -- older image.
 --
@@ -24,7 +24,7 @@
 -- drop table quiet_replacements;
 -- drop table silence_deadlines;
 -- drop sequence deadline_pulls;
--- delete from schema_version where version = 20261218152500;
+-- delete from schema_version where version = 20261221101040;
 -- commit;
 create sequence deadline_pulls;
 

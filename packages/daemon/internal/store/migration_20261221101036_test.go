@@ -8,9 +8,9 @@ import (
 )
 
 // An upgraded database holds no queued row of the idle release or of its backstop, which this
-// release refuses to decode (record.DecodeOutboxPayload): 20261218150000_idle_release_removed
+// release refuses to decode (record.DecodeOutboxPayload): 20261221101034_idle_release_removed
 // deletes a pod's role stop (op `release`) and a cancelled release's resume (`releaseResume`), and
-// 20261218151000_backstop_wakes_removed deletes the start a due backstop queued (wake kind
+// 20261221101036_backstop_wakes_removed deletes the start a due backstop queued (wake kind
 // `backstop`). Another wake's start and a phase start stay, and each decodes.
 func TestTheUpgradeLeavesNoQueuedRowOfTheIdleReleaseOrItsBackstop(t *testing.T) {
 	t.Parallel()

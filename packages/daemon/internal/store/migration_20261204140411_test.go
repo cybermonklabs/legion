@@ -62,7 +62,7 @@ func TestTheClaimStartTaskSurvivesRestoreAndItsWayBackKeepsTheStart(t *testing.T
 	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return column == "start_plan_task" }); !slices.Equal(got, want) {
 		t.Fatalf("claims columns after the way back = %v, want %v: start_plan_task gone and every other column kept", got, want)
 	}
-	// A later migration that drops a column of the earlier schema (20261218150500: stopped_at) has
+	// A later migration that drops a column of the earlier schema (20261221101035: stopped_at) has
 	// taken it before this way back runs, so the earlier columns this way back must keep are those
 	// the migrated database still holds.
 	for _, column := range before {

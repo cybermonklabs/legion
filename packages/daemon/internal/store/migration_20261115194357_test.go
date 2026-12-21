@@ -44,7 +44,7 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 	}
 
 	// Through every migration that keeps pod_resumes and project_pause_pod_holds, the tables this
-	// reads, which 20261218150000 drops: the later column of pod_resumes it writes (claim) stands.
+	// reads, which 20261221101034 drops: the later column of pod_resumes it writes (claim) stands.
 	migrateThrough(t, store, idleReleaseRemovedVersion-1)
 
 	for issue, woke := range seeded {
