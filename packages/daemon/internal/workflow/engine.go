@@ -67,6 +67,11 @@ type Config struct {
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
 	WorkerSilence time.Duration
+	// LaunchFailureLimit is the deployment's `launch_failure_limit` (config.Config.LaunchFailureLimit):
+	// the number of times the sessions of one run of a step may end, whenever each ended, before the
+	// workflow core owes that step's entry no more (the core's worker_lost). Zero takes the
+	// shipped 3 (launchFailureLimit).
+	LaunchFailureLimit int
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.

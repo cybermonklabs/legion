@@ -97,15 +97,14 @@ const (
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
 // the close of a root (closeRoot), which an acceptance hold refuses (acceptanceHold.refusal), and
-// the move back (backward, an architect's or a worker's) and the owner's stop of a task
-// (taskStopped), which a parent's wait on its children refuses (waitingRefusal). The owner's
-// sign-off is the workflow core's to refuse (its sign_off event).
+// the owner's stop of a task (taskStopped), which a parent's wait on its children refuses
+// (waitingRefusal). The owner's sign-off is the workflow core's to refuse (its sign_off event), and
+// so is the move back (its backward event).
 type architectAct string
 
 const (
-	actCloseRoot    architectAct = "close_root"
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
+	actCloseRoot architectAct = "close_root"
+	actStopTask  architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the

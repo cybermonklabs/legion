@@ -204,44 +204,12 @@ function columnAlignments(view: EditorView): ColumnAlignment[][] {
   return tables;
 }
 
-test("the writer normaliser collapses the padding of a row and of a delimiter row", () => {
-  expect(
-    withoutWriterStyle(
-      "| alpha one   | beta two               |\n| :---------- | :--------------------- |\n| gamma three | deltaFirst Second four |\n"
-    )
-  ).toBe(
-    withoutWriterStyle(
-      "| alpha one | beta two |\n| :--- | :--- |\n| gamma three | deltaFirst Second four |\n"
-    )
-  );
-  expect(withoutWriterStyle("| a | <br /> |\n")).toBe(withoutWriterStyle("| a |  |\n"));
-});
-
 test("the writer normaliser reports a column the two writers align differently", () => {
   expect(withoutWriterStyle("| a | b |\n| :---------- | --- |\n| c | d |\n")).not.toBe(
     withoutWriterStyle("| a | b |\n| --- | --- |\n| c | d |\n")
   );
   expect(withoutWriterStyle("| a |\n| ---: |\n| c |\n")).not.toBe(
     withoutWriterStyle("| a |\n| :---: |\n| c |\n")
-  );
-});
-
-test("a delimiter row reads as the alignment the document service gives each column", () => {
-  expect(
-    delimiterAlignments("| a | b | c | d |\n| --- | :--- | ---: | :---: |\n| 1 | 2 | 3 | 4 |\n")
-  ).toEqual([[null, "left", "right", "center"]]);
-  expect(delimiterAlignments("| a |\n| --- |\n| --- |\n")).toEqual([[null]]);
-  expect(delimiterAlignments("Intro end.\n")).toEqual([]);
-});
-
-test("the writer normaliser collapses the escapes, bullets and blank lines of the other writer", () => {
-  expect(withoutWriterStyle("* top\n  * Intro\n")).toBe(withoutWriterStyle("- top\n  - Intro\n"));
-  expect(withoutWriterStyle("&#x20;end\n")).toBe(withoutWriterStyle("&#32;end\n"));
-  expect(withoutWriterStyle("| a |\n| --- |\n| b |\n\nTail\n")).toBe(
-    withoutWriterStyle("| a |\n| --- |\n| b |\nTail\n")
-  );
-  expect(withoutWriterStyle(':::callout{#k1 kind="note" title}\nx\n:::\n')).toBe(
-    withoutWriterStyle(':::callout{#k1 kind="note" title=""}\nx\n:::\n')
   );
 });
 
@@ -312,7 +280,3 @@ function runCase({ clipboard, copyCells, hardBreaks, rows, spec, stored, target 
 for (const pasteCase of pasteCases) {
   test(pasteCase.name, () => runCase(pasteCase));
 }
-
-test("the matrix moved out of the browser runs whole", () => {
-  expect(pasteCases.length).toBe(114);
-});

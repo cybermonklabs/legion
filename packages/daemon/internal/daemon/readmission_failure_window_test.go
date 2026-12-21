@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -102,7 +103,7 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.root.Key, Issue: issue, Role: role,
 		State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatal(err)
@@ -197,8 +198,8 @@ func (r *todoMoveRig) plannedAndStopped() {
 }
 
 // failed applies the failure of machine's claim as the daemon applies a claim's terminal state
-// (workflowRuntime.applyTerminal), through the workflow and admission: the failure of the worker
-// of its issue's phase holds that phase (workflow's claimFailed).
+// (workflowRuntime.applyTerminal), through the workflow and admission. The failure does not hold
+// the issue (worker_lost). The supervisor holds the launch at its one-hour launch failure limit.
 func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	r.t.Helper()
 	c := machine.Claim()
@@ -227,6 +228,24 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 	r.t.Helper()
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != from || got.Generation != generation {
 		r.t.Fatalf("%s stands %s (hold %+v) at generation %d, want held from %s at generation %d", key, got.Phase, got.Hold, got.Generation, from, generation)
+	}
+}
+
+// heldAsAnEarlierReleaseLeft uses recordtest.SeedAt to give the move back to todo a stored failure
+// hold to release. A failed phase worker does not create this hold (worker_lost).
+func (r *todoMoveRig) heldAsAnEarlierReleaseLeft(key string) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return errors.Join(err, errors.New("no issue "+key))
+		}
+		stored.Hold = &record.Hold{From: stored.Phase}
+		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
+		return err
+	}); err != nil {
+		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", key, err)
 	}
 }
 
@@ -417,10 +436,10 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 
 // A person's move back to todo of a held root whose tree does not linger releases the hold in the
 // root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
+// no new generation opens. Re-admission launches the planner at once even though it reached its
+// one-hour launch failure limit. After the launches fail again, the test seeds another failure
+// hold (heldAsAnEarlierReleaseLeft). A second move back to todo in the same generation and hour
+// launches the planner at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
@@ -428,6 +447,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
@@ -447,6 +467,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 
 	r.shown(r.root.Key, "in_progress")
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.moved(r.root.Key, "", "todo")
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
@@ -470,6 +491,7 @@ func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.mirrored(child, r.root.Key, "backlog")
 
@@ -504,6 +526,7 @@ func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTh
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 
 	r.moved(r.root.Key, "", "todo")

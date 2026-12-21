@@ -126,8 +126,8 @@ macro "waitsin_close" : tactic => `(tactic| (
     | (apply WaitsIn.set (by assumption); waitin)
     | (apply WaitsIn.set; waitin))))
 
-theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (holdsStart x t mb c n).2.s.tasks := by
+theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (holdsStart x t mb c n reason).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -214,11 +214,11 @@ set_option maxHeartbeats 1000000 in
 for the agent, a merge taken and a ready entry each leave the task's wait as they found it, or waiting for its agent. -/
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : WaitsIn l0 x.s.tasks) (ht : WaitIn l0 t) : WaitsIn l0 (enter x t mb c reason n).s.tasks := by
-  have h1 : WaitsIn l0 (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n).2.s.tasks :=
+  have h1 : WaitsIn l0 (holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n reason).2.s.tasks :=
     waits_holdsStart (by rw [clearSignOff_tasks, forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n = q at h1 ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent x t.id) t) t mb c n reason = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

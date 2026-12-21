@@ -144,10 +144,12 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
+theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) {reason : String}
     (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
+    ((holdsStart st t mb c n reason).1 = true ∧
+        count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n reason).2) ∨
+      ((holdsStart st t mb c n reason).1 = false ∧
+        count (isTold n t.id) (holdsStart st t mb c n reason).2 = count (isTold n t.id) st) := by
   unfold holdsStart holdRetro awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   repeat' split
@@ -163,7 +165,7 @@ set_option maxHeartbeats 2000000 in
 /-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
 theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (clearSignOff (forgetRunningAgent st t.id) t) t mb c hn
+  have hs := holdsStart_told n (clearSignOff (forgetRunningAgent st t.id) t) t mb c (reason := reason) hn
   rw [show count (isTold n t.id) (clearSignOff (forgetRunningAgent st t.id) t) = count (isTold n t.id) st from
     count_enterFirst _ _ _] at hs
   have hw := fun x a b d e => told_waitAgent n t.id x a b d e
@@ -171,7 +173,7 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
   have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n = p at hs ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = p at hs ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hs ⊢
   rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩

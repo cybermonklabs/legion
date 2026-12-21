@@ -181,21 +181,23 @@ theorem moveOn_not_signed {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
       exact signedOff_of_wait (by rw [hw]; decide)
     · exact signedOff_of_wait (by rw [hw]; decide)
 
-/-- (E3) A rejoin leaves its task waiting for its join, so not signed off; or it changes nothing. -/
+/-- (E3) A rejoin leaves its task waiting for its join, or, while a task verifies, waiting for that verifying, so not
+signed off; or it changes nothing. -/
 theorem rejoin_not_signed {x : Stepping} {j : Nat} (hj : j < x.s.tasks.length) :
     signedOff (rejoinAttester x j).s ((rejoinAttester x j).s.tasks.getD j default) = false ∨
       rejoinAttester x j = x := by
-  rcases (rejoin_frame x j).2 with h | ⟨hi, -⟩
+  rcases (rejoin_frame x j).2 with h | ⟨-, -, -, -, he⟩ | ⟨-, -, hw, -⟩
   · exact Or.inr h
-  by_cases hok : (stepAt (x.s.tasks.getD j default) (firstAttesting (x.s.tasks.getD j default))).2 = true
   · left
-    rw [rejoin_full x j hi hok]
     apply signedOff_of_wait
-    show ((x.s.tasks.set j (Rejoined (x.s.tasks.getD j default))).getD j default).wait ≠ ""
-    rw [SettleFrame.getD_set_self hj]
+    rw [he]
+    show WaitVerifying ≠ ""
+    decide
+  · left
+    apply signedOff_of_wait
+    rw [hw hj]
     show WaitJoin ≠ ""
     decide
-  · exact Or.inr (rejoin_noop x j (by simpa using hok))
 
 /-! ## No pass makes a task stand signed off -/
 

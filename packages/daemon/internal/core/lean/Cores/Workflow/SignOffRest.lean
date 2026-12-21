@@ -155,7 +155,7 @@ theorem settlePass_of (K : Stepping → Prop)
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, rejoin_step hx, hRej x n hK hxl⟩
+    · exact ⟨_, rfl, rejoin_step hx (fun _ _ _ _ => hS n), hRej x n hK hxl⟩
     split
     · exact ⟨_, rfl, hx.skip, hK⟩
     rename_i hB
@@ -166,7 +166,7 @@ theorem settlePass_of (K : Stepping → Prop)
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.skip, hK⟩
-      | with_reducible exact ⟨rejoin_step hx, hRej x n hK hxl⟩
+      | with_reducible exact ⟨rejoin_step hx (fun _ _ _ _ => hS n), hRej x n hK hxl⟩
       | exact ⟨(move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _,
           hAcc _ _ _ _ (hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw)
             (by rw [hT]; exact hok))⟩
