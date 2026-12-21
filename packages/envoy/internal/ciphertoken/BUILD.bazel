@@ -112,7 +112,7 @@ go_test_part(
 # (:ciphertoken_revocation_test). Its data are the replays, every file of the model's directory,
 # which is this package's and holds the code paths the manifest lists, with the package
 # ciphertokentest below it, the manifest and models under tests/models and the models command;
-# exclusive, so it runs alone, with a 25-minute deadline.
+# exclusive-if-local, so it runs alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_revocation",
@@ -135,7 +135,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
