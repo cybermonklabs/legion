@@ -582,6 +582,9 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) (named : List St
   for id in returnable do
     let heads := engineFailedHeads st.s t id
     st := keepCore st (tellInputHead st id heads.1 "failed" heads.2)
+  -- Each fail of an input the return sends back keeps the receipt of that return (`markReturned`, Go's engine
+  -- `returnAttested` past `PutAttestation`), as the core's return keeps it. An input the report named with no
+  -- evidence of this step is no row to mark.
   for id in returnable do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
@@ -592,6 +595,7 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) (named : List St
       failure
     let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
     st := { st with s.tasks := putTask st.s.tasks ii returned }
+    st := { st with s.evidence := markReturned st.s.evidence id t.id t.«at» }
     st := engineEnter (arrived st) ii
   return st
 

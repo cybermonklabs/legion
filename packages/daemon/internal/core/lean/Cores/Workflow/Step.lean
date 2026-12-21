@@ -388,8 +388,15 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
+  -- Each fail of an input the return sends back keeps the receipt of that return (`markReturned`,
+  -- `Attestation.returnedFor`), which tells this rejection from fail evidence a request for changes on GitHub wrote
+  -- beside a report that returned nothing (`returnedFailure`). The inputs a return sends back are those `returnInputs`
+  -- sends: revocable, with an implementing place, read before the return makes them run again.
+  let returned := failed.filter fun id =>
+    revocable (taskOf st.s.tasks id).1 && lastImplementation (taskOf st.s.tasks id).1 != 0
   st := returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
+  st := { st with s.evidence := markReturnedAll st.s.evidence t.id t.«at» returned }
   return (true, st)
 
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
