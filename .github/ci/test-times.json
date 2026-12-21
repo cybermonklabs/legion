@@ -2764,10 +2764,6 @@
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },
-    "//packages/envoy/internal/containerhelper:containerhelper_test": {
-      "uncached_seconds": 0.3,
-      "uncached_runs": ["50592398535"]
-    },
     "//packages/envoy/internal/contracts:contracts_test": {
       "uncached_seconds": 1.5,
       "uncached_runs": ["50592398535", "50601219288"]

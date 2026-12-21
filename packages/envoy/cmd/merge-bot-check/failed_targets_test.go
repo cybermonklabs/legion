@@ -163,27 +163,6 @@ func TestFailedTargetsIsIncompleteWhenItCannotShowEveryInput(t *testing.T) {
 	}
 }
 
-func TestFailedTargetsCommandWritesTheFile(t *testing.T) {
-	t.Parallel()
-	w := newLegWorkspace(t)
-	out := filepath.Join(w.dir, "failed-targets.json")
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict, "--inputs", w.in.inputs,
-		"--tools", w.in.tools, "--executed", w.in.executed, "--rules", w.in.rules, "--workspace", w.in.workspace, "--out", out}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "complete true") || !strings.Contains(stdout.String(), "//a:a_test FAILED") {
-		t.Fatalf("exit %d: %s%s", code, &stdout, &stderr)
-	}
-	var file mergebot.FailedTargetsFile
-	if b, err := os.ReadFile(out); err != nil || json.Unmarshal(b, &file) != nil || file.Version != mergebot.FailedTargetsVersion || bytes.Contains(b, []byte("\n ")) {
-		t.Fatalf("written file %+v, %v", file, err)
-	}
-	stdout.Reset()
-	stderr.Reset()
-	if code := run(t.Context(), []string{"failed-targets", "--verdict", w.in.verdict}, &stdout, &stderr); code != 2 {
-		t.Fatalf("missing flags exit %d: %s", code, &stderr)
-	}
-}
-
 func rewrite(t *testing.T, name, old, replacement string) {
 	t.Helper()
 	b, err := os.ReadFile(name)

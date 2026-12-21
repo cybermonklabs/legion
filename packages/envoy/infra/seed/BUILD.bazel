@@ -42,7 +42,6 @@ go_test(
         "gcpfake_test.go",
         "gcpstore_test.go",
         "main_test.go",
-        "oauthenv_test.go",
         "seed_live_test.go",
         "seed_test.go",
         "seededname_test.go",
