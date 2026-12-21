@@ -663,6 +663,7 @@ func (d *lateCloseRefusal) SetStatusAtKeyed(ctx context.Context, read dispatch.I
 }
 
 func TestARefusedCloseRootReopensItsDispatchChild(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"direct undo", "queued set-back", "person closes parent before set-back"} {
 		t.Run(name, func(t *testing.T) {
 			board := startScratchDispatchOn(t, scratchDispatchOptions{})
