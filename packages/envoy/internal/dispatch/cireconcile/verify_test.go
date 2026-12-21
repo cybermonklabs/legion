@@ -779,12 +779,15 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 }
 
 const (
-	verifyRetired        = "ci verify retired an obsolete episode"
-	verifyFormerEnded    = "ci verify ended the episode of a former head"
-	verifyStillWaiting   = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
-	listenerVerifyHeld   = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
-	listenerVerifyGaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
-	namedPullPath        = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
+	verifyRetired      = "ci verify retired an obsolete episode"
+	verifyFormerEnded  = "ci verify ended the episode of a former head"
+	verifyStillWaiting = "checks verify still unanswered; the listener keeps the head's claim until Dispatch answers"
+	listenerVerifyHeld = "checks verify request held; Dispatch read that GitHub still runs a check suite of the head"
+	// listenerVerifyDeferred is the listener's line for a request whose answer Dispatch defers to
+	// a rate limit's end (cistore.Writer.MarkDeferred).
+	listenerVerifyDeferred = "checks verify request deferred; Dispatch waits for a GitHub rate limit to end"
+	listenerVerifyGaveUp   = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
+	namedPullPath          = "/repos/" + gitHubRepository + "/pulls/" + pullNumber
 )
 
 // runningSuiteHarness starts the listener's real wait with finished runs but a suite GitHub
