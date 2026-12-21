@@ -614,7 +614,8 @@ func TestAFailedAndAHangingProjectReadFailOnlyThemselves(t *testing.T) {
 }
 
 // requireVisibilities fails the test unless records end in a pass record whose lines name each
-// project's visibility as want writes them: each project, then its visibility or (none), then "; ".
+// project's visibility and its revision as want writes them: each project, then its visibility and
+// "at" the revision, or (none) for a line that names neither, then "; ".
 func requireVisibilities(t *testing.T, what string, records []authorityRecord, want string) {
 	t.Helper()
 	if len(records) == 0 || records[len(records)-1].pass == nil {
@@ -622,11 +623,16 @@ func requireVisibilities(t *testing.T, what string, records []authorityRecord, w
 	}
 	got := ""
 	for _, line := range records[len(records)-1].pass.Projects {
-		visibility := string(line.Visibility)
-		if line.Visibility == native.ProjectVisibilityUnknown {
-			visibility = "(none)"
+		got += line.Project + " "
+		switch {
+		case line.Visibility == native.ProjectVisibilityUnknown && line.VisibilityRevision == nil:
+			got += "(none)"
+		case line.VisibilityRevision == nil:
+			got += string(line.Visibility) + " at no revision"
+		default:
+			got += fmt.Sprintf("%s at %d", line.Visibility, *line.VisibilityRevision)
 		}
-		got += line.Project + " " + visibility + "; "
+		got += "; "
 	}
 	if got != want {
 		t.Errorf("%s: the pass record names the visibilities %s, want %s", what, got, want)
@@ -671,7 +677,7 @@ func TestDispatchsMembershipAnswerGivesEachProjectsVisibilityAndItsRevision(t *t
 }
 
 // A project whose record Dispatch names closing, while its switch to private runs, is named private
-// in its line of the pass, beside a public project named public.
+// at its record's revision in its line of the pass, beside a public project named public.
 func TestAClosingProjectIsNamedPrivateInItsPassLine(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -684,15 +690,16 @@ func TestAClosingProjectIsNamedPrivateInItsPassLine(t *testing.T) {
 
 	after := w.lastSeq(t)
 	pass(t, a)
-	requireVisibilities(t, "the pass while P01 is closing", w.authorityRecords(t, after), "P01 private; P02 public; ")
+	requireVisibilities(t, "the pass while P01 is closing", w.authorityRecords(t, after), "P01 private at 9; P02 public at 2; ")
 }
 
 // Each pass reads each project's visibility from Dispatch's project record and names it in the
-// project's line of the pass record: P01 public, P02 private and P03 public. A project whose read of
-// Dispatch is answered 503, P01, and one whose read reaches the writer's bound, P02, fail their own
-// visibility alone: the next pass is stored, each project's read of Cipher succeeds, and their lines
-// name no visibility while P03's names the private visibility Dispatch's record now gives it. Once
-// Dispatch answers again, giving P01 private and P02 public, the pass after names them so.
+// project's line of the pass record, at the revision of the record that set it: P01 public at 3, P02
+// private at 5 and P03 public at 1. A project whose read of Dispatch is answered 503, P01, and one
+// whose read reaches the writer's bound, P02, fail their own visibility alone: the next pass is
+// stored, each project's read of Cipher succeeds, and their lines name no visibility and no revision
+// while P03's names private at 2, as Dispatch's record now gives it. Once Dispatch answers again,
+// giving P01 private at 4 and P02 public at 6, the pass after names them so.
 func TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -706,7 +713,7 @@ func TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt(t *test
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Second}, "P01", "P02", "P03")
 	after := w.lastSeq(t)
 	pass(t, a)
-	requireVisibilities(t, "the first pass", w.authorityRecords(t, after), "P01 public; P02 private; P03 public; ")
+	requireVisibilities(t, "the first pass", w.authorityRecords(t, after), "P01 public at 3; P02 private at 5; P03 public at 1; ")
 
 	cipher.records.Fail("P01")
 	cipher.records.Hang("P02")
@@ -716,13 +723,13 @@ func TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt(t *test
 	records := w.authorityRecords(t, after)
 	requirePass(t, "a pass in which P01's visibility read fails and P02's hangs", records, owner.CopyFence(),
 		nil, []listenerwire.CatchupPassProject{read("P01"), read("P02"), read("P03")})
-	requireVisibilities(t, "a pass in which P01's visibility read fails and P02's hangs", records, "P01 (none); P02 (none); P03 private; ")
+	requireVisibilities(t, "a pass in which P01's visibility read fails and P02's hangs", records, "P01 (none); P02 (none); P03 private at 2; ")
 
 	cipher.records.Set("P01", "private", 4)
 	cipher.records.Set("P02", "public", 6)
 	after = w.lastSeq(t)
 	pass(t, a)
-	requireVisibilities(t, "the pass once Dispatch answers again", w.authorityRecords(t, after), "P01 private; P02 public; P03 private; ")
+	requireVisibilities(t, "the pass once Dispatch answers again", w.authorityRecords(t, after), "P01 private at 4; P02 public at 6; P03 private at 2; ")
 }
 
 // A pass reads its projects at most eight at once, each bounded by five seconds: twelve projects

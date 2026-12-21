@@ -19,6 +19,7 @@ go_library(
         "notice.go",
         "notifications.go",
         "predecessor.go",
+        "projectrecords.go",
         "readers.go",
         "requests.go",
         "restore.go",

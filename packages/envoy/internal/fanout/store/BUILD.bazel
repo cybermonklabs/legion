@@ -24,6 +24,7 @@ go_library(
         "skew.go",
         "store.go",
         "takeover_state.go",
+        "visibility.go",
         "witness.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/fanout/store",

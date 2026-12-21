@@ -200,10 +200,12 @@ const (
 	FanoutPerControlValidation FanoutCount = "V: owner terms of partition 0 and in-place identity changes of ENVOY_CONTROL over 48 hours"
 )
 
-// passRecordMaxBytes is the pass codec's encoded maximum, listenerwire.CatchupPassRecord with
-// CatchupAuthorityProjectsMax project lines, both identities at their longest and every sequence
-// at its largest, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor.
-const passRecordMaxBytes = 27238
+// passRecordMaxBytes is the pass codec's encoded maximum at protocol 5,
+// listenerwire.CatchupPassRecord with CatchupAuthorityProjectsMax project lines, both identities at
+// their longest, every sequence and both revisions at their largest and refused_added at
+// CatchupAuthorityIndexKeysMax, measured by
+// TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor.
+const passRecordMaxBytes = 53350
 
 // FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
 // bound from which its store's row in the provisioning table is sized.
@@ -319,7 +321,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Store: fanoutNotificationsStream, Form: native.AuthorityPassSubject, Count: FanoutPerWrite,
 			Counts:     map[string]FanoutCount{"record": FanoutPerWrite, "validation record": FanoutPerPartitionZeroTermSubject},
 			Unresolved: "the pass subject's validation records over 72 hours, one in each owner term of partition 0 and each writer hold that gives ENVOY_NOTIFICATIONS a new identity: the deciding run's takeovers of partition 0 and the in-place restores are unmeasured",
-			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 27,238 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
+			Source:     "listenerwire.CatchupPassRecord at CatchupAuthorityProjectsMax project lines encodes in 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor; one record for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence; each kept for ENVOY_NOTIFICATIONS' age",
 		},
 		{
 			Store: fanoutNotificationsStream, Form: native.AuthorityIndexSubject, Count: FanoutPerWrite,
@@ -337,7 +339,7 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 		{
 			Store: ControlStream, Form: ControlFanoutPrefix + "pass", Count: FanoutPerWrite, MaxBytes: passRecordMaxBytes,
 			Counts: map[string]FanoutCount{"pass copy": FanoutPerControlPass, "validation record": FanoutPerControlValidation},
-			Source: "a pass copy is listenerwire.CatchupPassRecord at its encoded maximum, 27,238 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor, one for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one in each owner term of partition 0 and one for each in-place change of ENVOY_CONTROL's identity; each kept for ENVOY_CONTROL's 48-hour age; V is unmeasured: the deciding run's takeovers of partition 0 and the in-place restores of ENVOY_CONTROL",
+			Source: "a pass copy is listenerwire.CatchupPassRecord at its encoded maximum, 53,350 bytes, measured by TestTheLargestAuthorityRecordAndIndexEncodeBelowTheSourceLimitFloor, one for each pass of partition 0's authority writer, one each store.AuthorityPassEvery; a validation record has an empty body and a header line of 50 bytes at the largest sequence (listenerwire.CatchupAuthorityValidationHeader), one in each owner term of partition 0 and one for each in-place change of ENVOY_CONTROL's identity; each kept for ENVOY_CONTROL's 48-hour age; V is unmeasured: the deciding run's takeovers of partition 0 and the in-place restores of ENVOY_CONTROL",
 		},
 	}
 }

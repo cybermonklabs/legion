@@ -104,8 +104,9 @@ type AuthorityConfig struct {
 //
 // Beside each project's read, a pass reads the project's visibility from Dispatch's project record
 // (AuthorityConfig.Visibility), under the same bound, and names it in the project's line of the
-// pass record. A visibility read that fails or reaches its bound fails that project's visibility
-// alone: the line names none, and the pass goes on.
+// pass record with the revision of the record that set it, the two together as the pass codec
+// requires. A visibility read that fails or reaches its bound fails that project's visibility
+// alone: the line names neither, and the pass goes on.
 //
 // A pass then stores a record of each key whose sets changed, those that only take projects out of
 // a set first; then the authority index, each key with a set in force and the sequence of its
@@ -422,7 +423,10 @@ func (a *AuthorityWriter) Pass(ctx context.Context) error {
 	}
 	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
 	for i, project := range a.projects {
-		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded, Visibility: visibilities[i].Visibility}
+		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
+		if visibility := visibilities[i]; visibility.Visibility != native.ProjectVisibilityUnknown {
+			line.Visibility, line.VisibilityRevision = visibility.Visibility, &visibility.Revision
+		}
 		if !read[project] {
 			line.Outcome = listenerwire.CatchupPassFailed
 			if last := a.standing[project].lastPass; last > 0 {
@@ -1049,7 +1053,7 @@ func (a *AuthorityWriter) readEach(ctx context.Context) ([][]string, []error, []
 // readVisibility reads project's visibility from Dispatch's project record
 // (AuthorityConfig.Visibility), bounded by the writer's ReadTimeout. A read that fails or reaches its
 // bound fails that project's visibility alone: it is reported, and answers the zero
-// ProjectVisibility, so the project's line of the pass names no visibility.
+// ProjectVisibility, so the project's line of the pass names no visibility and no revision.
 func (a *AuthorityWriter) readVisibility(ctx context.Context, project string) protocol.ProjectVisibility {
 	ctx, cancel := a.owner.clock.WithTimeout(ctx, a.readTimeout)
 	defer cancel()

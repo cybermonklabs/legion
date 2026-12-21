@@ -1,20 +1,21 @@
 Control pass-line-without-visibility of fanout-v-eligibility: partition 0's authority writer reads each
-project's visibility from Dispatch's project record and names none in the project's line, as the
-writer did before it read visibility.
+project's visibility from Dispatch's project record and names neither it nor its revision in the
+project's line, as the writer did before it read visibility.
 It must fail TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt and
 TestAClosingProjectIsNamedPrivateInItsPassLine:
   go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^(TestAPassRecordNamesEachProjectsVisibilityAndAFailedReadFailsOnlyIt|TestAClosingProjectIsNamedPrivateInItsPassLine)$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
-@@ -422,7 +422,9 @@
- 	}
+@@ -424,9 +424,8 @@
  	lines := make([]listenerwire.CatchupPassProject, 0, len(a.projects))
  	for i, project := range a.projects {
--		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded, Visibility: visibilities[i].Visibility}
+ 		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
+-		if visibility := visibilities[i]; visibility.Visibility != native.ProjectVisibilityUnknown {
+-			line.Visibility, line.VisibilityRevision = visibility.Visibility, &visibility.Revision
+-		}
 +		// Control pass-line-without-visibility: the pass reads each project's visibility and names none.
 +		_ = visibilities[i]
-+		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
  		if !read[project] {
  			line.Outcome = listenerwire.CatchupPassFailed
  			if last := a.standing[project].lastPass; last > 0 {
