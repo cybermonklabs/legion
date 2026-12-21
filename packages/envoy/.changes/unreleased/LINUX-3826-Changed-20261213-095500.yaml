@@ -39,8 +39,8 @@ body: |-
   page draws the selection, where the page holds none of the thread yet and no read of it is out;
   before, the read was sent only once that draw was done. The read is the one the thread's pane would
   have sent, under the same query, timing and retries, and the pane joins it; a row that is only
-  hovered, shown or passed over sends nothing. A press on a decision's question row also sends its
-  document's issue read and the block's readiness read at once.
+  hovered, shown or passed over sends nothing. A press or key that opens a decision's question row
+  also sends its document's issue read and the block's readiness read at once.
   The `dispatch.inbox.open` mark now ends at Chromium's own paint (Element Timing) of the
   selected thread's completed result: the latest in-view paint of the elements in view at
   completion that carry the open's identifier (bodies, bylines, option rows, the composer, an
