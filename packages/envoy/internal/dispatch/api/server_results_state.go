@@ -71,10 +71,11 @@ type serverResultsState struct {
 	resultsStored func(ctx context.Context, repo, sha string)
 	// storedHeadsReadContext is the context a results read reads the stored pull request heads of
 	// one repository at one commit on, before it asks GitHub about that commit
-	// (storedHeadsReadOn: comparisonReader.headStoredAt and prefetchCommitPulls), given the read's
-	// own; nil, which every server the deployment builds leaves it, reads each on the read's own.
-	// Only a test sets it, to make the read of one commit fail as a database read that does not
-	// answer fails, while every other read of the results goes on.
+	// (storedHeadsReadOn, through comparisonReader.headStoredAt: the walk's read of each commit and
+	// keepFetched's), given the read's own; nil, which every server the deployment builds leaves
+	// it, reads each on the read's own. The planning pass reads many commits at once and takes no
+	// such context (plannedHeads). Only a test sets it, to make the read of one commit fail as a
+	// database read that does not answer fails, while every other read of the results goes on.
 	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
 	// resultsReadContext is the context a results read reads one of its own database reads on
 	// (resultsReadOn), given the read's own and the dependency the read is of (the dependency*

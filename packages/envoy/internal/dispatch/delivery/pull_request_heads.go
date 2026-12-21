@@ -539,7 +539,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	overtaken := false
 	if check := head.attributionCheck; check != nil {
-		again, err := check.attributor.headAttribution(ctx, silentLog, tx, check.facts, check.headRepo)
+		again, err := check.attributor.headAttribution(ctx, silentLog, tx, nil, check.facts, check.headRepo)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -1463,7 +1463,7 @@ const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColum
 // heads from: the stored rows with each answer of its request laid on (HeadAnswers), the arrays of
 // HeadAnswers.args its parameters, numbered from first. keeps is "" where the read lays every
 // answer, and else the SQL, over one answer named `answer` (its repo, number and head_sha), that
-// names the answers of the pull requests the read lays (headStoredAtAnswers):
+// names the answers of the pull requests the read lays (storedAtAnswers):
 // a pull request one of whose answers it names is laid with all of its answers, and the answers of
 // every other pull request are left out, as though the request had not read them. Its terms:
 //
@@ -2191,7 +2191,7 @@ type StoredHead struct {
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a
 // writer's read-through stored holds the writer's off. Of them it lays only the answers of the
-// pull requests that can change its answer (headStoredAtAnswers), so a learn that reads many
+// pull requests that can change its answer (storedAtAnswers), so a learn that reads many
 // commits through lays each commit's few pull requests and not every head learned before it. Each
 // call still unnests, sorts and aggregates every answer of the request to pick those
 // (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
@@ -2205,13 +2205,10 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 	defer rows.Close()
 	var heads []StoredHead
 	for rows.Next() {
-		var head StoredHead
-		var by, cause *string
-		var at *time.Time
-		if err := rows.Scan(&head.Number, &head.Unattributed, &by, &cause, &at); err != nil {
+		head, err := scanStoredHead(rows)
+		if err != nil {
 			return nil, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repoFull, sha, err)
 		}
-		head.Incomplete = earlierReadOf(by, cause, at)
 		heads = append(heads, head)
 	}
 	if err := rows.Err(); err != nil {
@@ -2220,32 +2217,92 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 	return heads, nil
 }
 
-// headStoredAtQuery is HeadStoredAt's statement after its WITH list, $3 the asking issue.
+// HeadsStoredAt is HeadStoredAt of each of shas in one statement, by commit: each commit's rows
+// are the ones HeadStoredAt answers for it, by the same rule (storedHeadColumns), over the rows the
+// read sees with the request's answers laid on, and a commit no row heads is absent. A results read
+// plans the commits it fetches by it, once for each repository and issue, before it asks GitHub
+// about any (api's comparisonReader.prefetchCommitPulls); the walk that applies each answer still
+// reads each commit's rows itself (HeadStoredAt), since a row can land at a commit between the two.
+// The read is one lookup on pull_request_heads_repo_head for each commit, as HeadStoredAt's is.
+//
+// answers is laid as HeadStoredAt lays it for each commit: the answers of the pull requests that
+// can change any commit's answer (storedAtAnswers). Laying one commit's pull request changes no
+// other commit's answer, since a pull request none of whose rows or answers heads a commit lays no
+// row that heads it.
+func HeadsStoredAt(ctx context.Context, q store.Queryer, repoFull string, shas []string, issueKey string, answers HeadAnswers) (map[string][]StoredHead, error) {
+	query, args := headsStoredAtRead.query(answers, repoFull, shas, issueKey)
+	rows, err := q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored pull request heads of %s at %d commits: %w", repoFull, len(shas), err)
+	}
+	defer rows.Close()
+	heads := map[string][]StoredHead{}
+	for rows.Next() {
+		var sha string
+		head, err := scanStoredHead(rows, &sha)
+		if err != nil {
+			return nil, fmt.Errorf("read the stored pull request heads of %s at %d commits: %w", repoFull, len(shas), err)
+		}
+		heads[sha] = append(heads[sha], head)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the stored pull request heads of %s at %d commits: %w", repoFull, len(shas), err)
+	}
+	return heads, nil
+}
+
+// scanStoredHead is the row rows is at as a StoredHead, its storedHeadColumns after the columns
+// leading reads.
+func scanStoredHead(rows pgx.Rows, leading ...any) (StoredHead, error) {
+	var head StoredHead
+	var by, cause *string
+	var at *time.Time
+	if err := rows.Scan(append(leading, &head.Number, &head.Unattributed, &by, &cause, &at)...); err != nil {
+		return StoredHead{}, err
+	}
+	head.Incomplete = earlierReadOf(by, cause, at)
+	return head, nil
+}
+
+// storedHeadColumns is what HeadStoredAt and HeadsStoredAt read of each row, $3 the asking issue:
+// its number, whether it is unattributed for the issue, and the stamp of the read that left it so.
+const storedHeadColumns = `number, not attribution_complete and issue_key is distinct from $3::text,
+		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at`
+
+// headStoredAtQuery is HeadStoredAt's statement after its WITH list, $2 the commit.
 var headStoredAtQuery = `
-	select number, not attribution_complete and issue_key is distinct from $3::text,
-		attribution_incomplete_by, attribution_incomplete_cause, attribution_incomplete_at
+	select ` + storedHeadColumns + `
 	from pull_request_heads
 	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')
 	order by number, repo`
 
 // headStoredAtRead is headStoredAtQuery whole, for both callers.
-var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 3, headStoredAtAnswers)
+var headStoredAtRead = newHeadsStatement("", headStoredAtQuery, 3, storedAtAnswers("= $2"))
 
-// headStoredAtAnswers is the answers HeadStoredAt lays (answeredHeadsRelation's keeps), over one
-// answer named `answer`, $1 the repository and $2 the commit: those of each pull request of the
-// repository that an answer names at the commit, or one of whose rows stored under the answer's
-// repository, in any case, heads the commit. Only these can change the answer: an answer can move
+// headsStoredAtQuery is HeadsStoredAt's statement after its WITH list, $2 the commits.
+var headsStoredAtQuery = `
+	select head_sha, ` + storedHeadColumns + `
+	from pull_request_heads
+	where lower(repo) = lower($1) and head_sha = any($2::text[]) and state in ('open', 'merged')
+	order by head_sha, number, repo`
+
+// headsStoredAtRead is headsStoredAtQuery whole, for both callers.
+var headsStoredAtRead = newHeadsStatement("", headsStoredAtQuery, 3, storedAtAnswers("= any($2::text[])"))
+
+// storedAtAnswers is the answers HeadStoredAt and HeadsStoredAt lay (answeredHeadsRelation's
+// keeps), over one answer named `answer`, $1 the repository and commits the test of a head against
+// the read's commits, `= $2` or `= any($2::text[])`: those of each pull request of the repository
+// that an answer names at one of the commits, or one of whose rows stored under the answer's
+// repository, in any case, heads one of them. Only these can change the answer: an answer can move
 // a stored row's head off the commit, close it, or lay a newer answer it refuses on a row of
 // another spelling of the repository, which then heads the commit under that row's spelling
 // (storedHeadSpelling); and a pull request none of whose rows or answers heads the commit lays no
-// row that heads it. The stored rows at the commit are one lookup on pull_request_heads_repo_head,
-// which PostgreSQL hashes once for the statement.
-const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
-	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
-
-// headsStoredAtCommit is the pull request of each row stored for repository $1, compared without
-// case, whose head is commit $2: its repository in lower case and its number.
-const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+// row that heads it. The stored rows at the commits are one lookup on pull_request_heads_repo_head
+// for each, which PostgreSQL hashes once for the statement.
+func storedAtAnswers(commits string) string {
+	return `lower(answer.repo) = lower($1) and answer.head_sha ` + commits + `
+	or (lower(answer.repo), answer.number) in (select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha ` + commits + `)`
+}
 
 // storedHistory is what one pull request's stored row, as the reads of the caller's request see it
 // (HeadAnswers), says of the whole history a write read (storedHistoryKeys): its base branch, the
@@ -2723,7 +2780,7 @@ func (a *Attributor) oweWindowReads(ctx context.Context, db refs.Execer, repo st
 // provisional title or body mention alone does not overtake the write. A source above commit
 // trailers that names an issue can still overtake that refused read.
 func (a *Attributor) leaveUnreadIfOvertaken(ctx context.Context, pool *store.Pool, read *headRead) error {
-	again, err := a.headAttribution(ctx, silentLog, pool, read.facts, read.headRepo)
+	again, err := a.headAttribution(ctx, silentLog, pool, nil, read.facts, read.headRepo)
 	if read.commitReadRefused && again.commitMessagesCanDecide() {
 		again.refuseCommitRead()
 	}
@@ -2936,7 +2993,12 @@ func commitReadRefusedForGood(err error) bool {
 // names the first candidate it refused, and a pull request that passed candidates of its first
 // source over names them and the issue it settled on, if any. attributeHead calls this a second
 // time after reading the commit messages when no source above commit trailers named an issue.
-func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db store.Queryer, facts attributionFacts, headRepo string) (headAttributionResult, error) {
+//
+// scope is the results read's (readScopeOf), whose candidates read for the same bound inputs it
+// takes in place of a statement of its own: a read's commits name the same pull requests again
+// and again. A check of inputs that must read them again, the write's own under the row's lock
+// and the recheck of a refused read (leaveUnreadIfOvertaken), passes nil.
+func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, db store.Queryer, scope *ReadScope, facts attributionFacts, headRepo string) (headAttributionResult, error) {
 	attributed := headAttributionResult{
 		ownHead:  headInOwnRepository(facts.Repo, headRepo),
 		complete: headRepo != "",
@@ -2945,7 +3007,9 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 		attributed.incompleteErr = errNoHeadRepository
 	}
 	inputs := attributionInputsFrom(facts)
-	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
+	candidates, err := scope.attributionCandidates(ctx, candidatesKey(facts.Repo, facts.URL, inputs), func() ([]attributionCandidate, error) {
+		return a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
+	})
 	var picked, passed *attributionCandidate
 	held := -1
 	if len(candidates) > 0 {
@@ -3039,7 +3103,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // facts.historyKeys, the keys of a stored whole read at this head and base (storedHistory.keysFor),
 // stand in for the history: the attribution judges with them and reads none.
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int, history historyOptions) (headAttributionResult, error) {
-	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
+	attributed, err := a.headAttribution(ctx, logger, pool, readScopeOf(ctx), facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() || facts.historyKeys != nil {
 		return attributed, err
 	}
@@ -3078,7 +3142,7 @@ func (a *Attributor) attributeWithHistory(ctx context.Context, logger *slog.Logg
 		return attributed, nil
 	}
 	facts.CommitMessages = read
-	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
+	attributed, err := a.headAttribution(ctx, logger, pool, readScopeOf(ctx), facts, headRepo)
 	attributed.messages = read
 	return attributed, err
 }
@@ -3525,7 +3589,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 	repoFull, sha string, now time.Time,
 ) (written int, atHead bool, err error) {
 	pulls, readErr := a.readCommitPulls(ctx, pool, client, nil, true, HeadAnswers{}, repoFull, sha, now)
-	written, err = StoreCommitPulls(ctx, pool, broker, pulls)
+	written, err = StoreCommitPulls(ctx, pool, broker, pulls, nil)
 	if err == nil {
 		err = readErr
 	}
@@ -3685,7 +3749,7 @@ func (a *Attributor) startHistories(ctx context.Context, pool *store.Pool, clien
 		first: make([]headAttributionResult, len(payloads)), errs: make([]error, len(payloads)), histories: make([]*startedHistory, len(payloads)),
 	}
 	for index, read := range reads {
-		s.first[index], s.errs[index] = a.headAttribution(ctx, s.logger, pool, read.facts, read.headRepo)
+		s.first[index], s.errs[index] = a.headAttribution(ctx, s.logger, pool, readScopeOf(ctx), read.facts, read.headRepo)
 		if s.errs[index] != nil {
 			break
 		}
@@ -3732,15 +3796,24 @@ func (s *sideBySideHistories) attribute(index int) (headAttributionResult, error
 // (rekeyAndDropHead). Each write records its attribution move through broker and a merge's
 // branch answer with it (UpsertPullRequestHead). It answers how many rows it wrote, and stops at
 // the first write that fails.
-func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls) (int, error) {
-	written := 0
+//
+// written is the results read's memo of the rows it wrote (ReadScope), nil for every other caller.
+// A row whose facts, all but its read time, are the ones the read last wrote for its pull request
+// is not written again: the commits a read stores name the same pull requests over and over, with
+// the same facts. It still counts as written, since the caller's settle and what it learned rest
+// on that count (api's comparisonReader.storeClaimed).
+func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Broker, pulls CommitPulls, written *ReadScope) (int, error) {
+	count := 0
 	for _, head := range pulls.Heads {
-		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
-			return written, err
+		if !written.wrote(head) {
+			if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+				return count, err
+			}
+			written.keepWritten(head)
 		}
-		written++
+		count++
 	}
-	return written, nil
+	return count, nil
 }
 
 // mergeLearnedOnBranch is whether StoreCommitPulls, storing the answers of the caller's request,

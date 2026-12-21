@@ -48,6 +48,7 @@ go_library(
         "parent_agent.go",
         "population.go",
         "pull_request_heads.go",
+        "read_scope.go",
         "reconcile.go",
         "reconcile_backfill.go",
         "reconcile_recovered.go",

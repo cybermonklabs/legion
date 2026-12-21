@@ -1,0 +1,256 @@
+package delivery
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ReadScope is what one results read keeps of its own database work, so that it sends no
+// statement twice for one key: the facts of the row it last wrote for each pull request
+// (StoreCommitPulls), the candidates each attribution of its commit-pulls reads resolved
+// (headAttribution), and each branch_commits row it read (readBranchCommit). The results read
+// makes one beside its memo of history reads (CommitMessageReads), carries it on its context
+// (WithReadScope) and drops it with the read, so nothing it holds reaches another request: the
+// next read reads every row again. Its fetches and its default-branch workers run side by side,
+// so a lock guards it, and a caller of candidates another caller is reading waits for that
+// read's answer, as a caller of a history read does. A branch_commits write made under the read's
+// context drops that row's key (writeBranchCommit), so the read reads a row it wrote. A nil scope
+// keeps nothing and sends every statement, which every caller but the results read has.
+type ReadScope struct {
+	mu         sync.Mutex
+	written    map[pullRequestKey]writtenHead
+	candidates map[string]*candidatesRead
+	branches   map[branchCommitKey]branchCommitRead
+}
+
+type readScopeKey struct{}
+
+// WithReadScope is ctx carrying scope, which the reads made on it keep their answers in.
+func WithReadScope(ctx context.Context, scope *ReadScope) context.Context {
+	return context.WithValue(ctx, readScopeKey{}, scope)
+}
+
+// readScopeOf is the scope ctx carries (WithReadScope), nil for none.
+func readScopeOf(ctx context.Context) *ReadScope {
+	scope, _ := ctx.Value(readScopeKey{}).(*ReadScope)
+	return scope
+}
+
+// writtenHead is a pull request row's facts as a write stores them, all but its read time
+// (CheckedAt), which each answer of a read stamps anew. A time is held as its nanoseconds and
+// whether it is set, so two rows compare by moment.
+type writtenHead struct {
+	headSHA, headRef, baseRef, state, mergeCommit, before string
+	issueKey, source, reason, title, url                  string
+	historyKeys, incompleteBy, incompleteCause            string
+	credited, complete, fromEvent, reopened               bool
+	windowPending, historyDecided, keyed, stamped         bool
+	eventAt, mergedAt, incompleteAt                       moment
+	stamp                                                 stampedProof
+}
+
+// moment is a time as writtenHead compares it.
+type moment struct {
+	nanos int64
+	set   bool
+}
+
+func momentOf(at *time.Time) moment {
+	if at == nil {
+		return moment{}
+	}
+	return moment{nanos: at.UnixNano(), set: true}
+}
+
+// writtenHeadOf is head's facts as its write stores them (writtenHead).
+func writtenHeadOf(head PullRequestHead) writtenHead {
+	facts := writtenHead{
+		headSHA: head.HeadSHA, headRef: head.HeadRef, baseRef: head.BaseRef, state: head.State,
+		source: head.AttributionSource, reason: head.AttributionReason, title: head.Title, url: head.URL,
+		mergeCommit: head.MergeCommitSHA, before: head.Before,
+		complete: head.AttributionComplete, fromEvent: head.FromEvent, reopened: head.Reopened,
+		windowPending: head.windowAttributionPending, historyDecided: head.historyDecided,
+		eventAt: momentOf(head.EventAt), mergedAt: momentOf(head.MergedAt),
+		incompleteBy: head.incomplete.By, incompleteCause: head.incomplete.Cause,
+	}
+	if head.IssueKey != nil {
+		facts.issueKey, facts.credited = *head.IssueKey, true
+	}
+	if head.historyKeys != nil {
+		var keys strings.Builder
+		writeKeyList(&keys, head.historyKeys.trailers)
+		writeKeyList(&keys, head.historyKeys.mentions)
+		facts.historyKeys, facts.keyed = keys.String(), true
+	}
+	if head.stamp != nil {
+		facts.stamp, facts.stamped = *head.stamp, true
+	}
+	if !head.incomplete.At.IsZero() {
+		facts.incompleteAt = momentOf(&head.incomplete.At)
+	}
+	return facts
+}
+
+// wrote reports whether the read's last write of head's pull request stored head's facts
+// (writtenHead).
+func (s *ReadScope) wrote(head PullRequestHead) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, held := s.written[pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}]
+	return held && last == writtenHeadOf(head)
+}
+
+// keepWritten records head as the read's last write of its pull request.
+func (s *ReadScope) keepWritten(head PullRequestHead) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.written == nil {
+		s.written = map[pullRequestKey]writtenHead{}
+	}
+	s.written[pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}] = writtenHeadOf(head)
+}
+
+// candidatesRead is one read of an attribution's candidates a scope holds: done is closed once
+// candidates holds its answer, and abandoned says, by then, that the read failed or its caller went
+// away, so it is no answer of its key.
+type candidatesRead struct {
+	done       chan struct{}
+	candidates []attributionCandidate
+	abandoned  bool
+}
+
+// attributionCandidates is resolve's answer for the pull request whose bound inputs key names
+// (candidatesKey), read once for each key of s: a later caller of the key takes the first's answer,
+// waiting while it is under way, and gives up when its own ctx ends first. A read that fails, its
+// caller's end among the causes, is no answer: s forgets it, and a caller that waited on it reads
+// again. A nil s reads every time.
+func (s *ReadScope) attributionCandidates(ctx context.Context, key string, resolve func() ([]attributionCandidate, error)) ([]attributionCandidate, error) {
+	if s == nil {
+		return resolve()
+	}
+	for {
+		s.mu.Lock()
+		held, found := s.candidates[key]
+		if !found {
+			if s.candidates == nil {
+				s.candidates = map[string]*candidatesRead{}
+			}
+			held = &candidatesRead{done: make(chan struct{})}
+			s.candidates[key] = held
+		}
+		s.mu.Unlock()
+		if !found {
+			candidates, err := resolve()
+			if err != nil {
+				s.mu.Lock()
+				if s.candidates[key] == held {
+					delete(s.candidates, key)
+				}
+				s.mu.Unlock()
+				held.abandoned = true
+			}
+			held.candidates = candidates
+			close(held.done)
+			return candidates, err
+		}
+		select {
+		case <-held.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if !held.abandoned {
+			return held.candidates, nil
+		}
+	}
+}
+
+// candidatesKey is the key of one read of a pull request's candidates: the parameters
+// resolveAttributionCandidates binds, each text length-prefixed and each list counted, with a nil
+// list told from an empty one, so no two parameter sets share a key.
+func candidatesKey(repo, url string, inputs AttributionInputs) string {
+	var key strings.Builder
+	writeKeyText(&key, repo)
+	writeKeyText(&key, url)
+	for _, list := range [][]string{inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, inputs.BodyTrailerKeys, inputs.CommitTrailerKeys} {
+		writeKeyList(&key, list)
+	}
+	return key.String()
+}
+
+func writeKeyText(key *strings.Builder, text string) {
+	key.WriteString(strconv.Itoa(len(text)))
+	key.WriteByte(':')
+	key.WriteString(text)
+}
+
+func writeKeyList(key *strings.Builder, list []string) {
+	if list == nil {
+		key.WriteByte('-')
+		return
+	}
+	key.WriteString(strconv.Itoa(len(list)))
+	key.WriteByte('[')
+	for _, text := range list {
+		writeKeyText(key, text)
+	}
+}
+
+// branchCommitKey is one branch_commits row's key as readBranchCommit reads it: the repository
+// lowercased, the branch and the commit.
+type branchCommitKey struct {
+	repo, branch, sha string
+}
+
+func branchCommitKeyOf(repoFull, branch, sha string) branchCommitKey {
+	return branchCommitKey{repo: strings.ToLower(repoFull), branch: branch, sha: sha}
+}
+
+// branchCommitRead is what one read of a branch_commits row answered: the row, and whether there
+// was one.
+type branchCommitRead struct {
+	answer BranchCommit
+	found  bool
+}
+
+// branchCommit is the read of key s holds, and whether it holds one.
+func (s *ReadScope) branchCommit(key branchCommitKey) (branchCommitRead, bool) {
+	if s == nil {
+		return branchCommitRead{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	read, held := s.branches[key]
+	return read, held
+}
+
+// keepBranchCommit holds read as key's answer for the rest of the read.
+func (s *ReadScope) keepBranchCommit(key branchCommitKey, read branchCommitRead) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.branches == nil {
+		s.branches = map[branchCommitKey]branchCommitRead{}
+	}
+	s.branches[key] = read
+}
+
+// forgetBranchCommit drops key's answer, so the next read of it reads the row.
+func (s *ReadScope) forgetBranchCommit(key branchCommitKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.branches, key)
+}

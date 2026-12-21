@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -446,9 +449,9 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 	}
 }
 
-// Recording an answer commits before the unrelated expired rows are swept. A lock on an expired
-// row cannot keep an already-recorded answer invisible or make two recordings lock each other's
-// expired row before updating their own.
+// A lock on an expired row holds no answered read back: the record writes its own pair's row
+// alone, so it commits while another transaction holds an unrelated expired row, and the sweep
+// after it, which waits on that row, leaves the record visible while it waits.
 func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -468,33 +471,91 @@ func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from commit_pull_reads where sha = 'blocked' for update`); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
+	recorded := make(chan error, 1)
 	go func() {
-		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
+		recorded <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter))
 	}()
+	if err := testwait.Receive(t, "recording the answered read while an unrelated expired row is locked", recorded); err != nil {
+		t.Fatal(err)
+	}
+	swept := make(chan error, 1)
+	go func() { swept <- SweepCommitPullReads(ctx, pool, now) }()
 	storetest.WaitForLockWaiters(t, holder, 1)
 	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !answered[[2]string{"acme/widgets", "answered"}] {
-		t.Error("the recorded answer is invisible while an unrelated expired row is locked")
+		t.Error("the recorded answer is invisible while the sweep waits on an unrelated expired row")
 	}
 	release()
-	if err := testwait.Receive(t, "recording the answered read and sweeping the expired row", done); err != nil {
+	if err := testwait.Receive(t, "sweeping the expired row", swept); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// One sweep after a read's records drops every record whose hold has ended at the caller's clock,
+// whatever pair it is of, and keeps every record still standing. A record drops no row of another
+// pair (RecordCommitPullAnswered), so each record stands until the sweep, which a read runs once
+// for all of its records (SweepCommitPullReads).
+func TestOneSweepDropsEveryExpiredRecord(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	records := []struct {
+		repo, sha string
+		notBefore time.Time
+		stands    bool
+	}{
+		{"acme/widgets", "ended-at-now", now, false},
+		{"acme/widgets", "ended-a-minute-ago", now.Add(-time.Minute), false},
+		{"Acme/Gadgets", "ended-an-hour-ago", now.Add(-CommitPullSettledFor), false},
+		{"acme/widgets", "standing-a-second", now.Add(time.Second), true},
+		{"acme/gadgets", "standing-a-claim", now.Add(CommitPullReadStaleAfter), true},
+		{"Acme/Widgets", "standing-a-settle", now.Add(CommitPullSettledFor), true},
+	}
+	var standing []string
+	for _, record := range records {
+		if err := RecordCommitPullAnswered(ctx, pool, record.repo, record.sha, record.notBefore); err != nil {
+			t.Fatal(err)
+		}
+		if record.stands {
+			standing = append(standing, record.sha)
+		}
+	}
+	held := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select sha from commit_pull_reads order by sha`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shas, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return shas
+	}
+	if got := held(); len(got) != len(records) {
+		t.Fatalf("the records left %v, want all %d until the sweep", got, len(records))
+	}
+	if err := SweepCommitPullReads(ctx, pool, now); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(standing)
+	if got := held(); !slices.Equal(got, standing) {
+		t.Errorf("the sweep left %v, want the records still standing at its clock, %v", got, standing)
+	}
+}
+
 // A completed read cannot shorten a longer settle, and repository case does not change which
-// answer stands. The caller's clock decides both expiration and which rows the sweep drops.
+// answer stands. The caller's clock decides when the answer expires.
 func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
 	later := now.Add(CommitPullSettledFor)
 	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
-		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound); err != nil {
 			t.Fatal(err)
 		}
 	}

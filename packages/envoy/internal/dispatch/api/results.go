@@ -865,6 +865,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			ctx = computation
 		}
 		reader = newComparisonReader(ctx, s, at, log)
+		ctx = delivery.WithReadScope(ctx, &reader.scope)
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {

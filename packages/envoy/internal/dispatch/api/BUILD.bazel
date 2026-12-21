@@ -1828,6 +1828,7 @@ go_test(
         "results_pass_and_fail_test.go",
         "results_prefetch_test.go",
         "results_read_only_test.go",
+        "results_repeats_test.go",
         "results_retract_test.go",
         "results_serves_test.go",
         "results_subject_test.go",

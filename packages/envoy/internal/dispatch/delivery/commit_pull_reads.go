@@ -351,12 +351,9 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // It writes the answer's marker (answered_whole_at), a moment past the row's own: the answer read
 // each pull request's whole history, and the trigger commit_pull_reads_whole_answer takes the
 // marker away on any write that names none, such as the release before's record of an answer read
-// from cut lists. A separate statement then drops every row whose moment had passed at now, which
-// refuses nothing, so the table holds no more than the pairs read within the last
-// CommitPullSettledFor. The answer commits before that sweep takes any other row's lock, so
-// concurrent recordings of expired pairs cannot each delete the other's row and wait for their
-// own upsert.
-func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time) error {
+// from cut lists. It writes the pair's row alone; a read that recorded answers drops the rows whose
+// moment has passed once, after its records (SweepCommitPullReads).
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore time.Time) error {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ($1, $2, $3, true, clock_timestamp())
 		on conflict (repo, sha) do update
@@ -365,6 +362,15 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	`, repoFull, sha, notBefore); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
+	return nil
+}
+
+// SweepCommitPullReads drops every commit_pull_reads row whose moment had passed at now, which
+// refuses nothing, so the table holds no more than the pairs read within the last
+// CommitPullSettledFor. A results read that recorded answers (RecordCommitPullAnswered) runs it
+// once, after its records have committed, so a lock another transaction holds on an expired row
+// keeps no record of the read from view.
+func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if _, err := pool.Exec(ctx, `delete from commit_pull_reads where not_before <= $1`, now); err != nil {
 		return fmt.Errorf("sweep the expired answered reads: %w", err)
 	}

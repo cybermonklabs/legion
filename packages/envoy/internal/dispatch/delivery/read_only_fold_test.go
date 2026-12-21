@@ -51,6 +51,7 @@ type resultsHeadsRead struct {
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
+	{read: "HeadsStoredAt", function: "HeadsStoredAt", statement: "headsStoredAtQuery", text: headsStoredAtQuery},
 	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
 	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
 	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
@@ -816,7 +817,7 @@ func foldWrite(t *testing.T, ctx context.Context, pool *store.Pool, step foldSte
 			}
 		}
 	case foldReadThrough:
-		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls); err != nil {
+		if _, err := StoreCommitPulls(ctx, pool, nil, step.pulls, nil); err != nil {
 			t.Fatalf("%s: %v", step.writer, err)
 		}
 	case foldLegacyRule:
@@ -856,6 +857,10 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 					}
 				}
 			}
+		case "HeadsStoredAt":
+			for _, issue := range []string{foldIssue, foldLinkingIssue} {
+				questions = append(questions, foldStoredAtCommits(steps, read.read, issue)...)
+			}
 		case "mergeInQuery":
 			questions = append(questions, foldQuestion{read: read.read, args: []string{foldLinkingIssue, deliveryRepo}})
 		case "LandingOf", "MergedPullRequestOf", "headForRefresh":
@@ -886,6 +891,29 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 			}
 		default:
 			t.Fatalf("the fold test asks nothing of the read %s", read.read)
+		}
+	}
+	return questions
+}
+
+// foldStoredAtCommits is read's question, for issue, of every commit a step names a head at in
+// each repository, one question for each spelling of a repository the steps name: its
+// arguments are the repository, issue, and then the commits, each once, in the order the steps
+// name them.
+func foldStoredAtCommits(steps []foldStep, read, issue string) []foldQuestion {
+	var questions []foldQuestion
+	place := map[string]int{}
+	for _, step := range steps {
+		for _, head := range step.pulls.Heads {
+			index, held := place[head.Repo]
+			if !held {
+				index = len(questions)
+				place[head.Repo] = index
+				questions = append(questions, foldQuestion{read: read, args: []string{head.Repo, issue}})
+			}
+			if !slices.Contains(questions[index].args[2:], head.HeadSHA) {
+				questions[index].args = append(questions[index].args, head.HeadSHA)
+			}
 		}
 	}
 	return questions
@@ -992,12 +1020,14 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
 		heads, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
-		unattributed := slices.ContainsFunc(heads, func(head StoredHead) bool { return head.Unattributed })
-		rows := make([]string, len(heads))
-		for index, head := range heads {
-			rows[index] = fmt.Sprintf("#%d unattributed %t stamp %s", head.Number, head.Unattributed, describeStamp(head.Incomplete))
+		return describeStoredHeads(heads, args[2]), err
+	case "HeadsStoredAt":
+		heads, err := HeadsStoredAt(ctx, q, args[0], args[2:], args[1], answers)
+		commits := make([]string, len(args)-2)
+		for index, sha := range args[2:] {
+			commits[index] = fmt.Sprintf("%.7s %s", sha, describeStoredHeads(heads[sha], args[1]))
 		}
-		return fmt.Sprintf("stored %t, unattributed for %s %t, rows [%s]", len(heads) > 0, args[2], unattributed, strings.Join(rows, "; ")), err
+		return strings.Join(commits, "; "), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err
@@ -1035,6 +1065,18 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		return stand.attribute(ctx, q, attributor, answers, question.args)
 	}
 	return "", fmt.Errorf("no read answers %s", question.read)
+}
+
+// describeStoredHeads is the rows a stored-heads read answered at one commit, as the fold test
+// compares them: whether any is stored there, whether one is unattributed for issue, and each row
+// with its stamp.
+func describeStoredHeads(heads []StoredHead, issue string) string {
+	unattributed := slices.ContainsFunc(heads, func(head StoredHead) bool { return head.Unattributed })
+	rows := make([]string, len(heads))
+	for index, head := range heads {
+		rows[index] = fmt.Sprintf("#%d unattributed %t stamp %s", head.Number, head.Unattributed, describeStamp(head.Incomplete))
+	}
+	return fmt.Sprintf("stored %t, unattributed for %s %t, rows [%s]", len(heads) > 0, issue, unattributed, strings.Join(rows, "; "))
 }
 
 // foldStandIn is the GitHub stand-in of one fold history's commit-pulls questions

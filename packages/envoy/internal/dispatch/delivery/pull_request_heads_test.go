@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -408,6 +409,134 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	if err != nil || len(elsewhere) != 0 {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %+v, %v; want none: another repository's commit is not this one's",
 			elsewhere, err)
+	}
+}
+
+// HeadsStoredAt answers, in one statement, for each commit it is given what HeadStoredAt answers
+// for that commit: the open and merged rows stored there, each unattributed for the asking issue
+// or not and with the stamp of the read that left it incomplete, over the stored rows as a
+// writer's read reads them and with a request's answers laid on, as a read-only caller's read
+// reads them. The fold histories are its cases: for each spelling of a repository a history names
+// and each issue the fold asks about, every commit a step names a head at there.
+func TestHeadsStoredAtAnswersAsHeadStoredAtForEachCommit(t *testing.T) {
+	t.Parallel()
+	var unattributed, laid atomic.Int32
+	t.Cleanup(func() {
+		if unattributed.Load() == 0 || laid.Load() == 0 {
+			t.Errorf("the histories gave %d answers with a row unattributed for the issue and %d with a request's answers laid on, want some of each",
+				unattributed.Load(), laid.Load())
+		}
+	})
+	for _, history := range foldHistories() {
+		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx, answers := foldSetup(t, history.steps)
+			recorder := &storetest.StatementRecorder{}
+			traced := storetest.Traced(t, pool, recorder, nil)
+			for _, read := range []struct {
+				name    string
+				answers HeadAnswers
+			}{{"the stored rows", HeadAnswers{}}, {"the request's answers laid on the stored rows", answers}} {
+				for _, issue := range []string{foldIssue, foldLinkingIssue} {
+					for _, question := range foldStoredAtCommits(history.steps, "HeadsStoredAt", issue) {
+						repo, shas := question.args[0], question.args[2:]
+						before := len(recorder.Statements())
+						heads, err := HeadsStoredAt(ctx, traced, repo, shas, issue, read.answers)
+						if err != nil {
+							t.Fatalf("%s, %s: %v", read.name, question, err)
+						}
+						if sent := len(recorder.Statements()) - before; sent != 1 {
+							t.Errorf("%s, %s sent %d statements, want one for its %d commits", read.name, question, sent, len(shas))
+						}
+						for _, sha := range shas {
+							each, err := HeadStoredAt(ctx, pool, repo, sha, issue, read.answers)
+							if err != nil {
+								t.Fatalf("%s, HeadStoredAt(%s, %s, %s): %v", read.name, repo, sha, issue, err)
+							}
+							if got, want := describeStoredHeads(heads[sha], issue), describeStoredHeads(each, issue); got != want {
+								t.Errorf("%s, %s answers %.7s as\n\t%s\nwant HeadStoredAt's\n\t%s", read.name, question, sha, got, want)
+							}
+							if slices.ContainsFunc(each, func(head StoredHead) bool { return head.Unattributed }) {
+								unattributed.Add(1)
+							}
+							if !read.answers.empty() {
+								laid.Add(1)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// Within one read a pull request's row is written once for each set of its facts: an answer with
+// the facts the read last wrote for it, other than the read time the walk stamps, is no write
+// and counts as written, since the read's settle and what it learned rest on that count. An
+// answer whose head, base, state, updated_at, attribution or completeness differs from the read's
+// last write writes again, and so does one that returns to facts an earlier write held after
+// another write changed them. Another read's memo writes the row again.
+func TestAReadWritesEachHeadRowOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 1)
+	recorder := &storetest.StatementRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	at := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	answer := func(edit func(*PullRequestHead)) PullRequestHead {
+		read := at
+		head := PullRequestHead{
+			Repo: "acme/widgets", Number: 61, HeadSHA: sha("1"), HeadRef: "legion/x", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+			Title: issue + " the work", URL: "https://github.com/acme/widgets/pull/61", EventAt: &at, CheckedAt: &read,
+		}
+		if edit != nil {
+			edit(&head)
+		}
+		return head
+	}
+	scope := &ReadScope{}
+	for _, row := range []struct {
+		name   string
+		scope  *ReadScope
+		answer PullRequestHead
+		writes bool
+	}{
+		{"the first answer", scope, answer(nil), true},
+		{"the same facts read a minute later", scope, answer(func(head *PullRequestHead) {
+			later := at.Add(time.Minute)
+			head.CheckedAt = &later
+		}), false},
+		{"another head", scope, answer(func(head *PullRequestHead) { head.HeadSHA = sha("2") }), true},
+		{"another base", scope, answer(func(head *PullRequestHead) { head.BaseRef = "release" }), true},
+		{"another state", scope, answer(func(head *PullRequestHead) { head.State = "closed" }), true},
+		{"another updated_at", scope, answer(func(head *PullRequestHead) {
+			later := at.Add(time.Second)
+			head.EventAt = &later
+		}), true},
+		{"another attribution", scope, answer(func(head *PullRequestHead) {
+			head.IssueKey, head.AttributionSource = nil, string(sourceNone)
+		}), true},
+		{"an incomplete attribution", scope, answer(func(head *PullRequestHead) {
+			head.AttributionComplete, head.CheckedAt = false, nil
+		}), true},
+		{"the first answer again, after other writes", scope, answer(nil), true},
+		{"the first answer in another read", &ReadScope{}, answer(nil), true},
+	} {
+		before := len(recorder.Statements())
+		written, err := StoreCommitPulls(ctx, traced, nil, CommitPulls{Heads: []PullRequestHead{row.answer}}, row.scope)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		upserts := 0
+		for _, statement := range recorder.Statements()[before:] {
+			if strings.Contains(statement, "insert into pull_request_heads as stored") {
+				upserts++
+			}
+		}
+		if want := map[bool]int{true: 1, false: 0}[row.writes]; upserts != want || written != 1 {
+			t.Errorf("%s: %d upserts and %d rows counted written, want %d upserts and the row counted written", row.name, upserts, written, want)
+		}
 	}
 }
 

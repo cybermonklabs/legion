@@ -822,18 +822,28 @@ func cannotSeeRepository(err error) bool {
 //
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
+//
+// A results read reads each row once (ReadScope, which ctx carries): its prefetch of a default
+// branch's answers and its walk ask about the same commits, and only a write of the row in the
+// read (writeBranchCommit) makes it read the row again. A read that fails is kept by nothing.
 func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
+	scope, key := readScopeOf(ctx), branchCommitKeyOf(repoFull, branch, sha)
+	if read, held := scope.branchCommit(key); held {
+		return read.answer, read.found, nil
+	}
 	var answer BranchCommit
 	err := pool.QueryRow(ctx, `
 		select on_branch, checked_at from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
 	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		scope.keepBranchCommit(key, branchCommitRead{})
 		return BranchCommit{}, false, nil
 	}
 	if err != nil {
 		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}
+	scope.keepBranchCommit(key, branchCommitRead{answer: answer, found: true})
 	return answer, true, nil
 }
 
@@ -844,12 +854,15 @@ func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, s
 // It takes a refs.Execer rather than the pool, so the same statement runs on the pool for a
 // compare read's answer (ApplyCommitOnBranch) and inside a transaction for a merge's permanent yes,
 // which commits with the head row it was learned from or not at all (UpsertPullRequestHead).
+// Either way it drops the row's key from the read ctx carries (ReadScope), so that read reads
+// the row again rather than the answer it held before the write.
 func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	_, err := db.Exec(ctx, `
 		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
 	`, repoFull, branch, sha, onBranch, now)
+	readScopeOf(ctx).forgetBranchCommit(branchCommitKeyOf(repoFull, branch, sha))
 	if err != nil {
 		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
 	}

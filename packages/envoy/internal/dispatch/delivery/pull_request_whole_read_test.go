@@ -315,12 +315,12 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("RecordCommitPullAnswered", func(t *testing.T) {
 		now := time.Now()
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c931", now.Add(CommitPullSettledFor), now); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c931", now.Add(CommitPullSettledFor)); err != nil {
 			t.Fatal(err)
 		}
 		exec("the release before records c932", releaseBeforeRecordAnswered, "acme/widgets", "c932", now.Add(CommitPullSettledFor))
 		exec("the release before records c931 again", releaseBeforeRecordAnswered, "acme/widgets", "c931", now.Add(CommitPullSettledFor))
-		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c933", now.Add(CommitPullSettledFor), now); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "c933", now.Add(CommitPullSettledFor)); err != nil {
 			t.Fatal(err)
 		}
 		answered, err := AnsweredCommitPulls(ctx, pool, []string{"c931", "c932", "c933"}, now)

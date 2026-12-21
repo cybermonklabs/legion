@@ -278,7 +278,7 @@ func TestStoredCommitKeysReachEveryReader(t *testing.T) {
 		{"a commit trailer", trailers, trailed, "a Dispatch: trailer of a commit names " + trailed},
 		{"a commit mention", &commitKeys{trailers: []string{}, mentions: []string{mentioned}}, mentioned, mentioned + " mentioned in a commit message"},
 	} {
-		attributed, err := attributor.headAttribution(ctx, silentLog, pool, facts(row.keys), deliveryRepo)
+		attributed, err := attributor.headAttribution(ctx, silentLog, pool, nil, facts(row.keys), deliveryRepo)
 		if err != nil {
 			t.Fatalf("%s: attribute: %v", row.name, err)
 		}
