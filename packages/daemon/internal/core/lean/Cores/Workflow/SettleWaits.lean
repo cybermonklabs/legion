@@ -82,7 +82,7 @@ theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (en
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t ended.phase
     · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]
-      split
+      split <;> dsimp only [Id.run, pure, bind]
       · simp only [putTask_getD hkl]
       · rw [hget]
     · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, hkk]

@@ -363,11 +363,11 @@ theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n 
     Kept a (holdsStart st t mb c n).2 := by
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t n.phase
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
       split <;> exact h
-    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+    · simp only [Workflow.holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
       exact Kept.awaitChildren h
-  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+  · simp only [Workflow.holdsStart, hr, ↓reduceIte, Id.run_pure]
     split
     · exact Kept.holdRetro h
     · exact Kept.awaitChildren (Kept.tellEnded h)
