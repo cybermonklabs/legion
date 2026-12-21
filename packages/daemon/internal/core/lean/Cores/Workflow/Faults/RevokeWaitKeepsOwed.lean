@@ -116,7 +116,7 @@ theorem control_here :
   have h := control base 2 default hC hti ha himp hin hf hw
   have hidx : (taskIndex base.s.tasks "a").1 = 0 := by decide +kernel
   have hmem : "a" ∈ failedFor base 2 := by decide +kernel
-  have hs := h.2 "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)
+  have hs := h.2 (by decide +kernel) "a" hmem (by rw [hidx]; decide +kernel) (by rw [hidx]; decide +kernel)
   rw [hidx] at hs
   exact ⟨h.1, by decide +kernel, hs⟩
 
