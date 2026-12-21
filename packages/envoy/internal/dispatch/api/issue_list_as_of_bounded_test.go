@@ -80,8 +80,9 @@ func atCutListingRows(t *testing.T, database *store.Store, statement string, arg
 	return rowTexts(answer)
 }
 
-// listingNoiseTables are the tables a cutBulk writes, which the noise of the listing's tests grows.
-var listingNoiseTables = []string{"issues", "events", "issue_links"}
+// listingNoiseTables are the tables of an issue that a cutBulk writes and the reads at a cut read
+// (boundedTables), which the noise of the listing's tests grows.
+var listingNoiseTables = boundedTables
 
 // vacuumCutTables vacuums and analyzes the tables a cutBulk writes (listingNoiseTables), so the
 // planner sees the new rows and the readings run over a settled table (as settleTables does for

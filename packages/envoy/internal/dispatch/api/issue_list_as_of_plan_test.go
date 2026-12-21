@@ -148,13 +148,20 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 // genericPlanReading is one reading of a statement's generic plan: the shared blocks of its top
 // node; its whole scans of the issues table, each a scan that ran and read all of one of its
 // relations, a sequential scan of its heap or a scan of one of its indexes with no index
-// condition (listingUnkeyedScans); and the loops of its probes of events_issue_state, one for each
-// issue whose state at the cut it builds.
+// condition (listingUnkeyedScans); and the loops of its probes of the indexes it builds an
+// issue's state at the cut through (listingStateIndexes).
 type genericPlanReading struct {
 	blocks, stateProbes float64
 	wholeScans          []explaintest.Node
 	plan                json.RawMessage
 }
+
+// listingStateIndexes are the indexes a read at a cut builds an issue's state through: the
+// issue's, its links', its external links' and its components' in their typed histories (asof's
+// shadows), and the issue's from its events for its delivery-rank revision, which has no history.
+// A probe is matched on its index alone, since a Bitmap Index Scan names no relation.
+var listingStateIndexes = []string{"issues_history_state", "issue_links_history_state",
+	"issue_external_links_history_state", "issue_components_history_state", "events_issue_state"}
 
 // scannedRelation is the relation of the issues table a whole scan reads all of: the heap for a
 // sequential scan, the index for an index scan.
@@ -299,7 +306,7 @@ func listingGenericPlan(t *testing.T, database *store.Store, name, statement, pr
 	nodes := explaintest.Nodes(t, plan)
 	reading := genericPlanReading{blocks: nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks, plan: plan}
 	for _, node := range nodes {
-		if node.Relation == "events" && node.Index == "events_issue_state" {
+		if slices.Contains(listingStateIndexes, node.Index) {
 			reading.stateProbes += node.Loops
 		}
 	}
@@ -357,8 +364,8 @@ func issueRelationPages(t *testing.T, database *store.Store) map[string]float64 
 //     after the noise (requireListingScans);
 //   - after the noise it reads the issues table whole in no more scans than before it, each run
 //     once;
-//   - it builds the state of no unrelated issue: its probes of events_issue_state grow by at most
-//     a tenth and 10;
+//   - it builds the state of no unrelated issue: its probes of the state indexes
+//     (listingStateIndexes) grow by at most a tenth and 10;
 //   - its shared blocks grow by at most the pages its whole scans of the issues table read more,
 //     each scan's loops times the pages its relation grew by, and 5% and 100 blocks of room for
 //     the rest of what the noise adds (366 blocks, 3.4% of the reading before it, when this test
@@ -426,7 +433,7 @@ func TestTheListingAtACutKeepsItsGenericPlanToScansOfTheIssuesTable(t *testing.T
 				name, after.blocks, limit, before.blocks, grown, len(after.wholeScans))
 		}
 		if limit := before.stateProbes*1.1 + 10; after.stateProbes > limit {
-			tb.Errorf("%s's generic plan probed events_issue_state %.0f times after the noise, want at most %.0f: %.0f before it, so it builds the state of the unrelated issues",
+			tb.Errorf("%s's generic plan probed the state indexes %.0f times after the noise, want at most %.0f: %.0f before it, so it builds the state of the unrelated issues",
 				name, after.stateProbes, limit, before.stateProbes)
 		}
 	}
