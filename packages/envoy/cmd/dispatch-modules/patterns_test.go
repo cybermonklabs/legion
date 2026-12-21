@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,15 +21,14 @@ func printedPatterns(t *testing.T, envoy string) []string {
 	return listPatterns([]byte(stdout.String()))
 }
 
-// sameCoverageInOrder holds that the printed patterns are the list's in its order, and cover the
-// packages that the whole list covers.
+// sameCoverageInOrder holds that the printed patterns are the markers' in their order, and cover
+// the packages that all the markers cover.
 func sameCoverageInOrder(t *testing.T, envoy string, got []string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(envoy, filepath.FromSlash(lintPackagesFile)))
+	list, err := tables.ReadLintPackages(os.DirFS(filepath.Join(envoy, "..", "..")))
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := listPatterns(data)
 	at := 0
 	for _, pattern := range got {
 		i := slices.Index(list[at:], pattern)
@@ -77,21 +77,21 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 	t.Run("a list with patterns that cover no package", func(t *testing.T) {
 		t.Parallel()
 		repo := moduleRepo(modules, files)
-		repo[fixtureList] = strings.Join([]string{
+		maps.Copy(repo, markerFiles(t,
 			"./internal/dispatch/...",
 			"./internal/dispatch/text/...",
 			"./internal/dispatch/gone/...",
 			"./internal/dispatch/empty/...",
 			"./internal/sharedpiece/...",
 			"./internal/dispatch/asks/...",
-		}, "\n") + "\n"
+		))
 		root := writeRepo(t, repo)
 		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printedPatterns(t, envoy)
 		// ./internal/sharedpiece/... loads the package of shared.go, which holds no claimed file.
-		want := []string{"./internal/dispatch/...", "./internal/dispatch/text/...", "./internal/sharedpiece/...", "./internal/dispatch/asks/..."}
+		want := []string{"./internal/dispatch/...", "./internal/dispatch/asks/...", "./internal/dispatch/text/...", "./internal/sharedpiece/..."}
 		if !slices.Equal(got, want) {
-			t.Errorf("patterns prints %v, want %v: the list's patterns but the one whose root is absent and the one whose root holds no package", got, want)
+			t.Errorf("patterns prints %v, want %v: the markers' patterns but the one whose root is absent and the one whose root holds no package", got, want)
 		}
 		sameCoverageInOrder(t, envoy, got)
 	})
@@ -102,7 +102,7 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		mustWrite(t, root)
 		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printedPatterns(t, envoy)
-		if want := listPatterns([]byte(outputs(t, root)[fixtureList])); len(want) < 4 || !slices.Equal(got, want) {
+		if want := listPatterns([]byte(listText(t, root))); len(want) < 4 || !slices.Equal(got, want) {
 			t.Errorf("patterns prints %v, want every line of the list write wrote, %v", got, want)
 		}
 	})
