@@ -229,7 +229,7 @@ func gitKitBuild(bound prepushBound) func(t *testing.T, dir string) kitBuild {
 		return kitBuild{bound: bound, prefix: "PATH=" + shellprefix.Literal(bin) + ":$PATH\n" +
 			"if [ -n \"${" + prepushHarnessHookStatus + ":-}\" ]; then\n" +
 			"  trap : INT TERM HUP\n" +
-			"  " + legion + " leak-check pre-push \"$@\"\n" +
+			"  " + legion + " leak-check pre-push \"$@\" < <(printf '%s' \"$hook_input\" 2>/dev/null)\n" +
 			"  status=$?\n" +
 			"  echo \"$status\" >\"$" + prepushHarnessHookStatus + "\"\n" +
 			"  exit \"$status\"\n" +
