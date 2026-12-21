@@ -2898,8 +2898,10 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		storedReused string
 		storedCommit string
 		ask, issue   string
-		logs         map[string]r4OutputsRequestLog
-		obs          r4Observation
+		// scope is the ask's scope document, made with its issue outside every window.
+		scope string
+		logs  map[string]r4OutputsRequestLog
+		obs   r4Observation
 		// reqs are the requests that sent the lone-CR session id and file name whose stored keys
 		// the compared answers name.
 		reqs []identifierBuiltRequest
@@ -2932,6 +2934,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		})
 		setups["setup:ask"] = askObs
 		askID = r4OutputsSetupID(t, seederRole, "D11 create ask", askAns)
+		askScope := r4OutputsAskScope(t, wEph.Stack, askID)
 
 		follReq := identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + askID + "/followers/" + url.PathEscape(badSess),
@@ -3018,6 +3021,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			storedReused: reusedBadPath,
 			storedCommit: storedDocPath,
 			ask:          askID,
+			scope:        askScope,
 			issue:        issueKey,
 			logs:         map[string]r4OutputsRequestLog{"key_reused": reusedLog, "key_committed": commLog},
 			reqs:         []identifierBuiltRequest{follReq, commReq},
@@ -3074,6 +3078,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		},
 	}
 	_ = bh.IDBinder.BindPair(left.ask, hOut.ask, "asks.id")
+	_ = bh.IDBinder.BindPair(left.scope, hOut.scope, "artifacts.id")
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 	r4BindWindows(&bh, left.obs, hOut.obs)
@@ -3097,12 +3102,12 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		[]identifierSideTokenPair{{FieldID: "path", Left: docL, Right: docR}}, nil)
 
 	type keyControl struct {
-		ask, issue string
-		paths      []string
-		reusedErr  string
-		commitErr  string
-		logs       map[string]r4OutputsRequestLog
-		obs        r4Observation
+		ask, issue, scope string
+		paths             []string
+		reusedErr         string
+		commitErr         string
+		logs              map[string]r4OutputsRequestLog
+		obs               r4Observation
 	}
 	controlProbe := func(t *testing.T, role string, input identifierRoleInput, name, value string) keyControl {
 		t.Helper()
@@ -3117,6 +3122,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 		})
 		setups["setup:ask"] = askObs
 		out.ask = r4OutputsSetupID(t, role, "D11 "+name+" create ask", askAns)
+		out.scope = r4OutputsAskScope(t, s, out.ask)
 		_, setups["setup:follower"] = r4OutputsSetupSend(t, s, "D11 "+name+" keyed follower", http.StatusOK, "/api/v2/asks/{id}/followers/{session_id}", identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v2/asks/" + out.ask + "/followers/" + url.PathEscape(value),
 			Credential: credPersonCookie, IdempotencyKey: reusedK, UserAgent: "r4-d11-control-follow-" + name,
@@ -3205,13 +3211,22 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			var wb r4ComparisonConfig
 			var wObs, bObs *r4Observation
+			// Each refusal's error names the stored request's path, which holds the side's own ask
+			// or issue.
+			errorIDs := func() map[string]identifierComparisonConfig {
+				return map[string]identifierComparisonConfig{
+					"key_reused":    {IDPaths: map[string]string{"$.error": "asks.id"}},
+					"key_committed": {IDPaths: map[string]string{"$.error": "issues.key"}},
+				}
+			}
 			if wOut != nil {
 				wObs = &wOut.obs
 			}
 			if bOut != nil {
 				if wOut != nil {
-					wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+					wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs()}
 					_ = wb.IDBinder.BindPair(wOut.ask, bOut.ask, "asks.id")
+					_ = wb.IDBinder.BindPair(wOut.scope, bOut.scope, "artifacts.id")
 					_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 					r4OutputsRequestLogConfig(&wb, wOut.logs, bOut.logs, false)
 					r4BindWindows(&wb, wOut.obs, bOut.obs)
@@ -3223,8 +3238,9 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 					r4OutputsRequireRequestLog(t, "H outputs/key-paths/control/"+ctrl.name+"/"+name, log)
 				}
 			}
-			bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+			bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder(), AnswerConfigs: errorIDs()}
 			_ = bh.IDBinder.BindPair(left.ask, hOut.ask, "asks.id")
+			_ = bh.IDBinder.BindPair(left.scope, hOut.scope, "artifacts.id")
 			_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 			r4OutputsRequestLogConfig(&bh, left.logs, hOut.logs, true)
 			r4BindWindows(&bh, left.obs, hOut.obs)
@@ -3505,6 +3521,17 @@ func r4OutputsSetupID(t *testing.T, role, name string, ans httpAnswer) string {
 		t.Fatalf("%s setup %s answered no id: %v", role, name, err)
 	}
 	return out.ID
+}
+
+// r4OutputsAskScope is the scope document of ask on s's database (fieldRowAskScope), which the
+// ask's issue made outside every window: each side's own, bound to the other's by the case.
+func r4OutputsAskScope(t *testing.T, s *identifierRoleStack, ask string) string {
+	t.Helper()
+	var scope *string
+	if err := s.Pool.QueryRow(context.Background(), fieldRowAskScope, ask).Scan(&scope); err != nil || scope == nil {
+		t.Fatalf("%s read the scope of ask %s: scope=%v err=%v", s.Role, ask, scope, err)
+	}
+	return *scope
 }
 
 // TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName holds a case's setup step to the status
