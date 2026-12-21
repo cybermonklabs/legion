@@ -106,6 +106,8 @@ func (r *stagingBuildRig) gitInput(t *testing.T, dir string, input []byte, args 
 
 func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	r := newStagingBuildRig(t)
+	// Admission order need not match pull request number order.
+	r.req.Members[0].Number, r.req.Members[2].Number = 30, 10
 	trees := r.oracleTrees(t)
 	ans := r.stage(t)
 	if len(ans.Commits) != 3 {
@@ -127,6 +129,11 @@ func TestMergeBotStagingAppliesEachMemberAsOneCommitInOrder(t *testing.T) {
 	}
 	if ans.SHA != parent || ans.Tree != trees[2] {
 		t.Fatalf("final staging = %+v, want %s at tree %s", ans, parent, trees[2])
+	}
+	wantBody := fmt.Sprintf("Merge-bot-member: #30 %s\nMerge-bot-member: #12 %s\nMerge-bot-member: #10 %s",
+		r.req.Members[0].Head, r.req.Members[1].Head, r.req.Members[2].Head)
+	if got := r.o.Git(t, r.clone, "show", "-s", "--format=%b", ans.SHA); got != wantBody {
+		t.Fatalf("staging message body = %q, want %q", got, wantBody)
 	}
 }
 
