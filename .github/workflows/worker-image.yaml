@@ -223,7 +223,7 @@ jobs:
           push: ${{ inputs.publish }}
           # why: .github/ci-notes/ci-job-worker-image.md#why-only-main-writes-the-layer-cache
           cache-from: type=gha,scope=worker-image-max
-          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=worker-image-max,ignore-error=true' || '' }}
+          cache-to: ${{ github.ref == 'refs/heads/scratch/infra-6469-worker-image-max' && !inputs.publish && 'type=gha,mode=max,scope=worker-image-max' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
           labels: |
@@ -236,6 +236,33 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+
+      - name: Prove warm builds still check changed inputs
+        if: github.ref == 'refs/heads/scratch/infra-6469-worker-image-max' && !inputs.publish
+        run: |
+          set -euo pipefail
+          build=(docker buildx build --file packages/daemon/docker/worker.Dockerfile --platform linux/amd64 --provenance=false --progress=plain)
+          assert_fails() {
+            local stage=$1 expected=$2 log="$RUNNER_TEMP/worker-image-$1-control.log"
+            if "${build[@]}" --target "$stage" . > "$log" 2>&1; then
+              echo "::error::The warm $stage stage accepted a planted fault"
+              exit 1
+            fi
+            if ! grep -Fq "$expected" "$log"; then
+              cat "$log"
+              echo "::error::The warm $stage stage failed for the wrong reason"
+              exit 1
+            fi
+            grep -F "$expected" "$log"
+            grep -E ' CACHED$' "$log" | wc -l
+          }
+          src=packages/daemon/cmd/legion/main.go
+          cp "$src" "$RUNNER_TEMP/worker-image-original.go"
+          printf '\nvar _ = workerImagePlantedCompileError\n' >> "$src"
+          assert_fails go-build 'undefined: workerImagePlantedCompileError'
+          cp "$RUNNER_TEMP/worker-image-original.go" "$src"
+          printf '#!/bin/sh\necho worker-image-planted-tar-fault >&2\nexit 73\n' > packages/daemon/docker/tar/tar-check.sh
+          assert_fails tar 'worker-image-planted-tar-fault'
 
       - name: Record digest
         id: record
