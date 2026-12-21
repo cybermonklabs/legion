@@ -279,18 +279,20 @@ func meaningCatalogBM25Read(statement string) bool {
 }
 
 // meaningCatalogSources is each meaning statement the server builds, by its text, with the names
-// of the package-level values or searchStatements fields it is read from.
+// of the package-level values, or the searchStatements and relatedStatements fields, it is read
+// from. The related-item check's page over its walks' rows is one text in each of its three
+// meaning statements.
 func meaningCatalogSources() map[string][]string {
 	sources := map[string][]string{}
 	add := func(text, source string) { sources[text] = append(sources[text], source) }
-	for text, source := range map[string]string{
-		relatedMeaningQuery: "relatedMeaningQuery", relatedMeaningScopedQuery: "relatedMeaningScopedQuery",
-		relatedMeaningJoinedQuery: "relatedMeaningJoinedQuery", relatedMeaningExcludingQuery: "relatedMeaningExcludingQuery",
-		relatedMeaningScopedExcludingQuery: "relatedMeaningScopedExcludingQuery",
-		relatedMeaningJoinedExcludingQuery: "relatedMeaningJoinedExcludingQuery", relatedOtherProjectsSQL: "relatedOtherProjectsSQL",
-	} {
-		add(text, source)
+	for _, source := range []string{"meaningEvery", "meaningScoped", "meaningJoined"} {
+		add(relatedMeaningQuery, source)
+		add(relatedMeaningExcludingQuery, source)
 	}
+	add(relatedMeaningWalksQuery, "meaningEvery")
+	add(relatedMeaningScopedWalksQuery, "meaningScoped")
+	add(relatedMeaningJoinedWalksQuery, "meaningJoined")
+	add(relatedOtherProjectsSQL, "relatedOtherProjectsSQL")
 	for kinds := range searchStatementsByKinds {
 		statements := searchKinds(kinds).statements()
 		for source, text := range map[string]string{
@@ -644,6 +646,10 @@ type meaningCatalogFixture struct {
 	// a meaning statement in its planning, after Postgres has given its backend the statement's
 	// query id, without stopping its parse or any statement that does not plan on embeddings.
 	heldIndex string
+	// pageIndex is the smallest index of document_search_chunks, which the related-item check's
+	// page over its walks' rows plans on and its walks do not: the walks keep every index of
+	// embeddings locked to their transaction's end, so heldIndex never stops the page.
+	pageIndex string
 	live      []meaningCatalogLive
 }
 
@@ -682,6 +688,12 @@ func newMeaningCatalogFixture(t *testing.T) *meaningCatalogFixture {
 		 where i.indrelid = 'embeddings'::regclass
 		 order by pg_relation_size(i.indexrelid), i.indexrelid limit 1`).Scan(&f.heldIndex); err != nil {
 		t.Fatalf("read the smallest index of embeddings: %v", err)
+	}
+	if err := raw.Pool.QueryRow(context.Background(), `
+		select i.indexrelid::regclass::text from pg_index i
+		 where i.indrelid = 'document_search_chunks'::regclass
+		 order by pg_relation_size(i.indexrelid), i.indexrelid limit 1`).Scan(&f.pageIndex); err != nil {
+		t.Fatalf("read the smallest index of document_search_chunks: %v", err)
 	}
 	createSuggestionProject(t, handler, meaningCatalogProject)
 	// A keyword hit for the search load's word, so that a keyword fallback of that search answers
@@ -871,11 +883,13 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 }
 
 // meaningCatalogLiveCase is one run the live reading holds while each of its meaning statements
-// waits in its planning: want statements, and, where keyword is set, a keyword transaction of the
-// same run ended meanwhile.
+// waits in its planning: want statements behind the held index of embeddings, then pages behind
+// the held index of document_search_chunks, and, where keyword is set, a keyword transaction of
+// the same run ended meanwhile.
 type meaningCatalogLiveCase struct {
 	name    string
 	want    int
+	pages   int
 	keyword bool
 	run     func(ctx context.Context) error
 }
@@ -913,13 +927,13 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 		state := "fill done " + strconv.FormatBool(done)
 		source := suggestionSource{kind: "issue", issueKey: issueKey}
 		for _, live := range []meaningCatalogLiveCase{
-			{name: "check leaving its issue out, " + state, want: 1,
+			{name: "check leaving its issue out, " + state, want: 1, pages: 1,
 				run: check(relatedInput{project: meaningCatalogProject, text: title + "\n" + text, title: title, source: source})},
-			{name: "question leaving its issue out, " + state, want: 2,
+			{name: "question leaving its issue out, " + state, want: 2, pages: 1,
 				run: check(relatedInput{project: meaningCatalogProject, text: text, title: text, source: source, question: true})},
-			{name: "check leaving nothing out, " + state, want: 1,
+			{name: "check leaving nothing out, " + state, want: 1, pages: 1,
 				run: check(relatedInput{project: meaningCatalogProject, text: title + "\n" + text, title: title})},
-			{name: "question leaving nothing out, " + state, want: 2,
+			{name: "question leaving nothing out, " + state, want: 2, pages: 1,
 				run: check(relatedInput{project: meaningCatalogProject, text: text, title: text, question: true})},
 		} {
 			f.observe(t, live)
@@ -931,52 +945,81 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 // runs live, and reads, for each meaning statement of the run that queues behind that hold, its
 // backend's pg_stat_activity row while it waits. A meaning statement takes its relations' locks in
 // its parse and the locks of their indexes in its planning, and Postgres gives the backend the
-// statement's query id between the two, so the row shows the id the statement runs under. It
+// statement's query id between the two, so the row shows the id the statement runs under. Where
+// live has pages, once those statements have queued it holds the smallest index of
+// document_search_chunks too, in a second transaction, lets the first index go, and reads the
+// statements that queue behind the second hold, the related-item check's pages over its walks'
+// rows. Not sooner: the check's probe of its words reads that table before its walks start. It
 // then lets the index go and waits for the run's answer.
 func (f *meaningCatalogFixture) observe(t *testing.T, live meaningCatalogLiveCase) {
 	t.Helper()
 	ctx := context.Background()
 	shape := "live: " + live.name
-	holder, err := f.raw.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("%s: begin the hold: %v", shape, err)
+	hold := func(index string) pgx.Tx {
+		holder, err := f.raw.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("%s: begin the hold of %s: %v", shape, index, err)
+		}
+		if _, err := holder.Exec(ctx, "reindex index "+index); err != nil {
+			_ = holder.Rollback(context.WithoutCancel(ctx))
+			t.Fatalf("%s: hold %s: %v", shape, index, err)
+		}
+		return holder
 	}
+	holder := hold(f.heldIndex)
 	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := holder.Exec(ctx, "reindex index "+f.heldIndex); err != nil {
-		t.Fatalf("%s: hold %s: %v", shape, f.heldIndex, err)
-	}
 	answered := make(chan error, 1)
 	go func() { answered <- live.run(withMeaningCatalogShape(ctx, shape)) }()
-	seen := map[uint32]meaningCatalogLive{}
-	testwait.Until(t, fmt.Sprintf("%s: %d meaning statements to queue behind the held index of embeddings (how many had)", shape, live.want), func() (int, bool) {
-		for _, flight := range f.tracer.inflightOf(shape) {
-			if _, read := seen[flight.pid]; read || !meaningCatalogMeaning(flight.text) {
-				continue
+	// A check's walks and its page run on one backend, so a reading is a backend's statement.
+	type statement struct {
+		pid  uint32
+		text string
+	}
+	seen := map[statement]meaningCatalogLive{}
+	queue := func(behind pgx.Tx, index string, want int, done func() bool) {
+		testwait.Until(t, fmt.Sprintf("%s: %d meaning statements in all to queue behind the held index %s (how many had)", shape, want, index), func() (int, bool) {
+			for _, flight := range f.tracer.inflightOf(shape) {
+				key := statement{flight.pid, flight.text}
+				if _, read := seen[key]; read || !meaningCatalogMeaning(flight.text) {
+					continue
+				}
+				queued, err := storetest.QueuedBehind(ctx, behind, flight.pid)
+				if err != nil {
+					t.Fatalf("%s: %v", shape, err)
+				}
+				if !queued {
+					continue
+				}
+				reading := meaningCatalogLive{shape: shape, caller: flight.caller, text: flight.text, pid: flight.pid}
+				if err := f.raw.Pool.QueryRow(ctx, `select state, query, query_id from pg_stat_activity
+					where pid = $1 and datname = current_database()`, int32(flight.pid)).Scan(&reading.state, &reading.query, &reading.queryID); err != nil {
+					t.Fatalf("%s: read the pg_stat_activity row of backend %d: %v", shape, flight.pid, err)
+				}
+				seen[key] = reading
 			}
-			queued, err := storetest.QueuedBehind(ctx, holder, flight.pid)
-			if err != nil {
-				t.Fatalf("%s: %v", shape, err)
-			}
-			if !queued {
-				continue
-			}
-			reading := meaningCatalogLive{shape: shape, caller: flight.caller, text: flight.text, pid: flight.pid}
-			if err := f.raw.Pool.QueryRow(ctx, `select state, query, query_id from pg_stat_activity
-				where pid = $1 and datname = current_database()`, int32(flight.pid)).Scan(&reading.state, &reading.query, &reading.queryID); err != nil {
-				t.Fatalf("%s: read the pg_stat_activity row of backend %d: %v", shape, flight.pid, err)
-			}
-			seen[flight.pid] = reading
+			return len(seen), len(seen) >= want && done()
+		})
+	}
+	letGo := func(holder pgx.Tx, index string) {
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatalf("%s: let %s go: %v", shape, index, err)
 		}
-		return len(seen), len(seen) >= live.want && (!live.keyword || f.tracer.endedKeywordScan(shape))
-	})
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("%s: let %s go: %v", shape, f.heldIndex, err)
+	}
+	queue(holder, f.heldIndex, live.want, func() bool { return !live.keyword || f.tracer.endedKeywordScan(shape) })
+	if live.pages > 0 {
+		pager := hold(f.pageIndex)
+		defer func() { _ = pager.Rollback(context.WithoutCancel(ctx)) }()
+		letGo(holder, f.heldIndex)
+		queue(pager, f.pageIndex, live.want+live.pages, func() bool { return true })
+		letGo(pager, f.pageIndex)
+	} else {
+		letGo(holder, f.heldIndex)
 	}
 	if err := testwait.Receive(t, shape+" to answer once the index was let go", answered); err != nil {
 		t.Fatalf("%s: %v", shape, err)
 	}
-	if len(seen) != live.want {
-		t.Fatalf("%s: %d meaning statements queued behind the held index, want %d", shape, len(seen), live.want)
+	if len(seen) != live.want+live.pages {
+		t.Fatalf("%s: %d meaning statements queued behind the held indexes, want %d", shape, len(seen), live.want+live.pages)
 	}
 	for _, reading := range seen {
 		f.live = append(f.live, reading)
