@@ -5,12 +5,14 @@ package main
 // too: never rename them.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -166,6 +168,88 @@ type replayMetaRecord struct {
 	// template, the build key, seed_dump_sha256, the checksum of database dispatch before Dispatch
 	// started, the migration and whether the block index owed nothing.
 	LastReset json.RawMessage `json:"last_reset,omitempty"`
+	// SeedMaxEventID is the highest event id database dispatch held before the run's first
+	// action (prepareReplay): every event above it is one the run's own writes made, or the
+	// server made after it started. The outbox wait and loadgen recipients-parity read a run's
+	// events as those above it.
+	SeedMaxEventID int64 `json:"replay_seed_max_event_id"`
+	// OutboxWait is the wait, after the drain, for the outbox to publish the run's events
+	// (-replay-outbox-wait); absent when the run waited for nothing.
+	OutboxWait *replayOutboxWait `json:"outbox_wait,omitempty"`
+}
+
+// replayIDRow is one id the run's own actions produced, as public.loadtest_replay_ids holds the
+// seed's: its kind, its logged id and the local id this run's Dispatch gave it. A step's
+// replay-ids.jsonl is one such row a line.
+type replayIDRow struct {
+	Kind     string `json:"kind"`
+	LoggedID string `json:"logged_id"`
+	LocalID  string `json:"local_id"`
+}
+
+// replayIDsFile is the step directory's record of the ids the run produced (replayRun.idRecord).
+const replayIDsFile = "replay-ids.jsonl"
+
+// idRecord is every id an action of the run produced and that resolved, sorted by kind and logged
+// id. An action that failed, or never finished, produced none.
+func (rr *replayRun) idRecord() []replayIDRow {
+	var rows []replayIDRow
+	for ref := range rr.futures {
+		if local, ok := rr.localNow(ref); ok {
+			rows = append(rows, replayIDRow{Kind: ref.Kind, LoggedID: ref.Logged, LocalID: local})
+		}
+	}
+	slices.SortFunc(rows, func(a, b replayIDRow) int {
+		if c := strings.Compare(a.Kind, b.Kind); c != 0 {
+			return c
+		}
+		return strings.Compare(a.LoggedID, b.LoggedID)
+	})
+	return rows
+}
+
+// writeIDRecord writes the run's id record into the step directory.
+func (rr *replayRun) writeIDRecord() {
+	var b bytes.Buffer
+	rows := rr.idRecord()
+	err := encodeReplayIDs(&b, rows)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(rr.out, replayIDsFile), b.Bytes(), 0o644)
+	}
+	if err != nil {
+		rr.lg.Printf("replay: write %s: %v", replayIDsFile, err)
+		return
+	}
+	rr.lg.Printf("replay: %d ids the run produced in %s", len(rows), replayIDsFile)
+}
+
+func encodeReplayIDs(w io.Writer, rows []replayIDRow) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for _, row := range rows {
+		if err := enc.Encode(row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// decodeReplayIDs reads an id record, refusing a line that names no kind, logged id or local id.
+func decodeReplayIDs(r io.Reader) ([]replayIDRow, error) {
+	var rows []replayIDRow
+	dec := json.NewDecoder(r)
+	for line := 1; ; line++ {
+		var row replayIDRow
+		if err := dec.Decode(&row); errors.Is(err, io.EOF) {
+			return rows, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("row %d: %w", line, err)
+		}
+		if row.Kind == "" || row.LoggedID == "" || row.LocalID == "" {
+			return nil, fmt.Errorf("row %d names no kind, logged id or local id", line)
+		}
+		rows = append(rows, row)
+	}
 }
 
 // cpuReading is one read of Dispatch's utime+stime ticks.
@@ -189,10 +273,10 @@ const (
 )
 
 // collectReplayMeta records the inputs only the stack knows: the seed dump, Dispatch's GOMAXPROCS
-// and commit, the cgroup's CPU limit. The Dispatch build itself is meta.json's top-level
-// dispatch_build (collectMeta), written once.
-func collectReplayMeta(in replayInputs, pid int, root string) replayMetaRecord {
-	m := replayMetaRecord{}
+// and commit, the cgroup's CPU limit, and the seed's highest event id, which the caller read. The
+// Dispatch build itself is meta.json's top-level dispatch_build (collectMeta), written once.
+func collectReplayMeta(in replayInputs, pid int, root string, seedMaxEventID int64) replayMetaRecord {
+	m := replayMetaRecord{SeedMaxEventID: seedMaxEventID}
 	if b, err := os.ReadFile(filepath.Join(root, "replay", "last-reset.json")); err == nil && json.Valid(b) {
 		m.LastReset = b
 		var r struct {

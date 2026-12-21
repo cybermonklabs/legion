@@ -55,7 +55,16 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process ended on SIGINT.
+# pg/data) exits 0, and that process ended on SIGINT; (v) a --replay step passes --outbox-wait to
+# loadgen run as -replay-outbox-wait; and on recipients-parity.sh over a faked stack and a faked
+# psql: (w) a parity run's order of steps, seed check, renames (F = 0.2) and comparison, and the
+# flags each step passes; (x) the seed check's stop on a refused count before the head, and its skip
+# for a base that holds the rule, a scratch head and a base-only run; (y) the reuse of a kept base,
+# and --compare-only; (z) the latency figures' stop and resume at a Job's deadline on a fake clock;
+# (aa) replay-prepare's block-index wait leaves out the four unindexable documents of the pinned
+# replay seed, and of that seed alone; and (bb) replay-prepare moves an older seed's
+# loadtest.replay_ids and loadtest.replay_anchors into public on the template it makes or reuses,
+# before Dispatch starts.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -739,6 +748,423 @@ if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${rela
   exit 1
 fi
 printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
+
+# (v) --outbox-wait on a --replay step reaches loadgen run as -replay-outbox-wait.
+rm -f "${relay_root}/loadgen-run-args"
+: >"${relay_root}/end-window"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_LOADGEN=window bash "${relay_dir}/run-step.sh" outbox-step --replay --outbox-wait 15m \
+  >"${temporary_dir}/outbox-output" 2>&1 || rc=$?
+wait_arg=$(awk 'prev == "-replay-outbox-wait" { print; exit } { prev = $0 }' "${relay_root}/loadgen-run-args" 2>/dev/null || true)
+if ((rc != 0)) || [[ $wait_arg != 15m ]]; then
+  cat "${temporary_dir}/outbox-output" >&2
+  printf 'FAIL: a --replay step with --outbox-wait 15m gave loadgen run -replay-outbox-wait %s (exit %d), not 15m\n' "${wait_arg:-nothing}" "$rc" >&2
+  exit 1
+fi
+printf 'PASS: a --replay step passes --outbox-wait to loadgen run as -replay-outbox-wait\n'
+
+# The parity run (recipients-parity.sh) on a faked stack, (w) to (z). parity_dir holds copies of
+# recipients-parity.sh, run-step.sh and common.sh beside a fake stack.sh and a fake polls-limits.sh,
+# and pgbin, the case's Postgres bin directory (LOADTEST_PG_BINDIR, and pg_bindir in the root's
+# stack.json), with a fake psql. Each fake appends its calls to parity_dir/calls, a line each:
+# "stack <LOADTEST_DISPATCH_COMMIT, or checkout>|<arguments>", "psql <database>|<statement, or file
+# FILE>" and "polls <LOADTEST_REUSE_SEED, or unset>|<arguments>". The fake setup writes a build
+# record whose binary sha256 follows its commit, so each build has a template of its own; the fake
+# loadgen run writes the step's meta.json, with its outbox wait, and its summary.json, and moves the
+# clock file LOADTEST_PARITY_CLOCK on by LOADTEST_TEST_STEP_SECONDS; the fake polls-limits.sh writes
+# a passing answers poll and moves the clock on by LOADTEST_TEST_POLLS_SECONDS; the fake loadgen
+# recipients-parity writes its -out and exits with compare-exit (0 without it). The fake psql
+# answers --version with PostgreSQL 18, the rule's probe from pgbin/probe, the count of refused
+# versions from pgbin/refused, and each read of pg_database from pgbin/databases, and accepts every
+# other statement; it reads and writes by paths beside itself, since common.sh starts psql under
+# env -i. The case's checkout holds two commits: the base, and the head, which adds the guard's
+# first migration.
+readonly parity_dir="${temporary_dir}/parity" parity_src="${temporary_dir}/parity-src" parity_parts="${temporary_dir}/parity-parts"
+readonly parity_pgbin="${parity_dir}/pgbin" parity_migrations="${temporary_dir}/parity-src/packages/envoy/internal/dispatch/store/migrations"
+mkdir -p "$parity_pgbin" "${temporary_dir}/root-parity/replay" "${temporary_dir}/root-parity/logs" "$parity_parts" "$parity_migrations"
+parity_root=$(cd "${temporary_dir}/root-parity" && pwd -P)
+readonly parity_root
+cp "$run_step" "${here}/common.sh" "${here}/recipients-parity.sh" "$parity_dir/"
+cat >"${parity_dir}/stack.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(dirname -- "$0")
+printf 'stack %s|%s\n' "${LOADTEST_DISPATCH_COMMIT:-checkout}" "$*" >>"$here/calls"
+root=$LOADTEST_ROOT
+advance() { [ -z "${LOADTEST_PARITY_CLOCK:-}" ] || echo $(($(cat "$LOADTEST_PARITY_CLOCK") + $1)) >"$LOADTEST_PARITY_CLOCK"; }
+case "$1" in
+  setup)
+    mkdir -p "$root/bin"
+    printf '{"dispatch_binary_sha256":"%s"}\n' "$(printf '%s' "${LOADTEST_DISPATCH_COMMIT:-checkout}" | sha256sum | cut -c1-64)" \
+      >"$root/bin/envoy-dispatch.json"
+    ;;
+  build-info) echo "abc123 false" ;;
+  loadgen)
+    case "$2" in
+      box-busy) echo 0 ;;
+      run)
+        while [ "$1" != -out ]; do shift; done
+        printf '%s\n' '{"window_start":"2026-12-20T10:00:00Z","replay":{"replay_seed_max_event_id":100,"outbox_wait":{"ended":"quiet","wait_s":31}}}' >"$2/meta.json"
+        printf '%s\n' '{"replay":{"saturated":false}}' >"$2/summary.json"
+        advance "${LOADTEST_TEST_STEP_SECONDS:-0}"
+        ;;
+      recipients-parity)
+        while [ $# -gt 0 ]; do
+          [ "$1" != -out ] || printf '%s\n' '{"latency":[]}' >"$2"
+          shift
+        done
+        exit "$(cat "$here/compare-exit" 2>/dev/null || echo 0)"
+        ;;
+    esac
+    ;;
+esac
+EOF
+cat >"${parity_dir}/polls-limits.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(dirname -- "$0")
+printf 'polls %s|%s\n' "${LOADTEST_REUSE_SEED:-unset}" "$*" >>"$here/calls"
+mkdir -p "$3"
+printf '%s\n' '| GET /api/v1/agents/{session_id}/answers | 1 | pass |' >"$3/head-polls-latency.txt"
+[ -z "${LOADTEST_PARITY_CLOCK:-}" ] || echo $(($(cat "$LOADTEST_PARITY_CLOCK") + ${LOADTEST_TEST_POLLS_SECONDS:-0})) >"$LOADTEST_PARITY_CLOCK"
+EOF
+cat >"${parity_pgbin}/psql" <<'EOF'
+#!/usr/bin/env bash
+bin=${0%/*}
+db="" what=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --version) echo 'psql (PostgreSQL) 18.1'; exit 0 ;;
+    -d) db=$2; shift ;;
+    -c) what=$2; shift ;;
+    -f) what="file $2"; shift ;;
+  esac
+  shift
+done
+printf 'psql %s|%s\n' "$db" "$what" >>"$bin/../calls"
+case $what in
+  *to_regprocedure*) cat "$bin/probe" ;;
+  *artifact_versions_authors_refusal*) cat "$bin/refused" ;;
+  *"datname like"*) cat "$bin/databases" 2>/dev/null || true ;;
+  *"datname = '"*)
+    name=${what#*datname = \'}
+    grep -cxF -- "${name%%\'*}" "$bin/databases" 2>/dev/null || true
+    ;;
+esac
+exit 0
+EOF
+chmod +x "${parity_dir}/stack.sh" "${parity_dir}/polls-limits.sh" "${parity_pgbin}/psql"
+jq -n --arg b "$parity_pgbin" '{pg_bindir: $b, ports: {postgres: 15432}}' >"${parity_root}/stack.json"
+: >"${parity_root}/replay/last-reset.json"
+: >"${parity_root}/logs/listener.out"
+: >"${parity_root}/logs/nats.out"
+git -C "$parity_src" init -q
+git -C "$parity_src" -c user.name=test -c user.email=test@example.test commit -q --allow-empty -m base
+parity_base=$(git -C "$parity_src" rev-parse HEAD)
+printf -- '-- the shape rule\n' >"${parity_migrations}/20261220000000_artifact_versions_authors_shape.up.sql"
+git -C "$parity_src" add -A
+git -C "$parity_src" -c user.name=test -c user.email=test@example.test commit -q -m head
+parity_head=$(git -C "$parity_src" rev-parse HEAD)
+readonly parity_base parity_head b12=${parity_base:0:12} h12=${parity_head:0:12}
+base_template=dispatch_replay_$(printf '%s' "$parity_base" | sha256sum | cut -c1-16)
+readonly base_template base_db=parity_base_${b12}_f2000 head_db=parity_head_${h12}_f2000
+parity_env=(env -u LOADTEST_SERVER_CPUS -u LOADTEST_GENERATOR_CPUS -u LOADTEST_GOMAXPROCS -u LOADTEST_MAX_BUSY_BEFORE
+  -u LOADTEST_QUIET_WAIT -u LOADTEST_REPLAY_ISSUE -u LOADTEST_PARITY_CLOCK LOADTEST_ROOT="$parity_root"
+  LOADTEST_SRC="$parity_src" LOADTEST_PG_BINDIR="$parity_pgbin")
+
+# parity_run [NAME=VALUE...] -- ARGS...: recipients-parity.sh ARGS on the faked stack under the
+# NAME=VALUE variables. Sets rc, out (what it wrote) and calls (what the fakes were asked).
+parity_run() {
+  local -a envs=()
+  while [[ $1 != -- ]]; do
+    envs+=("$1")
+    shift
+  done
+  shift
+  : >"${parity_dir}/calls"
+  rc=0
+  "${parity_env[@]}" "${envs[@]}" bash "${parity_dir}/recipients-parity.sh" "$@" >"${temporary_dir}/parity-output" 2>&1 || rc=$?
+  out=$(<"${temporary_dir}/parity-output")
+  calls=$(<"${parity_dir}/calls")
+}
+
+# parity_fail WHAT: the parity row WHAT failed: print what the run wrote and was asked, and stop.
+parity_fail() {
+  printf '%s\n--- calls ---\n%s\n' "$out" "$calls" >&2
+  printf 'FAIL: %s (exit %d)\n' "$1" "$rc" >&2
+  exit 1
+}
+
+# line_of TEXT: the number of the first call that holds TEXT, or 0.
+line_of() {
+  local n
+  n=$(grep -nF -- "$1" <<<"$calls" | head -n 1 | cut -d: -f1)
+  printf '%s\n' "${n:-0}"
+}
+
+# (w) A run of the head at F = 0.2: the base's prepare, the seed check on the base's template (its
+# probe there, its copy and drop on postgres, the rule and the count in the copy), the base's step
+# with the base's build, the rename to parity_base_<sha12>_f2000, the head's prepare and step with
+# the checkout's build, the rename to parity_head_<sha12>_f2000, the comparison of the two with
+# their step directories, and polls-limits.sh, in that order; both steps pass --rate as
+# -replay-rate 0.2 and --outbox-wait 15m, the script prints each step's outbox wait, and it exports
+# LOADTEST_REPLAY_ISSUE, which run-step.sh requires, where the caller set none.
+printf 't\n' >"${parity_pgbin}/probe"
+printf '0\n' >"${parity_pgbin}/refused"
+: >"${parity_pgbin}/databases"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts"
+base_step=${parity_root}/runs/parity-base-${b12}-0.2-1 head_step=${parity_root}/runs/parity-head-${h12}-0.2-1
+order=(
+  "stack ${parity_base}|replay-get --from-dir ${parity_parts}"
+  "stack ${parity_base}|replay-prepare"
+  "psql ${base_template}|select to_regprocedure('public.artifact_versions_authors_refusal(jsonb)') is null"
+  "psql postgres|create database parity_seed_check template ${base_template}"
+  "psql parity_seed_check|file ${parity_migrations}/20261220000000_artifact_versions_authors_shape.up.sql"
+  "psql parity_seed_check|select count(*) from public.artifact_versions where public.artifact_versions_authors_refusal(authors) is not null"
+  "psql postgres|drop database parity_seed_check"
+  "stack ${parity_base}|loadgen run -name parity-base-${b12}-0.2-1 "
+  "psql postgres|alter database dispatch rename to ${base_db}"
+  "stack checkout|replay-get --from-dir ${parity_parts}"
+  "stack checkout|replay-prepare"
+  "stack checkout|loadgen run -name parity-head-${h12}-0.2-1 "
+  "psql postgres|alter database dispatch rename to ${head_db}"
+  "stack checkout|loadgen recipients-parity -base-db ${base_db} -head-db ${head_db} -base-step ${base_step} -head-step ${head_step} -out "
+  "polls unset|${parity_base} ${parity_head} "
+)
+((rc == 0)) || parity_fail "a run of the head did not exit 0"
+last=0
+for call in "${order[@]}"; do
+  at=$(line_of "$call")
+  ((at > last)) || parity_fail "a run of the head did not ask, after line $last, for: $call"
+  last=$at
+done
+for side in "${parity_base}|loadgen run -name parity-base" "checkout|loadgen run -name parity-head"; do
+  run=$(grep -F -- "stack $side" <<<"$calls")
+  [[ $run == *" -replay-rate 0.2 "* && $run == *" -replay-outbox-wait 15m"* ]] ||
+    parity_fail "the step of 'stack $side' did not pass -replay-rate 0.2 and -replay-outbox-wait 15m"
+done
+[[ $out == *"outbox wait of ${base_step}: {\"ended\":\"quiet\",\"wait_s\":31}"* && $out == *"outbox wait of ${head_step}: "* ]] ||
+  parity_fail "a run of the head did not print each step's outbox wait"
+[[ $(jq -r .step "${parity_root}/parity/${base_db}.json") == "$base_step" && $(jq -r .step "${parity_root}/parity/${head_db}.json") == "$head_step" ]] ||
+  parity_fail "a run of the head did not record each kept database's step"
+printf 'PASS: a parity run prepares the base, checks the seed, runs and keeps the base step, then the head, compares them and runs the polls, each step at -replay-rate 0.2 with -replay-outbox-wait 15m\n'
+
+# (x) The seed check: a count of 2 refused versions drops the copy and stops the run, naming 2,
+# before the base's step and before anything of the head; a base template that holds the rule is
+# not checked and the head follows; a scratch head's run and a base-only run do not check the seed.
+printf '2\n' >"${parity_pgbin}/refused"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts"
+((rc != 0)) && [[ $out == *"seed check: 2 artifact versions of the base's template ${base_template}"* ]] &&
+  (($(line_of "psql postgres|drop database parity_seed_check") > $(line_of "psql parity_seed_check|select count(*)"))) &&
+  (($(line_of "stack checkout|setup") == 0 && $(line_of "loadgen run") == 0)) ||
+  parity_fail "a seed check that counted 2 refused versions did not drop its copy and stop before the head, naming 2"
+printf 'f\n' >"${parity_pgbin}/probe"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts"
+((rc == 0 && $(line_of "create database parity_seed_check") == 0 && $(line_of "stack checkout|replay-prepare") > 0)) &&
+  [[ $out == *"holds the shape rule already"* ]] ||
+  parity_fail "a base template that holds the rule was checked, or the head did not follow"
+printf 't\n' >"${parity_pgbin}/probe"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts" --scratch-head
+((rc == 0 && $(line_of "to_regprocedure") == 0 && $(line_of "stack checkout|loadgen run") > 0 && $(line_of "polls ") == 0)) ||
+  parity_fail "a scratch head's run checked the seed, ran the polls, or ran no head step"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts" --base-only
+((rc == 0 && $(line_of "to_regprocedure") == 0 && $(line_of "stack checkout|setup") == 0 && $(line_of "stack ${parity_base}|loadgen run") > 0)) &&
+  [[ $out == *"replay.saturated of ${parity_root}/runs/parity-base-${b12}-0.2-"*": false"* ]] ||
+  parity_fail "a base-only run checked the seed, touched the head, or ran no base step"
+printf 'PASS: the seed check stops a base whose versions the head refuses before the head, and is skipped for a base that holds the rule, a scratch head and a base-only run\n'
+
+# (y) A kept base is reused: a scratch head's run at the same base and F, with the base's database
+# there, runs nothing of the base. --compare-only runs the comparison alone, on the kept databases
+# and the steps their records name, and exits with its status.
+printf '%s\n%s\n' "$base_db" "$head_db" >"${parity_pgbin}/databases"
+parity_run -- --base "$parity_base" --rate 0.2 --from-dir "$parity_parts" --scratch-head
+((rc == 0 && $(line_of "stack ${parity_base}|") == 0 && $(line_of "stack checkout|loadgen run") > 0)) && [[ $out == *"are kept: reused"* ]] ||
+  parity_fail "a run at a kept base's base and F ran the base again"
+kept_base=$(jq -r .step "${parity_root}/parity/${base_db}.json") kept_head=$(jq -r .step "${parity_root}/parity/${head_db}.json")
+parity_run -- --base "$parity_base" --rate 0.2 --compare-only
+((rc == 0 && $(line_of "-base-step ${kept_base} -head-step ${kept_head}") > 0)) &&
+  ! grep -qE '\|(setup|replay-prepare|loadgen run)' <<<"$calls" ||
+  parity_fail "--compare-only did not run the comparison alone on the recorded steps"
+printf '1\n' >"${parity_dir}/compare-exit"
+parity_run -- --base "$parity_base" --rate 0.2 --compare-only
+((rc == 1)) || parity_fail "--compare-only did not exit with the comparison's failure"
+rm -f "${parity_dir}/compare-exit"
+printf 'PASS: a kept base is reused, and --compare-only runs the comparison alone on the kept databases and their steps\n'
+
+# (z) The latency figures measured again, on a fake clock. Each replay step takes 3,960 s by it, as
+# the estimate does; each polls run takes 5,000 s, more than the estimate's 4,680 s. A Job with
+# 26,000 s left starts no answers figure (28,080 s); one with 52,000 s runs the six writes and five
+# answers runs before the sixth would pass its deadline, and stops for a further Job; the next Job
+# skips the finished writes and runs the answers from its first run under new directories; and a
+# figure started first in a Job that cannot finish there stops for the architect.
+readonly parity_clock="${temporary_dir}/parity-clock"
+latency_state=${parity_root}/parity/latency-${b12}-${h12}-f2000.json
+rm -f "$latency_state"
+latency_job() {
+  printf '%s\n' "$1" >"$parity_clock"
+  parity_run LOADTEST_PARITY_CLOCK="$parity_clock" LOADTEST_TEST_STEP_SECONDS=3960 LOADTEST_TEST_POLLS_SECONDS="$3" -- \
+    --base "$parity_base" --rate 0.2 --latency "$4" --deadline "$(($1 + $2))"
+}
+latency_job 0 26000 5000 answers,writes
+((rc == 3 && $(line_of "polls ") == 0 && $(line_of "loadgen run") == 0)) && [[ $out == *"figure answers needs about 28080 s"* ]] ||
+  parity_fail "a figure started in a Job with too little time left for its six runs"
+latency_job 100000 52000 5000 writes,answers
+runs=$(grep -F '|loadgen run ' <<<"$calls" | cut -d'|' -f1 | paste -sd' ')
+polls=$(grep '^polls ' <<<"$calls")
+first_dirs=$(cut -d' ' -f4 <<<"$polls" | sort)
+((rc == 3)) && [[ $runs == "stack ${parity_base} stack checkout stack ${parity_base} stack checkout stack ${parity_base} stack checkout" ]] &&
+  ! grep -q -- '-replay-outbox-wait' <<<"$calls" && (($(wc -l <<<"$polls") == 5)) &&
+  [[ $(cut -d'|' -f1 <<<"$polls" | sort -u) == "polls 1" && $(grep -c -- '--step base$' <<<"$polls") == 3 ]] &&
+  [[ $out == *"figure answers stopped part way"* ]] ||
+  parity_fail "a Job with time for the writes and part of the answers did not run the six writes, base and head in turn with no outbox wait, and five answers runs on the kept seed, then stop for a further Job"
+latency_job 200000 30000 4680 writes,answers
+polls=$(grep '^polls ' <<<"$calls")
+((rc == 0 && $(line_of "loadgen run") == 0 && $(wc -l <<<"$polls") == 6)) && [[ $out == *"figure writes: its six runs finished in an earlier Job"* ]] &&
+  [[ -z $(comm -12 <(cut -d' ' -f4 <<<"$polls" | sort) <(printf '%s\n' "$first_dirs")) ]] &&
+  (($(line_of "loadgen recipients-parity -remeasure answers") > $(grep -n '^polls ' <<<"$calls" | tail -n 1 | cut -d: -f1))) ||
+  parity_fail "the next Job did not skip the finished writes and run the answers from their first run, under new directories, then judge them"
+rm -f "$latency_state"
+latency_job 0 29000 5000 answers
+((rc == 4)) && [[ $out == *"tell the architect"* ]] ||
+  parity_fail "a figure started first in a Job that cannot finish there did not stop for the architect"
+printf 'PASS: a figure starts only with time for its six runs, one stopped part way runs again from its first run in the next Job, a finished one is skipped, and one that cannot finish in a fresh Job goes to the architect\n'
+
+# (aa) replay-prepare's block-index wait (replay.sh wait_block_index_backfill), shipped as it is,
+# against a faked sql: on the pinned seed with only its four unindexable documents owed, the wait
+# passes, records the seed and the four, and owed_work owes nothing; on the pinned seed with one
+# more document owed, and on another seed with the four owed, it still waits and fails at its bound.
+(
+  ROOT="${temporary_dir}/block-index-skip"
+  mkdir -p "$ROOT"
+  source "${here}/common.sh"
+  source "${here}/replay.sh"
+  pinned=$REPLAY_UNINDEXABLE_SEED_SHA256
+  other=0000000000000000000000000000000000000000000000000000000000000000
+  owed_docs=()
+  # The fake counts the owed documents the query's own condition does not name.
+  sql() {
+    case $2 in
+      *to_regclass*) printf 't\n' ;;
+      *document_block_versions*)
+        local id n=0
+        for id in "${owed_docs[@]}"; do [[ $2 == *"'$id'"* ]] || n=$((n + 1)); done
+        printf '%s\n' "$n"
+        ;;
+      *) printf '0\n' ;;
+    esac
+  }
+  running() { [ "$1" = dispatch ]; }
+  owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  # A wait that fails ends the shell it runs in (die), so it runs in one of its own, which leaves
+  # what the next checks read in files.
+  rc=0
+  (
+    wait_block_index_backfill db "$pinned" "$ROOT/log" 1
+    printf '%s\n' "$BLOCK_INDEX_EXCLUDED" >"$ROOT/excluded.json"
+    owed_work db
+    printf '%s\n' "$OWED" >"$ROOT/owed"
+  ) 2>"$ROOT/pinned.err" || rc=$?
+  ((rc == 0)) || {
+    printf 'FAIL: the pinned seed with only its four documents owed did not pass the wait (exit %d): %s\n' \
+      "$rc" "$(<"$ROOT/pinned.err")" >&2
+    exit 1
+  }
+  jq -e --arg seed "$pinned" --args '. == {seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+    "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}" <"$ROOT/excluded.json" >/dev/null || {
+    printf 'FAIL: the pinned seed'"'"'s wait recorded %s\n' "$(<"$ROOT/excluded.json")" >&2
+    exit 1
+  }
+  [[ $(<"$ROOT/owed") == 0 ]] || {
+    printf 'FAIL: owed_work on the pinned seed still owes %s rows\n' "$(<"$ROOT/owed")" >&2
+    exit 1
+  }
+  for seed_case in "pinned 1" "other 4"; do
+    read -r which want <<<"$seed_case"
+    seed=$pinned
+    owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}" 11111111-1111-1111-1111-111111111111)
+    if [[ $which == other ]]; then
+      seed=$other
+      owed_docs=("${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+    fi
+    rc=0
+    out=$(wait_block_index_backfill db "$seed" "$ROOT/log" 1 2>&1) || rc=$?
+    if ((rc == 0)) || [[ $out != *"still owes $want block-index entries after 1 s"* ]]; then
+      printf 'FAIL: the %s seed with %d owed documents was not held to its bound (exit %d): %s\n' \
+        "$which" "${#owed_docs[@]}" "$rc" "$out" >&2
+      exit 1
+    fi
+  done
+)
+printf 'PASS: replay-prepare'"'"'s block-index wait leaves out the four unindexable documents of the pinned seed alone\n'
+
+# (bb) stack.sh replay-prepare (replay.sh cmd_replay_prepare, shipped as it is, its stack.sh helpers
+# faked) on a seed whose id map is still loadtest.replay_ids: on the template it creates, after the
+# copy and before Dispatch starts, it moves loadtest.replay_ids and loadtest.replay_anchors to
+# public.loadtest_replay_ids and public.loadtest_replay_anchors in cluster.sh replay-prepare's one
+# transaction, naming them; a template it reuses that still holds the old names gets the same move
+# and no Dispatch; one that holds the public names gets no move.
+(
+  ROOT="${temporary_dir}/move-ids"
+  mkdir -p "$ROOT/replay/prepared" "$ROOT/bin" "$ROOT/logs"
+  source "${here}/common.sh"
+  source "${here}/replay.sh"
+  BIN=$ROOT/bin LOGS=$ROOT/logs
+  # old_names: what the fake answers REPLAY_IDS_OLD_SQL; a name no function of replay.sh declares
+  # local, since bash would hand the fake that local instead.
+  calls=$ROOT/calls old_names=t
+  sql() {
+    printf '%s|%s\n' "$1" "$2" >>"$calls"
+    case $2 in
+      *"to_regclass('loadtest.replay_ids')"*) printf '%s\n' "$old_names" ;;
+      *"to_regnamespace('loadtest')"*) printf 't\n' ;;
+      *"max(version)"*) printf '200\n' ;;
+    esac
+  }
+  need_stack() { :; }
+  running() { :; }
+  db_exists() { :; }
+  binary_of() { printf '/bin/true\n'; }
+  stop_one() { :; }
+  start_nats() { :; }
+  start_listener() { :; }
+  start_dispatch() { printf 'start_dispatch|%s\n' "$3" >>"$calls"; }
+  wait_block_index_backfill() { BLOCK_INDEX_EXCLUDED=null; }
+  wait_quiet() { QUIET_SECONDS=0; }
+  prune_prepared() { :; }
+  json_set() { :; }
+  printf '{"dispatch_binary_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","dispatch_commit":"abc","newest_migration":200}\n' \
+    >"$BIN/envoy-dispatch.json"
+  printf '{"migration":114,"seed_dump_sha256":"aa","check_passed":true}\n' >"$ROOT/replay/seed-restored.json"
+  template=dispatch_replay_0123456789abcdef
+  move='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids; alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors; do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+  line_in() { { grep -nxF -- "$1" "$calls" || true; } | head -n 1 | cut -d: -f1; }
+  : >"$calls"
+  said=$(cmd_replay_prepare 2>&1)
+  copy=$(line_in "postgres|create database $template template dispatch_replay_seed")
+  moved=$(line_in "$template|$move")
+  started=$(line_in "start_dispatch|$template")
+  if [[ -z $copy || -z $moved || -z $started ]] || ((copy > moved || moved > started)) ||
+    [[ $said != *"moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors"* ]]; then
+    printf '%s\n--- calls ---\n%s\n' "$said" "$(<"$calls")" >&2
+    printf 'FAIL: replay-prepare did not move an older seed'"'"'s id map and anchors into public on its template, after the copy and before Dispatch, naming them\n' >&2
+    exit 1
+  fi
+  : >"$calls"
+  said=$(cmd_replay_prepare 2>&1)
+  if [[ -z $(line_in "$template|$move") || -n $(line_in "start_dispatch|$template") || $said != *"reused"* ]]; then
+    printf '%s\n--- calls ---\n%s\n' "$said" "$(<"$calls")" >&2
+    printf 'FAIL: replay-prepare did not move the id map of a template it reused that still held the old names\n' >&2
+    exit 1
+  fi
+  old_names=f
+  : >"$calls"
+  cmd_replay_prepare 2>/dev/null
+  if grep -qF 'alter table loadtest.replay_ids' "$calls"; then
+    printf 'FAIL: replay-prepare moved the id map of a template that holds the public names\n' >&2
+    exit 1
+  fi
+)
+printf 'PASS: replay-prepare moves an older seed'"'"'s loadtest.replay_ids and loadtest.replay_anchors into public on the template it makes or reuses, before Dispatch starts, and leaves a template with the public names alone\n'
 
 # (s) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"

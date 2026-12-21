@@ -4126,30 +4126,20 @@ replay_prepare_start_dispatch() {
 }
 
 # replay_prepare_move_ids: the restored replay seed's id map and anchors under the names loadgen
-# reads. replay-seed writes them as public.loadtest_replay_ids and public.loadtest_replay_anchors,
-# the tables loadgen run -source replay, replay-check-seed and the replay's browser typing read; an
-# older seed dump holds them as loadtest.replay_ids and loadtest.replay_anchors, and the replay
-# stops at once on it. Such
-# a seed (loadtest.replay_ids and no public.loadtest_replay_ids) has both tables moved into public
-# under those names in one transaction, which drops the schema loadtest too unless it holds
-# anything else, and one note names the tables. Their columns and primary keys (kind, logged_id)
-# are the ones replay-seed creates. A seed with the public names is left as it is.
+# reads, by common.sh's statements (REPLAY_IDS_OLD_SQL, REPLAY_IDS_MOVE_SQL, REPLAY_IDS_GONE_SQL),
+# which stack.sh replay-prepare runs too: a seed that holds loadtest.replay_ids and no
+# public.loadtest_replay_ids has both tables moved into public in one transaction, and one note
+# names them (replay_ids_moved_note). A seed with the public names is left as it is.
 replay_prepare_move_ids() {
-  local old sql gone left
-  old=$(psql_at dispatch "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null") ||
+  local old gone
+  old=$(psql_at dispatch "$REPLAY_IDS_OLD_SQL") ||
     die "replay-prepare: reading where the restored seed keeps its id map failed"
   [ "$old" = t ] || return 0
-  sql='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
-  sql+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
-  # shellcheck disable=SC2016 # SQL's dollar quotes
-  sql+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
-  psql_write dispatch "$sql" >/dev/null ||
+  psql_write dispatch "$REPLAY_IDS_MOVE_SQL" >/dev/null ||
     die "replay-prepare: moving the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
-  gone=$(psql_at dispatch "select to_regnamespace('loadtest') is null") ||
+  gone=$(psql_at dispatch "$REPLAY_IDS_GONE_SQL") ||
     die "replay-prepare: reading whether the schema loadtest is left failed"
-  left='kept the schema loadtest, which holds other objects'
-  [ "$gone" != t ] || left='dropped the schema loadtest, which held nothing else'
-  note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
+  note "replay-prepare: $(replay_ids_moved_note "$gone")"
 }
 
 # replay_prepare_run MANIFEST FROM_DIR: replay-prepare (see the header), on a manifest that its

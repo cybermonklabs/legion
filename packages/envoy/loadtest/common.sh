@@ -1330,6 +1330,52 @@ replay_fetch_part() {
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
 }
 
+# The replay seed whose dump's sha256 is REPLAY_UNINDEXABLE_SEED_SHA256 holds four documents
+# (REPLAY_UNINDEXABLE_ARTIFACTS) that the block index owes for good: each has a stored state, no
+# stored content and no renderer stamp, and its rendering fails readback with a schema error under
+# block schema 15, so Dispatch's integrity guard keeps its document_block_versions row at a null
+# version, at every build that carries that guard. replay_block_index_skip SEED_SHA256 prints the
+# condition that leaves those four out of a count of document_block_versions rows with a null
+# version, for that seed alone, and nothing for any other seed. Every wait of stack.sh
+# replay-prepare for a replay seed's block index adds it; every other owed document row, and every
+# block_grammar_owed row, still counts.
+REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
+REPLAY_UNINDEXABLE_ARTIFACTS=(
+  6d24d231-20c9-41b1-9d43-8ac68d79b843
+  8d394b39-3288-41c8-b7c9-b3ddd3374ae6
+  ab484197-58f4-4279-bcbb-ec453dbb47ac
+  ec571e3c-d70e-4ea1-abdb-997dc40d3321
+)
+replay_block_index_skip() {
+  [ "$1" = "$REPLAY_UNINDEXABLE_SEED_SHA256" ] || return 0
+  local ids
+  ids=$(printf "'%s'," "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+  printf ' and artifact_id not in (%s)\n' "${ids%,}"
+}
+
+# A replay seed dump older than replay-seed's tables in public keeps its id map and anchors as
+# loadtest.replay_ids and loadtest.replay_anchors; replay-seed writes them as
+# public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen run -source
+# replay, replay-check-seed and the replay's browser typing read, so a replay stops at once on the
+# old names. REPLAY_IDS_OLD_SQL answers t for a database that holds the old names and not the
+# public ones; REPLAY_IDS_MOVE_SQL moves both tables into public under those names in one
+# transaction, which drops the schema loadtest too unless it holds anything else (their columns
+# and primary keys, (kind, logged_id), are the ones replay-seed creates); REPLAY_IDS_GONE_SQL
+# answers t once the schema loadtest is gone; replay_ids_moved_note GONE says what the move did.
+# cluster.sh replay-prepare (replay_prepare_move_ids) and stack.sh replay-prepare (replay.sh
+# replay_move_ids) both run them.
+REPLAY_IDS_OLD_SQL="select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null"
+REPLAY_IDS_MOVE_SQL='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
+REPLAY_IDS_MOVE_SQL+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
+# shellcheck disable=SC2016 # SQL's dollar quotes
+REPLAY_IDS_MOVE_SQL+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
+REPLAY_IDS_GONE_SQL="select to_regnamespace('loadtest') is null"
+replay_ids_moved_note() {
+  local left='kept the schema loadtest, which holds other objects'
+  [ "$1" != t ] || left='dropped the schema loadtest, which held nothing else'
+  printf "moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and %s\n" "$left"
+}
+
 # replay_fetch_parts MANIFEST WHICH PARTS_DIR FROM_DIR: every part of the manifest's WHICH (bundle
 # or seed) at PARTS_DIR/<file> (replay_fetch_part), then the joined parts' sha256 against WHICH's
 # tar_zst_sha256 (bundle) or dump_sha256 (seed). The parts' paths, in order, go into REPLAY_PARTS.

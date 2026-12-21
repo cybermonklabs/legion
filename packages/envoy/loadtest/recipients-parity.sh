@@ -1,0 +1,409 @@
+#!/usr/bin/env bash
+# recipients-parity.sh: the parity run of the recipients each Dispatch write records at its commit
+# against the recipients the base's outbox publishes to (README.md, "Recipient parity across two
+# builds"). Run it from a checkout of the head, whose loadgen, run-step.sh and migrations every
+# step uses; the base's steps build envoy-dispatch alone from the base (run-step.sh
+# --dispatch-commit).
+#
+#   recipients-parity.sh --base REV --rate F --from-dir DIR [--to D] [--out DIR]
+#                        [--scratch-head | --base-only]
+#   recipients-parity.sh --base REV --rate F --compare-only [--out DIR]
+#   recipients-parity.sh --base REV --rate F --latency writes,answers --deadline UNIX_S [--to D] [--out DIR]
+#
+# A run, for each build, the base's first: stack.sh setup, start, replay-get --from-dir DIR (the
+# replay's parts, streamed in beside the root) and replay-prepare; then one replay step,
+# run-step.sh parity-base-<base sha12>-<F>-<n> --replay --rate F --dispatch-commit <base>
+# --outbox-wait 15m for the base and parity-head-<head sha12>-<F>-<n> ... --outbox-wait 15m for the
+# head, n the first number whose step directory holds no step. After each step it prints the
+# outbox wait's record (meta.json replay.outbox_wait), and renames database dispatch, which the
+# next step's reset would drop, to parity_base_<base sha12>_f<F x 10000> or
+# parity_head_<head sha12>_f<F x 10000> (f2000 for F 0.2), recording beside it, in
+# $LOADTEST_ROOT/parity/<database>.json, the base, the head, F, --to and the step's directory. A
+# later run at the same base, F and --to reuses the base's database and step instead of running
+# them again. Then it runs `loadgen recipients-parity` on the two databases and steps, into
+# <out>/parity.txt and <out>/parity.json, and, in a run of a real head, polls-limits.sh <base>
+# <head> <out>/polls for the answers read's time. <out>/latency-figures.txt then names each figure
+# whose head exceeds its limit: writes (a write family, parity.json latency) and answers (the
+# answers poll's verdict in <out>/polls/head-polls-latency.txt). It exits with the comparison's
+# status. Before anything else it drops each parity_* database whose base is not --base, with its
+# record.
+#
+# The seed check, in a run of a real head (neither --scratch-head nor --base-only), after the base's
+# prepare and before anything of the head: where the base's prepared template lacks the head's
+# shape rule of artifact_versions.authors (public.artifact_versions_authors_refusal(jsonb)), it
+# copies the template into database parity_seed_check, creates the rule there from the head's
+# first guard migration (*_artifact_versions_authors_shape.up.sql), counts the versions the rule
+# refuses and drops the copy; a count above 0 stops the run, naming it, since the head's read of the
+# stored versions would refuse the same rows at its boot. A template that holds the rule ran that
+# read already, and is not checked.
+#
+# --scratch-head: a negative control's head, a scratch commit checked out here; no seed check and
+# no polls. --base-only: the base's prepare and step alone (the search for F), printing the step's
+# replay.saturated. --compare-only: the comparison alone, on the kept databases and the steps their
+# records name.
+#
+# --latency: where a head figure exceeds its limit, the base and the head measured again in turn,
+# with no outbox wait: writes is six whole-window replay steps (base, head, base, head, base,
+# head; README.md, "Measuring a change"), answers six polls-limits.sh runs (--step base, --step
+# head, ...) on the kept seed (LOADTEST_REUSE_SEED=1). --deadline is the Unix second this Job's
+# pod ends at. A figure starts only where the time left holds its six runs by the normal estimates
+# (writes 23,400 s, answers 28,080 s), and each run only where the time left holds it (writes
+# 3,960 s, answers 4,680 s); a figure stopped part way runs again from its first run, under new step
+# names, in the next Job. $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json
+# records each figure's steps and whether its six ran, so a finished figure is skipped. It exits 3
+# where the rest go in a further Job, and 4 where a figure it started first cannot finish in this
+# Job, which goes to the architect rather than to another Job. Each finished figure's verdict
+# (`loadgen recipients-parity -remeasure`) goes into <out>/latency-<figure>.txt.
+#
+# LOADTEST_REPLAY_ISSUE defaults to INFRA-639, whose file artifacts the parts are (run-step.sh
+# --replay requires it). LOADTEST_PARITY_CLOCK, when set, names a file holding the Unix second the
+# latency runs read in place of the clock. Postgres is reached through common.sh (pg_tool, as
+# sql_dispatch reaches it).
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+stack=$here/stack.sh
+# shellcheck source=packages/envoy/loadtest/common.sh
+source "$here/common.sh"
+resolve_paths
+# Each build names its Dispatch itself.
+unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
+export LOADTEST_REPLAY_ISSUE=${LOADTEST_REPLAY_ISSUE:-INFRA-639}
+
+[ $# -ge 1 ] || usage
+mode=evidence base_rev="" rate="" to="" from_dir="" out="" figures="" deadline=""
+set_mode() {
+  [ "$mode" = evidence ] || die "$1 and --$mode do not go together"
+  mode=${1#--}
+}
+while [ $# -gt 0 ]; do
+  case $1 in
+    --scratch-head | --base-only | --compare-only)
+      set_mode "$1"
+      shift
+      continue
+      ;;
+  esac
+  [ $# -ge 2 ] || die "$1 needs a value"
+  case $1 in
+    --base) base_rev=$2 ;;
+    --rate) rate=$2 ;;
+    --to) to=$2 ;;
+    --from-dir) from_dir=$2 ;;
+    --out) out=$2 ;;
+    --latency)
+      set_mode --latency
+      figures=$2
+      ;;
+    --deadline) deadline=$2 ;;
+    *) die "unknown flag '$1'" ;;
+  esac
+  shift 2
+done
+[ -n "$base_rev" ] || die "--base is required"
+[[ $rate =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] && awk -v f="$rate" 'BEGIN { exit !(f > 0) }' ||
+  die "--rate takes F, more than 0 and at most 1, not '$rate'"
+case $mode in
+  evidence | scratch-head | base-only)
+    [ -n "$from_dir" ] || die "--from-dir is required: the directory the replay's parts were streamed into"
+    [ -d "$from_dir" ] || die "--from-dir $from_dir is not a directory"
+    from_dir=$(cd -- "$from_dir" && pwd -P)
+    ;;
+  latency)
+    [[ $deadline =~ ^[0-9]+$ ]] || die "--latency needs --deadline, the Unix second this Job ends at"
+    [ -n "${figures//,/}" ] || die "--latency takes writes, answers or both"
+    for figure in ${figures//,/ }; do
+      case $figure in writes | answers) ;; *) die "--latency takes writes, answers or both, not '$figure'" ;; esac
+    done
+    ;;
+esac
+[ -z "$deadline" ] || [ "$mode" = latency ] || die "--deadline is for --latency alone"
+
+base=$(git -C "$SRC" rev-parse --verify --quiet "$base_rev^{commit}") || die "--base '$base_rev' names no commit in $SRC"
+head=$(git -C "$SRC" rev-parse HEAD)
+f4=$(awk -v f="$rate" 'BEGIN { printf "%d", f * 10000 + 0.5 }')
+base_db=parity_base_${base:0:12}_f$f4
+head_db=parity_head_${head:0:12}_f$f4
+records=$ROOT/parity
+out=${out:-$records/results}
+mkdir -p -- "$records" "$out"
+out=$(cd -- "$out" && pwd -P)
+
+# parity_psql DB PSQL_ARGS...: psql on database DB of the stack, unaligned, one value a line.
+parity_psql() {
+  local db=$1 bin psql port
+  shift
+  bin=$(pg_bindir) || exit 1
+  check_pg_data "$bin"
+  psql=$(pg_tool "$bin" psql) || exit 1
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
+    "$psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d "$db" "$@"
+}
+parity_sql() { parity_psql "$1" -c "$2"; }
+
+database_exists() { [ "$(parity_sql postgres "select count(*) from pg_database where datname = '$1'")" = 1 ]; }
+
+# ensure_started: stack.sh start, once, so Postgres answers the lookups below; a pod that ran an
+# earlier Job of the stretch finds its root on the PVC with nothing running.
+started=false
+ensure_started() {
+  $started && return 0
+  "$stack" start
+  started=true
+}
+
+# drop_other_bases: drop each parity database whose record names another base, or that has none.
+dropped=false
+drop_other_bases() {
+  local db rec
+  $dropped && return 0
+  dropped=true
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    rec=$records/$db.json
+    if [ -f "$rec" ] && [ "$(jq -r .base "$rec")" = "$base" ]; then
+      continue
+    fi
+    parity_sql postgres "drop database if exists $db" >/dev/null
+    rm -f -- "$rec"
+    note "dropped database $db: its base is not $base"
+  done < <(parity_sql postgres "select datname from pg_database where datname like 'parity\_%' order by datname")
+}
+
+# prepare_build [REV]: setup (envoy-dispatch from REV, else this checkout), start, replay-get from
+# --from-dir and replay-prepare. Sets TEMPLATE to the build's prepared template.
+prepare_build() {
+  local -a build=()
+  [ -z "${1:-}" ] || build=(env "LOADTEST_DISPATCH_COMMIT=$1")
+  "${build[@]}" "$stack" setup
+  "${build[@]}" "$stack" start
+  started=true
+  drop_other_bases
+  "${build[@]}" "$stack" replay-get --from-dir "$from_dir"
+  "${build[@]}" "$stack" replay-prepare
+  TEMPLATE=dispatch_replay_$(jq -er '.dispatch_binary_sha256[0:16]' "$ROOT/bin/envoy-dispatch.json")
+}
+
+# guard_migration: the head's first migration of the shape guard on artifact_versions.authors.
+guard_migration() {
+  local files=("$SRC"/packages/envoy/internal/dispatch/store/migrations/*_artifact_versions_authors_shape.up.sql)
+  [ -f "${files[0]}" ] ||
+    die "seed check: $SRC holds no migration *_artifact_versions_authors_shape.up.sql to read the head's rule from"
+  ((${#files[@]} == 1)) || die "seed check: $SRC holds ${#files[@]} migrations *_artifact_versions_authors_shape.up.sql, not one"
+  printf '%s\n' "${files[0]}"
+}
+
+# seed_check TEMPLATE: the seed check (header) on the base's prepared template.
+seed_check() {
+  local template=$1 copy=parity_seed_check migration count=""
+  if [ "$(parity_sql "$template" "select to_regprocedure('public.artifact_versions_authors_refusal(jsonb)') is null")" != t ]; then
+    note "seed check: $template holds the shape rule already, so its own read of the stored versions ran: skipped"
+    return 0
+  fi
+  migration=$(guard_migration)
+  parity_sql postgres "drop database if exists $copy" >/dev/null
+  parity_sql postgres "create database $copy template $template" >/dev/null
+  if parity_psql "$copy" -1 -f "$migration" >/dev/null; then
+    count=$(parity_sql "$copy" "select count(*) from public.artifact_versions where public.artifact_versions_authors_refusal(authors) is not null") || count=""
+  fi
+  parity_sql postgres "drop database $copy" >/dev/null
+  [ -n "$count" ] || die "seed check: the head's rule ($migration) could not be created or read in a copy of $template"
+  ((count == 0)) ||
+    die "seed check: $count artifact versions of the base's template $template hold authors the head's rule refuses ($migration), so the head's boot would refuse them; the head is not prepared"
+  note "seed check: the head's rule refuses no artifact version of $template"
+}
+
+# first_free PATH: PATH-<n>, n the first number at which no directory holding anything stands, so
+# run-step.sh, which refuses a step directory that holds a step, and polls-limits.sh take it.
+first_free() {
+  local n=1
+  while [ -n "$(ls -A -- "$1-$n" 2>/dev/null)" ]; do n=$((n + 1)); done
+  printf '%s-%s\n' "$1" "$n"
+}
+
+# next_step PREFIX: the step name PREFIX-<n> whose step directory first_free gives.
+next_step() { basename -- "$(first_free "$ROOT/runs/$1")"; }
+
+# replay_step NAME FLAGS...: one run-step.sh replay step at F (and --to); sets STEP_DIR.
+replay_step() {
+  local name=$1
+  shift
+  local args=(--replay --rate "$rate")
+  [ -z "$to" ] || args+=(--to "$to")
+  "$here/run-step.sh" "$name" "${args[@]}" "$@"
+  STEP_DIR=$ROOT/runs/$name
+}
+
+# keep_database DB STEP_DIR HEAD: rename database dispatch, which STEP_DIR's step left, to DB and
+# record it.
+keep_database() {
+  parity_sql postgres "drop database if exists $1" >/dev/null
+  parity_sql postgres "alter database dispatch rename to $1" >/dev/null
+  jq -n --arg db "$1" --arg step "$2" --arg base "$base" --arg head "$3" --arg rate "$rate" --arg to "$to" \
+    '{database: $db, base: $base, head: $head, rate: $rate, to: $to, step: $step}' >"$records/$1.json"
+  note "kept the step's database as $1 ($2)"
+}
+
+# kept DB: the record of DB at this run's base, F and --to, whose database and step are there.
+kept() {
+  local rec=$records/$1.json
+  [ -f "$rec" ] && [ "$(jq -r .base "$rec")" = "$base" ] && [ "$(jq -r .rate "$rec")" = "$rate" ] &&
+    [ "$(jq -r .to "$rec")" = "$to" ] && [ -d "$(jq -r .step "$rec")" ] && ensure_started && database_exists "$1"
+}
+
+print_wait() { note "outbox wait of $1: $(jq -c '.replay.outbox_wait // "none"' "$1/meta.json")"; }
+
+# compare: loadgen recipients-parity on the kept base and head, by their records; answers its exit
+# status.
+compare() {
+  local db base_step head_step rc=0
+  for db in "$base_db" "$head_db"; do
+    [ -f "$records/$db.json" ] || die "no record of database $db in $records: run its step first"
+  done
+  base_step=$(jq -er .step "$records/$base_db.json")
+  head_step=$(jq -er .step "$records/$head_db.json")
+  "$stack" loadgen recipients-parity -base-db "$base_db" -head-db "$head_db" -base-step "$base_step" -head-step "$head_step" \
+    -out "$out/parity.json" >"$out/parity.txt" || rc=$?
+  cat -- "$out/parity.txt"
+  note "comparison of $base_db and $head_db: exit $rc ($out/parity.txt, $out/parity.json)"
+  return "$rc"
+}
+
+# --- the latency figures measured again ---------------------------------------------------------------
+
+parity_now() {
+  if [ -n "${LOADTEST_PARITY_CLOCK:-}" ]; then
+    cat -- "$LOADTEST_PARITY_CLOCK"
+  else
+    date +%s
+  fi
+}
+
+latency_runs() {
+  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each first="" i side now name dir
+  local -a bases heads
+  [ -f "$state" ] || printf '{}\n' >"$state"
+  for figure in ${figures//,/ }; do
+    case $figure in
+      writes) need=23400 each=3960 ;;
+      answers) need=28080 each=4680 ;;
+    esac
+    if [ "$(jq -r --arg f "$figure" '.[$f].done // false' "$state")" = true ]; then
+      note "figure $figure: its six runs finished in an earlier Job ($state); skipped"
+      continue
+    fi
+    now=$(parity_now)
+    if ((now + need > deadline)); then
+      note "figure $figure needs about $need s for its six runs and this Job has $((deadline - now)) s left: it goes in a further Job of the same manifest on the same PVC"
+      exit 3
+    fi
+    first=${first:-$figure}
+    json_set "$state" '.[$f] = {done: false, base: [], head: []}' --arg f "$figure"
+    bases=() heads=()
+    for i in 1 2 3; do
+      for side in base head; do
+        now=$(parity_now)
+        if ((now + each > deadline)); then
+          if [ "$first" = "$figure" ]; then
+            note "figure $figure, started first in this Job with time for its six runs, cannot finish: this Job has $((deadline - now)) s left for its next run of about $each s. Stop, and tell the architect rather than start another Job"
+            exit 4
+          fi
+          note "figure $figure stopped part way: its next run needs about $each s and this Job has $((deadline - now)) s left. A further Job runs it again from its first run"
+          exit 3
+        fi
+        if [ "$figure" = writes ]; then
+          if [ "$side" = base ]; then
+            name=$(next_step "parity-lat-base-${base:0:12}-$rate")
+            replay_step "$name" --dispatch-commit "$base"
+          else
+            name=$(next_step "parity-lat-head-${head:0:12}-$rate")
+            replay_step "$name"
+          fi
+          dir=$STEP_DIR
+        else
+          name=$(first_free "$out/answers-$side")
+          LOADTEST_REUSE_SEED=1 "$here/polls-limits.sh" "$base" "$head" "$name" --step "$side"
+          dir=$name/$side-polls
+        fi
+        if [ "$side" = base ]; then bases+=("$dir"); else heads+=("$dir"); fi
+        json_set "$state" '.[$f][$s] += [$d]' --arg f "$figure" --arg s "$side" --arg d "$dir"
+      done
+    done
+    json_set "$state" '.[$f].done = true' --arg f "$figure"
+    local rc=0
+    "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
+      IFS=,
+      printf '%s' "${bases[*]}"
+    )" -remeasure-head "$(
+      IFS=,
+      printf '%s' "${heads[*]}"
+    )" >"$out/latency-$figure.txt" || rc=$?
+    cat -- "$out/latency-$figure.txt"
+    note "figure $figure measured again: exit $rc ($out/latency-$figure.txt)"
+  done
+}
+
+# json_set FILE FILTER [JQ_ARGS...]: rewrite FILE through jq FILTER.
+json_set() {
+  local file=$1 filter=$2 tmp
+  shift 2
+  tmp=$(mktemp "$file.XXXXXX")
+  jq "$@" "$filter" "$file" >"$tmp" && mv -f -- "$tmp" "$file"
+}
+
+# answers_verdict: the verdict cell of the answers poll's row in the head polls step's server-latency
+# report.
+answers_verdict() {
+  local report=$out/polls/head-polls-latency.txt
+  [ -f "$report" ] || return 0
+  awk -v route='GET /api/v1/agents/{session_id}/answers' \
+    'index($0, "| " route " |") == 1 { n = split($0, cell, " \\| "); v = cell[n]; sub(/ \|$/, "", v); print v }' "$report"
+}
+
+case $mode in
+  compare-only)
+    "$stack" start
+    compare
+    exit
+    ;;
+  latency)
+    "$stack" start
+    latency_runs
+    exit 0
+    ;;
+esac
+
+if [ "$mode" = evidence ] || ! kept "$base_db"; then
+  prepare_build "$base"
+  [ "$mode" != evidence ] || seed_check "$TEMPLATE"
+fi
+if kept "$base_db"; then
+  note "the base's database $base_db and its step $(jq -r .step "$records/$base_db.json") are kept: reused"
+else
+  replay_step "$(next_step "parity-base-${base:0:12}-$rate")" --dispatch-commit "$base" --outbox-wait 15m
+  print_wait "$STEP_DIR"
+  note "replay.saturated of $STEP_DIR: $(jq -c '.replay.saturated' "$STEP_DIR/summary.json")"
+  keep_database "$base_db" "$STEP_DIR" ""
+fi
+[ "$mode" != base-only ] || exit 0
+
+prepare_build ""
+replay_step "$(next_step "parity-head-${head:0:12}-$rate")" --outbox-wait 15m
+print_wait "$STEP_DIR"
+note "replay.saturated of $STEP_DIR: $(jq -c '.replay.saturated' "$STEP_DIR/summary.json")"
+keep_database "$head_db" "$STEP_DIR" "$head"
+
+rc=0
+compare || rc=$?
+if [ "$mode" = evidence ]; then
+  polls_rc=0
+  "$here/polls-limits.sh" "$base" "$head" "$out/polls" || polls_rc=$?
+  note "polls-limits.sh exited $polls_rc ($out/polls)"
+  {
+    jq -e '[.latency[] | select(.head_over_limit)] | length > 0' "$out/parity.json" >/dev/null && echo writes
+    [ "$(answers_verdict)" = pass ] || echo answers
+  } >"$out/latency-figures.txt" || true
+  note "figures the head exceeds its limit on, to measure again with --latency: $(paste -sd, "$out/latency-figures.txt" | sed 's/^$/none/')"
+fi
+exit "$rc"

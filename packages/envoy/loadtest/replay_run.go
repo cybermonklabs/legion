@@ -216,20 +216,187 @@ type replayRun struct {
 	cpu           replayCPU
 	meta          replayMetaRecord
 	endRead       chan struct{}
+
+	// seedMaxEventID is the highest event id the database held before the first action
+	// (prepareReplay); the run's own events are above it.
+	seedMaxEventID int64
+	// outboxPoll, outboxQuiet and outboxBound pace the outbox wait (waitOutbox): how often it
+	// polls, how long the outbox must owe nothing on end, and how long it waits at most, 0 for no
+	// wait at all.
+	outboxPoll, outboxQuiet, outboxBound time.Duration
 }
 
-// prepareReplay reads public.loadtest_replay_ids over the stack's Postgres URL, matches the
-// client's copy of each document to the build under test (readBaseTexts) and records the run's
-// inputs: the seed dump, Dispatch's GOMAXPROCS and build. It runs before the window opens, so its
-// reads and any replan cost the measurement nothing.
+const (
+	// replayOutboxPollEvery and replayOutboxQuietFor pace a run's outbox wait.
+	replayOutboxPollEvery = 2 * time.Second
+	replayOutboxQuietFor  = 30 * time.Second
+)
+
+// replayOutboxTables are the delivery tables whose pending rows the outbox wait waits on, each
+// read where the build under test has it.
+var replayOutboxTables = []string{"delivery_intents", "comment_deliveries", "message_deliveries"}
+
+// replayOutboxPoll is one read of what the outbox still owes the run: the replayed events (above
+// the seed's highest id) with no published_at, by id, and each delivery table's pending rows.
+type replayOutboxPoll struct {
+	Unpublished []int64
+	Pending     map[string]int
+}
+
+func (p replayOutboxPoll) done() bool {
+	if len(p.Unpublished) > 0 {
+		return false
+	}
+	for _, n := range p.Pending {
+		if n > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// How an outbox wait ended (replayOutboxWait.Ended).
+const (
+	replayOutboxQuiet   = "quiet"
+	replayOutboxBound   = "bound"
+	replayOutboxStopped = "stopped"
+	replayOutboxUnread  = "unread"
+)
+
+// replayOutboxWait is meta.json's replay.outbox_wait: the bound, the seconds waited, how the wait
+// ended (quiet: the outbox owed nothing for replayOutboxQuietFor on end; bound: it still owed
+// something at the bound; stopped: the step stopped first; unread: no connection to poll on), the
+// polls and the polls that failed, and what the last poll that answered found: the replayed events
+// still unpublished and each delivery table's pending rows.
+type replayOutboxWait struct {
+	BoundS            float64        `json:"bound_s"`
+	WaitS             float64        `json:"wait_s"`
+	Ended             string         `json:"ended"`
+	Polls             int            `json:"polls"`
+	PollErrors        int            `json:"poll_errors"`
+	UnpublishedEvents int            `json:"unpublished_events"`
+	PendingRows       map[string]int `json:"pending_rows"`
+}
+
+// waitOutbox polls what the outbox still owes the run every outboxPoll, while the step's sessions
+// still run (a role's copy waits for its holder to answer), until it owes nothing for outboxQuiet
+// on end or until outboxBound has passed, and records the wait in meta.json's replay record. At
+// the bound it logs each event still unpublished.
+func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) (replayOutboxPoll, error)) *replayOutboxWait {
+	rec := &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), PendingRows: map[string]int{}}
+	start := time.Now()
+	end := start.Add(rr.outboxBound)
+	var last replayOutboxPoll
+	var quietSince time.Time
+	for {
+		poll, err := read(ctx)
+		rec.Polls++
+		now := time.Now()
+		switch {
+		case err != nil:
+			rec.PollErrors++
+			quietSince = time.Time{}
+			rr.lg.Printf("replay: outbox wait: poll %d: %v", rec.Polls, err)
+		case poll.done():
+			last = poll
+			if quietSince.IsZero() {
+				quietSince = now
+			}
+		default:
+			last = poll
+			quietSince = time.Time{}
+		}
+		if !quietSince.IsZero() && now.Sub(quietSince) >= rr.outboxQuiet {
+			rec.Ended = replayOutboxQuiet
+			break
+		}
+		if !now.Before(end) {
+			rec.Ended = replayOutboxBound
+			break
+		}
+		next := now.Add(rr.outboxPoll)
+		if next.After(end) {
+			next = end
+		}
+		if !sleepUntil(ctx, next) {
+			rec.Ended = replayOutboxStopped
+			break
+		}
+	}
+	rec.WaitS = time.Since(start).Seconds()
+	rec.UnpublishedEvents = len(last.Unpublished)
+	maps.Copy(rec.PendingRows, last.Pending)
+	rr.meta.OutboxWait = rec
+	rr.lg.Printf("replay: outbox wait ended %s after %.1f s and %d polls: %d replayed events unpublished, pending rows %v",
+		rec.Ended, rec.WaitS, rec.Polls, rec.UnpublishedEvents, rec.PendingRows)
+	if rec.Ended != replayOutboxQuiet && len(last.Unpublished) > 0 {
+		ids := make([]string, len(last.Unpublished))
+		for i, id := range last.Unpublished {
+			ids[i] = strconv.FormatInt(id, 10)
+		}
+		rr.lg.Printf("replay: outbox wait: events still unpublished at its end: %s", strings.Join(ids, ", "))
+	}
+	return rec
+}
+
+// waitStackOutbox runs the outbox wait on one connection of its own to the stack's database,
+// counting the pending rows of each delivery table the build under test has.
+func (rr *replayRun) waitStackOutbox(ctx context.Context) {
+	conn, err := pgx.Connect(ctx, rr.pg)
+	if err != nil {
+		rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
+		rr.lg.Printf("replay: outbox wait: postgres: %v; nothing was waited for", err)
+		return
+	}
+	defer conn.Close(context.Background())
+	var tables []string
+	for _, table := range replayOutboxTables {
+		var exists bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, table).Scan(&exists); err != nil {
+			rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
+			rr.lg.Printf("replay: outbox wait: look up %s: %v; nothing was waited for", table, err)
+			return
+		}
+		if exists {
+			tables = append(tables, table)
+		}
+	}
+	rr.waitOutbox(ctx, func(ctx context.Context) (replayOutboxPoll, error) {
+		p := replayOutboxPoll{Pending: map[string]int{}}
+		rows, err := conn.Query(ctx, `select id from public.events where id > $1 and published_at is null order by id`, rr.seedMaxEventID)
+		if err != nil {
+			return p, fmt.Errorf("unpublished events: %w", err)
+		}
+		if p.Unpublished, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+			return p, fmt.Errorf("unpublished events: %w", err)
+		}
+		for _, table := range tables {
+			var n int
+			if err := conn.QueryRow(ctx, `select count(*) from public.`+table+` where state = 'pending'`).Scan(&n); err != nil {
+				return p, fmt.Errorf("pending %s: %w", table, err)
+			}
+			p.Pending[table] = n
+		}
+		return p, nil
+	})
+}
+
+// prepareReplay reads the seed's highest event id and public.loadtest_replay_ids over the stack's
+// Postgres URL, matches the client's copy of each document to the build under test
+// (readBaseTexts) and records the run's inputs: the seed dump, Dispatch's GOMAXPROCS and build. It
+// runs before the window opens, so its reads and any replan cost the measurement nothing.
 func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	rs := st.cfg.replay
 	rr := &replayRun{setup: rs, futures: map[replayRef]*replayFuture{}, pid: st.cfg.ep.pids["dispatch"], pprof: st.cfg.ep.pprof, pg: st.cfg.ep.pg,
 		out: st.cfg.out, lg: st.lg, writes: map[string]*replayWriteCount{}, skipped: map[string]int{}, endRead: make(chan struct{}),
-		wrote: map[string]bool{}}
+		wrote: map[string]bool{}, outboxPoll: replayOutboxPollEvery, outboxQuiet: replayOutboxQuietFor, outboxBound: rs.opt.outboxWait}
 	conn, err := pgx.Connect(ctx, st.cfg.ep.pg)
 	if err != nil {
 		return fmt.Errorf("replay: postgres: %w", err)
+	}
+	if err := conn.QueryRow(ctx, `select coalesce(max(id), 0) from public.events`).Scan(&rr.seedMaxEventID); err != nil {
+		conn.Close(context.Background())
+		return fmt.Errorf("replay: read the seed's highest event id: %w", err)
 	}
 	rr.ids, err = readReplayIDs(ctx, conn)
 	conn.Close(context.Background())
@@ -257,10 +424,10 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 			}
 		}
 	}
-	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot())
-	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
+	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot(), rr.seedMaxEventID)
+	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; seed's highest event id %d; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
-		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)
+		len(rr.ids), rr.seedMaxEventID, rr.meta.Inputs.GOMAXPROCS)
 	st.replay = rr
 	return nil
 }
@@ -325,8 +492,9 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 // runReplay sends the plan: at the window start one /proc read of Dispatch and heap-start.pprof,
 // then each action at winStart + (offset - from) on its own goroutine, paced as a request
 // (pacer: its offset against when it was sent); at the window end heap-end.pprof and a /proc
-// read, then the drain, then the end state of the documents written. done closes once every
-// action has returned and the drain and the end state are read.
+// read, then the drain, then, under -replay-outbox-wait, the outbox wait (waitStackOutbox), then
+// the end state of the documents written and the run's id record (replay-ids.jsonl). done closes
+// once every action has returned and all of that is read and written.
 func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done <-chan struct{}) {
 	rr := st.replay
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
@@ -388,7 +556,11 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 		wg.Wait()
 		close(actionsDone)
 		<-endDone
+		if rr.outboxBound > 0 {
+			rr.waitStackOutbox(ctx)
+		}
 		rr.readEndState(a)
+		rr.writeIDRecord()
 	}()
 	return load, closed
 }

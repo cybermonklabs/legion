@@ -7,8 +7,9 @@
 # the bundle, the restored seed template), replay-prepare and its prepared templates, and the
 # `reset --replay` that resets database dispatch from one (cmd_reset_replay). Its functions call
 # stack.sh's own helpers (sql, spawn, start_dispatch, build_dispatch_at, loadgen) and common.sh's
-# (die, note, sha256_of, joined_sha256, pg_tool, and the part download and bundle verify that cluster.sh
-# shares with it: replay_fetch_parts, replay_get_bundle), which bash resolves when called, so stack.sh
+# (die, note, sha256_of, joined_sha256, pg_tool, replay_block_index_skip, and the part download and
+# bundle verify that cluster.sh shares with it: replay_fetch_parts, replay_get_bundle), which bash
+# resolves when called, so stack.sh
 # sources it before it defines them; its top-level constants read $here and $ROOT, which stack.sh
 # sets before the source line. $here, $ROOT, $BIN, $LOGS, $PGBIN, base_env and BUILT_TREE (set by
 # build_dispatch_at) are stack.sh's (SC2154).
@@ -61,7 +62,9 @@ owe() {
 
 # owed_work DB: sets OWED to the number of rows of work Dispatch still owes in DB and OWED_WHAT to
 # what they are, each table read only when it exists. At 0114 the settle timer is in memory, but every
-# durable document update writes a doc_settlements_pending row and settlement deletes it.
+# durable document update writes a doc_settlements_pending row and settlement deletes it. Its
+# count of unversioned document blocks leaves out what BLOCK_INDEX_SKIP names
+# (wait_block_index_backfill sets it for the seed it prepares).
 owed_work() {
   local db=$1 n
   OWED=0
@@ -79,7 +82,7 @@ owed_work() {
     owe "pending document settlements" "$(sql "$db" 'select count(*) from public.doc_settlements_pending')"
   fi
   if has_table "$db" document_block_versions; then
-    n=$(sql "$db" 'select count(*) from public.document_block_versions where version is null')
+    n=$(sql "$db" "select count(*) from public.document_block_versions where version is null${BLOCK_INDEX_SKIP:-}")
     owe "unversioned document blocks" "$n"
   fi
   if has_table "$db" block_grammar_owed; then
@@ -487,6 +490,7 @@ cmd_replay_prepare() {
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
   if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+    replay_move_ids "$db"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
@@ -500,6 +504,18 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
+  # The seed of 2026-10-26 created its project under the stack's shared bearer, which names no
+  # person, and a build at or after migration 20261111210103_projects_default_assignee_not_null
+  # refuses its LINUX project ("no issue of these project(s), and no person who created them,
+  # names somebody who has signed in"), so it cannot migrate the copy. A newer seed creates its
+  # project as seedPerson (replay_seed.go), so the copy names seedPerson as the creator of a project
+  # whose project.created event names no person, and records seedPerson as somebody who has signed
+  # in, the two facts that migration's fill reads. A copy that already names one is left as it is.
+  sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
+    update events set actor = actor || jsonb_build_object('owner', 'person-seed')
+    where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
+      and coalesce(actor->>'owner', '') = ''" >/dev/null
+  replay_move_ids "$db"
   stop_one nats
   start_nats
   start_listener
@@ -509,21 +525,7 @@ cmd_replay_prepare() {
   note "preparing $db: envoy-dispatch from $BUILD_COMMIT (migration $BUILD_MIGRATION) on the seed (migration $seed_migration); log $log"
   LOADTEST_PG_DIRECT=1 start_dispatch "$log" "$BIN/envoy-dispatch" "$db" 1800
   local backfill_started=$SECONDS
-  if has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; then
-    note "waiting for Dispatch's block-index backfill in $db (at most 3600 s)"
-    local deadline=$((SECONDS + 3600)) logged=$SECONDS pending
-    while :; do
-      pending=$(sql "$db" 'select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)')
-      [ "$pending" = 0 ] && break
-      running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
-      ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after 3600 s; see $log"
-      if ((SECONDS - logged >= 30)); then
-        note "block-index backfill: $pending entries owed after $((SECONDS - backfill_started)) s"
-        logged=$SECONDS
-      fi
-      sleep 2
-    done
-  fi
+  wait_block_index_backfill "$db" "$seed_sha" "$log" 3600
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
   wait_quiet "$db" "$log"
@@ -536,14 +538,61 @@ cmd_replay_prepare() {
   at=$(now_ns)
   jq -n --arg key "$BUILD_KEY" --arg commit "$BUILD_COMMIT" \
     --arg binary_sha "$(jq -r .dispatch_binary_sha256 "$BIN/envoy-dispatch.json")" --arg seed "$seed_sha" \
-    --argjson before "$seed_migration" --argjson after "$migration_after" \
+    --argjson before "$seed_migration" --argjson after "$migration_after" --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
       migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
-      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, created_at: $at, last_used_at: $at}' >"$rec"
+      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, block_index_excluded: $excluded,
+      created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared
+}
+
+# replay_move_ids DB: an older seed's id map and anchors moved into public under the names loadgen
+# reads, in DB (common.sh REPLAY_IDS_OLD_SQL, REPLAY_IDS_MOVE_SQL), saying so; a DB with the public
+# names is left as it is. replay-prepare runs it on the template it makes and on one it reuses,
+# since a template made before the move holds the old names.
+replay_move_ids() {
+  local old gone
+  old=$(sql "$1" "$REPLAY_IDS_OLD_SQL") || die "replay-prepare: reading where $1 keeps the seed's id map failed"
+  [ "$old" = t ] || return 0
+  sql "$1" "$REPLAY_IDS_MOVE_SQL" >/dev/null ||
+    die "replay-prepare: moving $1's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
+  gone=$(sql "$1" "$REPLAY_IDS_GONE_SQL") || die "replay-prepare: reading whether $1 keeps the schema loadtest failed"
+  note "replay-prepare: $1: $(replay_ids_moved_note "$gone")"
+}
+
+# wait_block_index_backfill DB SEED_SHA256 LOG BOUND_SECONDS: wait until Dispatch's block-index
+# backfill in DB owes nothing (document_block_versions with a null version and block_grammar_owed
+# both empty, the wait skipped where either table does not exist), at most BOUND_SECONDS, noting
+# what it owes every 30 s. The count leaves out the unindexable documents of the seed whose dump is
+# SEED_SHA256 (replay_block_index_skip), and only those. It sets BLOCK_INDEX_SKIP to that condition,
+# which owed_work adds too, and BLOCK_INDEX_EXCLUDED to the record of what it left out,
+# {seed_dump_sha256, artifact_ids}, or null.
+wait_block_index_backfill() {
+  local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
+  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
+  BLOCK_INDEX_EXCLUDED=null
+  if [ -n "$BLOCK_INDEX_SKIP" ]; then
+    BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$seed" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+      --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+    note "seed dump $seed: the block-index waits leave out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
+  fi
+  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
+  note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
+  deadline=$((SECONDS + bound))
+  while :; do
+    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.block_grammar_owed)")
+    [ "$pending" = 0 ] && break
+    running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
+    ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after $bound s; see $log"
+    if ((SECONDS - logged >= 30)); then
+      note "block-index backfill: $pending entries owed after $((SECONDS - started)) s"
+      logged=$SECONDS
+    fi
+    sleep 2
+  done
 }
 
 # block_index_owed DB: the block-index entries Dispatch owes in DB (document_block_versions with a

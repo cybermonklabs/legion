@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"math"
 	"os"
@@ -183,13 +184,85 @@ func TestCollectReplayMeta(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "replay", "last-reset.json"), []byte(`{"seed_dump_sha256":"abc","checksum":{"md5":"def"}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "bin", "envoy-dispatch.json"), []byte(`{"dispatch_commit":"35efd326","go_version":"go1.27.1"}`), 0o644)
 	t.Setenv("LOADTEST_GOMAXPROCS", "3")
-	m := collectReplayMeta(replayInputs{RateFactor: 0.1}, 0, root)
+	m := collectReplayMeta(replayInputs{RateFactor: 0.1}, 0, root, 0)
 	if m.Inputs.SeedDumpSHA256 != "abc" || m.Inputs.DispatchCommit != "35efd326" || m.Inputs.GOMAXPROCS != 3 || m.Inputs.RateFactor != 0.1 || !strings.Contains(string(m.LastReset), `"def"`) {
 		t.Fatalf("meta %+v", m)
 	}
-	m = collectReplayMeta(replayInputs{}, 0, t.TempDir())
+	m = collectReplayMeta(replayInputs{}, 0, t.TempDir(), 0)
 	if m.Inputs.SeedDumpSHA256 != "" || m.Inputs.DispatchCommit != "" || m.LastReset != nil {
 		t.Fatalf("meta without files %+v", m.Inputs)
+	}
+}
+
+// TestRecipientsParitySeedMaxEventIDInTheReplayRecord: collectReplayMeta writes the seed's highest
+// event id into meta.json's replay record as replay_seed_max_event_id, the bound above which the
+// parity comparison and the outbox wait read a run's own events.
+func TestRecipientsParitySeedMaxEventIDInTheReplayRecord(t *testing.T) {
+	m := collectReplayMeta(replayInputs{RateFactor: 0.2}, 0, t.TempDir(), 48213)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		SeedMax *int64 `json:"replay_seed_max_event_id"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.SeedMax == nil || *got.SeedMax != 48213 {
+		t.Fatalf("meta.json's replay record %s: want replay_seed_max_event_id 48213", b)
+	}
+	// A seed with no event writes 0, not nothing, so the comparison takes the record as one that
+	// names its bound.
+	b, err = json.Marshal(collectReplayMeta(replayInputs{}, 0, t.TempDir(), 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"replay_seed_max_event_id":0`) {
+		t.Fatalf("meta.json's replay record %s: want replay_seed_max_event_id 0", b)
+	}
+}
+
+// TestRecipientsParityIDRecord: the run's id record holds each id its own actions produced, as
+// (kind, logged id, local id), one JSON line each, sorted by kind and logged id; an action that
+// failed or never finished produced none. The parity comparison reads the lines back.
+func TestRecipientsParityIDRecord(t *testing.T) {
+	done := func(local string, ok bool) *replayFuture {
+		f := &replayFuture{done: make(chan struct{}), local: local, ok: ok}
+		close(f.done)
+		return f
+	}
+	rr := &replayRun{futures: map[replayRef]*replayFuture{
+		{idComment, "log-c2"}:   done("loc-c2", true),
+		{idArtifact, "log-d1"}:  done("loc-d1", true),
+		{idComment, "log-c1"}:   done("loc-c1", true),
+		{idMessage, "log-m1"}:   done("", false),
+		{idIssue, "LINUX-2000"}: {done: make(chan struct{})},
+	}}
+	var buf bytes.Buffer
+	if err := encodeReplayIDs(&buf, rr.idRecord()); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"kind":"artifact","logged_id":"log-d1","local_id":"loc-d1"}` + "\n" +
+		`{"kind":"comment","logged_id":"log-c1","local_id":"loc-c1"}` + "\n" +
+		`{"kind":"comment","logged_id":"log-c2","local_id":"loc-c2"}` + "\n"
+	if buf.String() != want {
+		t.Fatalf("the id record is\n%s\nwant\n%s", buf.String(), want)
+	}
+	rows, err := decodeReplayIDs(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRows := []replayIDRow{
+		{Kind: idArtifact, LoggedID: "log-d1", LocalID: "loc-d1"},
+		{Kind: idComment, LoggedID: "log-c1", LocalID: "loc-c1"},
+		{Kind: idComment, LoggedID: "log-c2", LocalID: "loc-c2"},
+	}
+	if !slices.Equal(rows, wantRows) {
+		t.Fatalf("read back %+v, want %+v", rows, wantRows)
+	}
+	if _, err := decodeReplayIDs(strings.NewReader(`{"kind":"comment","logged_id":"x"}` + "\n")); err == nil {
+		t.Fatal("a line without a local id was read")
 	}
 }
 
