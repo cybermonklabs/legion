@@ -34,8 +34,7 @@ const entry = fixture("email-autolinks-in-a-spec");
  *  it, so the two versions the past-version half of the row needs are the entry's own text. */
 const [firstBlock, ...insertedBlocks] = entry.markdown.trimEnd().split("\n\n");
 
-// @pr: The mailto family's only row: an address written into a spec is a link in the editor and in a past version.
-test("an email address written into a spec is a mailto link in the editor and in a past version @pr", async ({
+test("an email address written into a spec is a mailto link in the editor and in a past version", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
