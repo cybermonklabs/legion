@@ -36,7 +36,7 @@
 // it tries the board rank keys (RankLockOrder, migration 20261217112819), which a board move
 // between equal neighbours reads before it takes any lock (EarlierRankLockOrder); and
 // server_process_block_spans records that it writes each block text to document_block_spans as
-// well as to document_block_texts (migration 20261220163846), which the block texts' contract
+// well as to document_block_texts (migration 20261221061820), which the block texts' contract
 // migration C1 reads (store/testdata/block_texts_contract_1_drained.sql).
 package processes
 

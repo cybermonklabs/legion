@@ -404,7 +404,7 @@ const storeDeletes = [
 // pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
 // earlier scenario moved it, it would pass over every event of the next one below that id. The copy
 // of document_block_texts into document_block_spans keeps its state in one row (migration
-// 20261220163846), which the copy and the contract migration's constraints read, so the table is
+// 20261221061820), which the copy and the contract migration's constraints read, so the table is
 // never empty: its cursor and verification range name documents the reset deletes, and its
 // mismatches count their keys, so it is written back to what that migration seeds where
 // document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
@@ -457,7 +457,7 @@ const kept: Readonly<Record<string, string>> = {
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_block_spans:
-    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261220163846), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261221061820), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:

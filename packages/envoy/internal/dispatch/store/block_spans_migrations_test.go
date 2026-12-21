@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	blockSpansMigration     = 20261220163845
-	blockSpansCopyMigration = 20261220163846
+	blockSpansMigration     = 20261221061819
+	blockSpansCopyMigration = 20261221061820
 )
 
 // mainBlockTextsUpsert is an earlier release's upsert of document_block_texts, which that release
@@ -224,7 +224,7 @@ func readRegistryRows(t *testing.T, s *Store) registryRows {
 	return rows
 }
 
-// Migrations 20261220163845 (A) and 20261220163846 (B) run through the boot's runner
+// Migrations 20261221061819 (A) and 20261221061820 (B) run through the boot's runner
 // (Store.migrate, applyMigrationOnce), and the contract migrations C1 and C2 through its
 // pgmigrate.Locking.Exec under its migration key, each in a transaction of its own, over a
 // database whose document_block_texts holds rows. A version record the test refuses rolls back
@@ -322,8 +322,8 @@ func TestBlockSpansMigrationsRunThroughTheCurrentRunner(t *testing.T) {
 		version int
 		name    string
 	}{
-		{blockSpansMigration, "20261220163845_document_block_spans.up.sql"},
-		{blockSpansCopyMigration, "20261220163846_document_block_spans_copy.up.sql"},
+		{blockSpansMigration, "20261221061819_document_block_spans.up.sql"},
+		{blockSpansCopyMigration, "20261221061820_document_block_spans_copy.up.sql"},
 	} {
 		var name, checksum, appliedChecksum string
 		if err := s.Pool.QueryRow(ctx, `
@@ -1031,7 +1031,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 }
 
 // No migration of this change takes a lock on server_processes, which every page reads, above
-// ACCESS SHARE. Migrations 20261220163845 and 20261220163846 and the contract migrations C1 and C2
+// ACCESS SHARE. Migrations 20261221061819 and 20261221061820 and the contract migrations C1 and C2
 // each run through the runner's Locking.Exec, its first lock (FirstLockTables) included, in a
 // transaction of its own under the migration key, over a store migrated to just before the first.
 // Before each commits, its backend's rows of pg_locks are read: it holds SHARE UPDATE EXCLUSIVE on

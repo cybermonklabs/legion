@@ -30,7 +30,7 @@ type Database interface {
 // AsMainLeavesThem turns the block-text history of db into the shape main's build leaves it in, as
 // this release finds it when it is deployed: every text whole in document_block_texts and no row of
 // document_block_spans, no document owed a copy, since main's history was written before the
-// trigger that owes one existed, and the copy's row as migration 20261220163846 writes it over such
+// trigger that owes one existed, and the copy's row as migration 20261221061820 writes it over such
 // a table, its sweep to run. The writer of this build chooses which rows to write exactly as main's
 // does and only stores them otherwise, so a history this build wrote, with its spans removed, is
 // main's history of the same versions.

@@ -1,10 +1,10 @@
--- 20261220163845_document_block_spans.up.sql
+-- 20261221061819_document_block_spans.up.sql
 -- Expand-phase schema for bounding document_block_texts by storing each block text of a version
 -- either whole or as a rune span of a longer text of the same version (document_block_spans).
 --
 -- document_block_texts (0121) holds, for each version, the whole text of each block whose text
 -- changed and a row with no text for each block it dropped. This migration and
--- 20261220163846_document_block_spans_copy ship in the first of two releases that store the block
+-- 20261221061820_document_block_spans_copy ship in the first of two releases that store the block
 -- texts in document_block_spans in place of document_block_texts, as the store's rule splits a
 -- drop (store/README.md: make a schema change in two releases); the release after this one drops
 -- document_block_texts.
@@ -24,7 +24,7 @@
 -- deletes no row of document_block_texts, so the release before reads every block text while the
 -- release rolls and after a rollback. A write of document_block_texts by the release before makes
 -- the triggers name its document in document_block_spans_owed, or raise its generation there, in
--- the same transaction, and the copy (20261220163846's header) copies what they name.
+-- the same transaction, and the copy (20261221061820's header) copies what they name.
 --
 -- The release that drops document_block_texts carries two migrations, whose SQL is in
 -- internal/dispatch/store/testdata/ and which this release's tests apply. The first, C1
@@ -75,7 +75,7 @@
 -- drops document_block_texts with its triggers, owe_block_texts_copy(), document_block_spans_owed
 -- and document_block_spans_copy.
 --
--- TestBlockSpansMigrationsRunThroughTheCurrentRunner applies this migration and 20261220163846
+-- TestBlockSpansMigrationsRunThroughTheCurrentRunner applies this migration and 20261221061820
 -- through the boot's runner, and C1 and C2 through its pgmigrate.Locking.Exec, each in a
 -- transaction of its own, over a database whose document_block_texts holds rows. A failure rolls
 -- each of the four back whole, and a refused version record rolls back the statements of the
@@ -95,7 +95,7 @@
 --      row stays until it shuts down or the prune deletes it after processes.PruneAge, 10 minutes.
 --   3. Every pod of the Dispatch namespace (defaultDispatchNamespace,
 --      packages/envoy/infra/gcp/dispatch.go) that runs the Dispatch server, a terminating one
---      included, runs the image of a release that carries 20261220163845:
+--      included, runs the image of a release that carries 20261221061819:
 --        kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'
 --      This read sees a process whose row the prune deleted while its pod still serves.
 

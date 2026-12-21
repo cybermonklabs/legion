@@ -351,7 +351,7 @@ func requireSameSizing(t *testing.T, phase string, got, want sizedAnswers) {
 // of this build's replay statement against main's. The phases are: after the contract migrations;
 // a restore of the subject (storetest.Restore); and a later edit of the typed-blocks document
 // written to both, after C2 on the subject. A further row reads the window on a copy of the
-// oracle's history on a database migrated through the migration before 20261220163845 alone
+// oracle's history on a database migrated through the migration before 20261221061819 alone
 // (openBeforeTheBlockSpans), where document_block_texts alone holds the history.
 //
 // Not parallel: a census with its sizing installs the store's block schema in the process

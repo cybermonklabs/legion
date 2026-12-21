@@ -1,4 +1,4 @@
--- 20261220163846_document_block_spans_copy.up.sql
+-- 20261221061820_document_block_spans_copy.up.sql
 -- State row for the leased background copy and verification pass of document_block_texts into
 -- document_block_spans, and server_process_block_spans, the key-only table in which a process of
 -- this build registers, beside its server_processes row and in the same statement
@@ -14,7 +14,7 @@
 --
 -- The copy is the last arm of every block-index tick, under the lease block-index, so it needs no
 -- command and adds no lease. Each tick it copies the documents document_block_spans_owed
--- (20261220163845) names, then, while the copy row is sweeping, the next documents of
+-- (20261221061819) names, then, while the copy row is sweeping, the next documents of
 -- document_block_texts, and once that sweep reaches the end it sets copied_at and starts a
 -- verification sweep, which compares every key of document_block_texts with document_block_spans
 -- and sets verified_at at its end. A tick writes at most 20,000 rows, a batch at most 2,000 rows

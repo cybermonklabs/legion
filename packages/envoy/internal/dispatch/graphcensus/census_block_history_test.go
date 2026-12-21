@@ -24,7 +24,7 @@ var censusLockOff = flag.Bool("census-lock-off", false,
 	"take the census of the block-history tests without its lock of the block history, which they must fail under")
 
 // blockSpansMigration is the migration that makes document_block_history and document_block_spans.
-const blockSpansMigration = 20261220163845
+const blockSpansMigration = 20261221061819
 
 // openBeforeTheBlockSpans is a store on a new database migrated through the migration before
 // blockSpansMigration alone: the schema a release before the block-text rule leaves, where
