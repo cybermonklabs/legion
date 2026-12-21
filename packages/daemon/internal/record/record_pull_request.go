@@ -140,9 +140,10 @@ type PullRequest struct {
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
 	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) GitHub reported for the pull request: a
-	// deciding review not after it was submitted before one already processed, and records nothing.
-	// A comment, or anyone else's review, decides nothing and leaves it as it is. It lasts as long
+	// or an account with write access to the repository) that the workflow core consumed for the
+	// pull request in a review round its task stood in or was held from: a deciding review not after
+	// it was submitted before one already processed, and records nothing. A comment, anyone else's
+	// review, and any review outside such a round (INFRA-3570 S3) leave it as it is. It lasts as long
 	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
 	// request is open; a new generation deletes one that is not.
 	ReviewSeen ReviewOrder
