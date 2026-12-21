@@ -1677,10 +1677,10 @@ const retireVector = "array_fill(0.1::real, array[1536])::vector"
 // left, and passes of the production limit drain the kind.
 //
 // Both of the pass's statements are held to their plans as well: the delete reaches each row
-// through embeddings_pkey keyed on the row's own id, and the walk reads the owner keys through
-// embeddings_window_owner. A plan that reads every whole-text row of the kind instead is the
-// one INFRA-988 measured at 25 minutes a pass. Every kind of wholeTextOwners is checked, since
-// each reads an owner key prefix of its own.
+// through embeddings_pkey keyed on the row's own id, and the walk reads the owner keys through an
+// index keyed on them (windowOwnerIndexes). A plan that reads every whole-text row of the kind
+// instead is the one INFRA-988 measured at 25 minutes a pass. Every kind of wholeTextOwners is
+// checked, since each reads an owner key prefix of its own.
 func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -2081,24 +2081,36 @@ func requireRetireByPrimaryKey(t *testing.T, database *store.Store, owner wholeT
 	}
 }
 
+// windowOwnerIndexes are the indexes the walk over a kind's window owners may read. The seek index
+// of an owner repair (store.EmbeddingsWindowOwnerSeekIndex) qualifies as embeddings_window_owner
+// does: it is partial on the same window kinds and leads its key with the same two columns, the
+// kind and the owner key, adding the window's id after them, so it holds the owner keys in the
+// walk's order.
+var windowOwnerIndexes = []string{"embeddings_window_owner", store.EmbeddingsWindowOwnerSeekIndex}
+
 // requireOwnersReadTheWindowIndex fails unless the walk over this kind's window owners reads
-// them through embeddings_window_owner, keyed on that index's own first key column, and reads
-// the embeddings table through no sequential scan. What that catches is a walk the index cannot
-// serve at all, such as one naming its window kind as a parameter, which the index's partial
-// predicate then refuses. It does not catch the 195 ms plan owners records, a parallel
-// sequential scan and a sort, because sequential scans are off here and the planner takes the
-// index whenever it can; check k4 of the issue's Verification document measures that plan.
+// them through an index of windowOwnerIndexes, each index it reads keyed on that index's own first
+// key column, and reads the embeddings table through no sequential scan. What that catches is a
+// walk neither index can serve at all, such as one naming its window kind as a parameter, which
+// their partial predicate then refuses. It does not catch the 195 ms plan owners records, a
+// parallel sequential scan and a sort, because sequential scans are off here and the planner
+// takes an index whenever it can; check k4 of the issue's Verification document measures that
+// plan.
 //
 // Whether the walk takes the order the index already holds, or reads the kind's windows and
 // sorts them, is not stated here: a fixture of a few dozen windows is one page, which the
-// planner reads whole through a bitmap of this index and sorts whatever the statement asks
+// planner reads whole through a bitmap of the index and sorts whatever the statement asks
 // for, so a plan of it answers that question for the fixture and not for the statement.
 func requireOwnersReadTheWindowIndex(t *testing.T, database *store.Store, owner wholeTextOwner) {
 	t.Helper()
 	plan := explainPlan(t, database, owner.owners(), "", blockIndexRetireBatch)
 	subject := "the walk over the " + owner.windowKind + " owners"
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan,
-		"embeddings_window_owner", subject, explaintest.CondRequired)
+	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, explaintest.AnyIndex, subject, explaintest.CondRequired)
+	if !slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+		return slices.Contains(windowOwnerIndexes, scan.Index)
+	}) {
+		t.Errorf("%s searches no index of %v:\n%s", subject, windowOwnerIndexes, plan)
+	}
 	if explaintest.SeqScansRelation(t, plan, "embeddings") {
 		t.Errorf("%s reads embeddings whole:\n%s", subject, plan)
 	}
