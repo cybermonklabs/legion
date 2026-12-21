@@ -1748,7 +1748,7 @@ type Deps struct {
 	// Such a task names no phase, so no phase drops it, and its text says whether the issue is
 	// closed and that the retro moves it nowhere, which is false once a todo takes the issue into a
 	// new run or a next change takes it into a new generation (workflow's EndOpenRetro, with its
-	// cause) or the merger's return sends it back into its steps (workflow's endRetroAtReturn);
+	// cause) or its task leaves its merge (workflow's endRetroBesideMerge);
 	// once the retro has ended any way, nothing of it is owed: false drops it
 	// rather than sends it. It is asked only about the task of such a retro. nil holds every
 	// delivery.
