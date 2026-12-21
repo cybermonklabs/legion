@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnlyWalk
+import Cores.Workflow.TestingFrame
 
 /-!
 # Over every step: a task is made done only through the settle of the attestations
@@ -15,8 +16,10 @@ approval or rejection in `settleRound`), and it makes no task done that does not
 function keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done tasks is the settle's finish, through its
 gate (`KeepsDone.finishPass`), and whose only writer of a passed head (`passAttested`) is a move of a task that no gate
 of the walk made done: the reference's own task in rule 17 and the reviewer's round (`Reached`), the task an own pull
-request's event names, which stands at its implementation step, and the settle's move of a task that runs. A report
-reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
+request's event names, which stands at its implementation step, and the settle's move of a task that runs. The testing
+decision (`decideTesting`) moves on or back only a task that runs, and the tester's evidence it writes
+(`settleTesterEvidence`) sets a verdict only on an entry that holds none, so it keeps every pass the walk reads
+(`Reached.testerEvidence`). A report reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
 -/
 
 namespace Workflow
@@ -116,6 +119,96 @@ merge. -/
 def Reached (s : State) (st : Stepping) : Prop := ∃ a, NoNew s a ∧ KeepsDone a st
 
 theorem NoNew.reached {s : State} {x : Stepping} (h : NoNew s x) : Reached s x := ⟨x, h, h.toKeeps⟩
+
+/-- A stepping the walk reached, after a write that keeps the walk from every reference. -/
+theorem Reached.of_keeps {s : State} {x y : Stepping} (h : Reached s x) (hk : ∀ a, KeepsDone a x → KeepsDone a y) :
+    Reached s y := by
+  obtain ⟨a, ha, hx⟩ := h
+  exact ⟨a, ha, hk a hx⟩
+
+/-- Every attester's pass a state holds stays in evidence that keeps each of its passes. -/
+theorem attested_of_passes {s : State} {E : List Attestation}
+    (he : ∀ e ∈ s.evidence, e.verdict = VerdictPass → e ∈ E) {id head : String} (hA : AttestedAtHead s id head) :
+    AttestedAtHead { s with evidence := E } id head := by
+  intro X hX k hk hp hin
+  obtain ⟨e, he', h1, h2, h3, h4, h5, h6⟩ := hA X hX k hk hp
+    (by first
+      | exact hin
+      | rwa [attestedInputs_shape (s := { s with evidence := E }) (s' := s) rfl rfl rfl] at hin)
+  exact ⟨e, he e he' h4, h1, h2, h3, h4, h5, h6⟩
+
+/-- The tester's evidence (`settleTesterEvidence`) writes a verdict only on an entry that holds none: each entry that
+holds one stays at its index. -/
+theorem settleTesterEvidence_verdict (q : Stepping) (ti : Nat) (row : Row) (entry : Run) (fails : Bool) (k : Nat)
+    (x : Attestation) (hk : q.s.evidence[k]? = some x) (hx : x.verdict ≠ "") :
+    (settleTesterEvidence q ti row entry fails).s.evidence[k]? = some x := by
+  unfold settleTesterEvidence
+  simp only [Id.run_bind, Id.run_pure]
+  refine (SettleFrame.forIn_pos (β := Stepping × Nat) _ _ _
+    (fun n y => y.2 = n ∧ ∀ k (x : Attestation), q.s.evidence[k]? = some x → x.verdict ≠ "" →
+      y.1.s.evidence[k]? = some x) ?h0 ?hs).2 k x hk hx
+  case h0 => exact ⟨rfl, fun _ _ h _ => h⟩
+  case hs =>
+    rintro n _ ⟨st', i⟩ ⟨hi, hb⟩
+    dsimp only at hi hb ⊢
+    subst hi
+    split
+    · exact ⟨_, rfl, rfl, hb⟩
+    · rename_i hc
+      have hv : (q.s.evidence.getD i default).verdict = "" :=
+        TestingFrame.eq_of_not_bne fun h' => hc (by rw [h', Bool.or_true])
+      refine ⟨_, rfl, rfl, fun j y hj hy => ?_⟩
+      try dsimp only
+      by_cases hji : j = i
+      · subst hji
+        rw [List.getD_eq_getElem?_getD, hj, Option.getD_some] at hv
+        exact absurd hv hy
+      · rw [List.getElem?_set_ne (Ne.symm hji)]
+        exact hb j y hj hy
+
+/-- The tester's evidence keeps a stepping the walk reached: the walk reaches it from the reference with that
+evidence, which holds every pass the reference holds (`settleTesterEvidence_verdict`), so a task the gate made done
+keeps its attesters' passes. -/
+theorem Reached.testerEvidence {s : State} {q : Stepping} (h : Reached s q) (ti : Nat) (row : Row) (entry : Run)
+    (fails : Bool) : Reached s (settleTesterEvidence q ti row entry fails) := by
+  obtain ⟨a, ha, hk⟩ := h
+  obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+  have hpass : ∀ e ∈ a.s.evidence, e.verdict = VerdictPass → e ∈ E := by
+    intro e he hp
+    rw [← hk.2.2.1] at he
+    obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem he
+    have h1 := settleTesterEvidence_verdict q ti row entry fails j _ (List.getElem?_eq_getElem hj)
+      fun h0 => absurd (hp.symm.trans h0) (by decide)
+    rw [hE] at h1
+    exact List.mem_of_getElem? h1
+  rw [hE]
+  refine ⟨{ a with s.evidence := E }, NoNew.same ha rfl rfl, hk.1, hk.2.1, rfl, hk.2.2.2.1, fun i => ?_⟩
+  obtain ⟨hsh, hd⟩ := hk.task i
+  refine ⟨hsh, fun hD => ?_⟩
+  rcases hd hD with h1 | h1 | h1 | h1
+  · exact Or.inl h1
+  · exact Or.inr (Or.inl h1)
+  · exact Or.inr (Or.inr (Or.inl h1))
+  · exact Or.inr (Or.inr (Or.inr (attested_of_passes hpass h1)))
+
+/-- Each write of the testing decision of the task at `ti` keeps a stepping the walk reached: its notices, asks, told
+marks, pending bounds and the time a task moved keep the tasks, the evidence and the plan; the tester's evidence keeps
+every pass (`Reached.testerEvidence`); and it moves on or back a task whose tester's report stands, which runs
+(`TestingFrame.standingTester_ok`), so no gate of the walk made it done. -/
+theorem testingReached (s : State) (st : Stepping) (ti : Nat) : TestingFrame.Keeps (Reached s) st ti where
+  emit := fun _ _ _ h => h.of_keeps fun _ hx => KeepsDone.emit hx
+  told := fun _ _ h => h.of_keeps fun _ hx => KeepsDone.mk hx rfl rfl rfl
+  bounds := fun _ _ h => h.of_keeps fun _ hx => KeepsDone.mk hx rfl rfl rfl
+  evidence := fun _ row entry fails _ h => h.testerEvidence ti row entry fails
+  movedAt := fun _ _ h => h.of_keeps fun _ hx => KeepsDone.mk hx rfl rfl rfl
+  moveOn := fun q _ _ _ hq hS _ h => by
+    have hrun := (TestingFrame.standingTester_ok hS).2.1
+    rw [← hq] at hrun
+    exact h.of_keeps fun _ hx => KeepsDone.moveOn hx fun hd => absurd (hrun.symm.trans hd) (by decide)
+  returnWork := fun q _ _ _ _ _ hq hS _ _ _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    rw [← hq] at hlt
+    exact h.of_keeps fun _ hx => KeepsDone.returnWork hx hlt
 
 end DoneOnly
 
@@ -235,6 +328,7 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
   | settleRound row before at' c n w hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)
+  | testing hp => exact TestingFrame.decideTesting_keeps (testingReached s _ _) (pre_noNew hN hp).reached _
   | plain f hq hr ih =>
     obtain ⟨a, ha, hk⟩ := ih
     exact ⟨a, ha, KeepsDone.emit hk⟩
@@ -353,6 +447,15 @@ theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 
+/-- The `testing` event: each write of its decisions keeps a stepping the walk reached from the input
+(`testingReached`), as do the settle of the attestations and the drop of a pending bound. -/
+theorem doneOut_testing (s : State) (at_ : Core.Time) (e : TestingEvent) (hN : (s.tasks.map (·.id)).Nodup) :
+    DoneOut s (testingEvent s at_ e) :=
+  TestingFrame.testingEvent_keeps (Reached s) (DoneOut s) s at_ e (NoNew.refl hN [] at_).reached
+    (fun st ti _ => testingReached s st ti) (fun _ h => h.of_keeps fun _ hx => KeepsDone.settleAttestations hx)
+    (fun _ _ h => h.of_keeps fun _ hx => KeepsDone.mk hx rfl rfl rfl)
+    (fun _ h => by obtain ⟨a, ha, hk⟩ := h; exact doneOut_keeps ha hk)
+
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
   unfold step
@@ -383,7 +486,10 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventTesting) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact doneOut_testing _ _ _ hN
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact doneOut_same hN []
 
 /-! ## The statement -/
@@ -437,5 +543,9 @@ theorem done_only_through_attestation_coverage :
 info: 'Workflow.done_only_through_attestation_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms done_only_through_attestation_coverage
+/-- info: 'Workflow.DoneOnly.testingReached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneOnly.testingReached
+/-- info: 'Workflow.doneOut_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms doneOut_testing
 
 end Workflow

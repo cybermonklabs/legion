@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKeptWalk
+import Cores.Workflow.TestingFrame
 
 /-!
 # 7a(3) over every step and every run: on a plan that does not attest, a task is made done only past its last step
@@ -7,7 +8,8 @@ import Cores.Workflow.DoneKeptWalk
 does not attest, makes a task done only where it stands past its last step (`DoneKept.UnattestedDonePastLast`). Each
 event's output is a stepping the walk (`DoneKeptWalk.lean`) reaches from the input (`PastOut`): before a taken report
 moves its task, rule 17 changes no task's place or state (`C5Reach.Pre.kept`), so the move's return reads its task as
-the input holds it. `run_done_as_r7` is 7a(1) and 7a(3) at each step of every run.
+the input holds it; the testing decision (`decideTesting`, of a report and of the `testing` event) moves on or back only
+a task that runs, which is not done (`testingKeepsPast`). `run_done_as_r7` is 7a(1) and 7a(3) at each step of every run.
 -/
 
 namespace Workflow
@@ -122,6 +124,25 @@ theorem pre_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : 
   exact ⟨⟨hN, hn.2.1, length_of_shape hn.2.2.1, fun i => ⟨getD_shape hn.2.2.1 i, fun hd => Or.inl ((hs i) ▸ hd)⟩⟩,
     hs⟩
 
+/-- Each write of the testing decision of the task at `ti` keeps the walk from any reference: its writes beside the
+move keep the tasks and the plan, and it moves on or back a task whose tester's report stands, which runs
+(`TestingFrame.standingTester_ok`) and so is not done. -/
+theorem testingKeepsPast (a st : Stepping) (ti : Nat) : TestingFrame.Keeps (KeepsPast a) st ti where
+  emit := fun _ _ _ h => KeepsPast.emit h
+  told := fun _ _ h => KeepsPast.mk h rfl rfl
+  bounds := fun _ _ h => KeepsPast.mk h rfl rfl
+  evidence := fun q row entry fails _ h => by
+    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
+    rw [hE]
+    exact KeepsPast.mk h rfl rfl
+  movedAt := fun _ _ h => KeepsPast.mk h rfl rfl
+  moveOn := fun _ _ _ _ _ _ _ h => KeepsPast.moveOn h
+  returnWork := fun q _ _ _ _ _ hq hS _ _ _ h => by
+    have hlt := TestingFrame.standing_lt hS
+    have hrun := (TestingFrame.standingTester_ok hS).2.1
+    rw [← hq] at hlt hrun
+    exact KeepsPast.returnWork h hlt fun hd => absurd (hrun.symm.trans hd) (by decide)
+
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, which
 stands in the list. -/
 theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
@@ -135,6 +156,7 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | settleRound row before at' c n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
+  | testing hp => exact TestingFrame.decideTesting_keeps (testingKeepsPast (ref s) _ _) (pre_past hN hp).1 _
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
@@ -237,6 +259,14 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 
+/-- The `testing` event: each write of its decisions keeps the walk from the input (`testingKeepsPast`), as do the
+settle of the attestations and the drop of a pending bound. -/
+theorem pastOut_testing (s : State) (at_ : Core.Time) (e : TestingEvent) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (testingEvent s at_ e) :=
+  TestingFrame.testingEvent_keeps (KeepsPast (ref s)) (PastOut s) s at_ e (KeepsPast.refl _ hN)
+    (fun st ti _ => testingKeepsPast (ref s) st ti) (fun _ h => KeepsPast.settleAttestations h)
+    (fun _ _ h => KeepsPast.mk h rfl rfl) (fun _ h => pastOut_of h)
+
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
   unfold step
@@ -267,7 +297,10 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventTesting) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_testing _ _ _ hN
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 
 end DoneKept
@@ -288,5 +321,9 @@ theorem run_done_as_r7 : RunDoneAsR7 step := by
 #guard_msgs in #print axioms unattested_done_past_last
 /-- info: 'Workflow.run_done_as_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_done_as_r7
+/-- info: 'Workflow.DoneKept.testingKeepsPast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneKept.testingKeepsPast
+/-- info: 'Workflow.DoneKept.pastOut_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms DoneKept.pastOut_testing
 
 end Workflow
