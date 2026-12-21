@@ -120,6 +120,11 @@ daemon_go_main() {
   pg_user=$(id -un)
   psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d postgres \
     -c 'ALTER ROLE legion_test SUPERUSER'
+  # CI's servers hold no vector in template1, so the Dispatch migration that creates it runs as the
+  # test login, which then owns it, and the store's vector tests read that owner. legion-testpg puts
+  # vector in template1 as the cluster's superuser, so this server drops that copy to match CI's.
+  psql -Xq -v ON_ERROR_STOP=1 -h "$LEGION_TESTPG_DIR/sockets" -p 5433 -U "$pg_user" -d template1 \
+    -c 'DROP EXTENSION vector'
   legion-testpg stop
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
     --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start

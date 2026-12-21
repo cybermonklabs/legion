@@ -24,11 +24,28 @@ name: Image Publish
 #                              label with the tree's recipe hash, the gate
 #                              .github/scripts/check-image-trigger-paths.sh pins, and its build job
 #                              reads the computed input that script lists beside it. Each run
-#                              prints the digest it pushed. A pull request that changes a recipe
-#                              dispatches this file on its branch and moves the row onto that digest
-#                              in a later push of the same pull request: rule 10 refuses the pull
+#                              prints the digest it pushed, and its attest job attests that digest
+#                              as signed by ci-image-build.yaml. A pull request that changes the
+#                              browser or pgvector-textsearch recipe dispatches this file on its
+#                              branch, then runs
+#                              `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`
+#                              and pushes what it wrote: pin-built moves the row and every tracked
+#                              file that pins its old digest or tag only after each registered
+#                              platform carries the tree's recipe and `gh attestation verify`
+#                              accepts the digest as attested by this repository's
+#                              ci-image-build.yaml on a GitHub-hosted runner, at any ref of this
+#                              repository for those two rows and at main for the tar-build row
+#                              (ci_images.BUILT_IMAGES' source_ref). So a browser or
+#                              pgvector-textsearch pin's provenance names the ref and commit that
+#                              built it, which need not be on main. Rule 10 refuses the pull
 #                              request until then, and this repository has no workflow that pushes
-#                              the row for it.
+#                              the row for it. tar-build is built on main alone: a change that
+#                              moves its recipe keeps the row's digest, which rule 10 admits at
+#                              the change base's digest, and after it merges, a change of its own
+#                              runs pin-built on the digest the push to main printed.
+#   tar-build-recipe-tag       tags the tar-build image the tar-build-image call built on main
+#                              with its recipe (ci_images.recipe_tag), which a later push to main
+#                              reuses while the row still pins an older recipe's image.
 #
 # The worker image is not here: .github/workflows/release.yaml publishes it on each push to main
 # that reaches its inputs, and .github/workflows/worker-image.yaml publishes it on a dispatch, as
@@ -38,9 +55,12 @@ name: Image Publish
 # On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
 # says so) and a package that holds every row copies nothing, so a run that has nothing to publish
 # ends in its reads, and no input of any image can be left out of a filter. A dispatch of any
-# branch publishes that branch's recipes and copies its rows: the way a pull request that changes a
-# recipe, or adds a row, gets the digest it pins before it merges
-# (`gh workflow run image-publish.yaml --ref <branch>`).
+# branch publishes that branch's browser and pgvector-textsearch recipes and copies its rows: the
+# way a pull request that changes one of those recipes, or adds a row, gets the digest it pins
+# before it merges (`gh workflow run image-publish.yaml --ref <branch>`). A dispatch of main
+# (`gh workflow run image-publish.yaml --ref main`) also publishes the tar-build image whatever
+# recipe its row's image carries: the way a tar-build pin that main did not build gets a digest
+# main built and attested.
 on:
   push:
     branches: [main]
@@ -118,9 +138,45 @@ jobs:
       dockerfile: .github/nats-hub/nats-hub.Dockerfile
       context: .github/nats-hub
 
+  # tar-build is built on main alone (ci_images.BUILT_IMAGES' source_ref), and ci_images.py
+  # refuses it in the build's prepare job on any other ref. This `if:` skips the call on such a
+  # ref, so a branch dispatch that builds the other three images ends green.
   tar-build-image:
+    name: tar-build-image (main only)
+    if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-image-build.yaml
     permissions: *image-build
     with:
       dockerfile: .github/tar-build/tar-build.Dockerfile
       context: .github/tar-build
+
+  # The tar-build row keeps its digest until a change of its own moves it, so after a recipe change
+  # merges, every push to main would build tar-build again. This tags the image the call built
+  # with its recipe (ci_images.recipe_tag), which the next push's prepare job reuses; an image the
+  # call reused from the row is left untagged, since another ref may have built it.
+  tar-build-recipe-tag:
+    needs: tar-build-image
+    runs-on: ubuntu-24.04
+    # A sparse checkout, crane's install, a login and one tag: the 2-minute floor.
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: ./.github/actions/install-crane
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the image this run built with its recipe
+        env:
+          DIGEST: ${{ needs.tar-build-image.outputs.digest }}
+          REF: ${{ needs.tar-build-image.outputs.ref }}
+        run: |
+          tag=$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/ci_images.py recipe-tag .github/tar-build/tar-build.Dockerfile "$DIGEST")
+          if [ -n "$tag" ]; then crane tag "$REF" "$tag"; else echo "$DIGEST is the row's own digest, so this run built nothing to tag"; fi

@@ -402,13 +402,16 @@ def images_targets():
     # of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
-    # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
-    # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
+    # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
+    # admits a row only main builds at the digest the change base pins, which it reads from
+    # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
         args = ["package"],
-        data = _CI_IMAGES_PACKAGE_DATA,
+        data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
+        env = {"CI_IMAGES_BASE_STATE": "$(rlocationpath @ci_images_base//:base)"},
         tags = ["requires-network"],
         tools = _PYYAML,
     )
