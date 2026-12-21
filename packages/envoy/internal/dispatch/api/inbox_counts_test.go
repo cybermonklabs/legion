@@ -457,6 +457,11 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	}
 	checkUnread(public, true)
 	checkUnread(private, true)
+	seedMember(t, database, deps, "bob", "restricted", "")
+	if page := getMyReplies(t, handler, "bob", "?limit=1"); page.Total != 0 || len(page.Rows) != 0 {
+		t.Errorf("a restricted member with no project access saw %d rows and a reply count of %d", len(page.Rows), page.Total)
+	}
+	seedMember(t, database, deps, "bob", "full", "")
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	for _, query := range []string{"?limit=1", "?state=inbox"} {
 		page := getMyReplies(t, handler, "bob", query)

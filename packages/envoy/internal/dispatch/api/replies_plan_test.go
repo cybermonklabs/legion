@@ -74,6 +74,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		noSortOn string
 	}{
 		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
+		{"the unread count with public projects only", myRepliesPublicUnreadCountQuery, replyArgs()[:1], "user_threads_unread", "user_threads", ""},
 		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
 		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
@@ -144,6 +145,26 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the generic public unread count reads only the index", func(t *testing.T) {
+		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+myRepliesPublicUnreadCountQuery).ReadAll()
+		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
+		}
+		planJSON := results[0].Rows[0][0]
+		found := false
+		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, planJSON)) {
+			if node.Relation != "user_threads" {
+				continue
+			}
+			if node.Type != "Index Only Scan" || node.Index != "user_threads_unread" {
+				t.Fatalf("generic unread count reads user_threads outside its covering index:\n%s", planJSON)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("generic unread count did not read user_threads:\n%s", planJSON)
+		}
+	})
 }
 
 // planSortKeys is the Sort Key of every Sort node of planJSON, at any depth, as the plan writes it.
