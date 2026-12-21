@@ -331,6 +331,19 @@ type providerConfig struct {
 	google *oidctest.Issuer
 	// secondCluster is WithSecondCluster's issuer; nil names the one cluster issuer alone.
 	secondCluster *oidctest.Issuer
+	// pairs and handovers are WithSessionClaims's; nil pairs no account and declares no handover,
+	// as a broker with BROKER_SESSION_ACCOUNT_PAIRS and BROKER_SESSION_HANDOVERS unset does.
+	pairs     [][2]string
+	handovers []oauthstore.SessionHandover
+}
+
+// WithSessionClaims gives the provider's own store the account pairs and declared handovers its
+// session-name claim reads, as cmd/cipherd sets them from BROKER_SESSION_ACCOUNT_PAIRS and
+// BROKER_SESSION_HANDOVERS before the broker serves (oauthstore.Store.SetSessionPairs,
+// SetSessionHandovers). Each pair's principals are spelled as the kubernetes identity provider
+// spells an account.
+func WithSessionClaims(pairs [][2]string, handovers []oauthstore.SessionHandover) ProviderOption {
+	return func(c *providerConfig) { c.pairs, c.handovers = pairs, handovers }
 }
 
 // WithSecondCluster names second beside the provider's own cluster issuer, as a broker with
@@ -969,6 +982,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	oauthStore := oauthstore.New(st.Pool)
 	oauthStore.Reused = enrollments.RevokeReusedCredential
+	oauthStore.SetSessionPairs(config.pairs)
+	oauthStore.SetSessionHandovers(config.handovers)
 	secret, err := oauthStore.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)

@@ -441,10 +441,10 @@ type PodEvidence struct {
 // in one statement, only when the transient write applies: both columns are written, or, for a
 // verified with no Issuer, both are cleared, so no earlier pod's evidence outlives a write of a
 // pod whose issuer the broker could not name. Old broker writers omit those columns and neither
-// require nor erase them. The same statement clears the binding's child pod and parent session
-// (PodSessionChild): a registrar's registration of a name a session pod's child bound makes it an
-// ordinary binding of that registrar's, so the registration alone decides which pods write under
-// it, and the child's own pod no longer does unless the registration is of that pod.
+// require nor erase them. The row's write itself clears the binding's child pod and parent session
+// (migration 0067's trigger, PodSessionChild): a registrar's registration of a name a session
+// pod's child bound makes it an ordinary binding of that registrar's, so the registration alone
+// decides which pods write under it.
 func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
 	if registrar == "" {
 		return PodSessionRegistration{}, errors.New("register the pod's session name: the write names no registrar, and a registration naming none admits nothing")
@@ -468,8 +468,7 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verifi
 		if verified.Issuer != "" {
 			account, issuer = &verified.Account, &verified.Issuer
 		}
-		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4,
-			child_pod_uid = null, parent_session = null
+		_, err = s.db(txCtx).Exec(txCtx, `update pod_session_registrars set verified_account = $3, verified_issuer = $4
 			where session_name = $1 and registrar = $2`, session, registrar, account, issuer)
 	}
 	if err == nil {
@@ -647,16 +646,22 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // (childSessionShape). Such an id is random, so no pod can name it before its minter uses it: a pod
 // cannot bind as its child, and so take for good, a name another registrar or a person will use. A
 // name of any other shape, which can be known in advance (a role name such as `implementer-g1`, a
-// name a person types), is no child.
+// name a person types), is no child. Nor is a name a declared handover names
+// (SetSessionHandovers), which is a moving session's id and so known in advance: a child carries
+// its parent's registrar, which could match the declaration's and hand the child a name its target
+// was declared to take.
 //
 // A name whose binding (pod_session_registrars) records it as a child of this pod and this parent
 // is admitted under the parent's registrar. A name with any other binding is refused: it belongs to
-// the registrar that bound it, and only that registrar's registration of a pod admits the pod. A
-// name with no binding is admitted only when nothing has used it: no principal holds it, live or
-// lapsed (oauth_session_bindings, which a box's and every other trade's claim writes), and no pod
-// has a registration of it, which a broker of a build before registrars wrote without binding the
-// name. Its first trade then binds it to the parent's registrar as this pod's child, so it is that
-// pod's for good: another pod of the same account, which the claim reads as the same principal, is
+// the registrar that bound it, and only that registrar's registration of a pod admits the pod. Any
+// write of a registration of the name, of any pod and by a broker of any build, clears the child
+// marks (migration 0067's trigger on oauth_pod_sessions), so a name a registrar has registered is
+// no child again, also once that registration lapses and is swept. A name with no binding is
+// admitted only when nothing has used it: no principal holds it, live or lapsed
+// (oauth_session_bindings, which a box's and every other trade's claim writes), and no pod has a
+// registration of it, which a broker of a build before registrars wrote without binding the name.
+// Its first trade then binds it to the parent's registrar as this pod's child, so it is that pod's
+// for good: another pod of the same account, which the claim reads as the same principal, is
 // refused it, and the pod trades under it only while its parent's registration is live. That
 // binding's insert conflicts, on the table's primary key, with any other write's first binding of
 // the name, so of two first trades of one name the second finds the first's binding and is
@@ -666,11 +671,17 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // first reports whether this trade wrote the name's binding, so the exchange logs a child's first
 // trade once it commits.
 //
-// The claim that follows in the same transaction (BindExchangeSession) still decides who the name
-// belongs to, so a name the configuration fixes or reserves is refused there; the provider asks
-// nothing of this for such a name.
+// The reads above take no lock on the name's claim, so a principal can claim the name between
+// them and the claim that follows in the same transaction (BindExchangeSession). The exchange
+// therefore makes a child's claim with ExchangeClaim.Own, which takes only a name no principal
+// holds or one the pod's own principal holds, and never one by an account pair or a declared
+// handover. A name the configuration fixes or reserves is refused there; the provider asks nothing
+// of this for such a name.
 func (s *Store) PodSessionChild(ctx context.Context, podUID, session string) (registrar, parent string, first bool, err error) {
 	if !childSessionShape.MatchString(session) {
+		return "", "", false, nil
+	}
+	if _, declared := s.sessionHandovers[session]; declared {
 		return "", "", false, nil
 	}
 	rows, err := s.db(ctx).Query(ctx, `select p.session, p.registrar

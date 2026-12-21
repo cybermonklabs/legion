@@ -1762,6 +1762,7 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	fixed = p.reservations[name] == session.Principal
 	claim := oauthstore.ExchangeClaim{
 		Session: name, Principal: session.Principal, Fixed: fixed, Expires: expires, Registrar: session.Registrar,
+		Own: session.ChildOf != "",
 	}
 	if keyHolder != "" {
 		claim.Key, claim.KeyHolder = proved, keyHolder

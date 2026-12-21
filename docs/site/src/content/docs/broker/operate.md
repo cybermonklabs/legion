@@ -937,24 +937,31 @@ subagent's process or an `omp -p` review, is a session of its own, under a fresh
 registrar registered. The token exchange admits the pod's trade under such a name while the pod
 holds exactly one live registration that names no key and that its registrar has not released,
 as a session watch registers a session pod's one session. It admits it only for a name shaped as
-Oh My Pi mints a session's id, a lowercase UUID, that no registrar has bound, that no principal
-holds, live or lapsed, and that the configuration neither fixes nor reserves. Such an id is
-random, so no pod can bind as its child a name that another registrar or a person will use
-before they use it; a name of any other shape, such as a role name, is no child. The first such
-trade binds the name in `pod_session_registrars` to that registration's registrar, and records
-the pod and the session it is a child of (migration 0067). From then on the name is that pod's:
-the pod trades under it while its registration of that session is live, and another pod is
-refused it, `pod_session_not_registered:`. So a child ends with its pod's registration: a
-release or a lapse of that registration refuses every child of it, a registration of the pod
-for another session admits none of them, and a new registration of the same pod and session
-admits them again. A child's token names the subject, person, service and projects the pod's
-own token names, writes no registration of its own, and never gains `issue-create`. A pod whose
-registration names a key, as each role of a Legion issue pod has, or that holds two registrations
-that name none, trades for no child. A registrar's own registration of a child's name, of any pod, makes
-the binding an ordinary one of that registrar's, so that registration alone decides which pods
-write under it. The broker logs a child's first trade at INFO, `broker: bound a session pod's
-child session name under its session's registration`, naming the principal, the pod, the
-session, the parent session and the registrar.
+Oh My Pi mints a session's id, a lowercase UUID, that no registrar has bound, that no
+registration names, that no principal holds, live or lapsed, that no declared handover names
+(`BROKER_SESSION_HANDOVERS`, whose names are moving sessions' ids), and that the configuration
+neither fixes nor reserves. Such an id is random, so no pod can bind as its child a name that
+another registrar or a person will use before they use it; a name of any other shape, such as a
+role name, is no child. A session pod mounts no Kubernetes token, so it cannot read another
+pod's recorded id from that pod's annotation. The first such trade binds the name in
+`pod_session_registrars` to that registration's registrar, and records the pod and the session
+it is a child of (migration 0067). From then on the name is that pod's: the pod trades under it
+while its registration of that session is live, and another pod is refused it,
+`pod_session_not_registered:`. So a child ends with its pod's registration: a release or a lapse
+of that registration refuses every child of it, a registration of the pod for another session
+admits none of them, and a new registration of the same pod and session admits them again. A
+child's claim on its name takes only a name no principal holds or one the pod's own account
+holds, never one by an account pair or a declared handover, so a principal that claims the name
+first keeps it and the child is refused as for a held name. A child's token names the subject,
+person, service and projects the pod's own token names, writes no registration of its own, and
+never gains `issue-create`. A pod whose registration names a key, as each role of a Legion issue
+pod has, or that holds two registrations that name none, trades for no child. Any write of a
+registration of a child's name, of any pod and by a broker of any build, makes the binding an
+ordinary one of its registrar's (a trigger on `oauth_pod_sessions` clears the child marks), so
+that registration alone decides which pods write under it, also once it lapses and is swept. The
+broker logs a child's first trade at INFO, `broker: bound a session pod's child session name
+under its session's registration`, naming the principal, the pod, the session, the parent
+session and the registrar.
 
 The token exchange refuses a pod's trade under a live registration that another registrar wrote,
 or under a name bound to no registrar, `invalid_grant`, with a description that begins
@@ -1081,8 +1088,10 @@ exchange then honours.
 Rolling the broker back past the release that brought migration 0067 ends every session pod's
 child sessions and admits nothing more: an older broker reads a child's binding as an ordinary
 binding with no registration, so it refuses each child's trade `pod_session_not_registered:`,
-which the client trades again on, and its registrations neither read nor clear the two columns.
-A roll forward finds each child's binding as it stood, so the children trade again.
+which the client trades again on. The migration's trigger stays and clears a child's marks at
+any registration of its name that an older replica writes, while the broker rolls or after a
+rollback, so a roll forward finds each child's binding as it stood, unless a registrar registered
+its name meanwhile, and the children trade again.
 Rolling the broker back past the release in which each key says who decides its requests leaves
 the column `requests.judge_until` in place, which an older broker never reads, so a request the
 newer broker held for the judge is an ordinary card on the older one. An older broker also refuses

@@ -135,6 +135,12 @@ type ExchangeClaim struct {
 	// no fixed or reserved name, and a fixed claim never reaches it. Ending the enrollment refuses
 	// the next such trade and ends no token already minted, which lives to its own expiry.
 	Key, KeyHolder string
+	// Own is a claim that takes only a name no principal holds, or one its claimant holds, live
+	// or lapsed: never one another principal holds, lapsed or not, by an account pair or a
+	// declared handover. The exchange makes a session pod's child's claim with it
+	// (PodSessionChild), whose name it judged unused with no lock on its claim, so a principal that
+	// claimed the name meanwhile keeps it, and the child is refused as a held name is.
+	Own bool
 }
 
 // SessionHolder answers the principal the name's row records, its hold live or lapsed, or "" for a
@@ -210,7 +216,7 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
 	handover, listed := s.sessionHandovers[session]
-	declared := listed && claim.Registrar != "" && !fixed && handover.To == principal && handover.Registrar == claim.Registrar
+	declared := listed && claim.Registrar != "" && !fixed && !claim.Own && handover.To == principal && handover.Registrar == claim.Registrar
 	from := ""
 	if declared {
 		from = handover.From
@@ -240,6 +246,9 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		if inserted.RowsAffected() == 1 {
 			return SessionTake{}, nil
 		}
+	}
+	if claim.Own && holder != principal {
+		return SessionTake{}, fmt.Errorf("%w: %s", ErrSessionHeld, session)
 	}
 	_, reserved := s.Reserved[session]
 	if claim.Key != "" && holder == claim.KeyHolder && holder != principal && !fixed && !reserved {
