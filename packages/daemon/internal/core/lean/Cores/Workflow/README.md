@@ -141,9 +141,13 @@ control `handler_join_off_main`), and a fail there of work on main lets the join
 head its report decides at (`engineMoveOn`, `handler_pass_head_on_main`, its control `handler_pass_head_off_main`).
 Such a report passes only as the core's `reportFails` reads it: a report that names a failed input and is no pass is a
 fail (`engineReportPasses`, `reportPasses_core`, `handler_named_fail_on_main`); a fail returns only the inputs whose
-work is off main (`engineReturnAttested`, `handler_mixed_fail_on_main`); and the report of an attester whose join is
-stale, or whose own pull request left its joined head, joins it again unless it fails work on main alone
-(`engineReportStale`, `engineRequeueJoin`, `handler_stale_report_on_main`). Each has its `_off_main` control.
+work is off main (`engineReturnAttested`, `handler_mixed_fail_on_main`); the report of an attester whose join is stale,
+or whose own pull request left its joined head, leaves it waiting for its attestation unless it fails work on main
+alone, and the fact's settle joins it again at its first attesting step (`engineReportStale`,
+`handler_stale_report_on_main`); fail evidence beside a request for changes, which may be GitHub's alone, leaves an
+attester that implements nothing waiting likewise (`handler_request_fail_on_main`, its implementer guard
+`handler_request_fail_implementer`); and the review history takes the commit the accepted report names, not the
+reviewer's own review on GitHub (`engineRecordReport`, `handler_history_on_main`). Each has its `_off_main` control.
 Between two acts of `mid` a ready task can stand idle with nothing owed (its start owed to the fact) and hold its agent
 until its hand-off. The stop of a lost role and the hold of a start on the issue's children are holds, which
 `AtWrites NoHolds` takes at every write of the fact, its acts', `mid`'s and `post`'s.

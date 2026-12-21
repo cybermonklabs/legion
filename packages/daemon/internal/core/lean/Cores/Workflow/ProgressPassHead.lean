@@ -1168,27 +1168,29 @@ theorem Ph.enginePassAttestedByReport {st : Stepping} {t : Task} {entry : Int64}
     Ph (enginePassAttestedByReport st t entry) :=
   good_engineReadsToPasses _ _ h
 
-/-- The engine's new join of a stale report (`engineRequeueJoin`) writes a task alone, no evidence. -/
-theorem Ph.engineRequeueJoin {st : Stepping} {ti : Nat} (h : Ph st) : Opt Ph (engineRequeueJoin st ti) := by
-  unfold Workflow.engineRequeueJoin
+/-- The record of the accepted report (`engineRecordReport`) writes a row alone, no evidence. -/
+theorem Ph.engineRecordReport {st : Stepping} {t : Task} {row : Row} (h : Ph st) :
+    Ph (engineRecordReport st t row).1 := by
+  unfold Workflow.engineRecordReport
   dsimp only
   split
-  · intro x hx
-    cases hx
-  · exact opt_some h
+  · exact h
+  · exact h
 
 theorem Ph.engineByReport {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt Ph (engineByReport st ti row) := by
   unfold Workflow.engineByReport
   dsimp only
   split
-  · exact opt_some h
+  · exact opt_some (Ph.engineWait h)
   · split
-    · exact Ph.engineRequeueJoin h
+    · exact opt_some h
     · split
-      · exact Ph.engineMoveOn (Ph.enginePassAttestedByReport h)
+      · exact opt_some (Ph.engineWait h)
       · split
-        · exact Ph.engineMoveOn h
-        · exact Ph.engineReturnWork h
+        · exact Ph.engineMoveOn (Ph.enginePassAttestedByReport (Ph.engineRecordReport h))
+        · split
+          · exact Ph.engineMoveOn (Ph.engineRecordReport h)
+          · exact Ph.engineReturnWork (Ph.engineRecordReport h)
 
 /-- The engine's settle by the report (`engineSettleByReport`): a tell, then the report's decision. -/
 theorem Ph.engineSettleByReport {st : Stepping} {ti : Nat} {row : Row} {r : Round} (h : Ph st) :
