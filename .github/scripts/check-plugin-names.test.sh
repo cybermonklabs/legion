@@ -9,7 +9,7 @@
 # script into it, so the script under test is the file CI runs: it resolves its root from its own
 # path, which the symlink puts at the fixture root. No case runs the checker over this
 # repository's own tree: the target //.github/scripts:check_plugin_names does ("Check no current
-# file names the pre-split Oh My Pi plugin"), in a test leg of ci.yaml, on every change, so a case
+# file names the pre-split Oh My Pi plugin"), in a test leg of ci.yaml, in every merge group, so a case
 # here would only run that same check a second time in the same CI run.
 #
 # Run from anywhere: .github/scripts/check-plugin-names.test.sh
