@@ -62,6 +62,9 @@ type Requester struct {
 type Decision struct {
 	// Outcome is Automatic, Approval or Deny.
 	Outcome string
+	// Kind distinguishes a Cedar judge decision from a person's approval.
+	// It is "automatic", "judge" or "person", and empty for a denial or a tag decision.
+	Kind string
 	// Approver is who decides an Approval: the owner's email, or record.AnyoneApprover for a
 	// shared secret.
 	Approver string

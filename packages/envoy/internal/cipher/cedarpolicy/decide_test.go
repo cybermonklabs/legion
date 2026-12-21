@@ -1,0 +1,228 @@
+package cedarpolicy
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+func appRows(policies ...policyrev.PolicyRow) policyrev.Rows {
+	return policyrev.Rows{
+		Credentials: []policyrev.CredentialRow{
+			{Name: "github.a", StoreID: "secret/a", Attributes: policyrev.CredentialAttributes{Kind: "github-app", Owner: "shared", Tier: "human", AppID: "123", Accounts: []string{"acme"}}},
+			{Name: "github.b", StoreID: "secret/b", Attributes: policyrev.CredentialAttributes{Kind: "github-app", Owner: "bob@example.com", Tier: "human", AppID: "456"}},
+		},
+		Profiles: []policyrev.ProfileRow{{Name: "github.a.read", Credential: "github.a"}}, Policies: policies,
+	}
+}
+
+func permit(id, text string) policyrev.PolicyRow {
+	return policyrev.PolicyRow{ID: id, Effect: "permit", Text: text}
+}
+func forbid(id, text string) policyrev.PolicyRow {
+	return policyrev.PolicyRow{ID: id, Effect: "forbid", Text: text}
+}
+
+func compiledFor(t *testing.T, rows policyrev.Rows) *Compiled {
+	t.Helper()
+	c, err := Compile(12, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func checkAnswer(t *testing.T, c *Compiled, r Request, kind string, ids ...string) {
+	t.Helper()
+	a := c.Authorize(r)
+	if a.Err != nil || len(a.Errors) != 0 || a.Kind != kind || !slices.Equal(a.Policies, ids) {
+		t.Fatalf("Authorize(%+v) = %+v; want %q %v", r, a, kind, ids)
+	}
+}
+
+func TestCedarTargetAndPrincipalDecisions(t *testing.T) {
+	c := compiledFor(t, appRows(
+		permit("pulls", `permit(principal,action == Action::"use", resource == Credential::"github.a") when { context.decision == "automatic" && context.target has repository && context.target.repository in GitHubAccount::"acme" && context.target has requestType && ["pull_requests:read"].containsAll(context.target.requestType) };`),
+		permit("google", `permit(principal,action == Action::"use", resource == Credential::"github.a") when { context.decision == "automatic" && context.target has googleScope && context.target.googleScope == "test.read" };`),
+		permit("proxy", `permit(principal,action == Action::"use", resource == Credential::"github.a") when { context.decision == "automatic" && context.target has host && context.target.host == "api.example.com" && context.target has method && context.target.method == "GET" && context.target has path && context.target.path like "/allowed/*" };`),
+		permit("person-login", `permit(principal == Person::"bob@example.com", action == Action::"use", resource == Credential::"github.b") when { context.decision == "person" };`),
+	))
+	workload := policy.Requester{Holder: "account:worker", Operator: "bob@example.com"}
+	for _, tc := range []struct {
+		name     string
+		target   Target
+		kind, id string
+	}{
+		{"repository and permission", Target{Repository: "acme/widgets", RequestType: []string{"pull_requests:read"}}, "automatic", "pulls"},
+		{"other repository", Target{Repository: "other/widgets", RequestType: []string{"pull_requests:read"}}, "", ""},
+		{"other permission", Target{Repository: "acme/widgets", RequestType: []string{"pull_requests:write"}}, "", ""},
+		{"google scope", Target{GoogleScope: "test.read"}, "automatic", "google"},
+		{"other google scope", Target{GoogleScope: "test.write"}, "", ""},
+		{"proxy", Target{Host: "api.example.com", Method: "GET", Path: "/allowed/item"}, "automatic", "proxy"},
+		{"other host", Target{Host: "other.example.com", Method: "GET", Path: "/allowed/item"}, "", ""},
+		{"other method", Target{Host: "api.example.com", Method: "POST", Path: "/allowed/item"}, "", ""},
+		{"other path", Target{Host: "api.example.com", Method: "GET", Path: "/denied/item"}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var ids []string
+			if tc.id != "" {
+				ids = []string{tc.id}
+			}
+			checkAnswer(t, c, Request{Action: policy.ActionUse, Name: "github.a", Requester: workload, Target: tc.target}, tc.kind, ids...)
+		})
+	}
+	r := Request{Action: policy.ActionUse, Name: "github.b", Requester: workload}
+	checkAnswer(t, c, r, "")
+	r.Requester.Person = true
+	checkAnswer(t, c, r, "person", "person-login")
+}
+
+func TestCedarFloorsJudgeAndApproval(t *testing.T) {
+	rows := appRows(
+		permit("auto", `permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "automatic" };`),
+		forbid("person-floor", `forbid(principal, action == Action::"use", resource == Profile::"github.a.read") unless { context.decision == "person" };`),
+		permit("person", `permit(principal, action == Action::"use", resource in Credential::"github.a") when { context.decision == "person" };`),
+		permit("judge", `@judgeSeconds("60") permit(principal, action == Action::"use", resource in Credential::"github.b") when { context.decision == "judge" && context.lifetime <= duration("60s") };`),
+		permit("judge-fallback", `permit(principal, action == Action::"use", resource == Credential::"github.b") when { context.decision == "person" };`),
+		permit("shared-approval", `permit(principal, action == Action::"approve", resource == Credential::"github.a") when { context.decision == "automatic" };`),
+	)
+	c := compiledFor(t, rows)
+	bob := policy.Requester{Person: true, Operator: "bob@example.com"}
+	checkAnswer(t, c, Request{Action: policy.ActionUse, Name: "github.a.read", Requester: bob}, "person", "person")
+	checkAnswer(t, c, Request{Action: "approve", Name: "github.a", Requester: bob}, "automatic", "shared-approval")
+	r := Request{Action: policy.ActionUse, Name: "github.b", Requester: bob, Lifetime: policy.Lifetime{Seconds: 60}}
+	checkAnswer(t, c, r, "person", "judge-fallback")
+	r.JudgeAsked = true
+	checkAnswer(t, c, r, "judge", "judge")
+	r.Lifetime.Seconds++
+	checkAnswer(t, c, r, "person", "judge-fallback")
+	rows.Policies = rows.Policies[:4]
+	r.JudgeAsked = false
+	checkAnswer(t, compiledFor(t, rows), r, "")
+}
+
+func TestCedarAuthorityAndAppField(t *testing.T) {
+	const actions = `[Action::"introspect", Action::"login", Action::"enrol", Action::"register", Action::"operate", Action::"connect"]`
+	c := compiledFor(t, appRows(
+		permit("authority", `permit(principal == Workload::"account:operator", action in `+actions+`, resource == Broker::"cipher");`),
+		permit("admin", `permit(principal == Person::"bob@example.com", action == Action::"administer", resource == Broker::"cipher");`),
+		permit("app-op", `permit(principal == Workload::"account:operator", action == Action::"app-operation", resource == Credential::"github.a") when {context.target has operation && context.target.operation == "installations"};`),
+		permit("field", `permit(principal == Person::"bob@example.com", action == Action::"app-field", resource == Credential::"github.b");`),
+	))
+	operator := policy.Requester{Holder: "account:operator"}
+	bob := policy.Requester{Person: true, Operator: "bob@example.com"}
+	for _, a := range []policy.Action{"introspect", "login", "enrol", "register", "operate", "connect", "app-operation", "administer"} {
+		t.Run(string(a), func(t *testing.T) {
+			r := Request{Action: a, ResourceType: "Broker", Name: "cipher", Requester: operator}
+			id := "authority"
+			switch a {
+			case "app-operation":
+				r.ResourceType, r.Name, r.Target.Operation = "Credential", "github.a", "installations"
+				id = "app-op"
+			case "administer":
+				r.Requester = bob
+				id = "admin"
+			}
+			checkAnswer(t, c, r, "automatic", id)
+			r.Requester = policy.Requester{Holder: "account:other"}
+			if a == "administer" {
+				if a := c.Authorize(r); a.Err == nil || a.Kind != "" {
+					t.Fatalf("administer as workload: %+v", a)
+				}
+				r.Requester = policy.Requester{Person: true, Operator: "other@example.com"}
+			}
+			checkAnswer(t, c, r, "")
+		})
+	}
+	r := Request{Action: policy.ActionAppField, Name: "github.b", Requester: bob}
+	checkAnswer(t, c, r, "automatic", "field")
+	r.Requester.Operator = "other@example.com"
+	checkAnswer(t, c, r, "")
+	r.Requester = bob
+	r.Name = "github.a"
+	checkAnswer(t, c, r, "")
+}
+
+func TestNoPolicyRefusesEverything(t *testing.T) {
+	c := compiledFor(t, appRows())
+	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}, JudgeAsked: true}
+	checkAnswer(t, c, r, "")
+}
+
+func TestProfileProjectState(t *testing.T) {
+	rows := appRows(permit("project", `permit(principal, action == Action::"use", resource is Profile) when { resource.projectState == "private" && principal.projects.contains(resource.project) };`))
+	rows.Credentials[0].Attributes.Project = "INFRA"
+	c := compiledFor(t, rows)
+	r := Request{Action: policy.ActionUse, Name: "github.a.read", Requester: policy.Requester{Holder: "account:worker", Projects: []string{"INFRA"}, ProjectStates: map[string]policy.ProjectState{"INFRA": policy.ProjectPrivate}}}
+	checkAnswer(t, c, r, "automatic", "project")
+	r.Requester.Projects = nil
+	checkAnswer(t, c, r, "")
+	r.Requester.ProjectStates = nil
+	if a := c.Authorize(r); a.Err == nil || a.Kind != "" {
+		t.Fatalf("missing project state: %+v", a)
+	}
+}
+
+type staleDirectory struct{}
+
+func (staleDirectory) Membership(group, login string) (bool, bool) {
+	return group == "g@example.com" && login == "bob@example.com", false
+}
+
+func TestStaleGroupTwoEvaluations(t *testing.T) {
+	p := permit("group", `permit(principal in Group::"g@example.com",action == Action::"use",resource) when {context.decision == "automatic"};`)
+	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}, Groups: staleDirectory{}}
+	c := compiledFor(t, appRows(p))
+	a := c.Authorize(r)
+	if a.Kind != "" || Label(a, LabelFacts{}) != policy.ReasonRequesterGroupUnread {
+		t.Fatalf("stale-only permission: %+v", a)
+	}
+	c = compiledFor(t, appRows(p, permit("person", `permit(principal,action == Action::"use",resource) when {context.decision == "person"};`)))
+	checkAnswer(t, c, r, "person", "person")
+}
+
+func TestLabelOrder(t *testing.T) {
+	r := policy.Requester{Restricted: true, Named: []string{"OTHER"}, ProjectStates: map[string]policy.ProjectState{"OTHER": policy.ProjectPrivate, "P": policy.ProjectMissing}}
+	f := LabelFacts{Requester: r, Attributes: policyrev.CredentialAttributes{Project: "P", ProjectChannels: "alerts"}}
+	a := Answer{StaleWouldAllow: true}
+	if got := Label(a, f); got != policy.ReasonRestrictedMember {
+		t.Fatal(got)
+	}
+	f.Requester.Restricted = false
+	if got := Label(a, f); got != policy.ReasonRequesterGroupUnread {
+		t.Fatal(got)
+	}
+	a.StaleWouldAllow = false
+	if got := Label(a, f); got != policy.ReasonProjectMissing {
+		t.Fatal(got)
+	}
+	r.ProjectStates["P"] = policy.ProjectPrivate
+	if got := Label(a, f); got != policy.ReasonProjectNotNamed {
+		t.Fatal(got)
+	}
+	f.Requester.Projects = []string{"P"}
+	if got := Label(a, f); got != policy.ReasonProjectChannelsNeedAirlock {
+		t.Fatal(got)
+	}
+	f.Attributes.Proxied = true
+	if got := Label(a, f); got != policy.ReasonNoPolicyPermits {
+		t.Fatal(got)
+	}
+}
+
+func TestSnapshotSharedApproval(t *testing.T) {
+	s, err := NewSnapshot(12, appRows(permit("approval", `permit(principal,action == Action::"use",resource == Profile::"github.a.read") when {context.decision == "person"};`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Decide(policy.ActionUse, "github.a.read", policy.Requester{Person: true, Operator: "bob@example.com"}, policy.Lifetime{}, policy.Target{}, false, nil)
+	if err != nil || d.Outcome != policy.Approval || d.Approver != record.AnyoneApprover || !slices.Equal(d.Policies, []string{"approval"}) {
+		t.Fatalf("decision=%+v err=%v", d, err)
+	}
+	if err := record.CheckDecider(record.KindAgentSecret, d.Approver, "", "other@example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,50 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cedarpolicy",
+    srcs = [
+        "annotations.go",
+        "decide.go",
+        "doc.go",
+        "entities.go",
+        "floor.go",
+        "label.go",
+        "parse.go",
+        "schema.go",
+        "snapshot.go",
+    ],
+    embedsrcs = ["schema.cedarschema"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/ghreqtype",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
+        "@com_github_cedar_policy_cedar_go//:cedar-go",
+        "@com_github_cedar_policy_cedar_go//ast",
+        "@com_github_cedar_policy_cedar_go//types",
+        "@com_github_cedar_policy_cedar_go//x/exp/ast",
+        "@com_github_cedar_policy_cedar_go//x/exp/schema",
+        "@com_github_cedar_policy_cedar_go//x/exp/schema/ast",
+        "@com_github_cedar_policy_cedar_go//x/exp/schema/resolved",
+        "@com_github_cedar_policy_cedar_go//x/exp/schema/validate",
+    ],
+)
+
+go_test(
+    name = "cedarpolicy_test",
+    srcs = [
+        "decide_test.go",
+        "floor_test.go",
+        "parse_test.go",
+        "schema_test.go",
+        "snapshot_test.go",
+    ],
+    embed = [":cedarpolicy"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/record",
+    ],
+)
