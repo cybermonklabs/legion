@@ -289,6 +289,36 @@ func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	}
 }
 
+func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
+		Tasks: []PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}}}, minute(0))
+
+	older := acceptedAt(uuid.NewString(), commitOf("e"))
+	older.Place, older.StartedAt = new(3), new(minute(0))
+	proven := daemon
+	proven.Proven = true
+	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		return PutStep(ctx, tx, older, proven, minute(1))
+	}); err != nil {
+		t.Fatalf("record the older proven run: %v", err)
+	}
+	selected, err := AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != older.ID ||
+		!selected[0].MadeBy.Proven || selected[0].Result != ResultPassed {
+		t.Fatalf("acceptance before the new run = %+v, %v; want proven passed run %s", selected, err, older.ID)
+	}
+
+	newer := startOf(acceptanceOf(uuid.NewString()), minute(2))
+	newer.Place = new(3)
+	put(t, pool, newer, minute(2))
+	selected, err = AcceptanceSteps(t.Context(), pool, "LEG-1")
+	if err != nil || len(selected) != 1 || selected[0].ID != newer.ID ||
+		selected[0].MadeBy.Proven || selected[0].Result != "" {
+		t.Fatalf("acceptance after the new run = %+v, %v; want newer unproven run %s, not older pass %s", selected, err, newer.ID, older.ID)
+	}
+}
+
 // acceptedAt is alice's acceptance of acme/widgets#12 at head, passed, under id: the write a client
 // that names the head in the write that makes the run sends (DISP's acceptance clients).
 func acceptedAt(id, head string) StepWrite {
