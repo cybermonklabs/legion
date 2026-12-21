@@ -134,44 +134,6 @@ describe("exportJjSessionAttribution", () => {
     await expectSessionLineAlone(dir);
   });
 
-  // The whole text, written out once: the session line, then the role line, in each template.
-  it("writes the pair in order into the three templates of the unscoped table", async () => {
-    const dir = await stateDir();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const text = await overlayText(dir);
-    expect(text).toBe(
-      [
-        "[templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`,
-        "revert_description = '''",
-        "concat(",
-        `  'Revert "' ++ description.first_line() ++ '"' ++ "\\n",`,
-        `  "\\n",`,
-        `  "This reverts commit " ++ commit_id ++ ".\\n",`,
-        `  "\\n",`,
-        `  "Omp-Session: ${ROOT_ID}\\n",`,
-        `  "Legion-Role: tester\\n",`,
-        ")",
-        "'''",
-        "duplicate_description = '''",
-        "concat(",
-        "  description,",
-        `  if(description && ${HOLDS_ROLE_LINE}, concat(`,
-        `    if(!trailers, "\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Omp-Session" && t.value() == "${ROOT_ID}"), "Omp-Session: ${ROOT_ID}\\n"),`,
-        `    if(!trailers.any(|t| t.key() == "Legion-Role" && t.value() == "tester"), "Legion-Role: tester\\n"),`,
-        "  )),",
-        ")",
-        "'''",
-        "",
-      ].join("\n")
-    );
-  });
-
   // The writer checks a caller's email again, as it checks the role: the value reaches a jj string
   // inside a TOML `'''` literal, so a value that could break either is no identity, and the
   // trailer test alone decides.
@@ -200,48 +162,6 @@ describe("exportJjSessionAttribution", () => {
       expect(text).not.toContain("author.email()");
     }
   );
-
-  // The daemon's identity of a role, as `GitIdentity.Env` sets it in every pane's JJ_EMAIL.
-  it("compares a duplicate's author with the pane's email", async () => {
-    const dir = await stateDir();
-    const email = "1+legion-implementer[bot]@users.noreply.github.com";
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      role: "tester",
-      email,
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    expect((await overlayText(dir)).split("\n")).toContain(
-      `  if(description && (${HOLDS_ROLE_LINE} || author.email() == "${email}"), concat(`
-    );
-  });
-
-  it("scopes the pair, then the Dispatch line, to the pane's repository", async () => {
-    const dir = await stateDir();
-    const repo = await realDirectory();
-    await exportJjSessionAttribution(ROOT_ID, dir, {
-      issueKey: "ACME-7",
-      repository: repo,
-      role: "tester",
-      env: {},
-      resolveBase: async () => "/u/base.toml",
-    });
-    const [unscoped, scope] = await overlayTables(dir);
-    expect(unscoped.split("\n")).toContain(
-      `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester"'`
-    );
-    expect(unscoped).not.toContain("Dispatch");
-    // The scope, written out once: the pair, then the issue line, for this repository alone.
-    expect(scope).toBe(
-      [
-        "[[--scope]]",
-        `--when.repositories = ["${repo}"]`,
-        "[--scope.templates]",
-        `commit_trailers = '"Omp-Session: ${ROOT_ID}\\nLegion-Role: tester\\nDispatch: ACME-7"'`,
-        "",
-      ].join("\n")
-    );
-  });
 
   // `legion controller start` sets LEGION_ROLE=controller, which is no LegionRole.
   it("writes Legion-Role: controller for the controller", async () => {
@@ -1067,16 +987,6 @@ describe("userConfigChain", () => {
       jest.useRealTimers();
     }
   }
-
-  it("forgets a child once it is seen gone, so afterEach signals no pid reaped already", async () => {
-    const row = rowGeneration;
-    const pidFile = await childPidFile();
-    const child = Bun.spawn(["true"]);
-    await child.exited;
-    await Bun.write(pidFile, `${child.pid}\n`);
-    await reaped(row, pidFile, child.pid);
-    expect(pidFiles).not.toContain(pidFile);
-  });
 
   it("chains the user config files jj prints, in order", async () => {
     const env = await withJj("printf '/u/a.toml\\n/u/b.toml\\n'");

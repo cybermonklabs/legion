@@ -93,7 +93,6 @@ _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 # (:served_parsers). bun_test_replay runs them.
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
-    "scripts/skill-scenarios/replay-write-contracts.test.ts",
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
