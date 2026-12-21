@@ -263,7 +263,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
 PY
     if [ -s "$DATA/live.tsv" ]; then
       live=$(psql "$DATABASE" -X -qAt -v ON_ERROR_STOP=1 << SQL
-BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
 CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
 \copy live_sends FROM '$DATA/live.tsv'
 SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
