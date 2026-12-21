@@ -196,12 +196,13 @@ type capabilityMatrixCase struct {
 // credential proving the same session, and where the case names the delegated class's own want: a
 // text answer the delegation admits (matrixDelegatedAllowed).
 //
-// The project-scoped-unseen class's token names only its family's private project, whose rows its
-// person reads none of. A write to any other project, and one whose target no row holds, is refused 403
-// PROJECT_SCOPE (projectScopeRefusal), as is a hidden row on a route whose own check answers it as
-// a missing one (hiddenRowRefusal). So the class wants that refusal, but where no step is planned
-// or a layer before the project gate refuses it, which the project-scoped class's want shows, and
-// where the case names the class's own want: a private target on a route that answers it otherwise.
+// The project-scoped-unseen class's token, like the project-scoped class's, covers every public
+// project (access.CredentialCovers), and it names one private project, its family's, whose rows
+// its person, unlistedPerson, reads none of. A row of that project on a route whose project gate
+// holds a write to what its caller reads is refused there as an id no row holds, 403 PROJECT_SCOPE,
+// as the project-scoped class's write to a private project it does not name is. So the class wants
+// what the project-scoped class wants, but where the case names the class's own want: a row of the
+// private project on a route that reads it after the gate, and a rule its person decides.
 func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 	person := class
 	person.name = "person-broker"
@@ -225,10 +226,7 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 		}
 		scoped := class
 		scoped.name = "project-scoped"
-		if want := each.want(scoped); want.gap != "" || (want.verdict == "denied" && matrixBeforeTheProjectGate[want.code]) {
-			return want
-		}
-		return wantDenied("PROJECT_SCOPE")
+		return each.want(scoped)
 	}
 	return each.want(class)
 }
@@ -255,13 +253,6 @@ func unseenCredentialClass(t *testing.T, project string, rigs ...*brokerTokenRig
 	return credentialClass{name: "project-scoped-unseen", session: brokerTestSession, request: func(t *testing.T, method, path string, body any) *http.Request {
 		return caller.presenting(t, method, path, "unseen", body)
 	}}
-}
-
-// matrixBeforeTheProjectGate are the codes of the layers a write meets before the project gate,
-// in judgeStep's order: the route's OAuth scopes (routeScopeRefusal) and the session a token proves
-// (sessionScopeRefusal).
-var matrixBeforeTheProjectGate = map[string]bool{
-	"OAUTH_SCOPE_REQUIRED": true, "ACTOR_SESSION_MISMATCH": true, "SESSION_SCOPE": true,
 }
 
 // matrixWant is the verdict a case wants of one class's check: a verdict with its code and, for
