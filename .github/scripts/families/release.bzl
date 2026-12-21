@@ -132,6 +132,17 @@ def release_targets():
         ],
     )
 
+    # Job test-arm64: the release tree check.
+    harness_test(
+        name = "release_tree_check_test",
+        src = "release-tree-check.test.sh",
+        data = [
+            "release-tree-check.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
     # PyYAML.
     tool_harness_test(
