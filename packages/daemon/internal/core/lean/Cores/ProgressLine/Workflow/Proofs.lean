@@ -26,10 +26,7 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
 0. A `returnTo` below 0, before every other rule: the state as it was but for `lastEffect`, and one
    refusal 400 `INVALID_RETURN_TO`, unspent (doc.go: "Before every rule below, r.ReturnTo below 0 is
    refused 400 INVALID_RETURN_TO ... unspent, the state as it was").
-1. A retry of an applied report with the same body: no effect (R34 "a retry after a lost reply
-   cannot advance twice").
-2. A changed retry, or a write the runner reports `key_reused`: the work unchanged, the key not
-   spent, one refusal `HANDOFF_RETRY_CHANGED` (R34 "changed retry").
+The runner handles applied-key retries before the core, so the core has no same-body or changed-retry case.
 3. A claim that serves no run: a merger's repeat of a completion its receipt says was taken has no
    effect, any other is refused `HANDOFF_NO_RUN`, unspent (doc.go rule 3); a stale attempt (another
    run of the issue): the work unchanged, the key spent, one refusal `HANDOFF_STALE_GENERATION`
@@ -1183,10 +1180,6 @@ theorem clause0 {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r)
   rw [report_invalidReturnTo h]
   exact refused_refuse s t _ _ _
 
-theorem clause2 {s : State} {t : Core.Time} {r : Report} (h : ChangedRetry s r) :
-    Refused s 409 "HANDOFF_RETRY_CHANGED" (report s t r) := by
-  rw [report_changedRetry h]
-  exact refused_refuse s t _ _ _
 
 theorem recoversByReceipt_iff {s : State} {r : Report} (h : NoRun s r) :
     recoversByReceipt s r = true ↔ RepeatsReceipt s r := by
@@ -6118,11 +6111,8 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | ⟨hW, hs⟩ | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
-  · rw [report_appliedSame h]; simp [Numbered, chainOk]
-  · rw [report_changedRetry h]; exact numbered_refuse h0
-  · rw [report_writeFailed h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
     simp only [Id.run_pure, Id.run_bind]
@@ -6137,6 +6127,7 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
     rw [hw]; exact numbered_refuse h0
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]; exact numbered_refuse h0
+  · rw [report_superseded hW hs]; exact numbered_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact numbered_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
@@ -8078,13 +8069,12 @@ end
 
 /-! ## The statement -/
 
-/-- INFRA-6532 R9 of one answer `out` to a report `r` at time `t` in state `s`. -/
+/-- INFRA-6532 R9 of one answer `out` to a report `r` at time `t` in state `s`. Applied-key retries and write failures
+are outside the core: the runner handles them before the core's report step. -/
 def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (AppliedSame s r → out = (s, [])) ∧
-    (ChangedRetry s r → Refused s 409 "HANDOFF_RETRY_CHANGED" out) ∧
     (NoRun s r → RepeatsReceipt s r → out = (s, [])) ∧
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
@@ -8204,7 +8194,7 @@ def at_ (place : Int64) : State :=
 def by_ (role claim : String) (entry : Int64) (body : String) : Report :=
   { (default : Report) with
     key := role ++ "-" ++ toString entry, claim, role, task := "a", generation := 3, serving := 3, entry,
-    commit := "h2", body, write := if body = "" then WriteNone else WriteWritten, record := "rec",
+    commit := "h2", body, record := "rec",
     version := 1, session := "s" }
 
 def planner : Report := by_ Planner "p" 1 "{}"
@@ -8347,14 +8337,6 @@ theorem busy_review_entry :
 
 theorem valid_report_advances_coverage_0 : InvalidReturnTo { planner with returnTo := -1 } := by decide
 
-theorem valid_report_advances_coverage_1 :
-    AppliedSame { at_ 1 with applied := [{ key := planner.key, report := planner.body }] } planner := by
-  decide
-
-theorem valid_report_advances_coverage_2 :
-    ChangedRetry { at_ 1 with applied := [{ key := planner.key, report := "{\"other\":1}" }] } planner ∧
-    ChangedRetry (at_ 1) { planner with write := WriteKeyReused } := by
-  decide
 
 theorem valid_report_advances_coverage_3 :
     (NoRun { verifying with receipts := [{ claim := "m", commit := "h2", generation := 3, entry := 1 }] }
@@ -8381,7 +8363,6 @@ theorem valid_report_advances_coverage_5b :
   decide
 
 theorem valid_report_advances_coverage_6 :
-    Invalid (at_ 1) { planner with write := WriteFailed } ∧
     Invalid (at_ 1) { planner with role := Architect } ∧
     Invalid (at_ 1) { planner with task := "z" } ∧
     Invalid { at_ 1 with tasks := (at_ 1).tasks.map ({ · with state := TaskPassed }) } planner ∧
@@ -9284,7 +9265,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0, report_appliedSame, clause2, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
+  exact ⟨clause0, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
     clause5b, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
@@ -9318,10 +9299,6 @@ theorem valid_report_advances : ValidReportAdvances step := by
 #guard_msgs in #print axioms waitAgent_agentWaiters
 /-- info: 'ProgressLine.Workflow.valid_report_advances_coverage_0' depends on axioms: [propext] -/
 #guard_msgs in #print axioms valid_report_advances_coverage_0
-/-- info: 'ProgressLine.Workflow.valid_report_advances_coverage_1' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_1
-/-- info: 'ProgressLine.Workflow.valid_report_advances_coverage_2' depends on axioms: [propext] -/
-#guard_msgs in #print axioms valid_report_advances_coverage_2
 /-- info: 'ProgressLine.Workflow.valid_report_advances_coverage_3' depends on axioms: [propext] -/
 #guard_msgs in #print axioms valid_report_advances_coverage_3
 /--
@@ -9497,8 +9474,8 @@ the copy's reading by `CaseRules`' `*_rule` theorems, so `validReportAdvancesRul
 for every answer, `validReportAdvancesRule_iff` for every step function at every event of kind `Report`, and
 `valid_report_advances_rule` proves the doc.go reading of the copy's `step`.
 
-Not read from doc.go here: the copy's lookups of an applied key (`appliedOf`) and a receipt (`newestReceipt`), the words
-of rules 13 and 14a (`returnRefusal`, `mergedForwardRefusal`) and a phase's handoff word (`handoffOf`), and the cases of
+Not read from doc.go here: the copy's lookup of a receipt (`newestReceipt`), the words of rules 13 and 14a
+(`returnRefusal`, `mergedForwardRefusal`) and a phase's handoff word (`handoffOf`), and the cases of
 an attesting plan that read the stepping rule 17 took (`StillAttest`, `FailedAttest`, `PassingStep`, ...). The merge's
 gate (`GateHolds`, `GateLets`) is read from `GateRules` (`GateShut`, doc.go:562-569). The settle stays the copy's
 function here (`Settles`); `ReportRuleSettle.lean` states the rule with `settle_moves`' relation in its place.
@@ -9949,14 +9926,12 @@ end Workflow.ReportRule
 namespace Workflow
 
 /-- INFRA-6532 R9 of one answer `out` to a report, every case read from doc.go (`ReportRule`), the attestations' settle
-read through `S`: `ValidReportAdvancesOn` with `ReportRule`'s case predicates in place of the copy's. -/
+read through `S`. Applied-key retries and write failures are outside the core and handled by the runner. -/
 def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Prop)
     (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
     let s' := out.1
     let effs := out.2
     (InvalidReturnTo r → Refused s 400 "INVALID_RETURN_TO" out) ∧
-    (AppliedSame s r → out = (s, [])) ∧
-    (ChangedRetry s r → Refused s 409 "HANDOFF_RETRY_CHANGED" out) ∧
     (ReportRule.NoRun s r → ReportRule.RepeatsReceipt s r → out = (s, [])) ∧
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
