@@ -12,7 +12,14 @@ case $(uname -m) in
   *) echo 'Goose archives require native amd64 or arm64 Linux' >&2; exit 1 ;;
 esac
 platform=linux/$arch
-work=$(mktemp -d)
+# Lean server artifacts include source paths. Use the same private path on each
+# fresh hosted runner. Refuse to reuse a directory that already exists.
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || {
+  echo 'Run the Goose archive producer on an isolated GitHub-hosted runner.' >&2
+  exit 2
+}
+work=/tmp/legion-goose-archive
+mkdir -m 700 -- "$work"
 trap 'rm -rf "$work"' EXIT
 bundle=$work/bundle
 project=$bundle/project
@@ -60,7 +67,8 @@ export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
 (
   cd "$packages/perennial"
   for tool in goose proofgen; do
-    "$GOROOT/bin/go" build -mod=readonly -modcacherw -trimpath -buildvcs=false -o "$bundle/tools/$tool" "./goose/cmd/$tool"
+    "$GOROOT/bin/go" build -mod=readonly -modcacherw -trimpath -buildvcs=false -ldflags=-buildid= \
+      -o "$bundle/tools/$tool" "./goose/cmd/$tool"
   done
 )
 
