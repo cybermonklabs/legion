@@ -2544,10 +2544,10 @@ leg validate test-x86_64 3
 check "validate refuses it too" "$(is "$status" 1)"
 
 new_case "restores names whether this part needs earlier Dispatch builds"
-select_leg test-x86_64 1 '["//packages/dispatch:e2e_multiprocess"]' '[]' '.legs["test-x86_64"]["1"].dispatch_build_cache = true'
+select_leg test-x86_64 1 '["//packages/dispatch:e2e_cross_build_previous"]' '[]' '.legs["test-x86_64"]["1"].dispatch_build_cache = true'
 GITHUB_OUTPUT="$temp/build-output" leg restores test-x86_64 1
 check "an inheritor needs the restore" "$(has "$(cat "$temp/build-output")" "dispatch-build-cache=true")"
-select_leg test-x86_64 1 '["//:pass_test"]'
+select_leg test-x86_64 1 '["//packages/dispatch:e2e_multiprocess"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
 
