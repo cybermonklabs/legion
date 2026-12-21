@@ -189,7 +189,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken; and the
+// changes only the text of a running task is taken, unless no step attests that task; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //

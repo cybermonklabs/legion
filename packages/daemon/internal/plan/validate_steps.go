@@ -113,22 +113,24 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 // UnattestedSince splits the tasks of given whose work no step attests (Unattested) into those the
 // workflow refuses and those it takes and warns of, inForce being the plan in force that given, a
 // later version, follows (workflow's compareVersion). A task is warned of only where it is
-// unchanged: inForce holds a task of the same id, with the same steps word for word (each Step
-// equal, its role, its key and whether it runs together with the step before it) and the same text,
-// whose work no step attests in inForce either (unattestedTasks over inForce with its own roles).
-// Every other is refused: a task the version adds, a task whose steps or text it changes, and a task
-// whose work a step attested in inForce, by its own step or by a task that needs it, which the
-// version takes off. Each list is bounded as reasons bounds a kind.
+// unchanged: ChangedTasks does not list it (the same steps word for word, the same text, needs and
+// merges, and the same block of each role its steps name), and no step attests its work in inForce
+// either (unattestedTasks over inForce with its own roles). Every other is refused: a task the
+// version adds, a task it changes in any of those, and a task whose work a step attested in
+// inForce, by its own step or by a task that needs it, which the version takes off. Each list is
+// bounded as reasons bounds a kind.
 func UnattestedSince(given, inForce Plan, d Deployment) (refused, warned []Refusal) {
-	unchanged := map[string]Task{} // each task inForce leaves unattested, by id
+	changed := ChangedTasks(inForce, given) // sorted
+	unchanged := map[string]bool{}          // each task inForce leaves unattested and given does not change, by id
 	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d)) {
-		held := inForce.Tasks[task.at]
-		unchanged[held.ID] = held
+		id := inForce.Tasks[task.at].ID
+		if _, found := slices.BinarySearch(changed, id); !found {
+			unchanged[id] = true
+		}
 	}
 	var refusing, warning reasons
 	for _, task := range unattestedTasks(given, RolesOf(given, d)) {
-		named := given.Tasks[task.at]
-		if held, ok := unchanged[named.ID]; ok && slices.Equal(held.Steps, named.Steps) && held.Text == named.Text {
+		if unchanged[given.Tasks[task.at].ID] {
 			task.add(given, &warning)
 		} else {
 			task.add(given, &refusing)
