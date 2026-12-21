@@ -1,14 +1,19 @@
 -- Retire queued number-only sibling closes and record default-ref movements. Keep plan removals.
 --
 -- Before a downgrade, let the current daemon finish every sibling close with a `closing_head`
--- checkpoint. If recovery cannot finish, check that pull request at GitHub. Reopen it if it is
--- closed at an unproved head before retiring the row. Stop every daemon sharing the database
--- before running this rollback. It refuses to discard any `closing_head` checkpoint. It deletes
--- rows with `sibling_heads` or `sibling_done`, which the old daemon cannot decode, and their new
--- notice kind. Sibling rows never hold legacy `numbers`. The rollback cannot restore blind rows.
--- The old daemon does not hold an issue for a close at an unproved head that GitHub does not name
--- as Legion's. Before rolling back, settle each pull request this query names:
--- select event_id from processed_events where source = 'unconfirmed-sibling-pr-close' and event_id like '%/closed/%';
+-- checkpoint. If recovery cannot finish, check that pull request at GitHub. If it is closed at a
+-- head not proved on the default branch, reopen it only when GitHub names Legion's implement App
+-- as its current closer (`GET /repos/{owner}/{repo}/issues/{number}`, `closed_by.id` is that App's
+-- bot user id): a person may have closed it after Legion's attempt. If GitHub names anyone else, or
+-- no one, leave it closed and ask the issue's architect to decide before you clear the attempt.
+-- Stop every daemon sharing the database before running this rollback. It refuses to discard
+-- any `closing_head` checkpoint. It deletes rows with `sibling_heads` or `sibling_done`, which
+-- the old daemon cannot decode, and their new notice kind. Sibling rows never hold legacy
+-- `numbers`. The rollback cannot restore blind rows.
+-- The old daemon does not hold an issue for a task pull request that a close Legion could not
+-- confirm left open, or that a close GitHub does not name as Legion's left closed. Before rolling
+-- back, settle each pull request this query names, open or closed:
+-- select event_id from processed_events where source = 'unconfirmed-sibling-pr-close';
 --
 -- begin;
 -- do $$ begin

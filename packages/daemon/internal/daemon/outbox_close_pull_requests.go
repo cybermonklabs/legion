@@ -154,6 +154,18 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		}
 		return pull, nil
 	}
+	if recovering && payload.Reconcile {
+		// This attempt holds no close of Legion's, but a close or reopen of the pull request may be
+		// unrecorded: record what GitHub shows, and write nothing to it.
+		live, err := read(true)
+		if githubAnswered(err, http.StatusNotFound) {
+			return settleMissing()
+		}
+		if err != nil {
+			return err
+		}
+		return settle(&live)
+	}
 	if !recovering {
 		err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -198,20 +210,28 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		if !saved {
 			return settle(nil)
 		}
+		payload.RefRevision = refRevision
 		prior, updatedAt := before, live.UpdatedAt
 		var closed githubrest.PullRequest
 		writeErr := github.Patch(ctx, path, map[string]string{"state": "closed"}, &closed)
 		var refusal *githubrest.Answer
 		if errors.As(writeErr, &refusal) && refusal.Status >= 400 && refusal.Status < 500 && refusal.Status != http.StatusRequestTimeout {
-			if err := r.clearSiblingCloseCheckpoint(ctx, row, head); err != nil || refusal.Status != http.StatusNotFound {
+			// The refused write made no close, but a close webhook deferred while it was in flight
+			// is still unrecorded. Such an attempt is kept until a read records what GitHub shows,
+			// on this run or a retry.
+			kept, err := r.endRefusedSiblingClose(ctx, row, head)
+			if err != nil {
 				return errors.Join(writeErr, err)
 			}
+			if !kept && refusal.Status != http.StatusNotFound {
+				return writeErr
+			}
 			// A 404 from the write route refuses the write. Only a read shows the pull request gone.
-			live, err := read(false)
+			live, err := read(kept)
 			if githubAnswered(err, http.StatusNotFound) {
 				return settleMissing()
 			}
-			if err != nil || live.State == "open" {
+			if err != nil || !kept && live.State == "open" {
 				return errors.Join(writeErr, err)
 			}
 			return settle(&live)
@@ -277,7 +297,15 @@ func (r *outbox) closeSiblingHead(ctx context.Context, row record.OutboxRow, pay
 		}
 		payload.ClosedAt, payload.ClosedHead = &closed, live.Head.SHA
 	}
-	if live.Head.SHA != head.Head || payload.ClosedHead != head.Head {
+	// The checkpoint can only fence a push processed before the write. One processed after it can
+	// move the default branch off the closed head while its SHA stays the same.
+	proved := true
+	if live.Head.SHA == head.Head && payload.ClosedHead == head.Head {
+		if proved, err = r.siblingHeadStillProved(ctx, row, github, repo, head, &payload); err != nil {
+			return err
+		}
+	}
+	if live.Head.SHA != head.Head || payload.ClosedHead != head.Head || !proved {
 		closed := cmp.Or(live.ClosedAt, &live.UpdatedAt)
 		if !payload.ClosedAt.Equal(*closed) {
 			return fmt.Errorf("GitHub has not confirmed the original close of %s#%d or a later explicit close", head.Repo, head.Number)
@@ -517,12 +545,70 @@ func laterSiblingClose(pull githubrest.PullRequest, first *time.Time) bool {
 	return first != nil && pull.State == "closed" && pull.ClosedAt != nil && pull.ClosedAt.After(*first)
 }
 
-func (r *outbox) clearSiblingCloseCheckpoint(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead) error {
-	_, err := r.editSiblingCloseCheckpoint(ctx, row, head, func(current *record.TaskPullRequestsClose) {
-		current.ClosingHead, current.ClosedAt, current.ClosedHead = nil, nil, ""
-		current.ConfirmedClosed, current.CommentFailure, current.CloseRevision = false, "", 0
+// clearSiblingAttempt ends the attempt a checkpoint holds, so the next run starts a new one.
+func clearSiblingAttempt(p *record.TaskPullRequestsClose) {
+	p.ClosingHead, p.ClosedAt, p.ClosedHead = nil, nil, ""
+	p.ConfirmedClosed, p.CommentFailure, p.CloseRevision = false, "", 0
+	p.RefRevision, p.Reconcile = 0, false
+}
+
+// endRefusedSiblingClose ends, under the fact lock, an attempt whose write GitHub refused. It keeps
+// the attempt, marked for a read that records what GitHub shows, when a close webhook was deferred
+// while the write was in flight, and reports whether it did.
+func (r *outbox) endRefusedSiblingClose(ctx context.Context, row record.OutboxRow, head record.CloseTaskHead) (bool, error) {
+	var kept bool
+	err := serializedTx(ctx, r.pool, "serialize the refused sibling close", func(ctx context.Context, tx pgx.Tx) error {
+		current, held, err := record.ReadSiblingClose(ctx, tx, row.Issue, row.ID, row.LeaseToken)
+		if err != nil || !held || current.ClosingHead == nil || *current.ClosingHead != head {
+			return err
+		}
+		if kept = current.CloseRevision != 0; kept {
+			current.Reconcile = true
+		} else {
+			clearSiblingAttempt(&current)
+		}
+		return record.WriteSiblingClose(ctx, tx, row.ID, current)
 	})
-	return err
+	return kept, err
+}
+
+// siblingHeadStillProved says whether head, which this attempt closed, is still on its default
+// branch after the pushes processed since it was proved there (payload.RefRevision). After such a
+// push it proves the head again at the branch's new tip and saves the count it proved at. A
+// checkpoint that recorded no count is taken as proved.
+func (r *outbox) siblingHeadStillProved(ctx context.Context, row record.OutboxRow, github githubrest.Client, repo ghrepo.Repository,
+	head record.CloseTaskHead, payload *record.TaskPullRequestsClose) (bool, error) {
+	if payload.RefRevision == 0 {
+		return true, nil
+	}
+	var current int64
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		current, err = record.ObserveDefaultRef(ctx, tx, head.Repo, head.DefaultBranch)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if current == payload.RefRevision {
+		return true, nil
+	}
+	tip, err := ghbranch.Head(ctx, github, repo, head.DefaultBranch)
+	if err != nil {
+		return false, err
+	}
+	holds, err := ghbranch.Holds(ctx, github, repo, tip, head.Head)
+	if err != nil || !holds {
+		return false, err
+	}
+	saved, err := r.editSiblingCloseCheckpoint(ctx, row, head, func(c *record.TaskPullRequestsClose) { c.RefRevision = current })
+	if err != nil {
+		return false, err
+	}
+	if !saved {
+		return false, fmt.Errorf("the close attempt of %s#%d ended while its head was proved again", head.Repo, head.Number)
+	}
+	payload.RefRevision = current
+	return true, nil
 }
 
 // retrySiblingClose clears the checkpoint for another close only if, under the fact lock, the
@@ -535,8 +621,7 @@ func (r *outbox) retrySiblingClose(ctx context.Context, row record.OutboxRow, he
 		if err != nil || !same {
 			return err
 		}
-		current.ClosingHead, current.ClosedAt, current.ClosedHead = nil, nil, ""
-		current.ConfirmedClosed, current.CommentFailure, current.CloseRevision = false, "", 0
+		clearSiblingAttempt(&current)
 		cleared = true
 		return record.WriteSiblingClose(ctx, tx, row.ID, current)
 	})
@@ -628,7 +713,7 @@ func (r *outbox) checkpointSiblingClose(ctx context.Context, row record.OutboxRo
 			if !slices.ContainsFunc(open, func(pr record.PullRequest) bool { return record.CloseHeadOf(*issue, pr, renames) == head }) {
 				return nil
 			}
-			current.ClosingHead = &head
+			current.ClosingHead, current.RefRevision = &head, refRevision
 		}
 		if err := record.WriteSiblingClose(ctx, tx, row.ID, current); err != nil {
 			return err

@@ -257,6 +257,16 @@ func (r *outbox) readTaskHeadProofs(ctx context.Context, issue record.Issue) ([]
 		if ref.Tip == "" {
 			continue
 		}
+		// GitHub can move the head before Legion records the update.
+		var pull githubrest.PullRequest
+		if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", head.Number), &pull); err != nil {
+			r.log.Warn("outbox could not read a pull request for task ancestry", "issue", issue.Key, "repo", repo, "pullRequest", head.Number, "error", err)
+			continue
+		}
+		if pull.State != "open" || pull.Number != head.Number || !renames.Same(pull.BaseRepository(), head.Repo) ||
+			pull.Head.SHA != head.Head {
+			continue
+		}
 		holds, err := ghbranch.Holds(ctx, github, repo, ref.Tip, head.Head)
 		if err != nil {
 			r.log.Warn("outbox could not prove a task head on its default branch", "issue", issue.Key, "pullRequest", head.Number, "error", err)

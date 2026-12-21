@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strconv"
@@ -213,6 +214,21 @@ func TestASiblingCloseSettlesBeforeTheIssueCanFinish(t *testing.T) {
 	t.Run("a same-second reopen during the comment wins", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{reopenOnComment: true})
 	})
+	t.Run("a reopen during the comment in the second of the close and of the prior update wins", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{reopenOnComment: true, closeInRowSecond: true})
+	})
+	t.Run("a person's close deferred during a refused write is read before the attempt ends", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rejectOnce: true, rateLimited: true, closeDuringRefusedWrite: true})
+	})
+	t.Run("a push that rewinds main during the write undoes Legion's close", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{rewindDuringWrite: true})
+	})
+	t.Run("a push that keeps the head on main during the write keeps Legion's close", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{advanceDuringWrite: true})
+	})
+	t.Run("a person's close in the second of a masked close and its reopen is recorded", func(t *testing.T) {
+		siblingCloseInVerifying(t, siblingCloseScenario{maskedClose: true, finalCloseSameSecond: true})
+	})
 	t.Run("a same-second reopen before the post-close read wins", func(t *testing.T) {
 		siblingCloseInVerifying(t, siblingCloseScenario{pushDuring: true, reopenBeforeRead: true})
 	})
@@ -336,6 +352,15 @@ type siblingCloseScenario struct {
 	// personPairAfterRead lists a person's close and reopen a second after the clock every read of
 	// #1 shows: the events are newer than the read that followed the 5xx.
 	personPairAfterRead bool
+	// closeInRowSecond closes #1 in the second #1's record was last updated in. closeDuringRefusedWrite
+	// has a person close #1 while a rate-limited write is in flight, delivers that webhook before the
+	// refusal, refuses the next read too, and rewinds main off #1's head before the retry.
+	// rewindDuringWrite and advanceDuringWrite process a push of main while the close is in flight:
+	// back to before #1's merge, or forward to a commit on top of it. finalCloseSameSecond has a person
+	// close #1 again, after the masked close and the reopen, in the same second.
+	closeInRowSecond, closeDuringRefusedWrite bool
+	rewindDuringWrite, advanceDuringWrite     bool
+	finalCloseSameSecond                      bool
 }
 
 // siblingTimeline is what GitHub shows of a close attempt: #1's issue events, the bounded read
@@ -468,6 +493,7 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	branch := rig.branch(t, "t")
 	rig.pullRequestsOnGitHub(t, closing, branch, rig.branch(t, "m"))
 	client := githubrest.Client{Token: "test", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
+	preMerge := rig.github.Head(t, "main")
 	if err := client.Post(t.Context(), "/merges", map[string]string{"base": "main", "head": branch}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -494,6 +520,24 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	now := time.Now().UTC()
 	proof := record.CloseTaskHead{Task: "t", Repo: "acme/widgets", Number: 1, Head: proved, DefaultBranch: "main"}
 	mainTip := rig.github.Head(t, "main")
+	// moveMain moves main from before to after and applies the push as its webhook would.
+	moveMain := func(ctx context.Context, before, after string) {
+		if output, err := exec.CommandContext(ctx, "git", "--git-dir", rig.github.Dir(), "update-ref", "refs/heads/main", after, before).CombinedOutput(); err != nil {
+			t.Errorf("move main to %s: %v: %s", after, err, output)
+			return
+		}
+		if _, err := intake.ApplyFact(ctx, rig.pool, "test", "push-main-"+after, intake.BasePush{Repo: "acme/widgets", Branch: "main",
+			Before: before, After: after}, rig.runner.handlers...); err != nil {
+			t.Errorf("apply the push of main to %s: %v", after, err)
+		}
+	}
+	var forward string
+	if scenario.advanceDuringWrite {
+		forward = rig.github.Commit(t, "main", map[string]string{"later.txt": "later work\n"}, "Advance main")
+		if output, err := exec.Command("git", "--git-dir", rig.github.Dir(), "update-ref", "refs/heads/main", mainTip, forward).CombinedOutput(); err != nil {
+			t.Fatalf("take the later commit off main until the write: %v: %s", err, output)
+		}
+	}
 	if scenario.noticedUnproved {
 		applyFact(t, rig.pool, "test", "unproved-close-check", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
 			ReadAt: now.Add(-time.Second), Answer: &record.CheckReadAnswer{}}, rig.runner.handlers...)
@@ -518,6 +562,13 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	head, state, at := proved, "open", now.Truncate(time.Second)
 	if scenario.pushBefore {
 		head, at = advanced, now.Add(time.Second)
+	}
+	if scenario.closeInRowSecond {
+		// #1's record was last updated in the second the cleanup closes it.
+		if tag, err := rig.pool.Exec(t.Context(), `update pull_requests set head_updated_at = $1 where repo = 'acme/widgets' and number = 1`,
+			at); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set #1's recorded clock: %v, %v", tag, err)
+		}
 	}
 	reject := scenario.rejectOnce
 	var loseReopenRead bool
@@ -566,6 +617,8 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	// for none. reopenPending is Legion's reopen whose answer timed out, which GitHub applies later.
 	var closer string
 	var reopenTimedOut, reopenPending bool
+	// refuseNextRead answers the next read of #1 with a rate-limit refusal.
+	var refuseNextRead bool
 	refuse := func(w http.ResponseWriter, documentation string) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusForbidden)
@@ -689,6 +742,13 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		if r.Method == http.MethodGet {
 			reads++
 			exchanges = append(exchanges, "GET pull")
+			if refuseNextRead {
+				refuseNextRead = false
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, "API rate limit exceeded for installation", http.StatusForbidden)
+				return
+			}
 		}
 		if state == "missing" {
 			http.Error(w, "pull request not found", http.StatusNotFound)
@@ -761,6 +821,19 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			}
 			if reject {
 				reject = false
+				if scenario.closeDuringRefusedWrite {
+					// A person closes #1 while the refused write is in flight. Its webhook arrives
+					// before the refusal, and the next read is refused too.
+					at = at.Add(time.Second)
+					state, closedAt, closer = "closed", at, siblingPerson
+					logEvent("closed", siblingPerson, at)
+					if _, err := intake.ApplyFact(r.Context(), rig.pool, "test", "person-close-during-refused-write", intake.PullRequestClosed{
+						Repo: "acme/widgets", Number: 1, HeadSHA: head, UpdatedAt: at, ClosedAt: at,
+					}, rig.runner.handlers...); err != nil {
+						t.Errorf("apply the person's close during the refused write: %v", err)
+					}
+					refuseNextRead = true
+				}
 				status := http.StatusUnprocessableEntity
 				if scenario.serverError {
 					status = http.StatusServiceUnavailable
@@ -776,8 +849,16 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			replyState = state
 			writes = append(writes, state)
 			if state == "closed" {
-				at = at.Add(time.Second)
+				if !scenario.closeInRowSecond {
+					at = at.Add(time.Second)
+				}
 				closedAt = at
+				if scenario.rewindDuringWrite {
+					moveMain(r.Context(), mainTip, preMerge)
+				}
+				if scenario.advanceDuringWrite {
+					moveMain(r.Context(), mainTip, forward)
+				}
 				if scenario.pushDuring {
 					head = advanced
 				}
@@ -883,6 +964,25 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			HeadSHA: proved, UpdatedAt: masked, ClosedAt: masked}, rig.runner.handlers...)
 		applyFact(t, rig.pool, "test", "late-same-second-reopen", intake.PullRequestOpened{Repo: "acme/widgets", Number: 1, Branch: branch,
 			Base: "main", HeadSHA: proved, UpdatedAt: masked, Reopened: true}, rig.runner.handlers...)
+		if scenario.finalCloseSameSecond {
+			// A person closes #1 again in the same second, and GitHub delivers that close last. No
+			// clock orders the three, so only GitHub's state says which came last.
+			mu.Lock()
+			state, closedAt, closer = "closed", masked, siblingPerson
+			logEvent("closed", siblingPerson, masked)
+			mu.Unlock()
+			applyFact(t, rig.pool, "test", "late-same-second-final-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
+				HeadSHA: proved, UpdatedAt: masked, ClosedAt: masked}, rig.runner.handlers...)
+			executeQueuedSiblingReads(t, rig, id)
+			mu.Lock()
+			finalWrites := slices.Clone(writes)
+			mu.Unlock()
+			if !slices.Equal(finalWrites, []string{"closed"}) {
+				t.Fatalf("GitHub received writes %q after the tied closes, want only the masked close", finalWrites)
+			}
+			assertSiblingPullHead(t, rig, proved, record.PullRequestClosed)
+			return
+		}
 		assertSiblingPullHead(t, rig, proved, record.PullRequestOpen)
 		applyFact(t, rig.pool, "test", "repeat-proof-after-masked-close", intake.CloseChecksRead{Issue: issue.Key, Generation: issue.Generation,
 			ReadAt: now.Add(time.Minute), Answer: &record.CheckReadAnswer{TaskHeadProofs: []record.CloseTaskHeadProof{currentProof(t, rig, proof, mainTip)}}}, rig.runner.handlers...)
@@ -1045,6 +1145,35 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 		}
 		return
 	}
+	if scenario.closeDuringRefusedWrite {
+		if runErr == nil {
+			t.Fatal("the refused write and the refused read did not ask for a retry")
+		}
+		// main rewinds off #1's head before the retry, so ancestry can no longer reach #1.
+		moveMain(t.Context(), mainTip, preMerge)
+		var due time.Time
+		if err := rig.pool.QueryRow(t.Context(), `select next_at from outbox where id = $1`, id).Scan(&due); err != nil {
+			t.Fatalf("read the retried cleanup: %v", err)
+		}
+		if err := rig.executeAt(id, due.Add(time.Second)); err != nil {
+			t.Fatalf("retry after the refused write: %v", err)
+		}
+		mu.Lock()
+		gotWrites, gotExchanges := slices.Clone(writes), slices.Clone(exchanges)
+		mu.Unlock()
+		patches := 0
+		for _, exchange := range gotExchanges {
+			if strings.HasPrefix(exchange, "PATCH") {
+				patches++
+			}
+		}
+		if len(gotWrites) != 0 || patches != 1 || len(closing.calls()) != 0 {
+			t.Fatalf("after the refused write GitHub received writes %q, exchanges %q and comments %q; want the one refused close",
+				gotWrites, gotExchanges, closing.calls())
+		}
+		assertSiblingPullHead(t, rig, proved, record.PullRequestClosed)
+		return
+	}
 	if scenario.rejectOnce {
 		if runErr == nil {
 			t.Fatal("the failed PATCH did not request a retry")
@@ -1140,8 +1269,13 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			t.Fatalf("architect notices for the reopened head = %d, %v, want one", notices, err)
 		}
 		explicitAt := reopenedAt.Add(2 * time.Minute)
+		mu.Lock()
+		state, at, closedAt, closer = "closed", explicitAt, explicitAt, siblingPerson
+		mu.Unlock()
 		applyFact(t, rig.pool, "test", "close-after-ambiguous-reopen", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
 			HeadSHA: proved, UpdatedAt: explicitAt, ClosedAt: explicitAt}, rig.runner.handlers...)
+		// The tied late close asked for a read of #1, which records what GitHub shows.
+		executeQueuedSiblingReads(t, rig, id)
 		assertSiblingPullState(t, rig, proved, record.PullRequestClosed, explicitAt)
 		if got := recordOf(t, rig.pool, rig.records, issue.Key); got.Phase != "done" {
 			t.Fatalf("issue after the later explicit close = %s, want done", got.Phase)
@@ -1180,7 +1314,11 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 			applyFact(t, rig.pool, "test", "explicit-second-close", intake.PullRequestClosed{Repo: "acme/widgets", Number: 1,
 				HeadSHA: advanced, UpdatedAt: secondClose, ClosedAt: secondClose}, rig.runner.handlers...)
 		} else {
-			if !pending.ConfirmedClosed || !strings.Contains(runErr.Error(), "recorded lifecycle") {
+			wantErr := "recorded lifecycle"
+			if scenario.closeInRowSecond {
+				wantErr = "arrived during sibling cleanup"
+			}
+			if !pending.ConfirmedClosed || !strings.Contains(runErr.Error(), wantErr) {
 				t.Fatalf("same-second reopen did not reject the stale settlement: checkpoint = %s, error = %v", raw, runErr)
 			}
 			assertSiblingPullState(t, rig, proved, record.PullRequestOpen, firstClose)
@@ -1218,6 +1356,18 @@ func siblingCloseInVerifying(t *testing.T, scenario siblingCloseScenario) {
 	firstClose := closedAt
 	gotRefusals := refusedComments
 	mu.Unlock()
+	if scenario.rewindDuringWrite || scenario.advanceDuringWrite {
+		want, wantState, wantComments, wantRecord := []string{"closed", "open"}, "open", 0, record.PullRequestOpen
+		if scenario.advanceDuringWrite {
+			want, wantState, wantComments, wantRecord = []string{"closed"}, "closed", 1, record.PullRequestClosed
+		}
+		if !slices.Equal(gotWrites, want) || gotState != wantState || len(closing.calls()) != wantComments {
+			t.Fatalf("a push of main during the close: GitHub received writes %q and comments %q and holds #1 %s; want writes %q, %d comments and %s",
+				gotWrites, closing.calls(), gotState, want, wantComments, wantState)
+		}
+		assertSiblingPullHead(t, rig, proved, wantRecord)
+		return
+	}
 	if scenario.changeGenerationOnRead {
 		after := recordOf(t, rig.pool, rig.records, issue.Key)
 		if after.Generation != issue.Generation+1 || gotState != "open" || len(gotWrites) != 0 || len(closing.calls()) != 0 {
@@ -1435,5 +1585,32 @@ func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 
 	if closes := outboxRowsOfKindAnywhere(t, rig.pool, record.OutboxKindTaskPullRequestsClose); closes != 0 {
 		t.Fatalf("the rows that close pull requests after the merge of a plan of one task = %d, want none", closes)
+	}
+}
+
+// executeQueuedSiblingReads executes each sibling cleanup row other than except once it is due,
+// as the outbox would: the reads that closes tied to a reopen asked for.
+func executeQueuedSiblingReads(t *testing.T, rig *taskBranchRig, except int64) {
+	t.Helper()
+	type queuedRead struct {
+		id  int64
+		due time.Time
+	}
+	rows, err := rig.pool.Query(t.Context(), `select id, next_at from outbox where kind = $1 and id <> $2 order by id`,
+		string(record.OutboxKindTaskPullRequestsClose), except)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queuedRead, error) {
+		var q queuedRead
+		return q, row.Scan(&q.id, &q.due)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range queued {
+		if err := rig.executeAt(read.id, read.due.Add(time.Second)); err != nil {
+			t.Fatalf("execute the read a tied close asked for: %v", err)
+		}
 	}
 }

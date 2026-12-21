@@ -362,6 +362,7 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 	const ownHead = "1111111111111111111111111111111111111111"
 	const otherHead = "2222222222222222222222222222222222222222"
 	const defaultTip = "3333333333333333333333333333333333333333"
+	const liveHead = "4444444444444444444444444444444444444444"
 	rig := newTaskBranchRig(t, plannedTask{id: "t"}, plannedTask{id: "m", needs: []string{"t"}})
 	issue := taskBranchIssue
 	issue.Phase, issue.Status = phase.Verifying, "testing"
@@ -391,10 +392,12 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 	for i, tc := range []struct {
 		name, status string
 		headMissing  bool
+		headMoved    bool
 		wantProof    bool
 		otherIssue   bool
 	}{
 		{name: "positive", status: "ahead", wantProof: true},
+		{name: "live head moved", status: "ahead", headMoved: true},
 		{name: "negative", status: "diverged"},
 		{name: "unknown comparison", status: "unknown"},
 		{name: "unknown default", headMissing: true},
@@ -415,6 +418,8 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			var requests []string
 			ref := "/repos/current/widgets/git/ref/heads/trunk"
 			compare := "/repos/current/widgets/compare/" + ownHead + "..." + defaultTip + "?per_page=1"
+			pull := "/repos/current/widgets/pulls/44"
+			liveCompare := "/repos/current/widgets/compare/" + liveHead + "..." + defaultTip + "?per_page=1"
 			runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 				mu.Lock()
 				requests = append(requests, req.Method+" "+req.URL.RequestURI())
@@ -428,6 +433,14 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 					_, _ = w.Write([]byte(`{"object":{"sha":"` + defaultTip + `"}}`))
 				case compare:
 					_, _ = w.Write([]byte(`{"status":"` + tc.status + `"}`))
+				case pull:
+					sha := ownHead
+					if tc.headMoved {
+						sha = liveHead
+					}
+					_, _ = fmt.Fprintf(w, `{"number":44,"state":"open","head":{"sha":%q},"base":{"ref":"trunk","repo":{"full_name":"current/widgets"}}}`, sha)
+				case liveCompare:
+					_, _ = w.Write([]byte(`{"status":"diverged"}`))
 				default:
 					githubtest.Unexpected(t, w, req)
 				}
@@ -439,7 +452,10 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			}
 			wantRequests := []string{"GET " + ref}
 			if !tc.headMissing {
-				wantRequests = append(wantRequests, "GET "+compare)
+				wantRequests = append(wantRequests, "GET "+pull)
+				if !tc.headMoved {
+					wantRequests = append(wantRequests, "GET "+compare)
+				}
 			}
 			if tc.otherIssue {
 				wantRequests = nil
@@ -481,7 +497,7 @@ func TestCloseReadProvesOnlyTheSelectedOwnHeadOnTheRecordedDefaultBranch(t *test
 			}
 			if !tc.wantProof {
 				if len(wire.Proof) != 0 {
-					t.Fatalf("unknown or negative ancestry carried positive evidence: %s", encoded)
+					t.Fatalf("unexpected task_head_proofs for %q: %s", tc.name, encoded)
 				}
 				return
 			}
@@ -553,6 +569,10 @@ func TestCloseReadDoesNotUseProofFromARewoundDefaultBranch(t *testing.T) {
 			rig.serve(t, func(w http.ResponseWriter, req *http.Request) bool {
 				if req.Method != http.MethodGet {
 					githubtest.Unexpected(t, w, req)
+					return true
+				}
+				if req.URL.Path == "/repos/acme/widgets/pulls/44" {
+					_, _ = fmt.Fprintf(w, `{"number":44,"state":"open","head":{"sha":%q},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}`, taskHead)
 					return true
 				}
 				if req.URL.Path == compare {

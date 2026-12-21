@@ -34,7 +34,15 @@ type TaskPullRequestsClose struct {
 	ClosedAt      *time.Time `json:"closed_at,omitempty"`
 	ClosedHead    string     `json:"closed_head,omitempty"`
 	CloseRevision int64      `json:"close_revision,omitempty"`
-	SiblingDone   bool       `json:"sibling_done,omitempty"`
+	// RefRevision is the count of processed pushes of the default branch at which the closing
+	// head was last proved on it (DefaultRefRevision); zero where no proof was recorded.
+	RefRevision int64 `json:"ref_revision,omitempty"`
+	// Reconcile says that the attempt at ClosingHead holds no close of Legion's, while a close or
+	// reopen of it may still be unrecorded: a refused write during which a webhook was deferred, or
+	// a close whose clock ties a reopen. The runner reads the pull request and records what GitHub
+	// shows before the attempt ends, and writes nothing to it.
+	Reconcile   bool `json:"reconcile,omitempty"`
+	SiblingDone bool `json:"sibling_done,omitempty"`
 }
 
 func (TaskPullRequestsClose) OutboxKind() OutboxKind { return OutboxKindTaskPullRequestsClose }
@@ -82,8 +90,9 @@ func SiblingCloseHeads(ctx context.Context, tx pgx.Tx, issue Issue) ([]CloseTask
 	return heads, rows.Err()
 }
 
-// DeferSiblingClose records that a close arrived while the executor still owns the state
-// decision. An observation that started before this delivery must be refreshed before it counts.
+// DeferSiblingClose records that a close, or a reopen in the second the record already holds,
+// arrived while the executor still owns the state decision. An observation that started before
+// this delivery must be refreshed before it counts.
 func DeferSiblingClose(ctx context.Context, tx pgx.Tx, issue string, head CloseTaskHead) (bool, error) {
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{close_revision}',
 		to_jsonb(coalesce((payload->>'close_revision')::bigint, 0) + 1))

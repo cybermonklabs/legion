@@ -370,12 +370,21 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			}
 			var refusals []plan.Refusal
 			for _, head := range view.wait.UnmergedTaskHeads {
-				if !keeps(head.Task) {
-					refusals = append(refusals, plan.Refusal{Task: head.Task, Reason: fmt.Sprintf(
-						"Keep task %q while its open pull request %s holds the issue's close at head %q. "+
-							"Merge that head or explicitly close the pull request before removing the task.",
-						head.Task, prName(head.Repo, head.Number), head.Head)})
+				if keeps(head.Task) {
+					continue
 				}
+				pull := prName(head.Repo, head.Number)
+				var reason string
+				if slices.Contains(view.unattributed, head) {
+					reason = fmt.Sprintf("Keep task %q while its pull request %s stays closed at unproved head %q. "+
+						"If its work is still needed, reopen the pull request. If not, reopen it and close it again to finish the issue.",
+						head.Task, pull, head.Head)
+				} else {
+					reason = fmt.Sprintf("Keep task %q while its open pull request %s holds the issue's close at head %q. "+
+						"Merge that head or explicitly close the pull request before removing the task.",
+						head.Task, pull, head.Head)
+				}
+				refusals = append(refusals, plan.Refusal{Task: head.Task, Reason: reason})
 			}
 			for _, head := range view.cleaning {
 				if !keeps(head.Task) {

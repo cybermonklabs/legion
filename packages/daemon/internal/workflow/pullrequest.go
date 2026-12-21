@@ -417,9 +417,15 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// redelivery whatever its clock; a reopen's clock is left to the fence above. GitHub never
 		// reopens a merged pull request, so a reopen of one is older than the merge, which carries
 		// no clock to fence it.
-		if !fact.Reopened || recorded.State == record.PullRequestMerged ||
-			(recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt)) {
+		if !fact.Reopened || recorded.State == record.PullRequestMerged {
 			return intake.Result{}, nil
+		}
+		if recorded.State == record.PullRequestOpen && !fact.UpdatedAt.After(recorded.HeadUpdatedAt) {
+			// The record can hold the pull request open while a sibling close's webhook waits for its
+			// executor (record.DeferSiblingClose). A reopen in that close's second is then no
+			// redelivery: it sends the executor back to read GitHub before the close counts.
+			_, err := record.DeferSiblingClose(ctx, tx, recorded.Issue, record.CloseHeadOf(record.Issue{}, *recorded, e.cfg.RepositoryRenames))
+			return intake.Result{}, err
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
@@ -1896,9 +1902,14 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 			}
 			if issue != nil {
 				unconfirmed, err := e.store.Processed(ctx, tx, record.UnconfirmedSiblingClose, record.TaskHeadWaitKey(*issue, head))
-				if err != nil || unconfirmed {
-					// The fresh open observation wins over an indistinguishable late close.
+				if err != nil {
 					return intake.Result{}, err
+				}
+				if unconfirmed {
+					// No clock orders this close against the reopen the record holds: it may be the
+					// late webhook of a close Legion could not confirm, or a person's later close in
+					// the same second. Only GitHub's state says which came last.
+					return intake.Result{}, e.reconcileSiblingHead(ctx, tx, *issue, *pr)
 				}
 			}
 		}
@@ -1958,6 +1969,19 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
+// reconcileSiblingHead queues a read of pr, a task's own pull request, that records what GitHub
+// shows and writes nothing to it (record.TaskPullRequestsClose.Reconcile).
+func (e *Engine) reconcileSiblingHead(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) error {
+	head := record.CloseHeadOf(issue, pr, e.cfg.RepositoryRenames)
+	if !head.Complete() {
+		return nil
+	}
+	e.logOnCommit(ctx, "workflow: a close in the second of a reopen after an unconfirmed sibling close is read from GitHub",
+		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "head", pr.HeadSHA, "updated_at", pr.HeadUpdatedAt)
+	return e.enqueue(ctx, tx, issue.Key, record.TaskPullRequestsClose{Generation: issue.Generation,
+		SiblingHeads: []record.CloseTaskHead{head}, ClosingHead: &head, Reconcile: true})
+}
+
 // siblingCloseSettled retires one candidate and judges the observed outcome in one fact. A close
 // webhook during the attempt is provisional. The executor confirms the state or reopens before
 // sending this fact. An observation that lost its lease or generation cannot change a task.
@@ -1970,6 +1994,19 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	if observed && row.CloseRevision != fact.CloseRevision {
 		return fmt.Errorf("a close of %s arrived during sibling cleanup; read GitHub again",
 			prName(fact.Candidate.Repo, fact.Candidate.Number))
+	}
+	if pull := fact.Pull; pull != nil && !fact.HeldClose && row.ClosedAt != nil && row.RefRevision != 0 && pull.State == "closed" &&
+		!pull.IsMerged() && pull.ClosedAt != nil && pull.ClosedAt.Equal(*row.ClosedAt) && pull.Head.SHA == fact.Candidate.Head {
+		// The push count fences only the pushes this fact transaction sees: one processed after the
+		// executor proved the head sends it back to prove the head again before its close counts.
+		current, err := record.DefaultRefRevision(ctx, tx, fact.Candidate.Repo, fact.Candidate.DefaultBranch)
+		if err != nil {
+			return err
+		}
+		if current != row.RefRevision {
+			return fmt.Errorf("%s's %s moved during sibling cleanup of %s; prove the head again", fact.Candidate.Repo,
+				fact.Candidate.DefaultBranch, prName(fact.Candidate.Repo, fact.Candidate.Number))
+		}
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil {
@@ -1991,6 +2028,7 @@ func (e *Engine) siblingCloseSettled(ctx context.Context, tx pgx.Tx, fact intake
 	row.SiblingDone = len(row.SiblingHeads) == 0
 	row.ConfirmedClosed, row.CommentFailure, row.CloseRevision = false, "", 0
 	row.ClosingHead, row.ClosedAt, row.ClosedHead = nil, nil, ""
+	row.RefRevision, row.Reconcile = 0, false
 	if err := record.WriteSiblingClose(ctx, tx, fact.RowID, row); err != nil {
 		return err
 	}

@@ -295,6 +295,8 @@ webhook or a separate read:
   shows that head. GitHub does not make the close conditional on the head.
   A push to the default branch that Legion processes between that proof and the close sends the
   cleanup back to prove the head again, and a read's proof made against the old tip does not count.
+  A push processed after the close was written is caught before the close counts: Legion proves
+  the head again at the new tip and undoes its own close, by the read below, if the head is gone.
   Legion checks the head again after closing. If it changed, Legion reads the pull request once
   as an issue, because GitHub's clocks count whole seconds and only that read names who made the
   close it shows (`closed_by`), in the same record as its state. Legion reopens the pull request
@@ -317,6 +319,11 @@ webhook or a separate read:
   GitHub captured the state the read returns, including while that answer is on its way, can
   still be undone by the reopen when both webhooks arrive late.
   A write that answers 404 does not settle the pull request unless a new read confirms its absence.
+  A refused write (4xx) during which a close webhook arrived keeps its attempt until a read of the
+  pull request records what GitHub shows, on that run or a retry, so the close is not lost.
+  A reopen in the second of an attempt's close sends the attempt back to read GitHub again. A
+  close in the second of a reopen after a close Legion could not confirm queues one read of the
+  pull request, whose state decides which came last.
   Legion attempts the `Merged in #<n>.` comment once after confirming the closure, even if the
   settlement must read GitHub again. The comment does not hold the issue open.
   The daemon records whether the base is another issue's branch when it records the merge, so

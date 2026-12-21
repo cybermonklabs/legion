@@ -207,8 +207,28 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 
 func TestAVerifyingPlanCannotRemoveATaskWithAnUnprovedOpenHead(t *testing.T) {
 	t.Parallel()
-	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestClosed} {
-		t.Run(string(state), func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		state        record.PullRequestState
+		unattributed bool
+		want         string
+	}{
+		{
+			name:  "open",
+			state: record.PullRequestOpen,
+			want: `Keep task "a" while its open pull request sjawhar/legion#44 holds the issue's close at head "head-a". ` +
+				"Merge that head or explicitly close the pull request before removing the task.",
+		},
+		{name: "closed", state: record.PullRequestClosed},
+		{
+			name:         "closed without attribution",
+			state:        record.PullRequestClosed,
+			unattributed: true,
+			want: `Keep task "a" while its pull request sjawhar/legion#44 stays closed at unproved head "head-a". ` +
+				"If its work is still needed, reopen the pull request. If not, reopen it and close it again to finish the issue.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Verifying)
@@ -219,20 +239,33 @@ func TestAVerifyingPlanCannotRemoveATaskWithAnUnprovedOpenHead(t *testing.T) {
 				planTask{id: "m", steps: []string{"reviewer:m"}, agents: []claim.Agent{"rev-m"}, needs: []string{"a"}, state: record.TaskWaiting})
 			issueStandsIn(t, pool, root.Key, phase.Verifying)
 			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208.a")
-			seedPR(t, pool, record.PullRequest{State: state, Issue: root.Key, Repo: "sjawhar/legion", Number: 44,
-				Branch: "legion/LEGION-208.a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
+			pr := record.PullRequest{State: tc.state, Issue: root.Key, Task: "a", Repo: "sjawhar/legion", Number: 44,
+				Branch: "legion/LEGION-208.a", Base: "main", HeadSHA: "head-a", Failing: []string{}}
+			if tc.unattributed {
+				pr.HeadUpdatedAt = time.Unix(1, 0)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					head := record.CloseHeadOf(root, pr, engine.cfg.RepositoryRenames)
+					_, err := engine.store.MarkProcessed(t.Context(), tx, record.UnconfirmedSiblingClose,
+						record.UnattributedCloseKey(root, head, pr.HeadUpdatedAt))
+					return err
+				})
+			}
+			seedPR(t, pool, pr)
 			apply := applyFacts(t, pool, engine)
 			result := apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "m", "", []string{"reviewer:m"})))
-			if state == record.PullRequestClosed {
+			if tc.want == "" {
 				mustTake(t, "version 2 after explicit closure", result)
 				return
 			}
 			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" {
-				t.Fatalf("version 2 with #44 open = %+v, want a plan refusal", result)
+				t.Fatalf("version 2 with #44 %s = %+v, want a plan refusal", tc.state, result)
 			}
-			if pr := recordedPullRequestOf(t, pool, root.Key, "a"); pr == nil || pr.Number != 44 || pr.State != record.PullRequestOpen {
-				t.Fatalf("task a's pull request after refusing version 2 = %+v, want #44 still open", pr)
+			if reasons := result.Refusal.Reasons; len(reasons) != 1 || reasons[0].Task != "a" || reasons[0].Reason != tc.want {
+				t.Fatalf("refusal for #44 %s = %+v, want %q", tc.state, reasons, tc.want)
+			}
+			if pr := recordedPullRequestOf(t, pool, root.Key, "a"); pr == nil || pr.Number != 44 || pr.State != tc.state {
+				t.Fatalf("task a's pull request after refusing version 2 = %+v, want #44 still %s", pr, tc.state)
 			}
 			if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 				t.Fatalf("the refused version queued %+v, want no pull requests closed", closes)

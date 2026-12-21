@@ -14,10 +14,9 @@ private inductive OwnPullRequest where
   | isMerged (head : Head)
 
 private structure Selection where
-  version : Nat
   ownPullRequests : List OwnPullRequest
 
--- This projects the selected state, not the plan version or any tester's pass.
+-- This projects the selected state, not any tester's pass.
 private def factsFor (plan : Selection) (read : PositiveRead) : Facts :=
   let openHeads := plan.ownPullRequests.filterMap fun
     | .isOpen head => some head
@@ -26,7 +25,7 @@ private def factsFor (plan : Selection) (read : PositiveRead) : Facts :=
 
 -- The existing check gate has counted after m's pull request #42 merged. The tester's
 -- pass at old-t is not ancestry evidence for t's current head on open pull request #44.
-private def plan : Selection := ⟨7, [.isOpen currentHead]⟩
+private def plan : Selection := ⟨[.isOpen currentHead]⟩
 private def stale : Facts := factsFor plan countedRead
 private def staleProof : Facts :=
   factsFor plan { countedRead with headsOnDefault := [{ currentHead with head := "old-t" }] }
@@ -41,16 +40,14 @@ def oldClose (f : Facts) : Bool := closeOnChecks { f with openTaskHeads := [] }
 
 /-- The plant closes the stale case that the real guard holds. Both close the unchanged
 controls: no own pull request, explicit unmerged closure, merge, and exact ancestry.
-Positive evidence at old-t is also insufficient. Changing only the plan version neither
-closes the pull request nor proves its head. -/
+Positive evidence at old-t is also insufficient. -/
 theorem control :
     oldClose stale = true ∧ closeOnChecks stale = false ∧
     oldClose noOwn = true ∧ closeOnChecks noOwn = true ∧
     oldClose explicitlyClosed = true ∧ closeOnChecks explicitlyClosed = true ∧
     oldClose merged = true ∧ closeOnChecks merged = true ∧
     oldClose exactProof = true ∧ closeOnChecks exactProof = true ∧
-    closeOnChecks staleProof = false ∧
-    closeOnChecks (factsFor { plan with version := plan.version + 1 } countedRead) = false := by
+    closeOnChecks staleProof = false := by
   decide +kernel
 
 theorem refutes : ¬ NoCloseOverUnproved oldClose := by
