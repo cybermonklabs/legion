@@ -1,10 +1,15 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
+import {
+  StripText,
+  StripTitle,
+  stripPrefix,
+  stripTextLine,
+  stripTitleWidth,
+} from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
@@ -12,43 +17,6 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-
-// A zero width keeps the full label out of the grid's min-content width.
-// The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
-const stripTitleWidth = "w-0 min-w-full!";
-
-/** A strip label's floor: its first three characters and "…" ("INF…"). */
-function stripPrefix(label: string): string {
-  return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
-}
-
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
-function StripTitle({
-  children,
-  floor,
-  weight = "font-semibold",
-}: {
-  children: ReactNode;
-  floor: string;
-  weight?: string;
-}): ReactNode {
-  return (
-    <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
-      {children}
-      <StripMeasure
-        className={`whitespace-nowrap pe-px text-sm ${weight}`}
-        text={`${firstGrapheme(floor)}…`}
-      />
-      <StripMeasure
-        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
-        text={floor}
-      />
-    </span>
-  );
-}
 
 /** The issue or project document an ask belongs to, as one truncating link: the issue's key and
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`

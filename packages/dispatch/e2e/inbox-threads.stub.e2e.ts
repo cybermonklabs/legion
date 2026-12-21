@@ -12,14 +12,12 @@
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project.
  */
-import { expect } from "@playwright/test";
-
-import { CONTROL } from "../web/src/components/control-names";
+import { expect, type Locator } from "@playwright/test";
 
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { control } from "./filters";
+import { controlRow } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -36,6 +34,14 @@ import {
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
 import { stubbed } from "./stub/stub-test";
+import { chipsInLineAndPanel } from "./table-controls-real";
+
+/** The Type narrowings the bar of `row` stands for, sorted: each a chip, in the bar's line or,
+ *  where the one-row head leaves the line no room for it, behind its `+N more`. */
+async function typeChips(row: Locator, count: number, where: string): Promise<string[]> {
+  const { line, panel } = await chipsInLineAndPanel(row, count, where);
+  return [...line, ...panel].sort();
+}
 
 // ---------------------------------------------------------------------------
 // A1: the old Replies link, and the one Inbox count.
@@ -89,21 +95,18 @@ repliesList(
     await holdReadMarks(page);
     await page.goto("/replies");
 
-    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token
-    // for each. It is read parameter by parameter rather than whole: the reading pane writes its own
-    // selection into the same address the moment it picks a row (`?item=reply:<thread id>`, which
-    // A7 requires it to hold), so an assertion anchored at the end of the query string is a race
-    // between the redirect and the pane.
+    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a chip
+    // for each. It is read parameter by parameter rather than whole: the reading pane writes its
+    // own selection into the same address the moment it picks a row (`?item=reply:<thread id>`,
+    // which A7 requires it to hold), so an assertion anchored at the end of the query string is a
+    // race between the redirect and the pane.
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
     );
-    for (const type of ["Comment", "Message"]) {
-      await expect(
-        control(page, CONTROL.chip).and(
-          page.getByRole("button", { name: `Remove Type: ${type} filter` })
-        )
-      ).toHaveCount(1);
-    }
+    expect(await typeChips(controlRow(page), 2, "the old Replies address")).toEqual([
+      "Remove Type: Comment filter",
+      "Remove Type: Message filter",
+    ]);
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -197,8 +200,10 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Ccomment/);
   await page.reload();
   await expect(rows).toHaveCount(4);
-  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Comment filter" })).toHaveCount(1);
+  expect(await typeChips(controlRow(page), 2, "the reloaded Type narrowing")).toEqual([
+    "Remove Type: Approval filter",
+    "Remove Type: Comment filter",
+  ]);
 });
 
 // ---------------------------------------------------------------------------

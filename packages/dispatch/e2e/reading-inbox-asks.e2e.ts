@@ -18,7 +18,7 @@
  * (`ThreadBody.tsx`'s `AskThreadBody`), which for a closed ask is its record.
  *
  * Every row runs at the `chromium` project's 1280 px, where the Inbox draws its reading column
- * (`e2e/inbox-pane.ts`'s `READING_PANE_WIDTH`) and an ask's row is the short row that draws its
+ * (`e2e/reading-pane.ts`'s `SPLIT_WIDTH`) and an ask's row is the short row that draws its
  * question as one line. No row carries `@phone`: the `iphone` project's 390 px never draws the
  * column.
  *

@@ -54,9 +54,9 @@ interface InboxOwnSend {
    *  the Inbox keeps it live (`useInboxComposerHold`), else undefined. */
   readonly composerHold: (thread: string) => WritePress | undefined;
   /** The page's own focus stop as the page draws it now, which a form that the reader's own Send
-   *  took away with no row around it reads (`landAfterOwnSend`): below 1280 px the reading view's
-   *  scroller, beside the list null while the reading column is drawn, and the list wherever the
-   *  page draws neither. */
+   *  took away with no row around it reads (`landAfterOwnSend`): below the split width the
+   *  reading view's scroller, beside the list null while the reading column is drawn, and the
+   *  list wherever the page draws neither. */
   readonly viewStop: () => HTMLElement | null;
 }
 
@@ -506,9 +506,10 @@ export function placeAmongRows(list: Element | null, row: Element | null): numbe
  *  stop. An ordinal below 0, a row whose place is not known, lands on the list's own stop. The
  *  browser scrolls nothing on focus; a candidate cut at the edge of sight is scrolled whole into
  *  it (`landFirstInSight`). A focus on a row itself lands on such a row's own stop (`rows`): the
- *  Inbox's hand-off of a focused short row its own Send took away below 1280 px (`Inbox.tsx`). A
- *  focus in a row's form lands on such a row's controls that take no typed text (`controls`): the
- *  first of the row at the place, else the last of each row before it (`landAfterOwnSend`). */
+ *  Inbox's hand-off of a focused short row its own Send took away below the split width
+ *  (`Inbox.tsx`). A focus in a row's form lands on such a row's controls that take no typed text
+ *  (`controls`): the first of the row at the place, else the last of each row before it
+ *  (`landAfterOwnSend`). */
 export function landWhereRowStood(
   list: HTMLElement,
   ordinal: number,
@@ -562,13 +563,13 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
  *  ordinal. A form with no row around it, in the reading view or the reading column, reads the page
  *  as it is drawn then (`viewStop`):
  *
- *  - below 1280 px, a reading view drawn then takes it at its own stop: the commit that takes the
- *    open row off the list draws no view, and where the selection is handed on to another row,
- *    that row's view is drawn in the same task;
+ *  - below the split width, a reading view drawn then takes it at its own stop: the commit that
+ *    takes the open row off the list draws no view, and where the selection is handed on to
+ *    another row, that row's view is drawn in the same task;
  *  - beside the list, while the reading column is drawn or the list holds a row, the column's own
  *    hand-off (`Inbox.tsx`) places it;
- *  - where the page draws neither a column nor a view and the list holds no row, below 1280 px or
- *    beside the list, it lands on the list's own stop (`focusEmptyList`). */
+ *  - where the page draws neither a column nor a view and the list holds no row, below the split
+ *    width or beside the list, it lands on the list's own stop (`focusEmptyList`). */
 function landAfterOwnSend(
   form: HTMLElement,
   oldOrdinal: number | undefined,

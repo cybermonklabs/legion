@@ -1800,14 +1800,21 @@ export class ViewportAnchor extends Component<
 
   /** How far the rows `leaving` names let `row` move up, now the commit is in: each row no longer
    *  above `row` - gone from the list, or moved to a place after it - its own `by`, and the
-   *  elements before and after it their `by` too where those elements went as well. */
+   *  elements before and after it their `by` too where those elements went as well. A row still
+   *  above `row` lets it move by as much as its own space changed in the commit, a negative where
+   *  it grew: the row is the press's, and a change of its height before it goes - its control
+   *  naming the press, as "Dismissing…" wraps an Inbox row onto one more line - moves the rows
+   *  after it as its going will, and is not made up for. */
   private freedAbove(row: HTMLElement, leaving: readonly Leaving[]): number {
     let freed = 0;
     for (const { by, id, lead, trail } of leaving) {
       const now = this.rowById(id);
       const above =
         now !== null && (row.compareDocumentPosition(now) & Node.DOCUMENT_POSITION_PRECEDING) !== 0;
-      if (above) continue;
+      if (above) {
+        freed += by - spaceTaken(now);
+        continue;
+      }
       freed += by;
       freed += freedBy(lead);
       freed += freedBy(trail);

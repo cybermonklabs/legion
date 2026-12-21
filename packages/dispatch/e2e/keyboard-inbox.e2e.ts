@@ -125,6 +125,9 @@ test.describe("inbox selection", () => {
     }
   });
   // SLOW(>=2s): three asks seeded, a bulk snooze written with one ask refused, and the bar cleared.
+  // The stubbed `keyboard-inbox.stub.e2e.ts` row "a bulk snooze refused two different ways names
+  // the first reason and says so" checks the refusal text. This row checks which rows stay marked
+  // after a bulk write on the real stack.
   test("a refused bulk snooze names the count and keeps the refused rows marked", async ({
     browser,
   }) => {
@@ -741,7 +744,7 @@ test("j, k and the arrows step through thread rows, o opens them, y copies only 
 
 // ---------------------------------------------------------------------------
 // The reading pane's own keyboard: `l` into the pane, the browser's scrolling keys
-// there, and Escape back to the row `l` was pressed on. The pane is drawn from 1280 px, which
+// there, and Escape back to the row `l` was pressed on. The pane is drawn from the split width, which
 // only the `chromium` project is wide enough for, so none of the rows below takes the `@phone`
 // tag: on a phone there is no pane to step into. Every fixture here is made up.
 // ---------------------------------------------------------------------------

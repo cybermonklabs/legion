@@ -71,6 +71,7 @@ import {
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import {
@@ -3956,9 +3957,14 @@ const REPOSITORY_LINE = 32;
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
  *  over it (`"P1" | combobox "Priority of CORE-1"`), and the head draws the shared list's trigger
- *  holding that badge, read by its words (`button "P1"`). Every other part is the base's. */
+ *  holding that badge, read by its words (`button "P1"`). An unset priority's badge said
+ *  "Priority" at the base and says "No priority" now (INFRA-6758's foundation, #10136), so it reads
+ *  `button "No priority"`. Every other part is the base's. */
 function priorityAtTheHead(parts: string): string {
-  return parts.replace(/"([^"]*)" \| combobox "Priority of [A-Z]+-\d+"/g, 'button "$1"');
+  return parts.replace(
+    /"([^"]*)" \| combobox "Priority of [A-Z]+-\d+"/g,
+    (_, words: string) => `button "${words === "Priority" ? "No priority" : words}"`
+  );
 }
 
 // R8: "The rows, the cards, the reading pane and the panes' widths do not change." The Inbox's
@@ -5998,8 +6004,8 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       };
     });
   // Each list: how it is reached, its options, its Clear foot, the count its options carry once
-  // the rows they count have answered, and the Enters pressed on the option six ArrowDown mark
-  // active, which stands at the bottom of the box (its box shows five options).
+  // the rows they count have answered, and the Enters pressed on the option the arrows mark active
+  // once it stands whole at the bottom of the box.
   const lists = [
     {
       name: "the project List's Labels filter",
@@ -6046,18 +6052,43 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       await page.keyboard.press("Enter");
       const listbox = page.getByRole("listbox", { name: list.listbox });
       await expect(listbox.getByRole("option")).toHaveCount(list.options);
-      for (let step = 0; step < 6; step += 1) {
+      // Each option is a row of the control height for the pointer (28 px with a mouse, 36 px with a
+      // finger: the panels design, 4.2, which INFRA-6758's foundation builds): a list of taller rows,
+      // as before it, fails here by its height.
+      const rowHeight = await page.evaluate(
+        ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+        CONTROL_HEIGHT
+      );
+      expect(
+        await listbox
+          .getByRole("option")
+          .evaluateAll((options) => [
+            ...new Set(options.map((option) => Math.round(option.getBoundingClientRect().height))),
+          ]),
+        `${where}: its options are not each one row of the control height`
+      ).toEqual([rowHeight]);
+      // The arrows walk down until the option they mark active stands whole at the bottom of the
+      // box: as many presses as the box shows rows, with more below it, so the Enter below is
+      // pressed on an option at the bottom of the box.
+      let presses = 0;
+      const atTheBottom = () =>
+        activeOptionSight().then(
+          (sight) => sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1
+        );
+      while (presses < list.options && !(await atTheBottom())) {
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
+        presses += 1;
       }
-      // The Enter below is pressed on an option that stands whole at the bottom of the box.
-      await expect
-        .poll(
-          () =>
-            activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-          { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-        )
-        .toBe(true);
+      expect(
+        await atTheBottom(),
+        `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+      ).toBe(true);
+      expect(
+        presses,
+        `${where}: the active option stood at the box's bottom before any ArrowDown`
+      ).toBeGreaterThan(0);
+      expect(presses, `${where}: the box showed every option`).toBeLessThan(list.options);
       const marked = await activeOptionSight();
       const option = page.locator(`[id="${marked.id}"]`);
       const foot = listbox.locator("xpath=..").getByRole("button", { name: list.clear });

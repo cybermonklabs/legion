@@ -28,6 +28,7 @@ import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "../ViewPanel";
+import { chipsThatFit, type LineLayout, merged, readLine } from "./control-row-line";
 
 /** The panel `+N more` opens: a card over the page, as a filter panel is (`PANEL_FRAME`), that
  *  lists the chips the line has no room for one under another, each at its own width. */
@@ -43,10 +44,6 @@ const FILTER_WORD = "Filter";
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
 const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
-
-/** How far past its room a line of chips may reach and still fit. The widths read are rounded to
- *  the layout's own units, so their sum can miss the laid-out line by a fraction of a pixel. */
-const SLACK_PX = 0.5;
 
 /** One slot of the bar: its own single line, which cannot wrap, so whatever it holds grows
  *  sideways and never downward. `data-row-slot` marks it as the container a focused control in
@@ -67,105 +64,6 @@ function Slot({
       {children}
     </div>
   );
-}
-
-/** The chips line as the row last read it. */
-interface LineLayout {
-  /** The width the line's box gives the chips and `+N more` together. */
-  readonly room: number;
-  /** The gap between two chips, and between the last chip and `+N more`. */
-  readonly gap: number;
-  /** `+N more`'s width as last drawn, or 0 before it ever was. */
-  readonly more: number;
-  /** Each chip's width as last drawn in the line, by its key, kept while the panel holds that
-   *  chip. A chip the line has not drawn since it came has none. */
-  readonly widths: ReadonlyMap<string, number>;
-}
-
-/** What one read of the chips line found: the widths of the chips it draws alone, and `+N more`'s
- *  only while it is drawn. */
-type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
-
-/**
- * Reads the chips line as the page lays it out now: `box` holds the strip of the chips the line
- * draws, whose keys are `drawn` in order, and `more`, `+N more` while it is drawn. Null where the
- * page lays the box out nowhere (no room): a test DOM, or a line in a box the page does not draw,
- * which draws every chip until it has room to share out.
- *
- * A chip's width is its own, not the width `max-w-full` cuts a chip wider than the line to: the
- * strip is read as wide as all it holds, for this read alone.
- */
-function readLine(
-  box: HTMLElement,
-  more: HTMLElement | null,
-  drawn: readonly string[]
-): LineReading | null {
-  const room = box.getBoundingClientRect().width;
-  const strip = box.firstElementChild;
-  if (room === 0 || !(strip instanceof HTMLElement)) return null;
-  // Read before the strip is widened, since neither the gap nor `+N more`, which never shrinks,
-  // changes with the strip's width: read after it, they would lay the page out once more.
-  const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
-  const moreWidth = more?.getBoundingClientRect().width;
-  strip.style.flex = "none";
-  strip.style.width = "max-content";
-  const widths = new Map<string, number>();
-  for (const [index, key] of drawn.entries()) {
-    const chip = strip.children[index];
-    if (chip !== undefined) widths.set(key, chip.getBoundingClientRect().width);
-  }
-  strip.style.flex = "";
-  strip.style.width = "";
-  return { gap, more: moreWidth, room, widths };
-}
-
-/** `reading` with `before`'s widths kept for the chips of `keys` it did not draw, or `before`
- *  itself where nothing changed, so a line read again unchanged draws nothing again. */
-function merged(
-  before: LineLayout | null,
-  reading: LineReading | null,
-  keys: readonly string[]
-): LineLayout | null {
-  if (reading === null) return null;
-  const widths = new Map<string, number>();
-  for (const key of keys) {
-    const width = reading.widths.get(key) ?? before?.widths.get(key);
-    if (width !== undefined) widths.set(key, width);
-  }
-  const more = reading.more ?? before?.more ?? 0;
-  const same =
-    before !== null &&
-    before.room === reading.room &&
-    before.gap === reading.gap &&
-    before.more === more &&
-    before.widths.size === widths.size &&
-    [...widths].every(([key, width]) => before.widths.get(key) === width);
-  return same ? before : { gap: reading.gap, more, room: reading.room, widths };
-}
-
-/**
- * How many of the chips of `keys`, from the first, the line draws: every one where all of them
- * fit its room, else as many as fit whole with `+N more` and its gap after them - none, where the
- * room holds less than one whole chip beside it, so the line shows `+N more` alone and never a
- * chip cut short. A chip with no width yet is drawn, so the next read measures it (`probe`), save
- * while the panel is open: a chip the panel holds stays there.
- */
-function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean): number {
-  const { gap, more, room, widths } = line;
-  let end = -gap;
-  for (const key of keys) end += gap + (widths.get(key) ?? Number.POSITIVE_INFINITY);
-  if (end <= room + SLACK_PX) return keys.length;
-  const limit = room - gap - more;
-  let count = 0;
-  end = -gap;
-  for (const key of keys) {
-    const width = widths.get(key);
-    if (width === undefined) return probe ? count + 1 : count;
-    end += gap + width;
-    if (end > limit + SLACK_PX) break;
-    count += 1;
-  }
-  return count;
 }
 
 /** The chip box or **Clear filters** a click starts watching, with its place among all chips
@@ -298,8 +196,6 @@ export interface ControlRowPhone {
   readonly bar: (parts: PhoneRowParts) => ReactNode;
   /** The panel's accessible name, which is the name of the bar's control that opens it. */
   readonly label: string;
-  /** What the panel draws above the row's first line: the Inbox's Done control. */
-  readonly lead?: ReactNode;
 }
 
 export interface ControlRowProps<TData = unknown> {
@@ -324,6 +220,9 @@ export interface ControlRowProps<TData = unknown> {
   readonly display?: DisplayMenuProps;
   /** The page's (i) hint, a `view-panel` trigger in the bar. */
   readonly hint?: ViewPanelProps;
+  /** A control the page draws right after its search box: in the bar's line, and on a phone at
+   *  the top of the panel the bar opens. The Inbox's is its Done control. */
+  readonly lead?: ReactNode;
   /** The page's one main action, the bar's last control and its one filled one. */
   readonly main?: BarActionProps;
   /** The bar's narrow display rule, which the Inbox and its drawer set: below 640 px of the
@@ -331,10 +230,11 @@ export interface ControlRowProps<TData = unknown> {
    *  because the Inbox's bar has no room for it there. **More** is then drawn while it holds the
    *  display menu alone. */
   readonly narrowDisplayInMore?: boolean;
-  /** A phone's places for the row's parts (`ControlRowPhone`), below 768 px where the page has
-   *  one bar of 44 px (#6159): the row draws the page's bar in its first line's place, hands it
-   *  the search box to draw and the props of the control that opens a panel, and draws its first
-   *  line - the switch, the trigger, the actions and the display menu - in that panel
+  /** A phone's places for the row's parts (`ControlRowPhone`), where the page has one bar of
+   *  44 px (#6159; the Inbox below its split width): the row draws the page's bar in its first
+   *  line's place, hands it the search box to draw and the props of the control that opens a
+   *  panel, and draws the page's lead control and its first line - the switch, the trigger, the
+   *  actions and the display menu - in that panel
    *  (`AnchoredPanel`), anchored under that control, over the page. The chips are in Filter.
    *  The row's box is the one element that carries the row's `data-control`.
    *  Opening the panel moves no row, and the panel is dismissed as every panel is: Escape, or
@@ -345,6 +245,10 @@ export interface ControlRowProps<TData = unknown> {
   readonly phone?: ControlRowPhone;
   /** The page's search box, the bar's first control. */
   readonly search?: SearchBoxProps;
+  /** The Inbox page's head alone: its search box gives the narrowings' chips its room, down to the
+   *  wider of its placeholder and the words typed in it, before any chip goes behind `+N more`
+   *  (`readLine`). Every other bar keeps its chips in the room the rest of its line leaves. */
+  readonly searchGivesWay?: boolean;
   /** How much room the bar's controls take (`ControlSize`): the bar hands it to every control
    *  it draws, whatever size a slot's own props name. */
   readonly size?: ControlSize;
@@ -359,12 +263,12 @@ export interface ControlRowProps<TData = unknown> {
  * The one control bar a page's controls sit in, laid out as established inboxes lay theirs out
  * (GitHub Notifications, Outlook on the web, Linear's Inbox, Front): one line directly above the
  * list, which never wraps onto a second line and never grows. From its start to its end it
- * holds the search box, the switch and a divider after it, **Filter** and **Clear filters**, the
- * chips of the narrowings that are on, empty space, the page's actions, the hint, the columns
- * menu, the display menu, **More** and the page's one main action - in that order on every page,
- * so a reader who learns one page's bar has learned them all. A page hands each control as that
- * control's props, in a slot of its own kind, and the bar draws each shared component itself,
- * at the page's size.
+ * holds the search box, the page's lead control, the switch and a divider after it, **Filter**
+ * and **Clear filters**, the chips of the narrowings that are on, empty space, the page's actions,
+ * the hint, the columns menu, the display menu, **More** and the page's one main action - in that
+ * order on every page, so a reader who learns one page's bar has learned them all. A page hands
+ * each control as that control's props, in a slot of its own kind, and the bar draws each shared
+ * component itself, at the page's size.
  *
  * Its buttons are quiet - no border and no fill at rest, as Primer's ActionBar and Apple's
  * toolbars draw theirs (`BarLook`) - but the chosen part of the switch, which has a filled
@@ -482,10 +386,12 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  lead,
   main,
   narrowDisplayInMore = false,
   phone,
   search,
+  searchGivesWay = false,
   size = "comfortable",
   switch: segments,
   trigger,
@@ -566,7 +472,7 @@ export function ControlRow<TData = unknown>({
     measure.current = () => {
       const box = boxRef.current;
       if (box === null) return;
-      const reading = readLine(box, moreRef.current, drawn);
+      const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
       setLayout((before) => merged(before, reading, keys));
     };
     if (boxRef.current === null) {
@@ -583,8 +489,18 @@ export function ControlRow<TData = unknown>({
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    return observeStrip(box, () => measure.current(), { childList: true });
-  }, [inPhone]);
+    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    // Where the search box gives way, the chips' room is the row's less its other controls
+    // (`readLine`), so the row resizing or a control of it growing - a count in the switch, a
+    // word arriving - reads the line again.
+    const row = searchGivesWay ? box.parentElement : null;
+    const stopRow =
+      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    return () => {
+      stopBox();
+      stopRow?.();
+    };
+  }, [inPhone, searchGivesWay]);
   // A watched click whose chip has left lands its replacement after the commit; the doc of
   // `components/focus-place.ts` states the hand-off rule.
   useLayoutEffect(() => {
@@ -661,13 +577,19 @@ export function ControlRow<TData = unknown>({
     forgetOnBlur(focusedDisplay, event);
   };
 
-  // The chips, in the bar's empty space: the box takes the room the rest of the line leaves,
-  // and gives way rather than push a control after it past the bar's edge.
-  // In a narrow bar with no Filter, +N more stands in the line and needs a slot of its own.
+  // The chips, in the bar's empty space: the box takes the room the rest of the line leaves, and
+  // gives way rather than push a control after it past the bar's edge. Where the search box gives
+  // way to the chips (`searchGivesWay`), the box is as wide as the chips it draws and the room the
+  // search box leaves it (`readLine`). In a narrow bar with no Filter, +N more stands in the line
+  // and needs a slot of its own.
   const chipsBox = (
     <div
       className={`flex min-w-0 flex-nowrap items-center gap-2 ${
-        narrowBar && inPanel.length > 0 ? "shrink-0" : "flex-1"
+        narrowBar && inPanel.length > 0
+          ? "shrink-0"
+          : searchGivesWay
+            ? "flex-auto [flex-shrink:0.001]"
+            : "flex-1"
       }`}
       ref={boxRef}
     >
@@ -739,18 +661,32 @@ export function ControlRow<TData = unknown>({
   // The box's own placeholder, drawn with no height and seen by nobody, is what keeps the slot
   // from narrowing past it: its width in the box's font - `text-sm`, and the 16 px `styles.css`
   // gives every field below 1280 px - with the box's own side padding and border, and the room a
-  // hint takes at the box's end.
+  // hint takes at the box's end. Where the search box gives way to the chips (`searchGivesWay`),
+  // the words typed in it are drawn the same way, so the slot never narrows past them and a typed
+  // query is never cut; each is as wide as its words, not stretched across the slot
+  // (`self-start`), so its width is the narrowest the slot can draw (`searchFloor`), with a pixel
+  // of margin past the words: the field lays its text box out in whole pixels, so a slot at the
+  // words' fractional width would leave the field a fraction short of them (48 px for a 48.1 px
+  // "Search").
+  const floorOf = (words: string, key: string) => (
+    <span
+      aria-hidden="true"
+      className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+      data-row-search-floor=""
+      key={key}
+    >
+      {words}
+    </span>
+  );
   const searchSlot =
     inPhone || search === undefined ? null : (
-      <div className="flex flex-1 basis-64 flex-col" data-row-slot="">
-        {search.placeholder === undefined ? null : (
-          <span
-            aria-hidden="true"
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
-          >
-            {search.placeholder}
-          </span>
-        )}
+      <div
+        className="flex flex-1 basis-64 flex-col"
+        data-row-search={searchGivesWay ? "" : undefined}
+        data-row-slot=""
+      >
+        {search.placeholder === undefined ? null : floorOf(search.placeholder, "placeholder")}
+        {searchGivesWay && search.value !== "" ? floorOf(search.value, "typed") : null}
         {searchBox}
       </div>
     );
@@ -886,14 +822,7 @@ export function ControlRow<TData = unknown>({
     },
     search: searchBox,
   });
-  // On a phone the bar sets its two end controls 10 px into the page's margin (#6159's
-  // `PhoneInboxBar`, `-ml-2.5` and `-mr-2.5`), so their 44 px targets reach the screen's edge
-  // while their shapes line up with the page's words. The row's box takes in that margin too,
-  // `-mx-2.5` given back as `px-2.5`, so every control of the row stands inside its box and
-  // nothing in it moves.
-  const own = inPhone
-    ? "flex min-w-0 flex-col -mx-2.5 px-2.5"
-    : "flex min-w-0 flex-nowrap items-center gap-2";
+  const own = inPhone ? "flex min-w-0 flex-col" : "flex min-w-0 flex-nowrap items-center gap-2";
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus and blur handlers only note which control of a slot holds the focus, for the hand-off when a commit takes that control away (`useFocusPlace`) and for the one to **More** as the bar narrows, and the capture handlers only arm that hand-off at a press inside the bar (`armOnPress`), so the bar needs no role of its own.
@@ -909,6 +838,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
+          {lead === undefined ? null : <Slot>{lead}</Slot>}
           {switchSlot}
           {segments === undefined ? null : (
             <span
@@ -934,7 +864,7 @@ export function ControlRow<TData = unknown>({
           onDismiss={() => setOptionsOpen(false)}
           role="dialog"
         >
-          {phone.lead}
+          {lead}
           {/* The row's first line, one control under another: the row's own line, which stands
               here while the panel is open, and no second control row, so it carries no row's
               mark; the row counts a focus in it as one in its slots (`lineRef`). */}

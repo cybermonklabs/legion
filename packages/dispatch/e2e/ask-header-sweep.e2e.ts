@@ -58,7 +58,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, DONE, inboxPane, inboxRow, pressChangeAnswer, readingView } from "./inbox-pane";
+import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
@@ -1256,24 +1256,6 @@ async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void
   else await expect(copy).not.toHaveCSS("min-height", "44px");
 }
 
-/** The question's card under the Inbox's reading column at `LARGE_FONT`: the Inbox lists short
- *  rows there and reads the row a reader opens in place of the list, so this opens
- *  the row's reading view, from the list, and answers the card the view draws. `askCard` reads
- *  which of the two the page draws off the viewport's width against the 16 px default's
- *  1280 px (`READING_PANE_WIDTH`), where the column stands from `XL * LARGE_FONT` px here. */
-async function cardInReadingView(page: Page, askId: string): Promise<Locator> {
-  const view = readingView(page);
-  // A reading view stands open only where an earlier call opened it and waited until it was
-  // visible, so one count says whether this page has one to close first.
-  if ((await view.count()) > 0) {
-    await view.getByRole("button", { exact: true, name: "Back to the Inbox list" }).click();
-    await expect(view).toHaveCount(0);
-  }
-  await inboxRow(page, askId).locator("time").first().click();
-  await expect(view.and(page.locator(`[data-inbox-reading-row="${askId}"]`))).toBeVisible();
-  return inboxPane(page).getByTestId(`ask-${askId}`);
-}
-
 // SLOW(>=2s): six asks seeded, then on each side of `xl` the Inbox, the Conversation and the
 // issue page each loaded once, and eleven headers read at the narrow sample and switch widths.
 test("at a 20 px default font the cards' and records' headers hold their layout at a narrow sample and just under and at each layout switch, on both sides of xl", async ({
@@ -1298,10 +1280,10 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
         ["waiting on you", yours],
         ["an agent's turn", theirs],
       ] as const) {
-        // The Inbox's reading column shows from `xl` (`READING_PANE_QUERY`), where `askCard`
-        // selects the row and reads its card there. Under it the Inbox reads the row a reader
-        // opens in place of the list, and the card is that view's (`cardInReadingView`).
-        const host = compact ? await cardInReadingView(page, ask.id) : await askCard(page, ask.id);
+        // The Inbox splits at a window width in px (`INBOX_PHONE_VIEWPORT_QUERY`), not in rem, so
+        // on both sides of `xl` at this font it draws its reading column, where `askCard`
+        // selects the row and reads its card.
+        const host = await askCard(page, ask.id);
         const header = host.locator("[data-ask-header]").first();
         await readsAtLargeFont(header, compact);
         await holdsAt(header, card, widths, `the Inbox card, ${state}, ${at}`);

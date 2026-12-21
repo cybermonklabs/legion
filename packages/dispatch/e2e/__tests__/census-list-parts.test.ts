@@ -174,7 +174,7 @@ function fixture(ledger = false): Fixture {
     files["features/inbox/Inbox.tsx"] +=
       `\nimport { ListFrame } from "../../components/list/ListFrame";\nimport { ShortRowFrame } from "../../components/list/InboxRowFrame";\nexport const Inbox = () => <ListFrame box={${INBOX_FRAME_BOX}}><ShortRowFrame/></ListFrame>;\n`;
     files["components/list/status.tsx"] +=
-      'import {statusPill, statusPillDot} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPillDot}/></span>;\n';
+      'import {statusPill} from "../../theme/classes"; export const statusDrawing = () => <span className={statusPill.bg}><i className={statusPill.text}/></span>;\n';
     files["components/list/priority.tsx"] +=
       'import {priorityBadge} from "../../theme/classes"; export const priorityDrawing = () => <span className={priorityBadge[1]}/>;\n';
     files["components/list/urgency.tsx"] +=
@@ -336,7 +336,7 @@ const cases: {
   {
     name: "canonical helpers are allowed and their consumers are listed",
     source:
-      'import {statusGlyph, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusGlyph, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
+      'import {statusShapes, statusGlyphElement, MOVING_STATUSES} from "../../components/list/status-glyph"; import {relativeTimeLabel} from "../../components/list/relative-time"; void [statusShapes, statusGlyphElement, MOVING_STATUSES, relativeTimeLabel];',
     outputHas: "consumer features/consumer/PrivateProbe.tsx takes status:",
   },
   {
@@ -537,7 +537,7 @@ const cases: {
   {
     name: "a namespace raw status import fails",
     source:
-      'import * as theme from "../../theme/classes"; export const Wrong = theme.statusPillDot;',
+      'import * as theme from "../../theme/classes"; export const Wrong = theme.statusPill.bg;',
     hits: ["outside-the-set status"],
   },
   {
@@ -5518,14 +5518,14 @@ const fieldWordsCases: {
         "a status member outside the views drawing an exported const object's words field in the status mark passes",
         "export const probeH = { w: statusText };",
         "",
-        "<StatusPill>{probeH.w(issue.status)}</StatusPill>",
+        "<StatusPill status={issue.status}>{probeH.w(issue.status)}</StatusPill>",
         undefined,
       ],
     ] as const
   ).map(([name, module, destructure, drawing, hit]) => ({
     name,
     file: "features/refs/RefPreview.tsx",
-    head: "<StatusPill>{statusText(issue.status)}</StatusPill>",
+    head: "<StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>",
     drawing,
     binding: `import { probeH } from "./probe-words";${destructure}`,
     modules: {
