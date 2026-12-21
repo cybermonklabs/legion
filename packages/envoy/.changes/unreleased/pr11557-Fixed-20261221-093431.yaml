@@ -1,0 +1,5 @@
+kind: Fixed
+body: A pull request linked to a Backlog issue, or approved only at an older commit, no longer gets merge-window priority over ready work. Pull requests already in the merge queue or in a merge group keep their protection.
+time: 2026-12-21T09:34:31.404836065Z
+custom:
+    Issue: pr11557
