@@ -1494,6 +1494,39 @@ def reconcileTechnicalReads (st : Stepping) (before : State) (e : Event) : Stepp
   let st := before.rows.foldl (reconcileTechnicalReadRow before.issue (e.kind == EventPullRequest) pr) st
   before.technicalReads.foldl (reconcileTechnicalReadOrphan before) st
 
+private theorem foldl_keeps_pullRequest {α : Type} (take : Stepping → α → Stepping)
+    (keeps : ∀ st x, (take st x).s.pullRequest = st.s.pullRequest) :
+    ∀ (xs : List α) (st : Stepping), (xs.foldl take st).s.pullRequest = st.s.pullRequest
+  | [], _ => rfl
+  | x :: xs, st => (foldl_keeps_pullRequest take keeps xs (take st x)).trans (keeps st x)
+
+private theorem finish_technical_reconciliation_keeps_pullRequest (st : Stepping) (ref : WorkPoint) :
+    (finishTechnicalReadReconciliation st ref).s.pullRequest = st.s.pullRequest := by
+  unfold finishTechnicalReadReconciliation
+  split <;> rfl
+
+/-- Reconciling deferred reads changes their rows and effects but not the implementing pull request. -/
+theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
+    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
+  unfold reconcileTechnicalReads
+  dsimp only
+  rw [foldl_keeps_pullRequest (reconcileTechnicalReadOrphan before)
+    (fun st ref => by
+      unfold reconcileTechnicalReadOrphan
+      split <;> rfl)]
+  apply foldl_keeps_pullRequest
+  intro st old
+  unfold reconcileTechnicalReadRow
+  dsimp only
+  split
+  · rfl
+  · split
+    · dsimp only
+      split
+      · rfl
+      · exact finish_technical_reconciliation_keeps_pullRequest _ _
+    · exact finish_technical_reconciliation_keeps_pullRequest _ _
+
 /-- An effect withdraws exactly the kind, subject and episode of a selected technical wait. -/
 def TechnicalReadMootOf (f : Effect) (ref : WorkPoint) : Prop :=
   f.kind = EffectMoot ∧ f.moot.kind = ref.kind ∧ f.moot.subject = ref.subject ∧
@@ -2207,6 +2240,16 @@ def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : Stat
       st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
   return (st.s, st.effects)
 
+
+/-- Expiring the technical read preserves the implementing pull request, including its approval. -/
+theorem technical_read_point_keeps_pullRequest (s : State) («at» : Core.Time) (ref : WorkPoint) :
+    (technicalReadPoint s «at» ref).1.pullRequest = s.pullRequest := by
+  simp only [technicalReadPoint, Id.run_pure]
+  dsimp
+  repeat' (first | rfl | split)
+  all_goals
+    simp only [emit, mootTechnicalRead, forgetTechnicalRead, markStuckRound, markStuckMergeState]
+    repeat' (first | rfl | split)
 
 def stepEvent (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report

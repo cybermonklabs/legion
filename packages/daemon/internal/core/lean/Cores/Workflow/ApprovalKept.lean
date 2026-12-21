@@ -758,6 +758,40 @@ theorem Reach.ak {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | pullRequest _ _ _ _ ih => exact Ak.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb => exact ak_ite iha ihb
 
+private theorem reportTechnical_pullRequest (st : Stepping) (deferred : Bool) (row : Row) (pr : PullRequest)
+    (role task : String) : (reportTechnical st deferred row pr role task).s.pullRequest = st.s.pullRequest := by
+  unfold reportTechnical
+  split
+  · dsimp only
+    unfold askReadMergeState
+    split
+    · rfl
+    · split <;> rfl
+  · split
+    · unfold readAfterReviewReport
+      dsimp only
+      split
+      · rfl
+      · split <;> rfl
+    · rfl
+
+private theorem reportTail_pullRequest (tail : ReportTail s t r st out) :
+    out.1.pullRequest = (settleAttestations st).s.pullRequest := by
+  rcases tail with eq | ⟨deferred, row, task, answered, eq⟩
+  · rw [eq]
+    exact reconcile_technical_reads_keeps_pullRequest _ _ _
+  · rw [eq]
+    have hc (x : Stepping) : (closeAnswered x s.issue task answered).s.pullRequest = x.s.pullRequest := by
+      unfold closeAnswered
+      split <;> rfl
+    simp only [report.finishStep, hc, reconcile_technical_reads_keeps_pullRequest, reportTechnical_pullRequest]
+
+private theorem approvalKept_of_pullRequest {s : State} {a b : State × List Effect}
+    (same : a.1.pullRequest = b.1.pullRequest) (kept : ApprovalKept s b) : ApprovalKept s a := by
+  unfold ApprovalKept KeptAs at *
+  rw [same]
+  exact kept
+
 /-- Every path of a report keeps the approval: a refusal writes none, a late report behind its role's entry owes again,
 and a taken report moves and settles its attestations. -/
 theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalKept s (report s t r) := by
@@ -789,8 +823,8 @@ theorem report_approvalKept (s : State) (t : Core.Time) (r : Report) : ApprovalK
     · rw [hw]; exact approvalKept_refuse (Ak.spend h0)
     · rw [hw]; exact approvalKept_refuse h0
   · obtain ⟨st, hR, hout⟩ := report_taken (t := t) h
-    rw [hout]
-    exact approvalKept_of (Ak.settleAttestations hR.ak)
+    exact approvalKept_of_pullRequest (reportTail_pullRequest hout)
+      (approvalKept_of (Ak.settleAttestations hR.ak))
 
 /-- An output whose state is a stepping's keeps the approval that stepping keeps. -/
 theorem approvalKept_fst {s : State} {out : State × List Effect} {st : Stepping} (hout : out.1 = st.s)
@@ -892,10 +926,9 @@ theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEv
     unfold pullRequestEvent
     simp only [hf, Bool.not_false, ↓reduceIte, id_pure, id_run]
 
-/-- Every event but a pull request event keeps the approval of the task's own pull request, and where it reads no, the
-merger's mark stays or becomes a hold. -/
-theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) : ApprovalKept s (step s e) := by
-  unfold step
+private theorem stepEvent_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
+    ApprovalKept s (stepEvent s e) := by
+  unfold stepEvent
   by_cases h1 : (e.kind == EventReport) = true
   · rw [ite_eq_left h1]; exact report_approvalKept s e.«at» e.report
   rw [ite_eq_right h1]
@@ -921,6 +954,18 @@ theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullReq
   · rw [ite_eq_left h8]; exact agentAvailable_approvalKept s e.«at» s.generation (some e.point)
   rw [ite_eq_right h8]
   exact approvalKept_same s
+
+/-- Every non-pull-request event preserves the approval and merger mark guarantee. -/
+theorem step_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
+    ApprovalKept s (step s e) := by
+  have kept := stepEvent_kept_off_pull s e he
+  unfold step
+  split
+  · exact approvalKept_of_pullRequest (technical_read_point_keeps_pullRequest _ _ _) (approvalKept_same s)
+  · dsimp only
+    split
+    · exact kept
+    · exact approvalKept_of_pullRequest (reconcile_technical_reads_keeps_pullRequest _ _ _) kept
 
 /-- Every event but a pull request event keeps the approval of the task's own pull request. -/
 theorem step_approval_kept_off_pull (s : State) (e : Event) (he : e.kind ≠ EventPullRequest) :
