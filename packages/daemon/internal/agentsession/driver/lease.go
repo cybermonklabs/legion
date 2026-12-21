@@ -13,15 +13,16 @@ import (
 
 // lease is a held session lease and the goroutine that renews it. ctx ends when the lease is lost
 // or let go, so a model call, an executor command or a write under it stops; lost closes only when
-// it is lost.
+// it is lost. renewed coalesces successful renewals because one read sees the current registry.
 type lease struct {
-	sid   uuid.UUID
-	epoch int64
-	ctx   context.Context
-	stop  context.CancelFunc
-	lost  chan struct{}
-	once  sync.Once
-	done  chan struct{}
+	sid     uuid.UUID
+	epoch   int64
+	ctx     context.Context
+	stop    context.CancelFunc
+	lost    chan struct{}
+	renewed chan struct{}
+	once    sync.Once
+	done    chan struct{}
 }
 
 // hold renews the lease of epoch every Renew. A renewal the log refuses (the lease expired or was
@@ -29,7 +30,10 @@ type lease struct {
 // last one that landed, or since the lease was taken.
 func (d *Driver) hold(parent context.Context, sid uuid.UUID, epoch int64) *lease {
 	ctx, stop := context.WithCancel(parent)
-	l := &lease{sid: sid, epoch: epoch, ctx: ctx, stop: stop, lost: make(chan struct{}), done: make(chan struct{})}
+	l := &lease{
+		sid: sid, epoch: epoch, ctx: ctx, stop: stop,
+		lost: make(chan struct{}), renewed: make(chan struct{}, 1), done: make(chan struct{}),
+	}
 	go d.renew(l)
 	return l
 }
@@ -53,6 +57,10 @@ func (d *Driver) renew(l *lease) {
 		switch {
 		case err == nil:
 			last = c.Now()
+			select {
+			case l.renewed <- struct{}{}:
+			default:
+			}
 		case l.ctx.Err() != nil:
 			return
 		case errors.Is(err, sessionlog.ErrFenced), errors.Is(err, sessionlog.ErrNoSession), !c.Now().Before(deadline):

@@ -1,17 +1,28 @@
 package e2e
 
 import (
+	"bytes"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/legionacp"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -83,6 +94,146 @@ func TestExecutorReconcile(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestAnExecutorThatIsGoneEndsItsCalls(t *testing.T) {
+	removeRecords := func(r *rig) {
+		if err := os.RemoveAll(r.recordDir); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	crash := func(r *rig) {
+		r.kill9("executor")
+		for _, rec := range r.records() {
+			killGroup(rec)
+		}
+	}
+	for _, leg := range []struct {
+		name string
+		lose func(*rig, *client, uuid.UUID, func())
+	}{
+		{"restarted_without_records", func(r *rig, _ *client, _ uuid.UUID, restart func()) {
+			crash(r)
+			removeRecords(r)
+			restart()
+		}},
+		{"replaced_by_a_new_id", func(r *rig, c *client, sid uuid.UUID, _ func()) {
+			const replacement = "e2e-exec-2"
+			work := r.startReplacementExecutor(replacement)
+			if _, err := c.conn.CallExtension(c.ctx, legionacp.MethodWorkspace, legionacp.WorkspaceParams{
+				SessionID: sid.String(), Reason: legionacp.WorkspacePause,
+				Workspace: &legionacp.WorkspaceRef{ExecutorID: replacement, Dir: work},
+			}); err != nil {
+				r.t.Fatal(err)
+			}
+			crash(r)
+			if err := r.log.RemoveExecutor(r.ctx, executorID); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+		{"records_removed_while_running", func(r *rig, _ *client, _ uuid.UUID, restart func()) {
+			ex := r.proc("executor")
+			removeRecords(r)
+			select {
+			case <-ex.exited:
+			case <-time.After(5 * time.Second):
+				r.t.Fatal("the executor kept running without its records")
+			}
+			restart()
+		}},
+	} {
+		t.Run(leg.name, func(t *testing.T) {
+			r := newRig(t, apart)
+			startExecutor, runReply := r.executorWithRunReply()
+			startExecutor()
+			r.start("driver")
+			r.start("gateway")
+			c := r.dial()
+			sid := r.session(c)
+			c.prompt(sid, "e2e-lost: run the command.", "")
+			start := r.waitEvent(sid, "the tool to start", event.KindToolStarted, nil)
+			call := decode[event.ToolStarted](t, start).CallID
+			rec := testwait.Until(t, "the tool's record to say running", func() (toolwrap.Record, bool) {
+				rec, ok := r.record(sid, call)
+				return rec, ok && rec.State == toolwrap.StateRunning
+			})
+			if leg.name == "records_removed_while_running" {
+				t.Cleanup(func() { killGroup(rec) })
+			}
+			testwait.Receive(t, "the executor's successful Run reply", runReply)
+			leg.lose(r, c, sid, startExecutor)
+			var evs []event.Event
+			if !testwait.Holds(10*time.Second, 25*time.Millisecond, func() bool {
+				evs = r.events(sid)
+				_, _, hasResult := resultOf(t, evs, call)
+				return hasResult && len(ofKind(evs, event.KindTurnEnded)) > 0
+			}) {
+				t.Fatal("the call never ended")
+			}
+			ev, result, _ := resultOf(t, evs, call)
+			end := ofKind(evs, event.KindTurnEnded)[0]
+			if result.Status != event.StatusMayHaveRun || ev.Author != event.AuthorDriver ||
+				ev.Epoch != start.Epoch || end.Epoch != start.Epoch || decode[event.TurnEnded](t, end).Code != event.CodeDone {
+				t.Fatalf("call ended %s by %s at epoch %d, turn ended %+v at epoch %d; want may_have_run and done at original epoch %d",
+					result.Status, ev.Author, ev.Epoch, decode[event.TurnEnded](t, end), end.Epoch, start.Epoch)
+			}
+			if n := len(ofKind(evs, event.KindToolStarted)); n != 1 {
+				t.Fatalf("the log holds %d tool_started, want one", n)
+			}
+		})
+	}
+}
+
+// Buffer the Run reply before the crash so the driver can finish reading it after the executor
+// dies. The running record alone can appear before the executor has sent that reply.
+func (r *rig) executorWithRunReply() (start func(), replied <-chan struct{}) {
+	r.t.Helper()
+	runReply := make(chan struct{}, 1)
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: r.executorAddr})
+	proxy.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request.URL.Path != "/run" || resp.StatusCode != http.StatusOK {
+			return nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+		select {
+		case runReply <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	r.t.Cleanup(server.Close)
+	return func() {
+		args := append(r.args("executor"), "--executor-url", server.URL)
+		p := r.spawnCommand("executor", r.workDir, args)
+		r.waitListening(p, r.executorAddr)
+	}, runReply
+}
+
+func (r *rig) startReplacementExecutor(id string) string {
+	r.t.Helper()
+	work, records, output := r.mkdir(id+"-work"), r.mkdir(id+"-records"), r.mkdir(id+"-output")
+	addr := net.JoinHostPort(testport.LoopbackIP().String(), "0")
+	p := r.spawnCommand(id, work, r.executorArgs(id, addr, records, output, work))
+	row := testwait.Until(r.t, "the replacement executor to register", func() (sessionlog.Executor, bool) {
+		select {
+		case <-p.exited:
+			r.t.Fatalf("%s exited before it registered (%v):\n%s", id, p.err, tail(p.log))
+		default:
+		}
+		row, err := r.log.ResolveExecutor(r.ctx, id)
+		if err != nil && !errors.Is(err, sessionlog.ErrNoExecutor) {
+			r.t.Fatal(err)
+		}
+		return row, err == nil
+	})
+	r.waitListening(p, strings.TrimPrefix(row.URL, "http://"))
+	return work
 }
 
 // startToolThenKillDriver starts a rig, prompts a session with prompt, waits until the tool of the

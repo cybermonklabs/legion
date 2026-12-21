@@ -119,15 +119,25 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
-	if err := exe.RegisterExecutor(ctx, Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}); err != nil {
-		t.Fatal(err)
+	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
+	first, err := exe.RegisterExecutor(ctx, endpoint)
+	if err != nil || first == uuid.Nil {
+		t.Fatalf("the executor registered incarnation %s, %v", first, err)
+	}
+	incarnation, err := exe.RegisterExecutor(ctx, endpoint)
+	if err != nil || incarnation == uuid.Nil || incarnation == first {
+		t.Fatalf("the executor registered incarnation %s on restart, %v; want a new one", incarnation, err)
+	}
+	ids := []string{"exec-1"}
+	if got, err := exe.ExecutorIncarnations(ctx, ids); err != nil || got["exec-1"] != incarnation {
+		t.Fatalf("the executor read its incarnation as %v, %v", got, err)
 	}
 
 	epoch := acquire(t, drv, sid, "driver")
 	if name, body, err := drv.AgentDefinition(ctx, digest); err != nil || name != "implementer" || !bytes.Equal(body, definition) {
 		t.Fatalf("the driver read the definition %q %q, %v", name, body, err)
 	}
-	if e, err := drv.ResolveExecutor(ctx, "exec-1"); err != nil || e.Token != "secret" {
+	if e, err := drv.ResolveExecutor(ctx, "exec-1"); err != nil || e.Token != "secret" || e.Incarnation != incarnation {
 		t.Fatalf("the driver resolved the executor %+v, %v", e, err)
 	}
 	mustWrite(t, drv, sid, epoch,
@@ -167,6 +177,15 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	})
 	if err != nil || where != "http://127.0.0.1:1" {
 		t.Fatalf("the reader's read of an executor's url: %q, %v", where, err)
+	}
+	if _, err := rd.ExecutorIncarnations(ctx, ids); !isPermissionDenied(err) {
+		t.Fatalf("the reader's read of an executor's incarnation: %v, want permission denied", err)
+	}
+	if err := exe.RemoveExecutor(ctx, "exec-1"); err != nil {
+		t.Fatalf("the executor removing a registration: %v", err)
+	}
+	if _, err := drv.ResolveExecutor(ctx, "exec-1"); !errors.Is(err, ErrNoExecutor) {
+		t.Fatalf("the driver's read of a removed registration: %v, want ErrNoExecutor", err)
 	}
 }
 
@@ -444,10 +463,15 @@ func TestTheRegistriesKeepDefinitionsAndExecutors(t *testing.T) {
 	if _, _, err := l.AgentDefinition(ctx, "sha256:none"); !errors.Is(err, ErrNoDefinition) {
 		t.Fatalf("get of an unknown digest: %v, want ErrNoDefinition", err)
 	}
-	for _, e := range []Executor{{"exec-1", "http://127.0.0.1:1", "one"}, {"exec-1", "http://127.0.0.1:2", "two"}} {
-		if err := l.RegisterExecutor(ctx, e); err != nil {
+	for _, e := range []Executor{
+		{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "one"},
+		{ID: "exec-1", URL: "http://127.0.0.1:2", Token: "two"},
+	} {
+		incarnation, err := l.RegisterExecutor(ctx, e)
+		if err != nil {
 			t.Fatal(err)
 		}
+		e.Incarnation = incarnation
 		if got, err := l.ResolveExecutor(ctx, e.ID); err != nil || got != e {
 			t.Fatalf("resolve after registering %+v: %+v, %v", e, got, err)
 		}

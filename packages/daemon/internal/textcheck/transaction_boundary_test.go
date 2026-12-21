@@ -101,6 +101,9 @@ var allowances = []allowance{
 	// The harness log's range read: one SELECT by the primary key, sent outside a transaction
 	// to save its BEGIN and COMMIT; its text is a constant of sessionlog.
 	{"internal/agentsession/sessionlog", "(*PG).Range", "R3", 1},
+	// The harness reads the incarnations of its running tools' executors in one constant SELECT
+	// without issuing BEGIN and COMMIT; the read does not need a transaction of its own.
+	{"internal/agentsession/sessionlog", "(*PG).ExecutorIncarnations", "R3", 1},
 	// sessionlog.Log.Acquire takes a session lease in the log, not a pool connection, but it shares
 	// a name with the connection takers, and a method of an interface is checked as one of a pool.
 	{"internal/agentsession/driver", "(*Driver).runSession", "R2", 1},

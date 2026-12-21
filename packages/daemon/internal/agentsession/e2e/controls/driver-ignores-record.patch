@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -239,7 +239,7 @@
+@@ -255,7 +255,7 @@
  	if err != nil {
  		return err
  	}

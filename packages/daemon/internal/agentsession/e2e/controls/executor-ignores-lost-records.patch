@@ -1,0 +1,44 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -302,23 +302,7 @@
+ }
+ 
+ func (e *Executor) checkIdentity() error {
+-	if err := e.Err(); err != nil {
+-		return err
+-	}
+-	data, err := os.ReadFile(e.identityPath)
+-	switch {
+-	case errors.Is(err, fs.ErrNotExist):
+-		return e.lose(".identity is missing")
+-	case errors.Is(err, syscall.ENOTDIR):
+-		return e.lose("the record directory is no longer a directory")
+-	case errors.Is(err, syscall.EISDIR):
+-		return e.lose(".identity is no longer a file")
+-	case err != nil:
+-		return fmt.Errorf("executor: read identity: %w", err)
+-	case string(data) != e.identity:
+-		return e.lose(".identity changed")
+-	}
+-	return e.Err()
++	return nil
+ }
+ 
+ // toolwrapBeside is the supervisor binary in the directory of the executable self.
+--- a/packages/daemon/internal/agentsession/executor/watch.go
++++ b/packages/daemon/internal/agentsession/executor/watch.go
+@@ -71,13 +71,7 @@
+ 			return err
+ 		}
+ 		if rec == nil {
+-			e.mu.Lock()
+-			removed := e.watching[callKey{sid, call}]
+-			e.mu.Unlock()
+-			if removed {
+-				return nil
+-			}
+-			return e.lose(fmt.Sprintf("record of call %s/%s is missing", sid, call))
++			return nil
+ 		}
+ 		out.path = rec.Output
+ 		out.epoch = rec.Epoch

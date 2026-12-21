@@ -279,16 +279,11 @@ func (r *rig) startAll() {
 func (r *rig) args(role string) []string {
 	timing := []string{"--lease", lease.String(), "--renew", renew.String(), "--stop", stop.String()}
 	model := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
-	// The executor starts each tool under the legion-toolwrap the test names, wherever it lies.
-	tools := []string{"--record-dir", r.recordDir, "--output-dir", r.outputDir, "--workdir", r.workDir, "--toolwrap", binary(r.t, "legion-toolwrap")}
-	if r.toolUser != "" {
-		tools = append(tools, "--tool-user", r.toolUser)
-	}
 	switch role {
 	case "run":
 		args := []string{"harness", "run", "--postgres-dsn-file", r.proxyDSNFile, "--agent", "worker", "--executor-id", executorID}
 		args = append(args, r.gatewayArgs...)
-		return append(append(append(args, model...), tools...), timing...)
+		return append(append(append(args, model...), r.toolArgs(r.recordDir, r.outputDir, r.workDir)...), timing...)
 	case "gateway":
 		args := []string{"harness", "gateway", "--postgres-dsn-file", r.dsnFile, "--agent", "worker", "--executor-id", executorID}
 		return append(args, r.gatewayArgs...)
@@ -296,12 +291,25 @@ func (r *rig) args(role string) []string {
 		args := []string{"harness", "driver", "--postgres-dsn-file", r.proxyDSNFile}
 		return append(append(args, model...), timing...)
 	case "executor":
-		args := []string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", executorID,
-			"--executor-listen", r.executorAddr, "--executor-token-file", r.executorTokenFile}
-		return append(args, tools...)
+		return r.executorArgs(executorID, r.executorAddr, r.recordDir, r.outputDir, r.workDir)
 	}
 	r.t.Fatalf("no harness role %q", role)
 	return nil
+}
+
+func (r *rig) executorArgs(id, addr, records, output, work string) []string {
+	args := []string{"harness", "executor", "--postgres-dsn-file", r.dsnFile, "--executor-id", id,
+		"--executor-listen", addr, "--executor-token-file", r.executorTokenFile}
+	return append(args, r.toolArgs(records, output, work)...)
+}
+
+func (r *rig) toolArgs(records, output, work string) []string {
+	// Use the test's toolwrap even when it lives apart from the Legion binary (for example under Bazel).
+	args := []string{"--record-dir", records, "--output-dir", output, "--workdir", work, "--toolwrap", binary(r.t, "legion-toolwrap")}
+	if r.toolUser != "" {
+		args = append(args, "--tool-user", r.toolUser)
+	}
+	return args
 }
 
 // start starts role's process, and waits for the port it serves on.
@@ -319,30 +327,36 @@ func (r *rig) start(role string) *proc {
 
 func (r *rig) spawn(role string) *proc {
 	r.t.Helper()
+	return r.spawnCommand(role, r.workDir, r.args(role))
+}
+
+func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
+	r.t.Helper()
 	r.mu.Lock()
 	r.started++
 	n := r.started
 	r.mu.Unlock()
-	logPath := filepath.Join(r.dir, fmt.Sprintf("%02d-%s.log", n, role))
+	logPath := filepath.Join(r.dir, fmt.Sprintf("%02d-%s.log", n, name))
 	out, err := os.Create(logPath)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(binary(r.t, "legion"), r.args(role)...)
-	cmd.Dir = r.workDir
+	cmd := exec.Command(binary(r.t, "legion"), args...)
+	cmd.Dir = workDir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
+		_ = out.Close()
 		r.t.Fatal(err)
 	}
-	p := &proc{role: role, cmd: cmd, log: logPath, exited: make(chan struct{})}
+	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	go func() {
 		p.err = cmd.Wait()
 		_ = out.Close()
 		close(p.exited)
 	}()
 	r.mu.Lock()
-	r.procs[role] = p
+	r.procs[name] = p
 	r.mu.Unlock()
 	return p
 }
