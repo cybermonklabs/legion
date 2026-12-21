@@ -78,11 +78,15 @@ function nearCardsStore(): NearCardsStore {
     listeners.tell(id);
   };
   const watches = typeof IntersectionObserver === "function";
+  // What a watched list does with a card `keep` marks near: watch it as any near card.
+  let keptNear: ((id: string) => void) | null = null;
   return {
     watches,
     near: (id) => near.has(id),
     keep: (id) => {
-      if (!released.has(id)) comeNear(id);
+      if (released.has(id) || near.has(id)) return;
+      comeNear(id);
+      keptNear?.(id);
     },
     subscribe: listeners.subscribe,
     watch: (list, { attribute, release, root }) => {
@@ -118,10 +122,20 @@ function nearCardsStore(): NearCardsStore {
               },
               { root, rootMargin: release }
             );
+      // Each card drawn now, by the id that names it, so a card `keep` marks near after it was
+      // drawn moves from the screen's observer to the band's, as one the screen reports does.
+      const drawnCards = new Map<string, Element>();
+      keptNear = (id) => {
+        const card = drawnCards.get(id);
+        if (card === undefined) return;
+        screen.unobserve(card);
+        band?.observe(card);
+      };
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
         const id = card.getAttribute(attribute);
         if (id === null) return;
+        drawnCards.set(id, card);
         if (!near.has(id)) screen.observe(card);
         else band?.observe(card);
       };
@@ -131,6 +145,8 @@ function nearCardsStore(): NearCardsStore {
           record.addedNodes.forEach(observe);
           record.removedNodes.forEach((card) => {
             if (!(card instanceof Element)) return;
+            const id = card.getAttribute(attribute);
+            if (id !== null && drawnCards.get(id) === card) drawnCards.delete(id);
             screen.unobserve(card);
             band?.unobserve(card);
           });
@@ -138,6 +154,7 @@ function nearCardsStore(): NearCardsStore {
       });
       drawn.observe(list, { childList: true });
       return () => {
+        keptNear = null;
         drawn.disconnect();
         screen.disconnect();
         band?.disconnect();

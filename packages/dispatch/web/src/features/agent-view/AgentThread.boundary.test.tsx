@@ -527,6 +527,35 @@ test("a part whose turn leaves the band while among the newest stays formatted t
   }
 });
 
+test("a turn drawn with no reasoning, then given a part among the newest while far from the reader, is held once it leaves the newest", async () => {
+  const viewport = installIntersectionObserver();
+  const answered: KeyedMessage = {
+    ...reasoningTurn(false, "Take the left path."),
+    content: [{ text: "Take the left path.", type: "text" }],
+  };
+  try {
+    const view = render(<Harness messages={[answered]} />);
+    const turn = await screen
+      .findByText("Take the left path.")
+      .then((text) => text.closest('[data-message-id="a40"]'));
+    if (turn === null) throw new Error("the answer is in no turn");
+    await waitFor(() => expect(viewport.observed()).toContain(turn));
+
+    // The turn's reasoning arrives after it was drawn, as the newest turn's does.
+    view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+    act(() => viewport.hide(turn));
+
+    view.rerender(
+      <Harness messages={[reasoningTurn(false, "Take the left path."), ...laterTurns()]} />
+    );
+    expect(reasoningHeld()).toBe(true);
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
 /** Whether the reasoning draws its held block in place of its body. */
 function reasoningHeld(): boolean {
   return screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]") !== null;
