@@ -388,6 +388,7 @@ A listener that is not an edge listener is in one of three states:
 Absent is safe because before Dispatch writes the list there is no list to enforce, so a listener that acts as before exposes nothing it did not expose already.
 Only the store account's administrator can delete the bucket to send listeners back to that state, and that administrator already holds more power than the bucket gives.
 A listener that has seen the bucket treats a later missing bucket as unknown, not absent.
+That memory is the process's own: a listener that restarts while the bucket is missing starts absent again, and acts as before until Dispatch recreates the bucket, which its writer does on its next pass.
 
 Two writers make enforcement possible: Dispatch's writer creates the bucket and keeps it in step with its database, and the NATS auth service grants a listener's read of it (`natsgrant.PrivateProjectsRead`).
 To see a hub enforce:

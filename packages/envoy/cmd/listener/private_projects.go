@@ -412,6 +412,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn) ([]string, 
 			return nil, err
 		}
 		p.kv, p.kvConn, p.haveListed, p.seen = kv, conn, false, true
+		// The bucket exists now, so an absent reading no longer stands: until this pass lists the
+		// bucket, the copy holds no list rather than acting on "no project private".
+		if view := p.view.Load(); view != nil && view.absent {
+			p.view.Store(nil)
+		}
 	}
 	state, err := p.kv.ReadStreamState(ctx)
 	if err != nil {
