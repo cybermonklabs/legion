@@ -746,8 +746,7 @@ func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	}
 }
 
-// A key no issue carries answers what it always has: the issue row's callback records the missing
-// row, and the read answers that row's pgx.ErrNoRows once its batch has closed.
+// A missing issue row gives the issue-specific 404 after the batch has closed.
 func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -755,7 +754,7 @@ func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("read a missing issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if body := response.Body.String(); body != `{"code":"NOT_FOUND","error":"not found"}`+"\n" {
+	if body := response.Body.String(); body != `{"code":"ISSUE_NOT_FOUND","error":"no issue NOPE-1"}`+"\n" {
 		t.Fatalf("read a missing issue: body=%s", body)
 	}
 }

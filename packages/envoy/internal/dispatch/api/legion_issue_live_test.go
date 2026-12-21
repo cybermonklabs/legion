@@ -648,7 +648,7 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 }
 
 // TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt: a view of a key
-// Dispatch holds no issue of is told what GET /api/v1/issues/{key}/legion answers it, NOT_FOUND in
+// Dispatch holds no issue of is told what GET /api/v1/issues/{key}/legion answers it, ISSUE_NOT_FOUND in
 // its words, once, and nothing after: once the hub owes nothing (requireNothingSent), the conn
 // holds no frame.
 func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
@@ -658,12 +658,12 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
-	refusal := conn.refusal(t, legionIssueSub, "NOT_FOUND")
+	refusal := conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
 	rig.requireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
 	routed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
 	var answer refusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 NOT_FOUND", routed.Code, routed.Body.String())
+	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "ISSUE_NOT_FOUND" {
+		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 ISSUE_NOT_FOUND", routed.Code, routed.Body.String())
 	}
 	if refusal.Message != answer.Error {
 		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)

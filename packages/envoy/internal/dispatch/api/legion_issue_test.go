@@ -350,14 +350,14 @@ func showLegionValue[T any](value *T) string {
 }
 
 // requireLegionIssueNotFound requires GET /api/v1/issues/{key}/legion to refuse a key Dispatch
-// holds no issue of as GET /api/v1/issues/{key} refuses it, 404 NOT_FOUND in the same words (the
-// plan's decision 2): a mistyped key never reads as an issue Legion does not record.
+// holds no issue of as GET /api/v1/issues/{key} refuses it, 404 ISSUE_NOT_FOUND in the same
+// words, so a mistyped key never reads as an issue Legion does not record.
 func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	issue := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
 	want := decodeBody[refusalAnswer](t, issue)
-	if issue.Code != http.StatusNotFound || want.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 404 NOT_FOUND", key, issue.Code, issue.Body.String())
+	if issue.Code != http.StatusNotFound || want.Code != "ISSUE_NOT_FOUND" {
+		t.Fatalf("GET /api/v1/issues/%s: status=%d body=%s, want 404 ISSUE_NOT_FOUND", key, issue.Code, issue.Body.String())
 	}
 	routed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
 	var got refusalAnswer

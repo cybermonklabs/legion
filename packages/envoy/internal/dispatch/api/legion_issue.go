@@ -136,7 +136,7 @@ type legionIssueRead struct {
 
 // getLegionIssue answers GET /api/v1/issues/{key}/legion, for any authenticated caller, as the
 // board is. Its one refusal beside authentication is a key Dispatch holds no issue of, which is
-// 404 NOT_FOUND as GET /api/v1/issues/{key} answers it (readLegionIssue).
+// 404 ISSUE_NOT_FOUND as GET /api/v1/issues/{key} answers it (readLegionIssue).
 func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -155,12 +155,8 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 // makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
 // `configured`, the state and the read answer one moment:
 //
-//   - the issue's row, for its project. A key Dispatch holds no issue of is 404 NOT_FOUND in the
-//     code and the words writeHandlerError answers pgx.ErrNoRows with, which is GET
-//     /api/v1/issues/{key}'s refusal of that key (readIssue), so a mistyped key never reads as an
-//     issue the daemon does not record. It is an *apiError, so a live view, which writes no HTTP
-//     answer, is refused in the same code and words (viewReads.refusal). GET /api/v2/issues/{key}
-//     reads the issue before it asks for this body, so it refuses such a key ISSUE_NOT_FOUND first;
+//   - the issue's row, for its project. A key Dispatch holds no issue of answers
+//     404 ISSUE_NOT_FOUND, as the issue detail does. A live view uses the same code and words;
 //   - the project's Legion setting. A project with none is the `configured` false body, never an
 //     error: this function does not return legion.ErrNoSettings, which the hub would refuse with;
 //   - only where the setting exists, the newest read of its daemon (readDaemonRead, the statement
@@ -176,7 +172,7 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
+			return legionIssueResponse{}, errorf(apicode.IssueNotFound, "no issue %s", key)
 		}
 		return legionIssueResponse{}, err
 	}

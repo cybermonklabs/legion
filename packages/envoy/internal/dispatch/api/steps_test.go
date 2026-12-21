@@ -330,7 +330,7 @@ func TestAnUnknownIssueIsIssueNotFound(t *testing.T) {
 }
 
 // The read of an issue Dispatch does not hold answers as the read of the issue itself does, 404
-// NOT_FOUND, so a mistyped key never reads as an issue Legion never ran; and that answer is the
+// ISSUE_NOT_FOUND, so a mistyped key never reads as an issue Legion never ran; and that answer is the
 // handler's, not the router's "no route" of a Dispatch older than the route. An issue Dispatch
 // holds that no step ran on still reads 200 and no task.
 func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
@@ -339,7 +339,7 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	issue := createTestIssue(t, handler, "LEG", "An issue Legion never ran")
 
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999", nil, "alice")
-	expectRefusal(t, "the issue read of LEG-999", read, http.StatusNotFound, "NOT_FOUND")
+	expectRefusal(t, "the issue read of LEG-999", read, http.StatusNotFound, "ISSUE_NOT_FOUND", "LEG-999")
 	steps := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999/steps", nil, "alice")
 	if steps.Code != read.Code || strings.TrimSpace(steps.Body.String()) != strings.TrimSpace(read.Body.String()) {
 		t.Fatalf("the steps of LEG-999: status=%d body=%s, want the issue read's status=%d body=%s",

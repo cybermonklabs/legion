@@ -100,25 +100,26 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 	})
 
 	t.Run("v1 read after access is revoked", func(t *testing.T) {
-		seedMember(t, database, deps, "bob", "full", "VAULT")
-		seedMember(t, database, deps, "carol", "full", "VAULT")
+		const bob, carol = "bob@example.test", "carol@example.test"
+		seedMember(t, database, deps, bob, "full", "VAULT")
+		seedMember(t, database, deps, carol, "full", "VAULT")
 		path := "/api/v1/issues/" + issue.Key
-		before := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		before := dispatchRequest(t, handler, http.MethodGet, path, nil, bob)
 		if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), title) {
 			t.Fatalf("Bob could not read before revocation: %d %s", before.Code, before.Body.String())
 		}
 		accessWrite(t, database, "remove Bob from VAULT's access list", func(tx pgx.Tx) error {
-			_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, "bob", model.BrowserActor("alice").Recorded())
+			_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, bob, model.BrowserActor("alice").Recorded())
 			return err
 		})
-		after := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		after := dispatchRequest(t, handler, http.MethodGet, path, nil, bob)
 		code, _ := refusalOf(t, after)
 		if after.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" || strings.Contains(after.Body.String(), title) {
 			t.Errorf("Bob after revocation: %d %s", after.Code, after.Body.String())
 		}
-		carol := dispatchRequest(t, handler, http.MethodGet, path, nil, "carol")
-		if carol.Code != http.StatusOK || !strings.Contains(carol.Body.String(), title) {
-			t.Errorf("Carol after Bob's revocation: %d %s", carol.Code, carol.Body.String())
+		remaining := dispatchRequest(t, handler, http.MethodGet, path, nil, carol)
+		if remaining.Code != http.StatusOK || !strings.Contains(remaining.Body.String(), title) {
+			t.Errorf("Carol after Bob's revocation: %d %s", remaining.Code, remaining.Body.String())
 		}
 	})
 }

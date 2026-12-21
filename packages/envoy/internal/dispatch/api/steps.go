@@ -558,7 +558,7 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 // where the node recorded none), the steps the plan gives it and every run of them ([] where none
 // ran); then every other task with a run, in the order of each such task's first run. It reads the
 // plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
-// key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a mistyped key
+// key no issue carries answers as GET /api/v1/issues/{key} does, 404 ISSUE_NOT_FOUND, so a mistyped key
 // never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
 // write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
 // deleted, so a read that finds a run has found its issue.
@@ -580,7 +580,7 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
+			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 			return
 		}
 	}
