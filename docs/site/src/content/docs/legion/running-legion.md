@@ -2001,7 +2001,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
    "Pinning a release that drops what a running pod still uses").
    A new plugin contract does not restart an adopted agent, including the daemon-managed controller.
-   A claim can move to the current plugin when its next task needs delivery.
+   Ordinary tasks go to the existing session. A task can replace the process only when that task requires a higher plugin contract than the process registered.
    `legion config check` prints when there is no plugin source for a replacement.
    To request a replacement yourself, stop and retry the claim. Let the agent push its work before stopping it.
 
@@ -2383,7 +2383,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   retry by a person or the controller (`legion claims retry`), or a person's re-admission of the
   issue, launches the claim sooner.
 
-  `legion state --json | jq .claimsToRefresh` counts stale claims that reached ready and hold work.
+  `legion state --json | jq .claimsToRefresh` counts ready claims eligible for plugin refresh whose work needs a higher contract than the claim registered.
   The count can include a claim that has no wake in `wakesWaiting`, for example while its current turn runs.
   Zero does not mean every session is on the current plugin.
 

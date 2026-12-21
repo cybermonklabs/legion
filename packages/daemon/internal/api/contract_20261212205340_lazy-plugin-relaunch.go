@@ -1,17 +1,18 @@
 package api
 
 // 20261212205340 lazy-plugin-relaunch: a release alone does not restart an adopted
-// process. The daemon serves its calls on the recorded contract, including ready
-// for an adopted registration and calls from the managed controller. A task that
-// still needs delivery can move the claim to the current plugin without cutting
-// a running turn. Finishing a turn with no remaining work does not restart it.
+// process. The daemon serves its ordinary work and calls on its recorded contract.
+// Only a task with a minimum plugin contract can require a replacement, and an
+// existing registration at or above that minimum is sufficient. The daemon does
+// not interrupt a turn, or send marked work to a process below the minimum.
 //
-// The first registration of a launch on an older contract can still be refused
-// with 409 and replaced. Retrying a registration for an adopted process does not
-// raise a replacement by itself.
+// If a launch for marked work registers below its minimum, registration is
+// refused with 409 and the work stays owed. A repeated registration by an
+// adopted process does not request a replacement by itself.
 //
-// `claimsToRefresh` in `GET /legion/v1/state` counts stale claims that reached
-// ready and hold work. No wire shape or API floor changes.
+// `claimsToRefresh` in `GET /legion/v1/state` counts ready claims that hold work
+// requiring a higher plugin contract and are eligible for the refresh lane.
+// No wire shape or API floor changes.
 const lazyPluginRelaunchContract = 20261212205340
 
 func init() {

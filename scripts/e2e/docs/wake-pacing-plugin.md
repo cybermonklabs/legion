@@ -87,10 +87,10 @@ Its named steps check:
    In the registration case the old plugin first starts an owned job that outlives its message turn.
    Its own activity report that the job runs reaches the daemon after the daemon recorded that turn's end, while the daemon reads the claim idle on the same old process, and the daemon must serve it.
    The claim reads just before that report and just after its answer show the same process, session, generation and turn; the job's end then starts a turn of its own, which the driver waits out before it requires every call of the step served.
-   A separate registration case resumes an idle session once more on the genuine old bundles after enabling the current plugin source.
-   The observer keeps that plugin's 409 registration answer, including the new sentence, and the driver checks that the refused process ends and its replacement registers on the current contract.
+   A separate case queues marked work and makes that replacement load the genuine older plugin one more time.
+   The observer keeps its 409 registration answer, which names the registered and required contracts. The refused process ends after one attempt and the marked work stays owed.
 
-5. Task-triggered replacement with a current registered plugin, for a fully reported idle worker and separately for one with a real asynchronous job.
+5. A marked task whose minimum exceeds the old registration replaces a fully reported idle worker. The driver runs both with and without a real asynchronous job.
    Before the task, the driver waits for the worker's own activity report of its last turn.
    The first ordinary model request after relaunch must contain the relaunch record before the unique task in the same new user message, not merely somewhere in resumed history.
    The driver checks that request against the ended-work facts stored for the old process.
@@ -109,6 +109,7 @@ A setup, compilation, skipped-test or teardown failure is not evidence that a be
 Use the `main` commit that the tested head last merged, with only the new driver and entry script overlaid.
 Keep the same genuine old plugin checkout at `f7705423a455c87742034d80b5b62f0f02a56b96` and install the control checkout's dependencies separately.
 Run the same script with the same old-root input.
+When overlaid on a daemon that predates the work marker, the control also needs the `SuperviseRequest.MinPluginContract` declaration so the Go driver compiles. Add no logic to the control build that reads or enforces it.
 
 The old plugin source declares contract 337, below both daemons' contracts.
 Read each daemon's contract and the loaded plugin versions from the run, and keep the control commit in the evidence.

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -460,7 +461,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		wakePluginOldCalls(r, observer, idle, idleModel, idleBefore.Session, oldIdle, oldContract, "old-caller")
 	})
 	if v.register {
-		r.step("an-old-plugin-registration-is-answered-409-and-relaunched", func() {
+		r.step("a-marked-attempt-that-registers-below-its-floor-fails-once", func() {
 			wakePluginStaleRegistration(r, observer, idle, idleModel, idleBefore.Session, oldIdle, oldContract, func() {
 				profileMu.Lock()
 				defer profileMu.Unlock()
@@ -485,7 +486,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 		task := "UNIQUE-CURRENT-TASK-" + randomSuffix(t)
 		call := idleModel.arm(task, map[string]any{"op": "read_build", "i": "Reading replacement plugin"}, false)
 		boundary := time.Now()
-		wakePluginDeliver(r, idle, task)
+		wakePluginQueueMarked(r, idle, task)
 		var first wakePluginRequest
 		wakePluginAwait(r, "first-replacement-model-request", paneReady, func() bool {
 			var ok bool
@@ -806,10 +807,8 @@ func sameMoment(a, b *time.Time) bool {
 	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
-// wakePluginStaleRegistration stops token's idle old-plugin process and retries its
-// session on the old bundles once more, so the real old plugin sends claims/register at the
-// old contract to a daemon that relaunches onto the current plugin. armOld makes the next
-// launch of token take the old bundles.
+// Make the next process of this marked claim load the same older bundles. Its
+// registration must fail without a replacement loop or a marked prompt.
 func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.Token, model *wakePluginModel, session string, pane *localPane, oldContract int, armOld func()) {
 	r.t.Helper()
 	panesOf := func() []*localPane {
@@ -823,14 +822,8 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	}
 	mark, boundary, before := r.daemon.count(), time.Now(), len(panesOf())
 	armOld()
-	route := "/legion/v1/operator/claims/" + string(token)
-	if status, body := r.d.request(http.MethodPost, route+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("operator-stop", "%d %s", status, body)
-	}
-	wakePluginAwait(r, "old-process-stopped", paneReady, func() bool { return !pane.running() && r.claim(token).Locator == nil })
-	if status, body := r.d.request(http.MethodPost, route+"/retry", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.fails("operator-retry", "%d %s", status, body)
-	}
+	task := "MARKED-OLDER-REPLACEMENT-" + randomSuffix(r.t)
+	wakePluginQueueMarked(r, token, task)
 	var refused wakePluginHTTPCall
 	wakePluginAwait(r, "old-plugin-registration-answered-409", paneReady, func() bool {
 		for _, call := range observer.callsSince(boundary, session) {
@@ -843,20 +836,19 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	})
 	// The sentence is spelled out rather than read from the claim package, so a build that answers
 	// with another sentence fails here.
-	want := fmt.Sprintf("pi-legion speaks daemon API contract %d; this daemon requires %d: the daemon relaunches this process onto the current plugin now; "+
-		"a session on another plugin contract that does not register again is served until the daemon's next task to it, which relaunches it", oldContract, api.DaemonAPIVersion())
+	want := fmt.Sprintf("plugin registered contract %d; the pending work requires contract %d", oldContract, api.DaemonAPIVersion())
 	if !strings.Contains(refused.Body, want) {
-		r.fails("registration-answer-names-the-relaunch", "409 answer %q, want it to carry %q", refused.Body, want)
+		r.fails("registration-answer-names-the-work-floor", "409 answer %q, want it to carry %q", refused.Body, want)
 	}
-	var replacement *localPane
-	wakePluginAwait(r, "replacement-registers-on-the-current-contract", paneReady, func() bool {
+	wakePluginAwait(r, "incompatible-attempt-fails", paneReady, func() bool {
+		c := r.claim(token)
+		return c.Locator == nil && c.Failure != nil && c.Failure.Cause == supervise.CauseStalePlugin
+	})
+	wakePluginStable(r, "one-failed-attempt-keeps-the-task-owed", 2*localObserveInterval, func() bool {
 		panes := panesOf()
-		if len(panes) < before+2 {
-			return false
-		}
-		replacement = panes[len(panes)-1]
-		return !panes[before].running() && replacement.running() && r.claim(token).PluginContract == api.DaemonAPIVersion() &&
-			observer.servedSince(refused.At, session, "/legion/v1/claims/register", api.DaemonAPIVersion())
+		c := r.claim(token)
+		return !pane.running() && len(panes) == before+1 && !panes[before].running() && c.Pending != nil &&
+			c.Pending.Task == task && c.Pending.ConfirmedAt == nil && len(model.turnsCarrying(boundary, task)) == 0
 	})
 	stale := panesOf()[before]
 	staleLog, err := os.ReadFile(stale.log)
@@ -865,9 +857,7 @@ func wakePluginStaleRegistration(r *rig, observer *wakePluginHTTP, token claim.T
 	}
 	wakePluginEvidence(r, "stale-registration.json", map[string]any{"refused": refused, "want": want,
 		"refusedLaunch": map[string]any{"pid": stale.pid, "generation": stale.spec.Generation, "log": string(staleLog)},
-		"replacement":   map[string]any{"pid": replacement.pid, "generation": replacement.spec.Generation},
 		"calls":         observer.callsSince(boundary, session), "logs": wakePluginLogEvidence(r, mark)})
-	wakePluginReadBuild(r, token, model, api.DaemonAPIVersion(), "REGISTERED-CURRENT")
 }
 
 func wakePluginCatchUps(t *testing.T) {
@@ -1072,6 +1062,16 @@ func wakePluginDeliver(r *rig, token claim.Token, task string) {
 	if status != http.StatusOK {
 		r.fails("operator-http-delivery", "%s = %d %s", token, status, body)
 	}
+}
+
+func wakePluginQueueMarked(r *rig, token claim.Token, task string) {
+	r.t.Helper()
+	c := r.claim(token)
+	issue := readIssue(r.t, r.st.Pool(), c.Issue)
+	enqueueOutbox(r.t, r.st.Pool(), r.records, mustOutboxRow(r.t, c.Issue, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: c.Role, Claim: token, Generation: issue.Generation,
+		Task: task, MinPluginContract: api.DaemonAPIVersion(),
+	}, time.Now().Add(-time.Minute)))
 }
 
 func wakePluginPublish(r *rig, token claim.Token, marker string, requireDelivery bool) {
