@@ -113,7 +113,9 @@ func soloDatabase(t *testing.T, binary twoBuildExecutable) *store.Store {
 	if err != nil {
 		t.Fatalf("measure solo migration executable: %v", err)
 	}
-	return storetest.OpenFrom(t, "solo "+file.sha256, func(rawURL string) error {
+	key := "solo " + file.sha256
+	t.Logf("solo template for %s is keyed %s", binary.path, key)
+	return storetest.OpenFrom(t, key, func(rawURL string) error {
 		file.requirePath(t, binary.path)
 		migrateInOrder(t, rawURL, binary)
 		ctx := context.Background()

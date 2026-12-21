@@ -131,7 +131,7 @@ var shared struct {
 const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends: a clone
-// of the server's template, which TestMain resolved (Run). It skips t when
+// of the server's template, resolved in TestMain or on demand when preparation is lazy. It skips t when
 // DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
 // drop once this process's template connection, and with it its hold, was lost, it resolves the
 // template again, once, and clones it (clone).
@@ -408,9 +408,9 @@ var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
 // connect end, unless RunEager or RunEagerBuilt opened it before the tests to make the templates
-// its TestMain names. It makes no template: Run resolves Open's in TestMain, on a connection of its
-// own (templateConn) and not on the admin pool, RunEager and RunEagerBuilt make the templates their
-// TestMain names, and the first test that asks makes any other (OpenFrom, OpenFilled, OpenBuilt). The
+// its TestMain names. It makes no template: Open's resolves on its own connection (templateConn),
+// not on the admin pool, in TestMain when preparation is eager or when the first test asks for it.
+// The first test that asks makes any other template TestMain did not prepare. The
 // server's URL is kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's
 // (shared.server), so no connect inherits the bound of whoever opened the pool. Each connect
 // string this package hands out instead takes, when it is made, the seconds left until the test

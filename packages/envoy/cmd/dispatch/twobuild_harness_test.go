@@ -236,13 +236,7 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// commit of this tree's current side (twoBuildCurrentSource: the checkout's, or the one the Bazel
-// target declares) unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	current := twoBuildCurrentBeside(t, build)
@@ -255,6 +249,8 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	return b
 }
 
+// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build. Otherwise
+// they would register the same commit and neither would exercise the paths for a rolling release.
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
 	if _, commit := twoBuildCurrentSource(t); build.commit != commit {

@@ -1949,6 +1949,9 @@ func envGetter(values map[string]string) settingValues {
 // under the `memory` tag) drive a real Dispatch process and read its own resident memory.
 const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 
+// lazyTemplatesEnv lets comparisons that use their own database fixtures skip eager preparation.
+const lazyTemplatesEnv = "DISPATCH_TEST_LAZY_TEMPLATES"
+
 // dispatchTestParallelism is how many of this package's parallel tests run at once when the
 // command line names no -parallel (TestMain). Most of them wait - on a Dispatch process they
 // started, on Postgres, on a product timer - rather than compute: serially the test binary and its
@@ -1971,10 +1974,11 @@ var twoBuildCLIDir string
 // restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
 // storetest.RunProcesses, so no test pays for them: made by that test's OpenFilled,
 // restoreTemplate's write and fill of the short specs would be in the test's own time. So making
-// it here moves the setup out of those tests. The two-build comparisons opt out: their
-// fixtures must be built by the servers under test, not by storetest's runner.
-// The tests run through mergewindowtest.Run, whose
-// origin each merge-window harness copies. Before the templates, RunProcesses takes the binary's
+// it here saves no work: it moves 0.45 to 0.7 s of fixture preparation on the pod out of the
+// tests' own times. A named run such as dispatch_alone_test pays it too. The build comparisons
+// set lazyTemplatesEnv because none of their selected tests uses Open's template or either
+// filled template. The tests run through mergewindowtest.Run, whose origin each merge-window
+// harness copies. Before the templates, RunProcesses takes the binary's
 // slots of the test connection budget for its tests and for up to
 // testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
 // testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
@@ -1994,6 +1998,11 @@ func TestMain(m *testing.M) {
 		serveIAPFixture()
 		os.Exit(0)
 	}
+	lazyTemplates, set := os.LookupEnv(lazyTemplatesEnv)
+	if set && lazyTemplates != "1" {
+		fmt.Fprintf(os.Stderr, "%s=%q is invalid; set 1 or leave it unset\n", lazyTemplatesEnv, lazyTemplates)
+		os.Exit(1)
+	}
 	if dispatchTestParallelism > 0 {
 		if err := flag.Set("test.parallel", strconv.Itoa(dispatchTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -2006,7 +2015,7 @@ func TestMain(m *testing.M) {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
 				return m.Run()
-			}, os.Getenv("DISPATCH_TEST_LAZY_TEMPLATES") != "1", issueSessionsBootTemplate, restoreTemplate)
+			}, !set, issueSessionsBootTemplate, restoreTemplate)
 		})
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
