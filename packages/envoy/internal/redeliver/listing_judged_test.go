@@ -12,12 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// requireAskedFor fails the test unless GitHub was asked to redeliver delivery, once and nothing
-// else.
-func (h *harness) requireAskedFor(what string, delivery githubtest.Delivery) {
+// requireAskedFor fails the test unless GitHub was asked to redeliver deliveries, each once, in
+// that order, and nothing else.
+func (h *harness) requireAskedFor(what string, deliveries ...githubtest.Delivery) {
 	h.t.Helper()
-	if got, want := h.requests(), []int64{delivery.ID}; !slices.Equal(got, want) {
-		h.t.Fatalf("%s: GitHub was asked to redeliver %v, want %v: %s once and nothing else", what, got, want, delivery.GUID)
+	want := make([]int64, 0, len(deliveries))
+	for _, delivery := range deliveries {
+		want = append(want, delivery.ID)
+	}
+	if got := h.requests(); !slices.Equal(got, want) {
+		h.t.Fatalf("%s: GitHub was asked to redeliver %v, want %v: each once, in that order, and nothing else", what, got, want)
 	}
 }
 

@@ -147,17 +147,12 @@ func TestAListingOfOKAttemptsTheCapCutsShortIsTakenUpByTheNextSweep(t *testing.T
 	t.Parallel()
 	h := newHarness(t)
 	failed, requested := h.requestAnsweredOK("guid-under-the-cap")
-	capped := func() {
-		sweeper := h.sweeper()
-		sweeper.MaxListingPages = 20
-		sweeper.SweepAndReport(t.Context())
-	}
 
 	h.clock.Advance(redeliver.Interval)
 	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
 	mark := h.logs.Len()
-	capped()
-	h.requireCostLine("the sweep the cap stopped", mark, 20, 19, false)
+	h.cappedSweep(30)
+	h.requireCostLine("the sweep the cap stopped", mark, 30, 29, false)
 	if got := h.record("", failed.GUID)["delivered"]; got == true {
 		t.Fatal("the sweep the cap stopped before the answer closed the record")
 	}
@@ -167,15 +162,143 @@ func TestAListingOfOKAttemptsTheCapCutsShortIsTakenUpByTheNextSweep(t *testing.T
 	h.requireAskedFor("the sweep the cap stopped", failed)
 
 	h.clock.Advance(redeliver.Interval)
-	h.deliverEvenly(3360, "workflow_job", h.clock.Now().Add(-redeliver.Interval), h.clock.Now())
 	mark = h.logs.Len()
-	capped()
-	h.requireCostLine("the sweep that took the rest up", mark, 16, 15, true)
+	h.cappedSweep(30)
+	h.requireCostLine("the sweep that took the rest up", mark, 15, 14, true)
 	h.requireDelivered("the sweep that took the rest up", failed.GUID)
 	if _, err := h.state.Get("answers"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the sweep that finished the listing of OK attempts left its progress: %v", err)
 	}
 	h.requireAskedFor("the sweep that took the rest up", failed)
+}
+
+// cappedSweep runs one running sweep that reads at most pages pages of GitHub's listings.
+func (h *harness) cappedSweep(pages int) {
+	h.t.Helper()
+	sweeper := h.sweeper()
+	sweeper.MaxListingPages = pages
+	sweeper.SweepAndReport(h.t.Context())
+}
+
+// answerOK records GitHub's OK answer to a request for failed's delivery, at at.
+func (h *harness) answerOK(failed githubtest.Delivery, at time.Time) {
+	h.t.Helper()
+	h.webhook.Record(githubtest.Attempt{GUID: failed.GUID, Event: failed.Event, Payload: []byte(`{}`)}, "submitted", 7, http.StatusOK, at)
+}
+
+// A listing of OK attempts a cap cut short is taken up from its newest attempts first, down to the
+// start of the sweep that cut it, and then from the page it did not reach: an OK answer GitHub
+// logged after that sweep began lies above the page it kept, and a sweep that read only from that
+// page would never read it, find no answer, and ask GitHub for the delivery again. Here GitHub
+// logs the answer five seconds after the capped sweep began, and no other request awaits.
+func TestAnOKAnswerLoggedAboveTheKeptPageIsRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-answered-above", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	h.cappedSweep(30)
+	if _, err := h.state.Get("answers"); err != nil {
+		t.Fatalf("the sweep the cap stopped left no answers progress: %v", err)
+	}
+	h.answerOK(failed, h.clock.Now().Add(5*time.Second))
+
+	h.clock.Advance(redeliver.Interval)
+	h.cappedSweep(30)
+	h.requireDelivered("the sweep after the answer", failed.GUID)
+	h.requireAskedFor("the sweeps around the answer", failed)
+}
+
+// Two stretches of OK attempts left unfinished both keep their progress, and each sweep reads on
+// in both under the cap, so both answers are read and neither delivery is asked for again, however
+// many sweeps it takes. Here the cap is 20 pages: one request's answer lies under two minutes of
+// OK traffic at 28 a second, a second request is made by the sweep that cap stops, and two more
+// minutes of traffic follow, so the sweep after reads its newest attempts down to where the first
+// cut sweep began and is cut there too; then the traffic stops.
+func TestTwoUnfinishedStretchesOfOKAttemptsAreBothReadUnderTheCap(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	first := h.fail("guid-first", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+	h.answerOK(first, requested.Add(time.Second))
+
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	second := h.fail("guid-second", http.StatusBadGateway, time.Second)
+	h.cappedSweep(20)
+	if _, err := h.state.Get("answers"); err != nil {
+		t.Fatalf("the first sweep the cap stopped left no answers progress: %v", err)
+	}
+	h.requireAskedFor("the sweep that asked for the second", first, second)
+	cut := h.clock.Now()
+	h.answerOK(second, cut.Add(time.Second))
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", cut, h.clock.Now())
+
+	for range 8 {
+		h.cappedSweep(20)
+		h.clock.Advance(redeliver.Interval)
+	}
+	h.requireDelivered("eight sweeps after the traffic stopped", first.GUID)
+	h.requireDelivered("eight sweeps after the traffic stopped", second.GUID)
+	if _, err := h.state.Get("answers"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("the sweeps that finished both stretches left answers progress: %v", err)
+	}
+	h.requireAskedFor("eight sweeps after the traffic stopped", first, second)
+}
+
+// A read that finds no answer to a request does not settle that the request went unanswered while
+// the next request is not yet due: GitHub may log the answer later, and a listing of every status
+// would see it at any sweep before the next request. So the record awaits from that read on, and the
+// sweep that would ask again reads every OK attempt since first. Here a sweep 40 seconds after the
+// request reads nothing, GitHub logs the OK answer at 45 seconds, and the sweep at two minutes, the
+// next request due, reads it and asks GitHub for nothing.
+func TestAnAnswerLoggedAfterAReadThatFoundNoneIsReadBeforeTheNextRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
+	h.sweep()
+	failed := h.fail("guid-answered-later", http.StatusBadGateway, time.Second)
+	h.sweep()
+	requested := h.clock.Now()
+
+	h.clock.Advance(40 * time.Second)
+	h.sweep()
+	h.answerOK(failed, requested.Add(45*time.Second))
+	h.clock.Advance(80 * time.Second)
+	h.sweep()
+	h.requireDelivered("the sweep the next request was due at", failed.GUID)
+	h.requireAskedFor("the sweeps around the late answer", failed)
+}
+
+// A request GitHub refused with a status sent nothing, so there is no answer to read: the sweep
+// after it lists the failed attempts alone. Here GitHub refuses the request with 422 under two
+// minutes of OK traffic at 28 a second, and the sweep after it sends one listing request.
+func TestARefusedRequestAwaitsNoAnswer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.sweep()
+	failed := h.fail("guid-refused", http.StatusBadGateway, time.Second)
+	h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
+	h.sweep()
+	requested := h.clock.Now()
+	if got := h.record("", failed.GUID)["awaiting"]; got != nil {
+		t.Fatalf("the refused request's record awaits %v, want no answer awaited", got)
+	}
+
+	h.clock.Advance(redeliver.Interval)
+	h.deliverEvenly(3360, "workflow_job", requested, h.clock.Now())
+	mark := h.logs.Len()
+	runningSweep(h.sweeper())
+	h.requireCostLine("the sweep after the refused request", mark, 1, 0, true)
 }
 
 // An answer GitHub logs late is still read: the sweep counts a request's answer read only once the

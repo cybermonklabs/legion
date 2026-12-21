@@ -221,6 +221,30 @@ func TestALatenessPastHalfTheLookBackWidensItForADay(t *testing.T) {
 	}
 }
 
+// A sweep that finds a failed attempt later than widenAt widens the look-back even when it does not
+// finish: a sweep cut short writes no cursor, and the failure it decided now holds its seen, so no
+// later sweep would count it late again and widen. Here GitHub logs a failure 16 seconds below the
+// judged attempt and then rate-limits the request for it, which stops the sweep; the cursor says
+// the look-back is widened for a day from that sweep.
+func TestASweepCutShortStillWidensTheLookBack(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	newest := h.judgedFirst()
+	h.lateBelow(newest, "guid-late-limited", 16*time.Second)
+	h.clock.Advance(redeliver.Interval)
+	measuring := h.clock.Now()
+	h.webhook.Limit(http.MethodPost, http.StatusForbidden, nil)
+
+	report := h.sweep()
+	if report.Complete || report.MaxLateness != 16*time.Second {
+		t.Fatalf("the sweep the limit stopped is complete=%t with a most lateness of %s, want false and 16s", report.Complete, report.MaxLateness)
+	}
+	if until, want := h.readCursor().WidenedUntil, measuring.Add(24*time.Hour); !until.Equal(want) {
+		t.Fatalf("the cursor says the look-back is widened until %s, want %s, a day after the cut-short sweep that found the failure",
+			until.Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+}
+
 // While the look-back is widened, the newest attempts are listed back to the cursor less two
 // minutes (cursorOverlap), not 30 seconds below the judged attempt, so a failure GitHub logged a
 // minute below the judged attempt is listed, though the look-back would have ended the listing
