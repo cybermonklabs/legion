@@ -222,7 +222,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return model.Version{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{})
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, nil)
 	if err != nil {
 		return model.Version{}, err
 	}

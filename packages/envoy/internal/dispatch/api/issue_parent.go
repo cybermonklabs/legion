@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,65 +48,20 @@ const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
 
-// legionManagedStatusSQL answers whether the Legion daemon owns the status of the issue keyed by
-// $1: whether that issue, or any issue of its own project on its parent chain, carries the legion
-// label. The walk climbs only to a parent of the issue's project, so it ends at the first
-// ancestor of another project as at a root: the label hands an issue to its own project's daemon,
-// and a parent of another project passes on none. It lives here because it is one more
-// parent-chain walk bounded by parentDepthCap, like the ones above.
-// Labels keep the case they were typed in and are only de-duplicated where strings.EqualFold
-// matches them (labelKey), so `Legion` is a real stored value and the match is on lower(label)
-// in the collation "C". In "C", lower() changes only A-Z, which for the six ASCII letters of
-// legion is exactly what strings.EqualFold matches, so the walk and the Legion daemon, which reads
-// the label by strings.EqualFold (packages/daemon's CarriesLegionLabel), agree on
-// every database. In a glibc collation such as en_US.UTF-8, lower() also changes U+0130 (İ) to
-// i, and the walk would read LEGİON as legion. The walk starts at the issue itself, so one query
-// answers both its own labels and its ancestors'. A chain deeper than the cap answers false. A
-// claim never reaches that case - loadIssue refuses such a chain before this runs - but a write's
-// advice does (computeWriteAdvice, write_advice.go), and there it means the issue is treated as
-// one Legion does not run: the "still in triage" line prints. A chain that deep needs a reparent
-// that refuseParentTooDeep would have refused.
-var legionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
+var legionManagedStatusSQL = store.LegionManagedStatusSQL
 
 // legionManagedStatusOfRowSQL is legionManagedStatusSQL walking from an issue row given rather
 // than read - $1 its parent_key, $2 its labels, $3 its project - for a write that reads its
 // advice before it writes that row (writeAdviceBefore). The walk above it, and the depth cap,
 // are the same.
-var legionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
-
-// issueChainSQL builds the chain the legion-label walk reads (legionWalkSQL).
-// start selects the key, parent, labels, project and depth of the subject row. The chain stays
-// in the subject's project and stops at parentDepthCap links. Set the same collation on both
-// recursive terms: the seed can take labels from a parameter with a different collation.
-func issueChainSQL(start string) string {
-	return `chain as (
-		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
-			` + start + `
-		) s
-		union
-		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < ` + parentDepthCapSQL + `
-	)`
-}
-
-// legionWalkSQL answers whether the row start selects or an ancestor carries the legion label.
-func legionWalkSQL(start string) string {
-	return `with recursive ` + issueChainSQL(start) + ` select ` + legionOnChainSQL
-}
-
-// legionOnChainSQL answers whether a row of issueChainSQL's chain carries the label legion, in any
-// case it was typed in (legionManagedStatusSQL, legion.LabelSQL).
-const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
-	)`
+var legionManagedStatusOfRowSQL = store.LegionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
 
 // legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the
 // issue's own row as the caller locked it, and nothing more: an ancestor's labels, and a reparent
 // above the issue, are read as they stand. Claim and write advice use the answer as advice.
 // No read here locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
-	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
+	return store.IsLegionManaged(ctx, tx, key)
 }
 
 // legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as

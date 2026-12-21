@@ -122,8 +122,8 @@ func isCadenceRecord(body string) bool {
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
 // contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
-// says "or more". That event's id is one walk back through events_issue_person_events (migration
-// 20261210003351), and the writes after it one walk back through events_issue_session_writes
+// says "or more". The latest person's event other than a check-in is one walk back through
+// events_issue_person_events_cadence, and the writes after it one walk back through events_issue_session_writes
 // (20261210003352), newest first, that stops after the cap's number of counted writes. The walk
 // also reads record comments, which do not count, and it may pass index entries and heap row
 // versions that are dead or that the write's snapshot does not see. What bounds the read is the
@@ -143,7 +143,7 @@ var sessionWritesSinceHumanQuery = `
 		  ))
 		  and id > (
 			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
+			where issue_key = $1 and actor->>'kind' = 'user' and type <> 'plan.updated'
 		  )
 		order by id desc
 		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `

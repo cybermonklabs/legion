@@ -1985,6 +1985,14 @@ var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a645608
 // build does not know is a NewerContentError, any other refusal an OutsideSchemaError
 // (documentSchemaError).
 func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error) {
+	tree, err := parseVersionBlocksTree(stored)
+	if err != nil {
+		return "", nil, err
+	}
+	return documentBlocks(tree)
+}
+
+func parseVersionBlocksTree(stored string) (*pmdoc.Node, error) {
 	sum := sha256.Sum256([]byte(stored))
 	const prefix = 2*sha256.Size + 1
 	name := make([]byte, prefix, prefix+20)
@@ -1998,9 +2006,9 @@ func VersionRenderingBlocks(stored string) (string, []model.ArtifactBlock, error
 	}
 	tree, err := pmdoc.ParseRenderingWithBlockIDs(pmdoc.LineFeeds(stored), mint)
 	if err != nil {
-		return "", nil, documentSchemaError(err)
+		return nil, documentSchemaError(err)
 	}
-	return documentBlocks(tree)
+	return tree, nil
 }
 
 // VersionBlocks is the typed blocks of a stored document version (VersionRenderingBlocks), with
@@ -3511,7 +3519,8 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
 	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion,
+		renderStampOf(s.logger, artifactID, tree), &ownerPlanWrite{tree: tree, actor: actor})
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -3580,7 +3589,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 // the version as it will stand, so the reads that follow in this transaction take it from there
 // rather than from a table that holds the row only once the write phase has run (latestVersion,
 // PendingVersionMarkdown).
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp) (model.Version, error) {
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, plan *ownerPlanWrite) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -3597,6 +3606,11 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 	}
 	if err := write(ctx, tx, insert); err != nil {
 		return model.Version{}, err
+	}
+	if plan != nil {
+		if err := queueOwnerItemVersion(ctx, tx, artifactID, markdown, plan.tree, version, plan.actor); err != nil {
+			return model.Version{}, err
+		}
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		ledger.queuedVersion(artifactID, latestVersionRow{Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer})

@@ -505,6 +505,10 @@ var (
 	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
 	// three.
 	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	PlanUpdateFactsInvalid  = Condition{"a check-in lacks a key, a valid note or the facts required by each item"}
+	PlanItemRunsInLegion    = Condition{"a change names a task whose state comes from Legion"}
+	PlanItemMoved           = Condition{"the item id or revision is no longer current"}
+	PlanItemNotHeld         = Condition{"the caller cannot write the owner item"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
 	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
 	// refuses it, so the transaction writes no event.

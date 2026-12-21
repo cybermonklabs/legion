@@ -523,6 +523,10 @@ var (
 	NotSpecDocument        = both("NOT_SPEC_DOCUMENT", http.StatusConflict)
 	NoVerificationDocument = both("NO_VERIFICATION_DOCUMENT", http.StatusConflict)
 	NoVersion              = both("NO_VERSION", http.StatusConflict)
+	PlanUpdateInput        = both("PLAN_UPDATE_INPUT", http.StatusBadRequest)
+	PlanItemLegion         = both("PLAN_ITEM_LEGION", http.StatusConflict)
+	PlanItemRevision       = both("PLAN_ITEM_REVISION", http.StatusConflict)
+	PlanItemWriter         = both("PLAN_ITEM_WRITER", http.StatusForbidden)
 	// NULCharacter refuses U+0000, which PostgreSQL cannot store in text or jsonb, in
 	// a decoded API JSON body's strings (including member names), the fields or Markdown file
 	// of a multipart upload, and API path and query parameters. The check does not depend on

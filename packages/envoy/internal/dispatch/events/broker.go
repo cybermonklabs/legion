@@ -265,13 +265,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
-	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
-	// outbox lease holder during a roll, so settle it in the insert without a destination.
+	// Dispatch-only events are settled on insert so an older outbox lease holder
+	// cannot deliver them during a rolling upgrade.
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
+				case when $4 in ('message.withdrawn', 'plan.updated') then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
 		), issue as (
@@ -534,6 +534,8 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "plan.updated":
+		return true
 	case "references.published":
 		// A late index publishes positions for cursor readers, not an owner's activity.
 		return true
