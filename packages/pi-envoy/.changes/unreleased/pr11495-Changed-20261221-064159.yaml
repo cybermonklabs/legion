@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The `dispatch-first` skill tells agents to send a separate correction only when the
+  recipient would otherwise decide or act wrongly now. Agents use Dispatch for a person,
+  direct Envoy messages for a peer in another session, or the local address for a subagent.
+  They can edit an old Dispatch comment without sending a new correction.
+time: 2026-12-21T06:41:59Z
+custom:
+  Issue: pr11495

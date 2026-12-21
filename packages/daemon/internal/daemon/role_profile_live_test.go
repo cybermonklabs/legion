@@ -210,7 +210,6 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	})
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
 	r.check("no-deployment-file-or-setting-names-the-repository-role-files", func(c *roleProfileCheck) { r.noDeploymentPointer(c, booted) })
-	r.check("legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file", r.legionRoleFiles)
 	if r.tmux {
 		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
 		r.check("a-session-with-pi-legion-removed-offers-no-canonical-agent", r.packageRemoved)

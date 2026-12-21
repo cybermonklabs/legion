@@ -151,6 +151,67 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	}
 }
 
+// A passed task whose rejoin the verifying of the merging task holds is served with that reason:
+// its wait is the verifying and waitsFor names the merging task m, so a read of the state shows what
+// holds it. The fault it catches is a view that serves a passed task's wait as none.
+func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-209", "acme/widgets"
+	ctx := t.Context()
+	st := testpg.CloneStore(t, "legion_projection_test")
+	records := record.NewStore()
+	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "Wait for the verifying", Generation: 1,
+			Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo}
+		mustTaskWrite(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
+			GivenBy: "legion-legion-legion-209-architect", GivenAt: now}
+		tasks := []record.PlanTask{
+			{Task: "m", State: record.TaskDone, Place: stepAt(1), Needs: []string{"t"}, Merges: true},
+			{Task: "t", State: record.TaskPassed, Place: stepAt(1), Needs: []string{"x"}},
+			{Task: "x", State: record.TaskDone, Place: stepAt(1)},
+		}
+		var steps []record.PlanStep
+		for i := range tasks {
+			r := &tasks[i]
+			r.Issue, r.Generation, r.PlanVersion, r.BlockText = key, 1, 1, "Do "+r.Task+"."
+			role, stepType := "implementer", plan.TypeImplementation
+			if r.Task == "t" {
+				role, stepType = "reviewer", plan.TypeReview
+			}
+			steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: r.Task, Position: 1, Role: role, Type: stepType,
+				Agent: claim.Agent(role + "-" + r.Task)})
+		}
+		mustTaskWrite(t, records.PutPlan(ctx, tx, version, tasks, steps))
+		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "t", record.StepWait("verifying"), &now))
+		_, err := recordtest.SeedAt(ctx, tx, records, issue, phase.Implementing)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var state api.State
+	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+		var err error
+		state, err = Project(ctx, Inputs{Tx: tx, Store: records, Project: "LEGION", Now: now.Add(time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range state.Issues[key].Tasks {
+		if view.ID != "t" {
+			continue
+		}
+		if view.State != "passed" || view.Wait != "verifying" || view.WaitsFor == nil || *view.WaitsFor != (api.AgentStepView{Task: "m"}) {
+			gotJSON, _ := json.Marshal(view)
+			t.Fatalf("t serves %s, want passed, waiting for the verifying of m", gotJSON)
+		}
+		return
+	}
+	t.Fatalf("%s serves no task t: %+v", key, state.Issues[key].Tasks)
+}
+
 // Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
 // builder, first works task d's implementer step, so its tester steps of tasks e, f and g are of
 // another role and start on the tester's own claim (record.PlaceAgents). e's run is open on that

@@ -411,6 +411,8 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		kept := make(chan struct{})
 		keep := sync.OnceFunc(func() { close(kept) })
 		t.Cleanup(keep)
+		// A restarted planner must get past the grace period for the architect's missing activity report.
+		r.clock = supervise.RealClock{}
 		r.tune = func(o *overrides) {
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 		}

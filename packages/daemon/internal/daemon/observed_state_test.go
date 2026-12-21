@@ -154,6 +154,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		stoppedTask,
 		observedIssue("LEGION-185", "LEGION-185", "", "todo", phase.Admitted),
 		waitingParent,
+		observedIssue("LEGION-188", "LEGION-188", "", "in_progress", phase.Admitted),
 		observedIssue("LEGION-300", "LEGION-300", "", "in_progress", phase.Implementing),
 		observedIssue("LEGION-301", "LEGION-300", "LEGION-300", "in_progress", phase.Planning),
 		observedIssue("LEGION-302", "LEGION-300", "LEGION-300", "in_progress", phase.Testing),
@@ -241,7 +242,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 				return err
 			}
 		}
-		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-188", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -249,7 +250,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		shut := record.DesignGate{Issue: "LEGION-160", Step: record.DesignStepSpec, ArtifactID: "artifact-LEGION-160", LatestVersion: 2,
 			ApprovedVersion: &approved, EverOpened: true}
 		for _, gate := range []record.DesignGate{openGate("LEGION-150"), shut, openGate("LEGION-170"), openGate("LEGION-180"),
-			openGate("LEGION-185"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
+			openGate("LEGION-185"), openGate("LEGION-188"), openGate("LEGION-195"), openGate("LEGION-197"), openGate("LEGION-300")} {
 			if err := records.PutGate(ctx, tx, gate); err != nil {
 				return err
 			}
