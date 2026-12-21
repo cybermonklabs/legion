@@ -28,11 +28,11 @@ func placeholderSHA256(placeholder string) string {
 }
 
 // CreateApproveGrant writes grant, made from the sign-in whose launcher credential credentialID is,
-// with the placeholder its session holds, on the transaction ctx carries (the exchange's, which
-// also claims the session name), or on the pool when it carries none. grant.PlaceholderSHA256 is
-// set from placeholder here.
-func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, credentialID, placeholder string) (MintedGrant, error) {
-	grant.PlaceholderSHA256 = placeholderSHA256(placeholder)
+// with the password its session uses for the proxy, on the transaction ctx
+// carries (the exchange's, which also claims the session name), or on the pool
+// when it carries none.
+func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, credentialID, password string) (MintedGrant, error) {
+	grant.PlaceholderSHA256 = placeholderSHA256(password)
 	extra, err := json.Marshal(grant.Extra)
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: encode the approve grant's claims: %w", err)
@@ -52,6 +52,12 @@ func (g ApproveGrants) MintedByPlaceholder(ctx context.Context, sha256Hex string
 	return g.live(ctx, `a.placeholder_sha256 = $1`, sha256Hex)
 }
 
+// MintedByApplicationHashes attributes a refused application placeholder to
+// its live grant, which can have either historical or compact password hash.
+func (g ApproveGrants) MintedByApplicationHashes(ctx context.Context, historical, compact string) (MintedGrant, error) {
+	return g.live(ctx, `a.placeholder_sha256 in ($1, $2)`, historical, compact)
+}
+
 // MintedByID is the live approve grant id names, or ErrMintedGrantNotLive, an id that is no uuid
 // included.
 func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, error) {
@@ -63,12 +69,12 @@ func (g ApproveGrants) MintedByID(ctx context.Context, id string) (MintedGrant, 
 
 // live reads the one grant where names, if its end is after the database's now() and its sign-in's
 // credential is live.
-func (g ApproveGrants) live(ctx context.Context, where, arg string) (MintedGrant, error) {
+func (g ApproveGrants) live(ctx context.Context, where string, args ...any) (MintedGrant, error) {
 	var grant MintedGrant
 	var extra []byte
 	err := g.Store.db(ctx).QueryRow(ctx, `select a.id::text, a.placeholder_sha256, a.subject, a.session, a.principal, a.scopes, a.extra, a.expires_at, a.entry_digest
 		from approve_grants a join launcher_credentials c on c.id = a.credential_id
-		where `+where+` and a.expires_at > now() and c.revoked_at is null and c.expires_at > now()`, arg).
+		where `+where+` and a.expires_at > now() and c.revoked_at is null and c.expires_at > now()`, args...).
 		Scan(&grant.ID, &grant.PlaceholderSHA256, &grant.Subject, &grant.Session, &grant.Principal, &grant.Scopes, &extra, &grant.ExpiresAt, &grant.EntryDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return MintedGrant{}, ErrMintedGrantNotLive

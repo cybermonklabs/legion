@@ -85,17 +85,21 @@ func (f *exchangeFixture) resultGrants(t *testing.T) []resultGrantRow {
 	return grants
 }
 
-// sha256Hex is the hex SHA-256 of text, as result_grants keys a placeholder.
+// sha256Hex is the hex SHA-256 of text, as result_grants keys a proxy password.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// grantOf is the live grant the placeholder held opens, read as every broker pod reads it: by
-// the placeholder's hash, through the store.
+func resultProxyPassword(held string) string {
+	return "airlock-" + strings.TrimPrefix(held, "agent-secrets-placeholder-result-") + "-r-"
+}
+
+// grantOf reads a result grant by the proxy password derived from the
+// application placeholder.
 func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGrant {
 	t.Helper()
-	grant, err := oauthstore.New(f.pool).ResultGrants().MintedByPlaceholder(context.Background(), placeholder.Hash(held))
+	grant, err := oauthstore.New(f.pool).ResultGrants().MintedByPlaceholder(context.Background(), placeholder.Hash(resultProxyPassword(held)))
 	if err != nil {
 		t.Fatalf("the grant of the placeholder: %v", err)
 	}
@@ -104,7 +108,7 @@ func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGr
 
 // TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken: a run of the result entry's workflow that
 // asks for the proxy placeholder is answered 200, no-store, with the placeholder as its
-// access_token and as the airlock's proxy password and the value of DISPATCH_RESULTS_TOKEN, bound
+// access_token and the value of DISPATCH_RESULTS_TOKEN, and a separate proxy password, bound
 // to the entry's one host, whose entry names no variables, since a capability's name keeps its own
 // variable alone. The placeholder is no token the broker's introspection knows. The broker keeps a
 // grant row holding the run and the workflow's session, and stores no access token.
@@ -139,9 +143,13 @@ func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	names, _ := airlock["names"].(map[string]any)
 	entry, _ := names[oauthwire.AirlockResultsName].(map[string]any)
 	slots, _ := entry["slots"].(map[string]any)
-	if airlock["proxy_url"] != airlockProxyURL || airlock["ca_certificate"] != airlockRoots || airlock["proxy_password"] != held ||
+	password, _ := airlock["proxy_password"].(string)
+	if password != resultProxyPassword(held) || len("agent-secrets:"+password) > 57 {
+		t.Fatal("want a result proxy password small enough for one Basic line")
+	}
+	if airlock["proxy_url"] != airlockProxyURL || airlock["ca_certificate"] != airlockRoots ||
 		entry["value"] != held || slots["value"] != held || !reflect.DeepEqual(entry["hosts"], []any{resultsHost}) || len(names) != 1 {
-		t.Errorf("airlock = %v, want the proxy, its CA, the placeholder as the password and as %s's value and slot, bound to [%s]", airlock, oauthwire.AirlockResultsName, resultsHost)
+		t.Errorf("want the proxy, its CA and %s's value and slot bound to [%s]", oauthwire.AirlockResultsName, resultsHost)
 	}
 	if _, named := entry["variables"]; named {
 		t.Errorf("%s's entry = %v; want no variables member, since a capability's name keeps its own variable alone", oauthwire.AirlockResultsName, entry)
@@ -154,9 +162,9 @@ func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 		t.Fatalf("result_grants holds %d rows, want 1", len(grants))
 	}
 	g := grants[0]
-	if "result:"+g.ID != grantID || g.PlaceholderSHA256 != sha256Hex(held) || g.Session != resultsSession || g.CheckRunID != "97" ||
+	if "result:"+g.ID != grantID || g.PlaceholderSHA256 != sha256Hex(password) || g.Session != resultsSession || g.CheckRunID != "97" ||
 		g.Principal == "" || g.Subject != g.Principal || !reflect.DeepEqual(g.Scopes, []string{oauthwire.ScopeResults}) {
-		t.Errorf("the grant row = %+v, want id %s, the placeholder's hash, session %s, the run's check run 97, the principal and the scope results", g, grantID, resultsSession)
+		t.Errorf("the grant row = %+v, want id %s, the password's hash, session %s, the run's check run 97, the principal and the scope results", g, grantID, resultsSession)
 	}
 	if after := f.count(t, "oauth_access_tokens"); after != before {
 		t.Errorf("access tokens after the placeholder exchange = %d, want the %d there were", after, before)
@@ -175,7 +183,7 @@ func TestAResultGrantRecordsTheEntryItWasGrantedUnder(t *testing.T) {
 			f := newResultsFixture(t, func(c *oauth.Config) { c.Airlock.EntryDigest = digest })
 			held := f.exchanged(t, askingForThePlaceholder(f.resultRunForm(t, "7")), newKey(t))
 			var stored string
-			if err := f.pool.QueryRow(context.Background(), `select entry_digest from result_grants where placeholder_sha256 = $1`, sha256Hex(held)).Scan(&stored); err != nil {
+			if err := f.pool.QueryRow(context.Background(), `select entry_digest from result_grants where placeholder_sha256 = $1`, sha256Hex(resultProxyPassword(held))).Scan(&stored); err != nil {
 				t.Fatalf("read the grant's entry_digest: %v", err)
 			}
 			if read := f.grantOf(t, held).EntryDigest; stored != digest || read != digest {
@@ -279,8 +287,8 @@ func TestTwoRunsGetTwoGrants(t *testing.T) {
 		t.Fatalf("result_grants = %+v, want two rows of two check runs", grants)
 	}
 	for i, g := range grants {
-		if g.PlaceholderSHA256 != sha256Hex(held[i]) {
-			t.Errorf("grant %d keys %s, want the hash of its own placeholder", i, g.PlaceholderSHA256)
+		if g.PlaceholderSHA256 != sha256Hex(resultProxyPassword(held[i])) {
+			t.Errorf("grant %d keys %s, want the hash of its own proxy password", i, g.PlaceholderSHA256)
 		}
 	}
 }

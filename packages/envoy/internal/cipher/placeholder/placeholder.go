@@ -70,6 +70,20 @@ func Mint(prefix string) (string, error) {
 // nothing more, prefix then Length characters of Alphabet.
 func Whole(text, prefix string) bool { return cipheraddr.WholePlaceholder(text, prefix) }
 
+// ProxyPasswordForMintedPlaceholder changes the public prefix and keeps every
+// random character. Only the encoded password authenticates a newly issued
+// OAuth grant; the original string still identifies the value to swap.
+func ProxyPasswordForMintedPlaceholder(held string) string {
+	switch {
+	case Whole(held, Prefix+"approve-"):
+		return ProxyPasswordPrefix + held[len(held)-Length:] + "-a-"
+	case Whole(held, Prefix+"result-"):
+		return ProxyPasswordPrefix + held[len(held)-Length:] + "-r-"
+	default:
+		return ""
+	}
+}
+
 // MintedFromProxyPassword reads the kind and random part of a compact OAuth
 // password. The final hyphen distinguishes it from every application
 // placeholder, including those with custom prefixes, and from stored grants'

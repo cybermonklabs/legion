@@ -88,6 +88,10 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
+	password := placeholder.ProxyPasswordForMintedPlaceholder(held)
+	if password == "" {
+		return nil, oauth2.ErrServerError.WithHint("The broker could not make an approval proxy password.")
+	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, now.Add(p.approveGrantLifetime()))
 	expires := session.GetExpiresAt(oauth2.AccessToken).Truncate(time.Microsecond)
@@ -98,7 +102,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	grant, err := p.store.CreateApproveGrant(ctx, oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: session.Subject, Session: sessionName, Principal: session.Principal,
 		Scopes: []string{oauthwire.ScopeApprove}, Extra: extra, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
-	}, credentialID, held)
+	}, credentialID, password)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -109,7 +113,7 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 		"expires_in":           int64(max(0, expires.Sub(now)) / time.Second),
 		oauthwire.ExtraGrantID: ApproveWord + ":" + grant.ID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
-			ProxyURL: p.approve.ProxyURL, CACertificate: p.approve.proxyRoots(), ProxyPassword: held,
+			ProxyURL: p.approve.ProxyURL, CACertificate: p.approve.proxyRoots(), ProxyPassword: password,
 			Names: map[string]oauthwire.AirlockName{ApproveName: {Value: held, Slots: map[string]string{"value": held}, Hosts: []string{p.approve.Host}}},
 		},
 	}, nil

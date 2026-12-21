@@ -213,8 +213,8 @@ func TestAReleaseHoldsBackTheAirlocksNameAndHandsOverTheRest(t *testing.T) {
 	if !slices.Equal(held.Hosts, []string{"api.example.com"}) {
 		t.Errorf("AUTO_TOKEN's hosts = %v; want its kind's, which the command keeps off its NO_PROXY", held.Hosts)
 	}
-	if release.Airlock.ProxyPassword != held.Value {
-		t.Errorf("proxy password = %q; want AUTO_TOKEN's only placeholder %q", release.Airlock.ProxyPassword, held.Value)
+	if password := release.Airlock.ProxyPassword; password == held.Value || len("agent-secrets:"+password) > 57 || password == "" {
+		t.Fatal("want a separate proxy password that fits Basic authentication on one line")
 	}
 	holdsNothingOf(t, release, "auto-v1")
 	if got := deliveries(t, m, requestID); got["AUTO_TOKEN"] != "proxy" || got["SECOND_TOKEN"] != "inject" {
@@ -373,6 +373,9 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 				t.Fatalf("values hold SHAPE_KEY = %q; want the name left out", release.Values["SHAPE_KEY"])
 			}
 			held := release.Airlock.Names["SHAPE_KEY"]
+			if password := release.Airlock.ProxyPassword; len("agent-secrets:"+password) > 57 || password == "" {
+				t.Fatal("want a proxy password that fits Basic authentication on one line")
+			}
 			if got := slices.Sorted(maps.Keys(held.Slots)); !slices.Equal(got, c.want) {
 				t.Fatalf("slots = %v, want %v", got, c.want)
 			}
@@ -536,16 +539,15 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			if got, want := slices.Sorted(maps.Keys(release.Airlock.Names["SHAPE_KEY"].Slots)), slices.Sorted(maps.Keys(c.want)); !slices.Equal(got, want) {
 				t.Fatalf("the release's slots = %v, want the ones the proxy holds values for, %v", got, want)
 			}
+			if password := release.Airlock.ProxyPassword; len("agent-secrets:"+password) > 57 || password == "" {
+				t.Fatal("want a proxy password that fits Basic authentication on one line")
+			}
 		})
 	}
 }
 
-// TestTheProxyPasswordIsTheFirstPairInSortedOrder: a grant of two airlock names opens its
-// connections with the placeholder of the first (name, slot) pair, sorted by name and then by
-// slot, so the command and the proxy agree on which of the grant's equally powerful placeholders
-// is the password.
 // If this test fails because it is brittle, delete it.
-func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
+func TestProxyPasswordOpensEveryNameWithoutBecomingAValueSlot(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AWS_KEY", "aws"), rule("ZULU_TOKEN", "example")))
 	retag(t, m,
@@ -558,8 +560,12 @@ func TestTheProxyPasswordIsTheFirstPairInSortedOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Values: %v", err)
 	}
-	want := release.Airlock.Names["AWS_KEY"].Slots[SlotAWSAccessKeyID]
-	if release.Airlock.ProxyPassword != want {
-		t.Fatalf("proxy password = %q; want AWS_KEY's %s placeholder %q", release.Airlock.ProxyPassword, SlotAWSAccessKeyID, want)
+	conn, err := m.AirlockConnection(t.Context(), release.Airlock.ProxyPassword)
+	if err != nil || conn.GrantID != grantID {
+		t.Fatalf("the proxy password did not open its grant: %v", err)
+	}
+	if len(conn.Names) != 2 || !maps.Equal(conn.Names["AWS_KEY"].Slots, release.Airlock.Names["AWS_KEY"].Slots) ||
+		!maps.Equal(conn.Names["ZULU_TOKEN"].Slots, release.Airlock.Names["ZULU_TOKEN"].Slots) {
+		t.Fatal("want both names and only their application placeholders after proxy authentication")
 	}
 }

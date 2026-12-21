@@ -65,8 +65,12 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	release, _ := body[oauthwire.ExtraProxy].(map[string]any)
 	names, _ := release["names"].(map[string]any)
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
-	if release["proxy_password"] != held || name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
-		t.Errorf("the proxy release = %v; want the placeholder as the proxy password and DISPATCH_APPROVE_TOKEN's value", release)
+	password, _ := release["proxy_password"].(string)
+	if password != "airlock-"+strings.TrimPrefix(held, "agent-secrets-placeholder-approve-")+"-a-" || len("agent-secrets:"+password) > 57 {
+		t.Fatal("want an approval proxy password small enough for one Basic line")
+	}
+	if name["value"] != held || release["proxy_url"] != "http://proxy.test:3128" {
+		t.Error("want the unchanged approval placeholder as DISPATCH_APPROVE_TOKEN's value")
 	}
 	if _, named := name["variables"]; named {
 		t.Errorf("DISPATCH_APPROVE_TOKEN's entry = %v; want no variables member, since a capability's name keeps its own variable alone", name)
@@ -84,8 +88,8 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the grant %s: %v", grantID, err)
 	}
-	if byHash, err := grants.MintedByPlaceholder(context.Background(), grant.PlaceholderSHA256); err != nil || byHash.ID != grant.ID {
-		t.Fatalf("the grant by its placeholder's hash = %+v, %v", byHash, err)
+	if byHash, err := grants.MintedByPlaceholder(context.Background(), placeholder.Hash(password)); err != nil || byHash.ID != grant.ID {
+		t.Fatalf("the grant by its proxy password's hash = %+v, %v", byHash, err)
 	}
 	if len(grant.Scopes) != 1 || grant.Scopes[0] != "approve" || grant.Session != "ada-box-1" || grant.Extra[oauth.ClaimPerson] != person ||
 		grant.EntryDigest != approveSettings().EntryDigest {
@@ -297,32 +301,34 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 }
 
 // TestAnApproveGrantEndsAtItsEndOrWithItsSignIn: the approve_grants table of migration 0046 as its
-// two reads answer it. A grant is live by its placeholder's hash and by its id while it lasts. Past
-// its end it is live by neither, and so is a grant whose sign-in's credential has passed its own
-// expiry; an id that is no uuid is no grant. The row holds the placeholder's SHA-256 and never the
-// placeholder, and the delete of the sign-in's credential removes the grant made from it.
+// two reads answer it. A grant is live by its proxy password's hash and by its
+// id until its own or its sign-in's credential expiry. The row holds the
+// password's SHA-256 but neither credential's text. Deleting the sign-in's
+// credential removes its grant.
 // If this test fails because it is brittle, delete it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	ctx := context.Background()
 	grants := oauthstore.ApproveGrants{Store: oauthstore.New(f.pool)}
-	trade := func(session string) (string, oauthstore.MintedGrant) {
+	trade := func(session string) (string, string, oauthstore.MintedGrant) {
 		t.Helper()
 		status, body := f.exchange(t, f.placeholderForm(t, session), newKey(t))
 		held, _ := body["access_token"].(string)
+		release, _ := body[oauthwire.ExtraProxy].(map[string]any)
+		password, _ := release["proxy_password"].(string)
 		id, _ := body[oauthwire.ExtraGrantID].(string)
-		if status != http.StatusOK || held == "" {
-			t.Fatalf("the placeholder trade for %s = %d %v; want 200 and a placeholder", session, status, body)
+		if status != http.StatusOK || held == "" || password == "" || password == held {
+			t.Fatalf("the placeholder trade for %s answered %d; want distinct application and proxy credentials", session, status)
 		}
 		grant, err := grants.MintedByID(ctx, strings.TrimPrefix(id, "approve:"))
 		if err != nil {
 			t.Fatalf("the fresh grant %s: %v; want it live", id, err)
 		}
-		if byHash, err := grants.MintedByPlaceholder(ctx, grant.PlaceholderSHA256); err != nil || byHash.ID != grant.ID {
-			t.Fatalf("the fresh grant by its placeholder's hash = %+v, %v; want %s", byHash, err, grant.ID)
+		if byHash, err := grants.MintedByPlaceholder(ctx, placeholder.Hash(password)); err != nil || byHash.ID != grant.ID {
+			t.Fatalf("the fresh grant by its proxy password's hash = %+v, %v; want %s", byHash, err, grant.ID)
 		}
-		return held, grant
+		return held, password, grant
 	}
 	exec := func(statement, id string) {
 		t.Helper()
@@ -336,23 +342,23 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 			t.Errorf("%s by its id = %v; want ErrMintedGrantNotLive", what, err)
 		}
 		if _, err := grants.MintedByPlaceholder(ctx, grant.PlaceholderSHA256); !errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
-			t.Errorf("%s by its placeholder's hash = %v; want ErrMintedGrantNotLive", what, err)
+			t.Errorf("%s by its proxy password's hash = %v; want ErrMintedGrantNotLive", what, err)
 		}
 	}
 
-	held, ended := trade("ada-box-ended")
+	held, password, ended := trade("ada-box-ended")
 	var row string
 	if err := f.pool.QueryRow(ctx, `select row_to_json(a)::text from approve_grants a where id = $1`, ended.ID).Scan(&row); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256([]byte(held))
-	if strings.Contains(row, held) || !strings.Contains(row, hex.EncodeToString(sum[:])) {
-		t.Errorf("the grant's row holds the placeholder, or not its SHA-256: %d bytes read", len(row))
+	sum := sha256.Sum256([]byte(password))
+	if strings.Contains(row, held) || strings.Contains(row, password) || !strings.Contains(row, hex.EncodeToString(sum[:])) {
+		t.Errorf("the grant's row holds a plaintext credential or lacks the proxy password's SHA-256: %d bytes read", len(row))
 	}
 	exec(`update approve_grants set expires_at = now() - interval '1 second' where id = $1`, ended.ID)
 	notLive("a grant past its end", ended)
 
-	_, lapsed := trade("ada-box-lapsed")
+	_, _, lapsed := trade("ada-box-lapsed")
 	exec(`update launcher_credentials set expires_at = now() - interval '1 second'
 		where id = (select credential_id from approve_grants where id = $1)`, lapsed.ID)
 	notLive("a grant whose sign-in's credential has expired", lapsed)
@@ -361,7 +367,7 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 		t.Errorf("an id that is no uuid = %v; want ErrMintedGrantNotLive", err)
 	}
 
-	_, deleted := trade("ada-box-deleted")
+	_, _, deleted := trade("ada-box-deleted")
 	before := f.count(t, "approve_grants")
 	exec(`delete from launcher_credentials where id = (select credential_id from approve_grants where id = $1)`, deleted.ID)
 	var left int

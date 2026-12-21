@@ -167,7 +167,7 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 		{"C, A's profile and a destination of another loopback address and port", c, resultsBoundHost, elsewhere},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			answer, body := connectAt(t, row.broker, row.host, g.placeholder)
+			answer, body := connectAt(t, row.broker, row.host, g.password)
 			if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get("Cipher-Proxy-Forwarded") != "false" ||
 				answer.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" || !strings.Contains(body, entryRefusal) || strings.Contains(body, entryRefusalUntrue) {
 				t.Errorf("A's placeholder in a CONNECT to %s = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q (%q); want 407, false, GRANT_NOT_LIVE, saying %q and not %q",

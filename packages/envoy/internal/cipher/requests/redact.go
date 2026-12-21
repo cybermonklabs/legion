@@ -147,14 +147,14 @@ func redactArgument(arg string, values []string) string {
 
 // handedOut is every value a session's release handed out or read, for loggedCommand to redact:
 // each released name's secret parts (secretParts), and, for the names the airlock holds back,
-// what the session holds in their place — each name's filled value and each slot's placeholder,
-// the proxy password among them — since a placeholder is what opens the proxy.
+// their filled values and slot placeholders, plus the password that opens the proxy.
 func handedOut(read []releasedName, held *AirlockRelease) []string {
 	var values []string
 	for _, released := range read {
 		values = append(values, released.secretParts()...)
 	}
 	if held != nil {
+		values = append(values, held.ProxyPassword)
 		for _, name := range held.Names {
 			values = append(values, name.Value)
 			for _, placeholder := range name.Slots {
