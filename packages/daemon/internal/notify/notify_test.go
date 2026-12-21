@@ -181,6 +181,40 @@ func TestHTTPPublisherAnswersTheHolderTheListenerStoredTheMessageFor(t *testing.
 	}
 }
 
+// A task's publish answers what the listener's 200 says of the message it stored: the holder, the
+// envelope's event id, which the card the holder's session writes names, and whether the stream
+// already held a copy under the dedupe key. An answer that names none of them, or whose body is not
+// the listener's JSON, is a publish taken with nothing known of what was stored: no error, and a
+// zero answer.
+func TestHTTPPublisherPublishStoredAnswersTheEventIDAndRepeatOfTheStoredMessage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		body   string
+		stored Stored
+	}{
+		{"a first publish", `{"event_id":"evt-1","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live"}`,
+			Stored{Holder: "ses_fresh", EventID: "evt-1"}},
+		{"a repeat", `{"event_id":"evt-2","topic":"notifications.role.legion-demo-tester","holder":"ses_fresh","holder_state":"live","duplicate":true}`,
+			Stored{Holder: "ses_fresh", EventID: "evt-2", Duplicate: true}},
+		{"a 200 with no body", ``, Stored{}},
+		{"a 200 whose body is not the listener's JSON", `stored`, Stored{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			stored, err := New(server.URL, "").PublishStored(context.Background(), "notifications.role.legion-demo-tester", "implement the plan", map[string]string{"delivery_id": "row-1"}, "row-1")
+			if err != nil || stored != tc.stored {
+				t.Fatalf("publish answered by %q = %+v, %v; want %+v and no error", tc.body, stored, err, tc.stored)
+			}
+		})
+	}
+}
+
 func TestHTTPPublisherRefusalNamesTheListenerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The listener writes the JetStream publish error as {"error": ...} with 500

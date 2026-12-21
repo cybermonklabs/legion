@@ -201,7 +201,33 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 // listener's 200 names as the holder it stored the message for (storedFor).
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
 	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
-	return answer.holder, err
+	return answer.stored.Holder, err
+}
+
+// Stored is what a publish's 200 says of the message the listener stored for a role's live
+// holder (listenerwire.PublishResponse): the holder, the event id of the envelope the listener
+// answered with, and whether the stream already held a copy of the message under its dedupe key
+// (Duplicate). The event id of a first publish is the stored message's own, which the holder's
+// session shows its card under. A repeat stores nothing new, and the listener answers a sender
+// that names no session of its own with the envelope it built for the repeat, whose event id no
+// stored message carries: so a caller that keeps an event id keeps a first publish's alone.
+type Stored struct {
+	Holder    string
+	EventID   string
+	Duplicate bool
+}
+
+// TaskPublisher is the publish of a task to the role its claim holds: Publish's request, answered
+// with what the 200 says of the stored message (Stored) rather than its holder alone.
+type TaskPublisher interface {
+	PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error)
+}
+
+// PublishStored is Publish answering what the listener's 200 says of the stored message
+// (storedFor), for a caller that must know which message the holder's session shows.
+func (p *HTTPPublisher) PublishStored(ctx context.Context, topic, message string, payload any, dedupeKey string) (Stored, error) {
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
+	return answer.stored, err
 }
 
 // PublishKept posts the envelope as Publish does, but with keep: true: a role message that no
@@ -235,10 +261,10 @@ func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, 
 }
 
 // published is what a publish the listener accepted says (HTTPPublisher.publish): whether the
-// listener kept the message rather than delivering it, and the holder it stored a delivered one for.
+// listener kept the message rather than delivering it, and what it stored a delivered one as.
 type published struct {
 	kept   bool
-	holder string
+	stored Stored
 }
 
 // publish is the one body of Publish and PublishKept: it posts the envelope with keep as the
@@ -285,7 +311,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch answer {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		return published{stored: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
 		return published{kept: true}, nil
 	}
@@ -299,22 +325,23 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 
-// storedFor is the session a publish's 200 names as the holder the listener stored the message
-// for (listenerwire.PublishResponse.Holder, the listener's roleSend.delivered), read within
-// answerBodyLimit. It is "" for an answer that names none - a topic that is no role's, and a
-// listener that does not say - and for a body that cannot be read whole or does not decode: the
-// 200 itself says the listener took the message, so only its recipient is unknown, and no caller
-// sends a message again for that.
-func storedFor(body io.Reader) string {
+// storedFor is what a publish's 200 names of the message the listener stored
+// (listenerwire.PublishResponse, the listener's roleSend.delivered): the holder it stored it for,
+// the envelope's event id and the repeat mark (Stored), read within answerBodyLimit. Each is zero
+// where the answer names none - a topic that is no role's names no holder, and a listener may
+// not say - and all are for a body that cannot be read whole or does not decode: the 200 itself
+// says the listener took the message, so only what it stored is unknown, and no caller sends a
+// message again for that.
+func storedFor(body io.Reader) Stored {
 	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
 	if err != nil || cut {
-		return ""
+		return Stored{}
 	}
 	var answer listenerwire.PublishResponse
 	if json.Unmarshal(read, &answer) != nil {
-		return ""
+		return Stored{}
 	}
-	return answer.Holder
+	return Stored{Holder: answer.Holder, EventID: answer.EventID, Duplicate: answer.Duplicate}
 }
 
 // publishRefusal keeps the publisher's typed errors and the original message.
