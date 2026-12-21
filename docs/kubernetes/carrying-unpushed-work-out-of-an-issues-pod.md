@@ -16,8 +16,8 @@ Run no `git` or `jj` in the pod, and bring no credential into it, for two reason
   Under `cloudsql-iam` with `impersonate_service_account`, that identity can also impersonate the service account, so the shell and every role can act as that account: they can sign in to the session database as it, and use every other role that it holds.
   Under `writer_audience`, the shell reads the session writer token, because the token is in the container's namespaces, outside every role's.
   With it, the shell can impersonate the account and write the project's session database.
-  So whoever may exec into a Legion pod may write its project's session database.
-  A deployment that sets the member must therefore grant `pods/exec` on Legion pods to no agent identity.
+  So whoever may exec into a Legion pod may write its project's session database, besides reading every credential above.
+  A deployment that sets the member therefore grants `pods/exec` on Legion pods to no agent identity it does not trust with all of them: theorem-labs/agent-infra grants it to each project's controller pod alone, into its own project's pods, at its owner's request (Dispatch INFRA-3570).
   No role reads the token: role-init covers `/var/run/legion/roles/` in each role's namespaces.
 
 - **The clone's configuration is every role's to write.**
