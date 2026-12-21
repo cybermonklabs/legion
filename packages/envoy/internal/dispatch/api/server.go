@@ -59,17 +59,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
-// Postgres's read it alike, so issueKeyPattern and the near-copy gate's title rule
-// (duplicateTitleKeyPattern) take the same shape from it.
-const issueKeyShape = `[A-Z][A-Z0-9]{1,9}-[0-9]+`
-
-var (
-	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
-	issueKeyPattern   = regexp.MustCompile(`^` + issueKeyShape + `$`)
-)
+var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // projectKeyProblem is every route's refusal of a value that is not a project key: the field it
 // came in and the rule, worded once in contracts (PROJECT_KEY_RULE) so the dispatch command and
@@ -78,11 +71,13 @@ func projectKeyProblem(field, value string) string {
 	return fmt.Sprintf("%s %q is not a project key: %s", field, value, contracts.ProjectKeyRule)
 }
 
-// ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// fails with an error matching oidc.ErrIssuerUnavailable.
+// ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
+// issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
+// that issuer, empty for its one bare issuer URL, with the token's claims. *oidc.VerifierSet is the
+// one Dispatch serves with: until a token's issuer is discovered its Verify fails with an error
+// matching oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+	Verify(ctx context.Context, raw string) (issuer string, claims oidc.Claims, err error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -110,6 +105,7 @@ type Deps struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -218,6 +214,11 @@ type Deps struct {
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders are the verified service-account tokens that may read
+	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
+	// every caller.
+	ProjectRepositoryReaders []ServiceSubject
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -234,7 +235,11 @@ type Deps struct {
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
+	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
+	// (uploadTooLarge). Empty is a deployment that names none.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
@@ -256,6 +261,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
+	// DISPATCH_TEST_GOING_FROZEN_SEARCH, under the test hooks), gives the card's seeding search
+	// production's frozen answer to the question in place of the local search (goingSearch). Nil
+	// is a deployment's, which searches its own store.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -434,6 +444,7 @@ type DepsInput struct {
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
+	CIStamps    CIStamps
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -533,12 +544,17 @@ type DepsInput struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
+	// Deps.ProjectRepositoryReaders.
+	ProjectRepositoryReaders []ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
@@ -552,6 +568,8 @@ type DepsInput struct {
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
 	DefineBound time.Duration
+	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
+	GoingFrozenSearch *GoingFrozenSearch
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -662,6 +680,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Store:                    input.Store,
 		Identity:                 input.Identity,
 		AgentTokens:              input.AgentTokens,
+		CIStamps:                 input.CIStamps,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -689,14 +708,17 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentPublisher:           input.AgentPublisher,
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
+		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
+		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
+		GoingFrozenSearch:        input.GoingFrozenSearch,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -814,7 +836,7 @@ type RouteMux interface {
 // GET /api/v1 and GET /api/v2, each with the routes of its own version.
 //
 // Every route is marked so the shared pool can refuse a second connection to a handler that
-// already holds one of its transactions (store.ErrNestedAcquire): one caller, one connection is
+// already holds one of its transactions (poolguard.ErrNestedAcquire): one caller, one connection is
 // what keeps the pool from deadlocking, and a handler that breaks it fails here instead of in
 // production.
 //
@@ -822,8 +844,8 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -910,9 +932,9 @@ type Background struct {
 	EventHorizon func() *events.Horizon
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// every process runs on its own reservation of the lease pool and its listener hub's wake on
-	// CheckStatesOwedChannel, until ctx ends: it stores each change of the state of a
-	// `before_merge` check at an open head, or at a head an open pull request has left, and
-	// appends no check.state_changed for it in this release (publish).
+	// CheckStatesOwedChannel, until ctx ends: it publishes one check.state_changed event for each
+	// change of the state of a `before_merge` check at an open head, or at a head an open pull
+	// request has left.
 	RunCheckStates func(ctx context.Context, leases duty.Leases, wake <-chan struct{})
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
@@ -1268,7 +1290,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler := s.routeLayers(route)
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = s.decideBrokerToken(routeContext(handler))
+	handler = s.decideServiceToken(s.decideBrokerToken(routeContext(handler)))
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
@@ -1327,7 +1349,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
 	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (packages/envoy/cmd/dispatch/README.md, "Keyed writes").
+	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
@@ -1382,6 +1404,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		handler = s.gateDelegatedWrite(route, decoder, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1491,10 +1514,10 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
-// (store.WithTransactionTracking), for a mount beside the route table: the websockets.
+// (poolguard.WithTransactionTracking), for a mount beside the route table: the websockets.
 func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(store.WithTransactionTracking(r.Context())))
+		handler(w, r.WithContext(poolguard.WithTransactionTracking(r.Context())))
 	}
 }
 
@@ -1504,7 +1527,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (resultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
 	}
 }
 
@@ -1542,8 +1565,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // the request carries would let a credential that admitted nothing keep the socket open once the
 // one that did had ended. The check runs beside the handler, which holds pooled connections of its
 // own while it admits the socket, so it marks a context of its own for the pool
-// (store.ErrNestedAcquire), and it resolves on a context detached from the access-log line, which
-// names the caller the socket was admitted as (accesslog.Detached).
+// (poolguard.ErrNestedAcquire), and it resolves on a context detached from the access-log line,
+// which names the caller the socket was admitted as (accesslog.Detached).
 // StreamHeartbeat defaults to fifteen seconds (defaultStreamHeartbeat).
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -1574,7 +1597,7 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
-		check := r.WithContext(store.WithTransactionTracking(accesslog.Detached(ctx)))
+		check := r.WithContext(poolguard.WithTransactionTracking(accesslog.Detached(ctx)))
 		go func() {
 			// The heartbeat runs on the server's clock, so a test that drives a fake decides
 			// when the caller is resolved again rather than shortening the interval.
@@ -1590,7 +1613,9 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
 					// (callerStillResolves).
-					if err := stillResolves(check); err != nil {
+					err := stillResolves(check)
+					s.heartbeatChecks.Add(1)
+					if err != nil {
 						if errors.Is(err, identity.ErrCredentialExpired) {
 							closeConnection(errCredentialExpired)
 						} else {
@@ -1874,10 +1899,10 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 // The three credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
 // approve, p0 and issue-create), the shared agent token holds none, and a verified service-account
-// token holds none with ServiceAccount set — and the cookie's is on the dashboard's hottest path,
-// so allocating any of them per request would be waste. Nothing writes a Credential or appends to
-// its Scopes: Holds reads, actScopes copies the slice header onto the act it records, and
-// tokenScopes builds a set of its own.
+// token of the one bare issuer URL holds none with ServiceAccount set — and the cookie's is on the
+// dashboard's hottest path, so allocating any of them per request would be waste. Nothing writes a
+// Credential or appends to its Scopes: Holds reads, actScopes copies the slice header onto the act
+// it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential      = &model.Credential{}
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
@@ -1890,9 +1915,15 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused.
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
+// verified token resolves only as a listed subject of its own issuer on the project repositories
+// route, and is otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know
+// (servesServiceToken, errServiceTokenOffItsRoute): no other workload of a trusted cluster is an
+// unscoped caller, a service account of a listed name in another trusted cluster among them, and
+// the broker's own credential reads nothing else. The access-log line still names its subject,
+// with its issuer's name where DISPATCH_OIDC_ISSUER names its issuers (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -1907,10 +1938,28 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, claims.Subject)
+	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
+	lists := s.serviceSubjectLists()
+	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
+		return model.Actor{}, false, errServiceTokenOffItsRoute
+	}
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
-	return model.Actor{Service: &claims.Subject, Credential: serviceAccountCredential}, false, nil
+	credential := serviceAccountCredential
+	if issuer != "" {
+		credential = &model.Credential{ServiceAccount: true, ServiceAccountIssuer: issuer}
+	}
+	return model.Actor{Service: &claims.Subject, Credential: credential}, false, nil
+}
+
+// serviceCaller is the caller the access-log line names for a verified service-account token: its
+// subject, after the name of its issuer and a slash where DISPATCH_OIDC_ISSUER names its issuers,
+// so two trusted clusters' service accounts of one name are two callers on the line.
+func serviceCaller(issuer, subject string) string {
+	if issuer == "" {
+		return subject
+	}
+	return issuer + "/" + subject
 }
 
 // actorFrom is the actor a write records: the caller optionalActor resolved, or, for a bearer
@@ -1957,8 +2006,9 @@ func actorNamesWriter(supplied *model.Actor) bool {
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
 // legion-status, which a Legion daemon's own broker token holds and holds alone, proves that token
-// for the records a daemon writes of an issue, its step records, its plans and its role holders
-// (isIssueDaemon). It is not a grant an act carries, so such a credential's act records no scope.
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (isIssueDaemon). It is not a grant an act
+// carries, so such a credential's act records no scope.
 // No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
 func actScopes(credential *model.Credential) []string {
@@ -2013,11 +2063,15 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// actor's kind and id are left as they were, so every stored author, every event and
 		// every reader keeps the shape it has.
 		//
+		// A delegated token's actor already carries the daemon session that acted for the
+		// subject as its proven act (brokerTokenActor), which this self-act must not replace:
+		// graphstore.provedOwner gives that proven subject the same owner alias.
+		//
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
 		// proves nothing about whose it is (R14).
-		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
+		if actor.Act == nil && actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
 				Session:       authenticated.ID,
@@ -2233,6 +2287,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	noPastAnswer := "; " + name + " holds no past answer"
 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
+	delegationAdmitted := delegationAdmits(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.resolvePersonalToken(r)
 		if introspection {
@@ -2245,6 +2300,10 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 		}
 		if !approveOnly && approveOnlyRequest(r) {
 			writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)
+			return
+		}
+		if delegatedRequest(r) && !delegationAdmitted {
+			s.writeHandlerError(w, r, delegationRefusal("this route is not a session read or a permitted text answer operation"))
 			return
 		}
 		if createsCredential && signInApproveRequest(r) {
@@ -2597,7 +2656,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
 // createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
-// the follower routes (askFollowerActor) and the subscriber removals (subscriptionRemover). A
+// the follower routes (askFollowerActor), the subscriber removals (subscriptionRemover), and the
+// step write and the commits write of an assignee's acceptance (requireStepWriter). A
 // credential that proved no session of its own - a personal token - names its agent nowhere else
 // on a route whose body is already read, so the body's actor is taken for it, exactly as
 // `?session=` is taken on every other route (actingPerson). A credential that did prove one - a
@@ -2770,8 +2830,9 @@ type actorInput struct {
 // decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
 // value does not declare is ignored, because two builds of Dispatch serve one database while a
 // release rolls out, and a body a newer build's client sends can reach the older build.
-// cmd/dispatch/README.md, "Two builds at once", "Request bodies", says how a member whose loss
-// would change what a request does ships, and its exceptions. The ignored top-level members are
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request bodies",
+// says how a member whose loss would change what a request does ships, and its exceptions. The
+// ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
 // reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming

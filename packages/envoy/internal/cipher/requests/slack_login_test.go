@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // slackStandIn is Slack's token endpoint for the rows below: each refresh it answers rotates the
@@ -213,10 +212,11 @@ func TestASlackFailureThatArrivesAfterTheCallerLeftIsLogged(t *testing.T) {
 
 // TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh: two broker processes, each with
 // a minter of its own over the one database, release one slack-login secret at once when the chain
-// already stored comes due, as it does in its twelfth hour. The first refreshes at Slack under the
-// chain's row lock (select … for update); the second waits on that row, and once the first has
-// stored Slack's pair it serves the same token with no refresh of its own, so Slack sees one refresh
-// and no third live token is made.
+// already stored comes due, as it does in its twelfth hour. The first claims the chain under its row
+// lock (select … for update) and refreshes at Slack; the second finds the claim, waits for it to
+// end, and serves the token the first stored with no refresh of its own, so Slack sees one refresh
+// and no third live token is made. The store's own tests show the second waiting
+// (TestAUseWaitsForARefreshInFlightAndReadsItsAnswer); this one shows the two processes' outcome.
 func TestTwoBrokerProcessesReleasingOneSlackLoginAtOnceMakeOneRefresh(t *testing.T) {
 	t.Parallel()
 	for name, repeatable := range map[string]bool{"server default": false, "repeatable read by default": true} {
@@ -269,13 +269,8 @@ func twoProcessesMakeOneRefresh(t *testing.T, repeatable bool) {
 		minted, err := second(context.WithoutCancel(t.Context()), req)
 		secondDone <- result{minted, err}
 	}()
-	testwait.Until(t, "the second process's release to wait on the chain's row", func() (int, bool) {
-		var waiting int
-		if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")).Scan(&waiting); err != nil {
-			t.Fatalf("read the lock waiters: %v", err)
-		}
-		return waiting, waiting == 1
-	})
+	// The second release either finds the first's claim and waits for it, or, scheduled late, reads
+	// the chain the first stored; neither sends Slack a refresh.
 	close(slack.hold)
 	a, b := <-firstDone, <-secondDone
 	if a.err != nil || b.err != nil || a.minted.Value != "access-3" || b.minted.Value != "access-3" {
@@ -283,5 +278,93 @@ func twoProcessesMakeOneRefresh(t *testing.T, repeatable bool) {
 	}
 	if sent := slack.refreshes(); len(sent) != 2 || sent[1] != "refresh-2" {
 		t.Fatalf("Slack was sent refreshes %v; want the one that stored the chain and one more, of the refresh token it rotated to", sent)
+	}
+}
+
+// TestTwoSecretsHoldingOneSignInMakeOneRefresh: one Slack sign-in stored under two names, as a
+// copy made to rename a secret holds it, is one chain. Two broker processes each release one of
+// the names; the second serves the token the first one's refresh stored and sends no refresh of
+// its own, so the two names never refresh one refresh token apart and revoke each other.
+func TestTwoSecretsHoldingOneSignInMakeOneRefresh(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	slack := newSlackStandIn(t)
+	value := expiredSlackLogin("SLACK_POD", policy.TierHuman).Value
+	for _, release := range []struct {
+		name   string
+		minter Minter
+	}{{"SLACK_POD", slack.minter(m)}, {"SLACK_POD_COPY", slack.minter(m)}} {
+		req := secrets.MintRequest{Name: release.name, Source: release.name, Type: policy.TypeSlackLogin, HumanTier: true, Value: value}
+		if minted, err := release.minter(t.Context(), req); err != nil || minted.Value != "access-2" {
+			t.Fatalf("the release of %s = %+v, %v; want access-2", release.name, minted, err)
+		}
+	}
+	if sent := slack.refreshes(); len(sent) != 1 {
+		t.Fatalf("Slack was sent refreshes %v; want one for the sign-in both names hold", sent)
+	}
+}
+
+// TestARefreshThatOutlivesItsDatabaseConnectionsIsStoredAndSentOnce: the server can end every
+// session of the broker's database while a refresh is at Slack, as a failover or a restarted
+// database proxy does. The refresh holds no session while it is at Slack, and its claim is stored
+// before it is sent, so another broker process that releases meanwhile sends no refresh of its own:
+// it waits for the claim to end. The first process stores Slack's answer on a new connection and
+// serves it, and so does the second; the release after both serves it with no refresh.
+func TestARefreshThatOutlivesItsDatabaseConnectionsIsStoredAndSentOnce(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newFixture(t)
+	slack := newSlackStandIn(t)
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixNano())
+	now := func() time.Time { return time.Unix(0, clock.Load()) }
+	first, second := slack.minterAt(m, now), slack.minterAt(m, now)
+	secret := expiredSlackLogin("SLACK_POD", policy.TierHuman)
+	req := secrets.MintRequest{Name: "SLACK_POD", Source: "SLACK_POD", Type: policy.TypeSlackLogin, HumanTier: true, Value: secret.Value}
+	if minted, err := first(t.Context(), req); err != nil || minted.Value != "access-2" {
+		t.Fatalf("the release that stores the chain = %+v, %v; want access-2", minted, err)
+	}
+	<-slack.arrived
+	clock.Add(int64(11*time.Hour + 30*time.Minute))
+	slack.mu.Lock()
+	slack.hold = make(chan struct{})
+	slack.mu.Unlock()
+	type result struct {
+		minted secrets.Minted
+		err    error
+	}
+	firstDone, secondDone := make(chan result, 1), make(chan result, 1)
+	go func() {
+		minted, err := first(context.WithoutCancel(t.Context()), req)
+		firstDone <- result{minted, err}
+	}()
+	select {
+	case <-slack.arrived:
+	case r := <-firstDone:
+		t.Fatalf("the first release ended before it asked Slack: %+v", r)
+	}
+	var ended int
+	if err := m.Store.Pool.QueryRow(t.Context(), `select count(pg_terminate_backend(pid)) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()`).Scan(&ended); err != nil {
+		t.Fatalf("end the database's sessions: %v", err)
+	}
+	// The pool holds the ended sessions' connections; a broker's pool finds each dead at its next
+	// use or its ping. Closing them here keeps that one failed use out of the releases below.
+	m.Store.Pool.Reset()
+	go func() {
+		minted, err := second(context.WithoutCancel(t.Context()), req)
+		secondDone <- result{minted, err}
+	}()
+	close(slack.hold)
+	if a := <-firstDone; a.err != nil || a.minted.Value != "access-3" {
+		t.Fatalf("the first process's release = %+v; want Slack's answer, access-3", a)
+	}
+	if b := <-secondDone; b.err != nil || b.minted.Value != "access-3" {
+		t.Fatalf("the second process's release = %+v; want the first's answer, access-3", b)
+	}
+	if minted, err := second(t.Context(), req); err != nil || minted.Value != "access-3" {
+		t.Fatalf("the release after both = %+v, %v; want the stored access-3", minted, err)
+	}
+	if sent := slack.refreshes(); !slices.Equal(sent, []string{"seed-refresh", "refresh-2"}) {
+		t.Fatalf("Slack was sent refreshes %v; want the seed's and one of refresh-2", sent)
 	}
 }

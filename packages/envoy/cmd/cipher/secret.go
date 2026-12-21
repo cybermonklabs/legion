@@ -674,7 +674,8 @@ func (s *secretSession) askReread(ctx context.Context, name string) (r Reread, u
 // proof could not be signed (signError), the broker did not accept it (401, a lapsed enrollment
 // the sign-in could not register again among them), or the broker could not check it (503
 // DATABASE_UNAVAILABLE, which it answers before it reads anything). A reread that ran and failed
-// (500, 503 REQUEST_ENDED), a name no secret can carry (400), a spent reread limit (429) and a
+// (500, 503 REQUEST_ENDED), one a broker process behind the committed policy revision could not
+// use (503 POLICY_STALE), a name no secret can carry (400), a spent reread limit (429) and a
 // broker that could not be reached are not: an unsigned call would meet each of them too.
 func proofFailed(err error) bool {
 	var unsigned *signError
@@ -1413,7 +1414,7 @@ func cmdSecretCreate(opts secretstore.WriterOptions, args []string, stdout, stde
 	// writes and the command line it prints read the flags themselves (tagFlagTable).
 	var f tagFlags
 	flags.StringVar(&f.Type, "type", "", strings.Join(policy.Types, ", ")+" or none (the default)")
-	flags.StringVar(&f.GitHubOwners, "github-owners", "", `the GitHub accounts a github-app secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>")`)
+	flags.StringVar(&f.GitHubOwners, "github-owners", "", `the GitHub accounts a github-app or github-app-kms secret mints for, or a github-installations secret hands stored tokens over for, separated by spaces ("<login> <login>")`)
 	flags.StringVar(&f.Requesters, "requesters", "", `the people (each by their lowercase sign-in email), Google groups (each as group: and its lowercase email) and registered services that may ask for this secret at all, separated by spaces ("<email> group:<email> <service>"); an admin secret, a google-service-account one and an anthropic-federation one each need a --max-grant of an hour or less, and a secret that only lists who may ask keeps its own cap, or none`)
 	flags.StringVar(&f.Scopes, "scopes", "", `the OAuth scopes the token a google-service-account secret mints carries, each the part of a Google scope after https://www.googleapis.com/auth/, separated by spaces ("cloud-platform bigquery"); read on that type alone, and a secret without it mints cloud-platform`)
 	flags.StringVar(&f.Admin, "admin", "", "true marks a secret whose grant is an administrator's: such a secret is human tier, so a person approves each release, names its requesters, and bounds its grants to an hour with --max-grant")

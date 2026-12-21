@@ -106,7 +106,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	if err != nil {
 		return nil, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}

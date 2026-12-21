@@ -320,7 +320,7 @@ func TestEveryPriorityAppendedTakesADistinctKeyAndTheListingFollowsIt(t *testing
 		t.Fatalf("read the test database's default collation: %v", err)
 	}
 	if !defaultIsNotByteOrder {
-		t.Fatal(`this test's database already orders 'a' after 'Z' (select 'a' < 'Z' is false), so it cannot tell the rank reads' collate "C" apart from no collation at all; run it against a database whose default collation is not byte order, which is what this deployment's databases are (ICU en-US)`)
+		t.Fatal(`this test's database already orders 'a' after 'Z' (select 'a' < 'Z' is false), so it cannot tell the rank reads' collate "C" apart from no collation at all; run it against a database whose default collation is not byte order, which is what this deployment's databases are (glibc's en_US.UTF8)`)
 	}
 
 	const count = 20

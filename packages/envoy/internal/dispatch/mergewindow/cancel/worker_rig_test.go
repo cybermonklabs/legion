@@ -75,7 +75,9 @@ func newRig(t *testing.T) *rig {
 }
 
 // worker is a worker with a memory of its own, as a second process's is: its own cancel client and
-// token cache, its own HTTP connections, whose requests the fake attributes to name, on db.
+// token cache, its own HTTP connections, whose requests the fake attributes to name, on db, whose
+// reads of the runs the intake records find every delivery that has reached Dispatch by then
+// (deliveringDB).
 func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 	r.t.Helper()
 	transport := &http.Transport{}
@@ -87,8 +89,65 @@ func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 		r.t.Fatalf("new cancel client: %v", err)
 	}
 	return &cancel.Worker{
-		DB: db, GitHub: client, Entries: []cancel.Entry{{Repo: testRepo, Workflow: testWorkflow}}, Clock: r.clock,
+		DB: deliveringDB{DB: db, r: r}, GitHub: client, Entries: []cancel.Entry{{Repo: testRepo, Workflow: testWorkflow}}, Clock: r.clock,
 		Log: slog.New(slog.NewJSONHandler(r.logs, nil)).With("worker", name),
+	}
+}
+
+// deliveringDB is DB whose every read of merge_group_cancel_runs first records the workflow_run
+// deliveries that have reached Dispatch by the fake's moment (rig.deliverWebhooks), as a
+// deployment's intake records each as it arrives.
+type deliveringDB struct {
+	cancel.DB
+	r *rig
+}
+
+func (d deliveringDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "from merge_group_cancel_runs") {
+		d.r.deliverWebhooks(context.WithoutCancel(ctx))
+	}
+	return d.DB.Query(ctx, sql, args...)
+}
+
+// deliverWebhooks records each run of the fake on a merge queue branch as the intake records its
+// workflow_run delivery (cancel.RecordRun), at its status, attempt 1, updated at its creation:
+// every run a listing names by the fake's moment, but those whose deliveries were lost
+// (fakeRun.WebhooksLost, loseWebhooks).
+func (r *rig) deliverWebhooks(ctx context.Context) {
+	r.gh.mu.Lock()
+	lost := r.gh.webhooksLost
+	runs := make([]fakeRun, len(r.gh.runs))
+	for i, run := range r.gh.runs {
+		runs[i] = *run
+	}
+	r.gh.mu.Unlock()
+	now := r.clock.Now()
+	for _, run := range runs {
+		if lost || run.WebhooksLost || !strings.HasPrefix("refs/heads/"+run.HeadBranch, cancel.QueueRefPrefix) || now.Before(run.ListedFrom) {
+			continue
+		}
+		if _, err := cancel.RecordRun(ctx, r.db.Pool, cancel.RunRecord{
+			Repo: testRepo, Workflow: testWorkflow, ID: run.ID, Attempt: 1, Event: run.event(), HeadBranch: run.HeadBranch,
+			HeadSHA: run.HeadSHA, Status: run.Status, UpdatedAt: run.CreatedAt,
+		}, now); err != nil {
+			r.t.Errorf("deliver run %d's workflow_run: %v", run.ID, err)
+		}
+	}
+}
+
+// loseWebhooks is every workflow_run delivery failing to reach Dispatch, so the worker finds no run
+// recorded and reads the runs a listing names.
+func (r *rig) loseWebhooks() {
+	r.gh.change(func(f *fakeGitHub) { f.webhooksLost = true })
+}
+
+// forgetDeliveries is every workflow_run delivery lost from here on, and the runs recorded so far
+// gone, as rows the purge took, so the worker finds no run recorded.
+func (r *rig) forgetDeliveries() {
+	r.t.Helper()
+	r.loseWebhooks()
+	if _, err := r.db.Pool.Exec(r.t.Context(), `delete from merge_group_cancel_runs`); err != nil {
+		r.t.Fatalf("delete the recorded runs: %v", err)
 	}
 }
 
@@ -510,12 +569,55 @@ func (r *rig) takeOverAfterLapse(next *cancel.Worker, name string, expiry time.T
 	}
 }
 
-// runReads is the run of each read by ID worker sent, in order.
+// runReads is the run of each read by ID worker sent to judge a run (call run_read): an earlier
+// force-cancel's unknown result, or a run a replacement's title names. It leaves out the reads of
+// the runs the worker found recorded (storedReads).
 func (r *rig) runReads(worker string) []int64 {
-	var reads []int64
-	for _, req := range r.gh.of("run") {
+	return r.readsBy(worker, "run_read")
+}
+
+// storedReads is the run of each read by ID worker sent of a run it found recorded (call
+// stored_run_read), in order.
+func (r *rig) storedReads(worker string) []int64 {
+	return r.readsBy(worker, "stored_run_read")
+}
+
+// readsBy is the run of each read by ID worker sent whose request line names call, in order. One
+// worker sends one request at a time, so its requests as the fake recorded them and its request
+// lines hold one sequence.
+func (r *rig) readsBy(worker, call string) []int64 {
+	r.t.Helper()
+	var sent []request
+	for _, req := range r.gh.sent() {
 		if req.Worker == worker {
+			sent = append(sent, req)
+		}
+	}
+	var lines []map[string]any
+	for _, line := range r.lines(requestLine, "") {
+		if line["worker"] == worker {
+			lines = append(lines, line)
+		}
+	}
+	if len(sent) != len(lines) {
+		r.t.Fatalf("worker %s sent %d requests and wrote %d request lines:\n%s", worker, len(sent), len(lines), r.sentText())
+	}
+	var reads []int64
+	for i, req := range sent {
+		if req.Kind == "run" && lines[i]["call"] == call {
 			reads = append(reads, req.Run)
+		}
+	}
+	return reads
+}
+
+// readsOfRun is every read of run id by its ID, whatever worker sent it and whatever it was for,
+// in order.
+func (r *rig) readsOfRun(id int64) []request {
+	var reads []request
+	for _, req := range r.gh.of("run") {
+		if req.Run == id {
+			reads = append(reads, req)
 		}
 	}
 	return reads

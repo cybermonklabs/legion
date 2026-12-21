@@ -10,20 +10,21 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"golang.org/x/sync/errgroup"
 )
 
 // servingLatch is the one-way latch GET /readyz answers from (api.Options.Ready): false while the
@@ -91,6 +92,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The workflow core's runner decides a phase worker's completion; a daemon without a workflow
+	// applies it through the handlers alone.
+	var completions workflowcore.CompletionRunner
 	// The working copy a completion's remedy names is the one the engine's task text names
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
@@ -107,14 +111,17 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission
 		// A replay applies a stored message through the handlers a live delivery runs, on the
-		// consumers' pool and spec, so it is judged as the same message delivered now would be.
-		replays, err := intake.NewGiveUps(workflow.consumers.Records(), workflow.handlers...)
+		// consumers' pool and spec, so it is judged as the same message delivered now would be. A
+		// replay of an issue admission holds a newer row of waits for the release (HoldsIssue).
+		replayRecords := workflow.consumers.Records()
+		replayRecords.Held = workflow.admission.HoldsIssue
+		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
 		if err != nil {
 			return fmt.Errorf("build the replay of the intake's give-ups: %w", err)
 		}
 		giveUps = replays
 		stateRun = workflow.stateRun
-		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		acceptance, issueLocks, completions = workflow.engine, workflow.issueLocks, workflow.runner
 		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
@@ -199,6 +206,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
+		Completions:             completions,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,
@@ -242,9 +250,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			return nil
 		}
 		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (store.ForConcurrentWorker) and its one
+		// it reads under a hold mark of its own (pg.Worker) and its one
 		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
+		report, cancel := context.WithTimeout(pg.Worker(serving, pg.ClassSupervise), strandedReportTimeout)
 		defer cancel()
 		if p.strandedReportContext != nil {
 			report = p.strandedReportContext(report)
@@ -253,6 +261,18 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		if p.strandedReported != nil {
 			p.strandedReported()
 		}
+		return nil
+	})
+	// The indexes of claims build beside the serving API, on a connection of their own
+	// (store.Store.BuildClaimIndexes), never in the boot: a build waits as long as the oldest
+	// snapshot does, hours where one stays open, and the boot has 30 s.
+	group.Go(func() error {
+		select {
+		case <-serverStarted:
+		case <-serving.Done():
+			return nil
+		}
+		buildClaimIndexes(pg.Worker(serving, pg.ClassSupervise), st.BuildClaimIndexes, p.claimIndexRetry, s.log)
 		return nil
 	})
 	group.Go(func() error {
@@ -272,25 +292,25 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if workflow != nil {
 		// The workflow's loops, the boot fact, the orphan keeper and the controller watch each run
 		// for the life of the process beside the others, so each takes a hold mark of its own
-		// (store.ForConcurrentWorker): a mark they shared would have one loop's open transaction
+		// (pg.Worker): a mark they shared would have one loop's open transaction
 		// refuse the rest their first connection.
-		group.Go(func() error { return workflow.run(store.ForConcurrentWorker(serving)) })
+		group.Go(func() error { return workflow.run(pg.Worker(serving, pg.ClassSupervise)) })
 		// The boot fact runs beside the already-started API server, so a slow census of claims
 		// never delays /healthz. A failure while the
 		// daemon serves is retried (runBooted); only the daemon's stop ends it unapplied.
 		group.Go(func() error {
-			workflow.runBooted(store.ForConcurrentWorker(serving), bootID)
+			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
 			return nil
 		})
 	}
 	if keeper != nil {
 		group.Go(func() error {
-			keeper.run(store.ForConcurrentWorker(serving), p.orphanSweep)
+			keeper.run(pg.Worker(serving, pg.ClassSupervise), p.orphanSweep)
 			return nil
 		})
 	}
 	group.Go(func() error {
-		watchController(store.ForConcurrentWorker(serving), st, cfg, p, s.log)
+		watchController(pg.Worker(serving, pg.ClassSupervise), st, cfg, p, s.log)
 		return nil
 	})
 	return group.Wait()

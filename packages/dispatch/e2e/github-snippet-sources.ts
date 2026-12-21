@@ -290,6 +290,75 @@ export function snippetRequests(page: Page, repo: string): string[] {
   return asked;
 }
 
+/** One answer of the snippet route: the whole query it answered (`queryKey`), its status and its
+ *  body. */
+export interface SnippetAnswer {
+  readonly key: string;
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/** A snippet query as the route reads it: the blob, the first line, and the last, "" for a link
+ *  to one line, which sends none. A link at a commit, one to one line and one past the file's end
+ *  send one blob, so only the whole query tells their answers apart. */
+export function queryKey(blob: string, from: string, to: string): string {
+  return `${blob}#${from}-${to}`;
+}
+
+/** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
+ *  order the page is given each. Each read goes through the test, which keeps its answer: the page
+ *  reads an answer's body as a stream (`watchBody`, web/src/api/client.ts), and the route answers
+ *  `Cache-Control: private, no-store`. For such an answer, which no cache keeps, Chromium can
+ *  report the read as ended early (`net::ERR_ABORTED`) once the page has its whole body, when the
+ *  body's end reaches the page apart from its headers, and keep none of it, so a response
+ *  listener's `json()` fails with "No data found for resource with given identifier". The read
+ *  carries the page read's headers and the context's cookies. A read whose page has closed is not
+ *  an answer. */
+export async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
+  const answers: SnippetAnswer[] = [];
+  await page.route(
+    (url) =>
+      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
+      (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
+    async (route) => {
+      const request = route.request();
+      if (
+        request.resourceType() !== "fetch" ||
+        new URL(request.url()).origin !== new URL(page.url()).origin
+      ) {
+        throw new Error(`not a same-origin fetch: ${request.resourceType()} ${request.url()}`);
+      }
+      // Chromium adds the fetch metadata after the route pauses the read, so a routed read
+      // sends the values Chromium gives a same-origin fetch().
+      const headers = {
+        ...Object.fromEntries(
+          Object.entries(await request.allHeaders()).filter(([name]) => name !== "cookie")
+        ),
+        "sec-fetch-dest": "empty",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-site": "same-origin",
+      };
+      const response = await route.fetch({ headers }).catch((error: unknown) => {
+        if (page.isClosed()) return null;
+        throw error;
+      });
+      if (response === null) return;
+      const query = new URL(request.url()).searchParams;
+      const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
+      const body: unknown = await response.json();
+      const given = await route.fulfill({ response }).then(
+        () => true,
+        (error: unknown) => {
+          if (page.isClosed()) return false;
+          throw error;
+        }
+      );
+      if (given) answers.push({ body, key, status: response.status() });
+    }
+  );
+  return answers;
+}
+
 /** Leaves `drawn`'s conversation for Settings and comes back, then expands its comment's card: a
  *  new mount of the card's links. Until Settings is drawn, the conversation can stay in the page,
  *  hidden under a loading page with what it drew before; once it has gone, it comes back with

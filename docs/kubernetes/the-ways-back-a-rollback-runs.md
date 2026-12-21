@@ -12,6 +12,15 @@ This guide and `docs/rollbacks/` keep no shared migration inventory and copy no 
 A release's section supplies supplemental steps, such as a non-SQL action or SQL that belongs to no migration.
 A required atomic group names its members without copying their SQL.
 
+**The way back, and its fallback.**
+A rollback past a daemon store migration runs its way back in place, on the project's database, before the earlier image starts.
+From `legion-v30.0.2` to `legion-v28.13.1`, the 26 ways back run clean in the order below; `legion-v28.13.1` then applies no migration, reads each issue, plan, phase, step run and claim, and decodes each queued outbox row.
+No daemon has run on the result, so how `legion-v28.13.1` drives a plan of several tasks that `legion-v30.0.2` left in flight is untested, and so is the time the ways back take on a production store: on a synthetic store of 20,000 issues they take 16 s.
+A migration whose header says going back needs the database restored from a backup has no way back to run: a rollback past it restores the project's database from a point-in-time clone of a moment before that migration applied (its `schema_version.applied_at`).
+The same restore is the fallback where a way back fails for a reason its header and its page do not cover.
+A refusal whose page says to keep the current release, as an unresolved replacement preparation's does (below), is no reason to restore: keep the schema and the current release.
+The deployment's restore procedure gives the steps, which no rollback has run yet; a restore must start within 7 days of its restore point, the transaction logs the instance keeps (`TransactionLogRetentionDays` in `packages/envoy/infra/gcp/dispatch_cloud.go`), and loses every write made after that point and what the procedure lists beside it.
+
 **Which ways back.**
 A rollback runs the way back of each migration that the store recorded (`schema_version`) and that the target release's `packages/daemon/internal/store/migrations` does not hold.
 A version does not say which release added a migration: one that landed late can stand below the migrations of an earlier release, so compare the two sets, never the versions alone.
@@ -27,6 +36,11 @@ When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resol
 An older daemon does not honor the preparation.
 If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
 Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
+When a rollback removes `20261217084902_phase_handoff_report`, the way back in its header adds `phases.last_handoff` again, empty on every row, and drops `handoff_report` and `handoff_session` with the reports they hold.
+The release before reads an empty `last_handoff` as a role that has named no record, so no completion of it is refused `HANDOFF_NOT_NEW`; the reports themselves are lost, and the handoff records stay on their Dispatch issues, where that release's workers write them again with `dispatch handoff-write`.
+Move the projects to this release while they are paused, as that way back's header says: a worker mid-step at the rollback completed through a daemon that writes the record for it.
+When a rollback removes `20261217084901_submitted_reviews`, the way back drops the table of the reviews the daemon submitted.
+The release before reads a review App's review by the footer in its body instead, and sets aside one whose footer names no head; a review this release submitted carries no footer, so a round decided by such a submission is undecided after the rollback, and its reviewer reviews again.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:
@@ -86,6 +100,8 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Fix what the error names, as the paragraphs above that way back say, before continuing.
    Rerun a failed grouped transaction from its beginning, not from the statement that failed.
    Rerun an ungrouped way back before the next one.
+   Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
+   Resolve what the refusal names with it running, then start again from step 1.
 
 6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 
@@ -101,7 +117,8 @@ An outbox kind is a constant of `record.OutboxKind` in `packages/daemon/internal
 Up to `20261207062440_drop_outbox_kinds`, a new kind came with a migration that added it to the store's list of kinds, and that migration's header says what a rollback past it does with the kind's queued rows: its way back deletes them where they must go, after it reads them where its section says, such as the pending merge reads that the way back of `20261201223438_merged_new_work` lists before it deletes its `merge_read` rows.
 A kind added after `20261207062440_drop_outbox_kinds` needs no migration of its own; another migration's way back may still delete its queued rows.
 The target release puts such a kind in no outbox lane (`record.LaneKinds`), so any row that no way back deletes waits through the rollback and runs at the roll forward, when what it tells can be long over.
-The way back of `20261207062440_drop_outbox_kinds` puts back the table `outbox_kinds` with the forty-four kinds it held, and the foreign key from `outbox.kind` to it, which refuses a queued row of any other kind with SQLSTATE 23503, naming the kind, and changes nothing.
-So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the forty-four kinds of that way back do not hold (the `insert` of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
-Leave the rows of each of the forty-four kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
+The way back of `20261207062440_drop_outbox_kinds` puts back the table `outbox_kinds` with the kinds listed in its header, and the foreign key from `outbox.kind` to it, which refuses a queued row of any other kind with SQLSTATE 23503, naming the kind, and changes nothing.
+It restores `agent_message` only while `20261203093000_outbox_kind_agent_message` is recorded: if that migration arrived after the table drop, its way back runs first, and the table must not regain its rolled-back kind.
+So with every daemon stopped, before the first way back, list the kinds the outbox holds, `select kind, count(*) from outbox group by kind`, and delete the queued rows of each kind that no `OutboxKind` constant of the target release names (`git show <tag>:packages/daemon/internal/record/outbox.go` and `git show <tag>:packages/daemon/internal/stateevent/stateevent.go`) and that the way back's restored table does not hold (the `insert` statements of the way back in `packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sql`), `delete from outbox where kind = '<kind>';`.
+Leave the rows of the restored kinds to the ways back: a delete before them would take rows that a way back reads first, such as those merge reads.
 Where the way back of `20261207062440_drop_outbox_kinds` refuses a row all the same, the error names a kind its list lacks: delete that kind's rows and run it again.

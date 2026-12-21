@@ -18,6 +18,10 @@ A person or a role starts one proof with a dispatch, and takes no devbox for it:
 gh workflow run e2e.yaml --ref <branch> -f script=child-adoption   # one proof, at that branch's head, with or without the .sh
 ```
 
+To build a live proof's daemon test driver with the Go race detector, dispatch it with `-f race=true`.
+The default is `false`, and scheduled runs are unchanged.
+Scripts that do not use the live driver do not read this option.
+
 A nightly run makes the whole hosted set on `main`, but each `dispatch_only` row:
 GitHub starts a scheduled run from the default branch alone, so it proves main's scripts, never a pull request's.
 
@@ -63,6 +67,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `FORWARD_COUNT_CONTROL_EVIDENCE_DIR`
 
+- `GATEWAY_CLASS_EVIDENCE_DIR`
+
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
 - `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR`
@@ -99,6 +105,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `PLAN_ROLES_EVIDENCE_DIR`
 
+- `POD_AIRLOCK_EVIDENCE`
+
 - `PREPUSH_STRACE_EVIDENCE_DIR`
 
 - `PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR`
@@ -120,6 +128,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `ROLE_PROFILE_KIND_EVIDENCE_DIR`
 
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
+
+- `SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
 

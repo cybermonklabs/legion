@@ -383,7 +383,7 @@ func firstNames(names []string) string {
 	return strings.Join(names[:5], ", ") + fmt.Sprintf(" and %d more", len(names)-5)
 }
 
-// offsetCounts prints the offsets asked, in order, each with how many times: 0×2 256×2.
+// offsetCounts prints the offsets asked, in order, each with how many times: 0×2 255×2.
 func offsetCounts(asked map[int]int) string {
 	if len(asked) == 0 {
 		return "none"

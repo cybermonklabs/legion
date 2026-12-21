@@ -12,6 +12,7 @@ go_library(
         "clusteredhub_route.go",
         "clusteredhub_tailnet.go",
         "dispatch.go",
+        "dispatch_broker.go",
         "dispatch_cloud.go",
         "dispatch_credentials.go",
         "dispatch_frontdoor.go",
@@ -35,9 +36,11 @@ go_library(
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -101,14 +104,17 @@ go_test(
         "consumer_names_test.go",
         "data_disk_test.go",
         "dispatch_admission_test.go",
+        "dispatch_broker_test.go",
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
         "dispatch_conversation_frame_origins_test.go",
+        "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
+        "dispatch_existing_network_test.go",
         "dispatch_frontdoor_test.go",
         "dispatch_issue_create_scope_test.go",
         "dispatch_merge_bot_sizes_test.go",
@@ -178,6 +184,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -208,14 +215,20 @@ go_test(
 )
 
 # The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs).
+# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
+# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
+# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
+# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
+# tests run it where it answers their pinned version.
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
+        "//.github/scripts:fetch_ci_tool",
         "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
+        "//tools:pinned_nats_server_config_reloader",
     ],
     deadline = 1500,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
@@ -223,6 +236,10 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    tools = [
+        "helm",
+        "pyyaml",
     ],
 )
 

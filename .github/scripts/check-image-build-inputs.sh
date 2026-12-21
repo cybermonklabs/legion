@@ -48,8 +48,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 # The table and the path model this check reads, beside this script in the repository it checks.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
 import posixpath

@@ -6,7 +6,7 @@ import { onBody } from "./keyboard-issue";
 /** Waits two callbacks queued through `page`'s global `requestAnimationFrame`.
  *  Without `page.clock`, those callbacks run on browser rendering frames.
  *  With `page.clock`, they follow callbacks queued on that clock, not necessarily browser rendering.
- *  `readHeader` (`ask-header-reader.ts`) needs native frames to wait for `ResizeObserver` layout,
+ *  `readHeader` (`ask-header-geometry.ts`) needs native frames to wait for `ResizeObserver` layout,
  *  so it cannot use this helper. */
 export function nextFrames(page: Page): Promise<void> {
   return page.evaluate(() => {

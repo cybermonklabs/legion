@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -330,8 +331,10 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 				BrokerURL: broker.Server.URL,
 				Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 				Origins:   []string{testServerURL},
-				Replay:    store.NewDPoPProofs(database.Pool),
+				Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 				Address:   auth.ForwardedAddress,
+				// As stubBrokerTokens arms it: these tests read the broker's answers, not its bound.
+				WaitArm: testwait.BoundArm(t),
 			})
 			if err != nil {
 				t.Fatalf("build the broker token verifier: %v", err)

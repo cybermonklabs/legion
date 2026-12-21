@@ -32,8 +32,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
 // as gh with its arguments untouched and the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
-// (ghroute.DirFor), which is the owner's own — the one directory the bundle holds for that
-// account, whose token reaches every repository its installation holds — except for a
+// (ghroute.DirFor), which is the owner's own installation-wide token except for a
 // repository a configured rename moved to another owner, which is answered from the directory
 // of the owner holding it now. Every repository the command names is routed so, each on its own,
 // and every owner a selector names alone is routed to that owner's own directory, and they must
@@ -59,7 +58,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // and `gh auth git-credential`.
 //
 // The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
-// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs). A help call of `run watch`, by
+// `--help` or by `-h`, is not one: gh only prints for it, so it gets its arguments as given and no
+// notice (ghroute.Target.PrintsOnly).
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -471,8 +472,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
-	// GitHub nothing (ghRunWatchArgs).
-	if call.command == "run watch" {
+	// GitHub nothing (ghRunWatchArgs). A help call of `run watch` gets none, since gh only prints
+	// for it, and its Command names the leaf as a call of it does (ghroute.Target.PrintsOnly).
+	if call.command == "run watch" && !target.PrintsOnly {
 		var raised bool
 		if args, raised = ghRunWatchArgs(args); raised {
 			fmt.Fprintln(stderr, ghRunWatchNotice)

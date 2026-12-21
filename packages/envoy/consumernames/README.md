@@ -294,7 +294,7 @@ the consumer with no stored state clamps a start past its own last stream sequen
 sequence plus one (2.10.29's server/consumer.go, `selectStartingSeqNo`), so a replica that had not
 yet stored the stream's last messages when it created the consumer redelivers from its own last
 sequence plus one once it leads the consumer. That is redelivery, never loss, and it comes to
-fixed and fresh names alike. nats-server 2.15.1 and 2.15.3, the hubs' versions, clamp only a
+fixed and fresh names alike. nats-server 2.15.4, the hub's version, as 2.15.1 and 2.15.3 before it, clamps only a
 consumer created with no start sequence, so they do not redeliver so; the forced-order rows on
 2.10.29 wait for every copy to store the stream's last message before each such create. And a hub
 whose only fresh-mode listeners are edge listeners never leaves replay mode after a recovery: only
@@ -330,7 +330,7 @@ no call of this package reads another consumer to guess a start.
 ## Forced-order tests
 
 `packages/envoy/scripts/forced-order.sh -C packages/envoy -server <version> ./consumernames`
-runs the held-write tests on hooked nats-server 2.15.1, 2.15.3 or 2.10.29.
+runs the held-write tests on hooked nats-server 2.10.29; with no `-server` it runs them on the version the module links, 2.15.4.
 Consumer leadership alone is not a pull-readiness barrier: the exact pull-subject subscription
 must reach the client's server, whereas the JetStream service-import wildcard matches without
 serving a pull.

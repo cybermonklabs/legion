@@ -677,3 +677,37 @@ func TestASlackSignInThatComesBackAfterTheCreatesWindowIsRevoked(t *testing.T) {
 		})
 	}
 }
+
+// TestASlackCallThatGetsNoHTTPAnswerNamesNoTextOfIt: a trade of the code, a revoke or the read of
+// the scopes whose answer is no HTTP answer fails naming the failure's class alone. net/http's own
+// error quotes bytes of the answer it could not read, here a status line, and an answer to the
+// trade holds the sign-in's tokens, so the form would print them.
+func TestASlackCallThatGetsNoHTTPAnswerNamesNoTextOfIt(t *testing.T) {
+	// Not parallel: it sets package variables the package's other tests read (slackTokenURL, slackResourceMetadataURL, slackRevokeURL).
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buffered, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack the connection: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = buffered.WriteString("HTTP/1.1 " + slackTestRefresh + " OK\r\nContent-Length: 0\r\n\r\n")
+		_ = buffered.Flush()
+	}))
+	t.Cleanup(server.Close)
+	restoreToken, restoreMetadata, restoreRevoke := slackTokenURL, slackResourceMetadataURL, slackRevokeURL
+	slackTokenURL = server.URL + "/api/oauth.v2.user.access"
+	slackResourceMetadataURL = server.URL + "/.well-known/oauth-protected-resource"
+	slackRevokeURL = server.URL + "/api/auth.revoke"
+	t.Cleanup(func() {
+		slackTokenURL, slackResourceMetadataURL, slackRevokeURL = restoreToken, restoreMetadata, restoreRevoke
+	})
+	_, exchange := exchangeSlackCode(slackTestClientID, defaultSlackRedirectURI, slackTestCode, "verifier", "agent-secrets secret create")
+	_, scopes := slackScopes("agent-secrets secret create")
+	revoke := revokeSlackToken(slackTestAccess)
+	for call, err := range map[string]error{"the trade of the code": exchange, "the read of the scopes": scopes, "the revoke": revoke} {
+		if err == nil || strings.Contains(err.Error(), slackTestRefresh) {
+			t.Errorf("%s = %v; want a failure that quotes nothing of the answer", call, err)
+		}
+	}
+}

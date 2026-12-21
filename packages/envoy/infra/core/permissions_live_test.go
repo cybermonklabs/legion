@@ -28,21 +28,41 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain takes the binary's slots of the test connection budget of the server
+// DISPATCH_TEST_DATABASE_URL names (testdb.MainSlots) before the tests run: one for each test at
+// work, one for the harness and one for each Dispatch process, of which
+// TestDispatchPermissionsOnRealServers runs at most two per image of testnats.Images at once (two
+// parallel subtests, each one startDispatch). So the databases testpg.URL makes on that server and
+// those processes count in its one budget. In CI, core_natslive_test (BUILD.bazel) is an external
+// target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
+// DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
+// Postgres. With the variable unset, or under -test.list, it takes nothing, and testpg.URL starts a
+// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
+func TestMain(m *testing.M) {
+	processes := 2 * len(testnats.Images)
+	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
+		os.Exit(1)
+	}
+	os.Exit(cmdtest.Main(m))
+}
 
 // The live tests of the host grant: one nkey user holding HostPermissions, on the plain image and on
 // the hub's, each run with the hub's own server arguments. This branch's listener connects as that
 // user with the environment host:Listener gives it (ENVOY_LISTENER_ROLE=host among it, so it reads
-// no cutover marker its user may not read), and a session connects as the same user, as every
-// session on a host does.
+// no cutover marker its user may not read, and reads the stream it may not create), and a session
+// connects as the same user, as every session on a host does. A listener of the hub's own user
+// (liveHubMachineID) starts first and makes the stream and the buckets a listener opens
+// (startHostGrantServer).
 
 const (
-	liveMachineID = "example-host-a"
-	liveSession   = "s1"
-	liveRole      = "example-role"
+	liveMachineID    = "example-host-a"
+	liveHubMachineID = "example-hub"
+	liveSession      = "s1"
+	liveRole         = "example-role"
 )
 
 // hubServerArgs are the arguments the VM hub (gcp:NatsHub, gcp/cloudconfig.go) runs nats-server
@@ -66,7 +86,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 			t.Parallel()
 			t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
 				t.Parallel()
-				seed, server, uri := startGrantServer(t, image.Ref, core.HostPermissions(liveMachineID))
+				seed, server, uri := startHostGrantServer(t, image.Ref, listener, core.HostPermissions(liveMachineID))
 				held := cmdtest.HoldPort(t)
 				port := held.Port
 				process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
@@ -131,7 +151,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(entry string) bool { return entry == removed })
 				require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
 
-				seed, server, uri := startGrantServer(t, image.Ref, grant)
+				seed, server, uri := startHostGrantServer(t, image.Ref, listener, grant)
 				served := cmdtest.HoldPort(t)
 				process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
 				requireFailedExitNeverHealthy(t, process, served.Port)
@@ -349,7 +369,7 @@ func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 // its own relay subject, the subject the listener that owns the session publishes the session's
 // consumer messages on, and answers that frame on the inbox the listener named in it; the server
 // refuses it every notification topic beside that one, a subscribe to the reply inboxes and a
-// JetStream API request, on nats:2.15.1 (testnats.Image) and on testnats.HubImage (2.15.3). A
+// JetStream API request, on nats:2.15.4 (testnats.Image) and on testnats.HubImage (2.15.4-alpine). A
 // session takes no message from a notification subscription of its own: not notifications.>, not
 // the agent subjects (notifications.agent.*), not even its own agent subject. Request/reply from
 // such a session is refused by design, and it reads the stream through no call of its own.
@@ -459,24 +479,14 @@ func startSplitServer(t *testing.T, image string) (string, natsServer, string) {
 
 // startSplitGrantServer runs image with two users: the listener's, holding grant with a seed, and
 // the session user, holding SessionPermissions with no seed, as the server's no_auth_user, as a
-// hub renders them, and the operator who provisions it (provisionAsOperator). grant is the set the
+// hub renders them, and the operator who provisions it (startGrantServer). grant is the set the
 // hub's user carries: ListenerPermissions for its own listener, ListenerHostPermissions for a
 // listener's own user elsewhere.
 func startSplitGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
 	t.Helper()
-	seed, public := testnats.User(t)
 	_, sessionKey := testnats.User(t)
-	operatorSeed, operator := liveOperator(t)
 	session := core.SessionPermissions()
-	config, err := core.Authorization{Users: []core.User{
-		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
-		{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe},
-		operator,
-	}, NoAuthUser: "example-sessions"}.Render(nil)
-	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, true)
-	provisionAsOperator(t, uri, operatorSeed)
-	return seed, server, uri
+	return startGrantServer(t, image, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
 // buildEnvoyCommand builds packages/envoy/cmd/<name> from this branch as Envoy's own jobs do, in
@@ -486,23 +496,47 @@ func buildEnvoyCommand(t *testing.T, name string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name)})
 }
 
-// startGrantServer runs image with one nkey user holding grant as the server's whole authorization
-// a listener or a session connects as, beside the operator who provisions it (provisionAsOperator),
-// and returns the user's seed, the server and its client URL.
-func startGrantServer(t *testing.T, image string, grant core.Permissions) (string, natsServer, string) {
+// startGrantServer runs image with an nkey user holding grant, the user a listener or a session
+// connects as, beside the operator who provisions it (provisionAsOperator) and each user of extra,
+// rendered as a hub renders its users. A user of extra with no seed is the server's no_auth_user,
+// which a client that presents nothing becomes, as a hub's shared session user is. It returns the
+// seed of the user holding grant, the server and its client URL.
+func startGrantServer(t *testing.T, image string, grant core.Permissions, extra ...core.User) (string, natsServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	operatorSeed, operator := liveOperator(t)
-	config, err := core.Authorization{Users: []core.User{{
-		Name:      liveMachineID,
-		NKey:      public,
-		Publish:   &grant.Publish,
-		Subscribe: &grant.Subscribe,
-		HasSeed:   true,
-	}, operator}}.Render(nil)
+	auth := core.Authorization{Users: append([]core.User{
+		{Name: liveMachineID, NKey: public, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
+		operator,
+	}, extra...)}
+	for _, user := range extra {
+		if !user.HasSeed {
+			auth.NoAuthUser = user.Name
+		}
+	}
+	config, err := auth.Render(nil)
 	require.NoError(t, err)
-	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
+	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, auth.NoAuthUser != "")
 	provisionAsOperator(t, uri, operatorSeed)
+	return seed, server, uri
+}
+
+// startHostGrantServer runs image as startGrantServer does, with one user more, a listener's own
+// holding ListenerPermissions of liveHubMachineID, and runs the listener binary as that user until it
+// is healthy and then stops it, so the notification stream and the buckets a listener opens are
+// there, made by a listener that owns them, before a host's listener starts: the host's user
+// creates and raises none (HostPermissions). It returns the seed of the user holding grant, the
+// server and its client URL.
+func startHostGrantServer(t *testing.T, image, listener string, grant core.Permissions) (string, natsServer, string) {
+	t.Helper()
+	hubSeed, hubPublic := testnats.User(t)
+	hub := core.ListenerPermissions(liveHubMachineID)
+	seed, server, uri := startGrantServer(t, image, grant, core.User{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true})
+	held := cmdtest.HoldPort(t)
+	owner := startListenerConfig(t, listener, uri, hubSeed, held, core.ListenerConfig{MachineID: liveHubMachineID})
+	requireHealthy(t, owner, held.Port, listenerHealthy)
+	owner.Terminate(t)
+	owner.WaitExit(t, "SIGTERM")
 	return seed, server, uri
 }
 

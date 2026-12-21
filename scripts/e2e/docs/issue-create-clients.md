@@ -93,6 +93,7 @@ Child creation under an ordinary parent succeeds on both issue APIs, child creat
 
 Each patch under `scripts/e2e/testdata/issue-create-clients-*.patch` mutates one production rule in a private source copy and is reversed after its run.
 Each control must compile (and typecheck for TypeScript mutants), retain real browser authentication and the unrelated public project read, and fail its named live assertions.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |

@@ -17,14 +17,18 @@ import (
 // refusal may quote it.
 const leak = "s3cr3t"
 
-// refusedValue is one value a type's minter refuses, and what the refusal must say.
+// refusedValue is one value a type's minter refuses, and what the refusal must say, where its words
+// are pinned: the github-app-kms rows pin none, and are held to the refusal's class and to quoting
+// no byte of the value.
 type refusedValue struct {
 	secretType, name, value, says string
 }
 
 // refusedValues are, for each type, the values its minter refuses: for github-app a value that is
 // not a JSON object, no app_id, an app_id that is not digits, no private_key, a key that does not
-// parse and one that cannot sign.
+// parse and one that cannot sign; for github-app-kms one that is not a JSON object, one holding a
+// private key, a field of another name or case, a key twice, no app_id, an app_id that is not
+// digits, no kms_key_version and one that is no key version's name.
 func refusedValues(t *testing.T) []refusedValue {
 	t.Helper()
 	key, err := testAppKey()
@@ -47,6 +51,16 @@ func refusedValues(t *testing.T) []refusedValue {
 		{"github-app", "a key that does not parse", app(map[string]string{"app_id": "123456", "private_key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("no key")}))}), "parse GitHub App private key: not a PKCS1 or PKCS8 private key"},
 		{"github-app", "a key with no PEM block", app(map[string]string{"app_id": "123456", "private_key": leak}), "parse GitHub App private key: no PEM block found"},
 		{"github-app", "a key that cannot sign", app(map[string]string{"app_id": "123456", "private_key": policytest.UnsignableAppKey(t)}), "sign GitHub App JWT: "},
+		{"github-app-kms", "not a JSON object", leak + " is no JSON", ""},
+		{"github-app-kms", "a private key", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "private_key": pemKey}), ""},
+		{"github-app-kms", "a private key under a name of another case", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "Private_Key": pemKey}), ""},
+		{"github-app-kms", "a field of another name", app(map[string]string{"app_id": "123456", "kms_key_version": kmsVersion(1), "note": leak}), ""},
+		{"github-app-kms", "a field of another case", app(map[string]string{"App_ID": "123456", "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "a key twice", `{"app_id":"123456","kms_key_version":"` + kmsVersion(1) + `","app_id":"654321"}`, ""},
+		{"github-app-kms", "no app_id", app(map[string]string{"kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "an app_id that is not digits", app(map[string]string{"app_id": "12" + leak, "kms_key_version": kmsVersion(1)}), ""},
+		{"github-app-kms", "no kms_key_version", app(map[string]string{"app_id": "123456"}), ""},
+		{"github-app-kms", "a kms_key_version that names a key, not a version", app(map[string]string{"app_id": "123456", "kms_key_version": "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/" + leak}), ""},
 		{"google-login", "not a JSON object", leak, "decode Google login secret: not a JSON object of its fields"},
 		{"google-login", "not an authorized_user credential", `{"type":"service_account","client_id":"client-id","client_secret":"` + leak + `","refresh_token":"refresh-not-a-secret"}`, "Google login secret must be an authorized_user credential"},
 		{"google-login", "no refresh_token", `{"type":"authorized_user","client_id":"client-id","client_secret":"` + leak + `"}`, "Google login secret must be an authorized_user credential"},
@@ -78,6 +92,8 @@ func minterOf(t *testing.T, secretType string) (mint, secrets.MintRequest) {
 	switch secretType {
 	case "github-app":
 		return secrets.GitHubApp{}.Mint, secrets.MintRequest{Name: "APP_KEY", GitHub: readScope("acme")}
+	case "github-app-kms":
+		return secrets.GitHubApp{}.MintKMS, secrets.MintRequest{Name: "APP_KEY", GitHub: readScope("acme")}
 	case "google-login":
 		return secrets.GoogleLogin{}.Mint, secrets.MintRequest{Name: "LOGIN_KEY"}
 	case "google-service-account":
@@ -131,6 +147,9 @@ func TestParseValueDecodesEachTypesFields(t *testing.T) {
 	}{
 		{"github-app", githubAppValue(t, "123456", key), func(v secrets.Value) bool {
 			return v.GitHubApp.AppID == "123456" && v.GitHubApp.Key != nil && v.GitHubApp.Key.Equal(key) && v.GoogleLogin == (secrets.GoogleLoginValue{})
+		}},
+		{"github-app-kms", kmsAppValue(t, "123456", kmsVersion(1)), func(v secrets.Value) bool {
+			return v.GitHubAppKMS == secrets.GitHubAppKMSValue{AppID: "123456", KeyVersion: kmsVersion(1)} && v.GitHubApp.Key == nil
 		}},
 		{"google-login", `{"type":"authorized_user","client_id":"client-id","client_secret":"client-not-a-secret","refresh_token":"refresh-not-a-secret"}`, func(v secrets.Value) bool {
 			return v.GoogleLogin == secrets.GoogleLoginValue{ClientID: "client-id", ClientSecret: "client-not-a-secret", RefreshToken: "refresh-not-a-secret"} && v.GitHubApp.Key == nil

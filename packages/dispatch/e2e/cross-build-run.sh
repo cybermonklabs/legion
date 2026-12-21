@@ -17,6 +17,10 @@
 # resolves from this package): a run empties its output directory when it starts, so a shared one
 # would lose the other target's artifacts.
 #
+# Its Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
+# (e2e/chromium-network.ts), so an address another container adds to the machine fails none of its
+# pages' requests.
+#
 # Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
 set -euo pipefail
 

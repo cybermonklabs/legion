@@ -75,17 +75,17 @@
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
 # a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
+# `push-tag` cases push to a local bare origin through a URL rewrite. The cases that reach
+# github.com itself, with the pinned host keys and with a copy of the script whose pinned key
+# GitHub does not hold, and the comparison of the pinned keys with `gh api meta`, are
+# release-push-host-keys.test.sh's, a target of their own that reads the network, so this harness
+# reads none and its result is reused until one of its inputs changes.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
 # with a stand-in engine of its own and none reaches the network. One case
 # drives each of the seven guarded writes twice, with a stand-in that finds the
-# invented MagicDNS host the case plants in what that write publishes and with
+# invented private internal host the case plants in what that write publishes and with
 # one that finds nothing: refused, the write never happens and the stub gh logs
 # no call for it; passing, it happens as it always did. One more case reads a
 # refusal and holds it to naming the write and carrying neither what matched
@@ -202,12 +202,12 @@ ENGINE
 chmod +x "$work/bin/leak-engine"
 export RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-engine"
 leak_refuse=''
-# A Tailscale MagicDNS host the rule file refuses, invented and spelled in
+# A private internal host the rule file refuses, invented and spelled in
 # pieces so no line of this file carries it whole, as
 # check-private-names.test.sh spells its own fixtures. The refusing cases plant
 # it in what a write publishes.
-tailnet_suffix="ts.net"
-leak_host="quartz-lantern.marble-otter.$tailnet_suffix"
+leak_internal="internal"
+leak_host="quartz-lantern.$leak_internal.marble-otter"
 leak_rules_file="$script_dir/../private-names.toml"
 leak_rules_into() {
   mkdir -p "$1/.github"
@@ -787,6 +787,15 @@ check "a tag another run pushed for another commit: the clone made no tag of its
   "$(is "$(git -C "$work/t2/a" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
 check "tag pushes nothing: origin holds only the tags the other clone pushed" \
   "$(is "$(git -C "$work/t2/origin.git" tag -l)" "pkg-v1.2.0"$'\n'"pkg-v1.3.0")"
+# A clone that fetched only its own history, as release-envoy-listener.yaml's release jobs do,
+# keeps the remote's refspec of every branch: tag fetches the tags alone, so a branch the clone
+# never fetched stays unfetched while a newly pushed tag arrives.
+git -C "$work/t2/b" push -q origin HEAD:refs/heads/side
+git -C "$work/t2/b" tag pkg-v1.4.0
+git -C "$work/t2/b" push -q origin pkg-v1.4.0
+tag_run "$work/t2/a" 1.4.0 pkg-v1.4.0
+check "tag fetches the tags and no branch: the new tag arrives, refused as another commit's, and origin/side is not fetched" \
+  "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
 echo "Case: one publish job releases two packages from the run's commit"
@@ -1716,7 +1725,7 @@ echo "Case: the leak guard refuses each of the seven writes to GitHub, and lets 
 # Each of the seven writes runs this repository's own private-name rules over what it is about to
 # publish, through the engine $RELEASE_PUSH_LEAK_ENGINE names. Each write is driven twice over
 # the same material: once with a stand-in that finds $leak_host in it, as the rule file's
-# MagicDNS rule finds it, and once with the same stand-in finding nothing. Refused, the write
+# host rule finds it, and once with the same stand-in finding nothing. Refused, the write
 # never reaches gh (or, for the tag push, origin), and nothing of the material is published.
 # An asset carrying it in a member name, one carrying it in its own file name and one that is no
 # archive at all, whose bytes are read, each stand for a release's assets: the four archives and
@@ -1871,7 +1880,7 @@ check "the refusal is an ::error:: of this command naming the write it refused" 
 check "the refusal carries nothing of what matched" \
   "$(is "$(contains "$out" "$leak_host")|$(contains "$out" 'quartz-lantern')|$(contains "$out" 'marble-otter')" 'false|false|false')"
 check "the refusal names no class and no rule of the rule file" \
-  "$(is "$(contains "$out" 'MagicDNS')|$(contains "$out" 'tailnet')|$(contains "$out" 'private host')" 'false|false|false')"
+  "$(is "$(contains "$out" 'private internal host')|$(contains "$out" 'private_host_rule')|$(contains "$out" 'names a private')" 'false|false|false')"
 check "the engine's own output is discarded" \
   "$(is "$(contains "$out" 'the stand-in engine found something')" false)"
 check "the refusal says nothing was written" "$(contains "$out" 'so nothing was written')"
@@ -1882,7 +1891,7 @@ echo "Case: an inline gitleaks:allow comment excuses nothing"
 # gitleaks drops every finding of a line holding a `gitleaks:allow` comment, and
 # .github/scripts/check-private-names.sh, which this lane's rule file is ported
 # from, honours no such comment: left on, that comment would be an opt-out from
-# the four classes the rules it ports never had. The lane turns it off with
+# the classes the rules it ports never had. The lane turns it off with
 # --ignore-gitleaks-allow, and this case drives a second stand-in that honours
 # the escape exactly as gitleaks does and obeys that flag, so a release note
 # carrying both the host and the comment is refused all the same.
@@ -1990,7 +1999,7 @@ plugin_tree() {
       files+=("legion/roles/$role/$plugin/.claude-plugin/plugin.json")
     done
     files+=("legion/roles/$role/superpowers/LICENSE" "legion/roles/$role/compound-engineering/LICENSE"
-      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-pr-state/SKILL.md"
+      "legion/roles/$role/legion/hooks/hooks.json" "legion/roles/$role/legion/skills/legion-fast-feedback/SKILL.md"
       "legion/roles/$role/legion/agents/spec-reviewer.md" "legion/roles/$role/legion/agents/deep-worker.md"
       "legion/roles/$role/superpowers/skills/systematic-debugging/find-polluter.sh")
   done
@@ -2042,10 +2051,10 @@ built_tar good rebuilt
 check_built "$tars/good.tar"
 check "check-built, a good build: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 # A role's skill is copied whole, including files nested below its SKILL.md.
-built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-pr-state/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-pr-state/references/phases.md'
+built_tar nested rebuilt 'mkdir -p legion/roles/implementer/legion/skills/legion-fast-feedback/references && printf "x\n" > legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases.md'
 nested_listing=$(tar -tf "$tars/nested.tar")
 check "the rebuilt-only tar holds a nested skill file, agents, hooks and a role manifest" \
-  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-pr-state/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
+  "$(is "$(contains "$nested_listing" '^legion/roles/implementer/legion/skills/legion-fast-feedback/references/phases\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/agents/spec-reviewer\.md$')|$(contains "$nested_listing" '^legion/roles/implementer/legion/hooks/hooks\.json$')|$(contains "$nested_listing" '^legion/roles/architect/legion/\.claude-plugin/plugin\.json$')" "true|true|true|true")"
 check_built "$tars/nested.tar"
 check "check-built, rebuilt plugins with nested skill files: exits 0, printing nothing and writing nothing" "$(is "$rc|$out|$written" "0||0|true")"
 built_tar legacy-commands rebuilt 'mkdir legion/commands && printf "x\n" > legion/commands/run.md'
@@ -2171,63 +2180,6 @@ check "extract-built, a good build: the files hold the build's bytes" \
   "$(diff -r "$tars/land/dist" "$xa/packages/claude-envoy/dist" >/dev/null && diff -r "$tars/land/legion" "$xa/packages/claude-envoy/legion" >/dev/null && echo true || echo false)"
 check "extract-built, a good build: HEAD and the index as they were, the rest of the tree untouched" \
   "$(is "$(git -C "$xa" rev-parse HEAD)|$(git -C "$xa" diff --cached --name-only)|$(git -C "$xa" status --porcelain -- README.md)" "$xbase||")"
-
-echo
-echo "Case: push-tag holds GitHub's host keys and refuses any other"
-# These reach github.com over SSH with a throwaway key no repository trusts, so each push is
-# refused; what matters is which refusal. Without the network they are skipped, not counted.
-if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
-  github_push() {
-    local script=$1
-    shift
-    rm -rf "$pt/tmp" && mkdir "$pt/tmp"
-    set +e
-    out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=sjawhar/release-push-test-nonexistent \
-      DEPLOY_KEY="$(<"$work/deploy")" "$@" "$script" push-tag pkg-v1.0.1 2>&1)
-    rc=$?
-    set -e
-    left=$(find "$pt/tmp" -mindepth 1 | wc -l)
-  }
-  github_push "$release_push"
-  check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
-    "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
-  check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  mkdir -p "$pt/swapped/.github/scripts"
-  leak_rules_into "$pt/swapped"
-  ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
-  python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
-import re
-import sys
-
-source, target, other = sys.argv[1:]
-text = open(source).read()
-pinned = re.findall(r"(?m)^github\.com \S+ \S+$", text)
-assert len(pinned) == 3, pinned
-text = re.sub(r"(?m)^github\.com ssh-ed25519 \S+$", "github.com ssh-ed25519 " + other, text)
-text = re.sub(r"(?m)^github\.com (ecdsa-sha2-nistp256|ssh-rsa) \S+\n", "", text)
-open(target, "w").write(text)
-PY
-  chmod +x "$pt/swapped/.github/scripts/release-push.sh"
-  github_push "$pt/swapped/.github/scripts/release-push.sh"
-  check "a swapped host key: exits non-zero, the host key refused before any login" \
-    "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
-  check "a swapped host key: no login was tried" "$(is "$(contains "$out" 'Permission denied (publickey)')" false)"
-  check "a swapped host key: nothing is left in TMPDIR" "$(is "$left" 0)"
-else
-  echo "  SKIP: the host-key cases (github.com:22 is unreachable)"
-fi
-
-echo
-echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# A rotation shows up here first. It needs gh signed in and the network, and is skipped without.
-if command -v gh >/dev/null && published=$(gh api meta --jq '.ssh_keys[]' 2>/dev/null) && [ -n "$published" ]; then
-  pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-  check "the pinned keys equal gh api meta's ssh_keys" "$(is "$pinned" "$(sort <<<"$published")")"
-else
-  echo "  SKIP: the published-keys comparison (gh api meta failed: no gh, no sign-in or no network)"
-fi
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"
@@ -3240,7 +3192,11 @@ if command -v changie >/dev/null; then
   notes_run "$c2" 1.10.0 packages/rel rel-v
   check "fold-notes: the next release holds its own entry alone, the bump-shaped tag below it bounding the rest" \
     "$(is "$rc|$out|$(contains "$err" "from 1 fragments\$")|$(contains "$notes" '^- the second entry$')|$(contains "$notes" 'the first entry')" "0|notes=true|true|true|false")"
+  rm -rf "$ft/a/.git/objects/info/commit-graph" "$ft/a/.git/objects/info/commit-graphs"
   notes_run "$c3" 1.11.0 packages/rel rel-v
+  bloom=$(cd "$ft/a" && GIT_TRACE2_PERF=1 git --literal-pathspecs log -1 --format=%H HEAD -- packages/rel/.changie.yaml 2>&1 >/dev/null | grep -c '"definitely_not"' || true)
+  check "fold-notes writes HEAD's commit graph with changed-path filters, which a path-limited log then reads" \
+    "$(is "$rc|$([ -e "$ft/a/.git/objects/info/commit-graph" ] && echo graph)|$bloom" "0|graph|1")"
   check "fold-notes: a release with no tag of its own yet holds the entries added since the newest release" \
     "$(is "$rc|$(contains "$notes" '^- the third entry$')|$(contains "$notes" 'the second entry')" "0|true|false")"
   check "fold-notes: rel-v1.11.0-rc.1, a name under the prefix that is no release, bounded nothing" \

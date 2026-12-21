@@ -7,6 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import type { Definition } from "../../api/types";
+import * as rum from "../../lib/rum";
+import { TIMING_MARK } from "../../lib/timing-contract";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { DefinitionPlace } from "./ask-rewrite";
 import { DefinePopover } from "./DefinePopover";
@@ -362,4 +364,91 @@ test("an unanswered Define shows its timeout reason in the popover at 145 second
       view.unmount();
     }
   });
+});
+
+/** The page's clock and RUM in the row's hands: `clock.now` is what `performance.now()` answers,
+ *  and `marks()` the page's `dispatch.model-aid` actions so far. */
+function watchModelAid() {
+  const clock = { now: 1_000 };
+  restores.push(spyOn(performance, "now").mockImplementation(() => clock.now));
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  restores.push(mark);
+  return {
+    clock,
+    marks: () =>
+      mark.mock.calls
+        .filter(([name]) => name === TIMING_MARK.modelAid)
+        .map(([, context]) => context),
+  };
+}
+
+// Drawn as the app draws it, under StrictMode (`main.tsx`), whose second run of the mount's effects
+// leaves the press its one action.
+test("a press of Define sends one model-aid action, shown, timed from the press to the render that draws the meaning", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+  const view = renderPopover({ strict: true });
+  try {
+    await act(async () => {});
+    expect(watch.marks()).toEqual([]);
+    watch.clock.now = 1_640;
+    await act(async () => {
+      held.resolve(definitionOf("lease", "A timed claim on a shard."));
+    });
+    expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
+    expect(watch.marks()).toEqual([
+      { aid: "define", first_word_ms: 640, outcome: "shown", whole_ms: 640 },
+    ]);
+  } finally {
+    view.unmount();
+  }
+  await act(async () => {});
+  expect(watch.marks()).toHaveLength(1);
+});
+
+test("a Define that fails sends one model-aid action, failed, with no time", async () => {
+  const watch = watchModelAid();
+  restores.push(
+    spyOn(api, "defineWords").mockRejectedValue(
+      new ApiError(422, { code: "DEFINITION_INPUT", error: "Cannot define" })
+    )
+  );
+  renderPopover();
+  await screen.findByText("Dispatch could not define these words. Press d to try again.");
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "failed" }]);
+});
+
+test("a Define whose popover closes before its meaning is drawn sends one model-aid action, abandoned", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  restores.push(spyOn(api, "defineWords").mockReturnValue(held.promise));
+  const view = renderPopover();
+  screen.getByRole("status", { name: "Defining “lease”…" });
+  view.unmount();
+  await act(async () => {
+    held.resolve(definitionOf("lease", "A timed claim on a shard."));
+  });
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
+});
+
+test("a popover opened again on words still being defined sends nothing more for that press", async () => {
+  const watch = watchModelAid();
+  const held = Promise.withResolvers<Definition>();
+  const define = spyOn(api, "defineWords").mockReturnValue(held.promise);
+  restores.push(define);
+  const client = newClient();
+  const first = renderPopover({ client });
+  screen.getByRole("status", { name: "Defining “lease”…" });
+  first.unmount();
+  await act(async () => {});
+  renderPopover({ client });
+  watch.clock.now = 1_640;
+  await act(async () => {
+    held.resolve(definitionOf("lease", "A timed claim on a shard."));
+  });
+  expect(await screen.findByText("A timed claim on a shard.")).toBeTruthy();
+  // One press: the popover opened again shows its Define and measures none of its own.
+  expect(define).toHaveBeenCalledTimes(1);
+  expect(watch.marks()).toEqual([{ aid: "define", outcome: "abandoned" }]);
 });

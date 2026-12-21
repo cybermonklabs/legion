@@ -5,14 +5,22 @@
 # and bounds: token (claims_pkey, one row a token in each scan), upsert (claims_pkey as the
 # conflict arbiter), boot-hash (claims_boot_token_hash), issue (claims_issue, that issue's
 # claims), issue-probe (claims_issue, the claims of the issues it probes), issues (claims_issue,
-# the named issues' claims), session (claims_session), tree (claims_tree), tree-live and live
-# (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and claims_tree, with indexed roots), project
-# (claims_project, boot only), boot-database (one statement over the table, boot census only),
-# and migration (the send of a migrations.Migration's SQL, which applies an
-# embedded migration: no read at run time, so no plan row holds it, and migration time and its
-# tests prove it). The plan rows of internal/store and internal/record hold each of their lines
-# except the migration's to its index and bound. The internal/daemon line is the boot's replay
-# of unapplied launches, which runs once a boot, and no plan row holds it.
+# the named issues' claims), issue-architects (claims_issue, that issue's claims, and
+# claims_architect, the live architects of its tree), session (claims_session), tree (claims_tree),
+# tree-live and live (claims_live), shown (claims_live or claims_issue_lifecycle, claims_issue and
+# claims_tree, with indexed roots), project (claims_project, boot only, but for Store.LongClaimIssues,
+# which also runs on each try of a gateway_class row that names a Sandbox by its name, a row the boot
+# alone queues, while that Sandbox's issue label is the hashed form of a long key the boot could not
+# map), boot-database (one
+# statement over the table, boot census only), migration (the send of a migrations.Migration's SQL,
+# which applies an embedded migration: no read at run time, so no plan row holds it, and migration
+# time and its tests prove it), and index-build (the daemon's build of an index of claims while it
+# serves, store.Store.BuildClaimIndexes: one create index concurrently, drop index concurrently or
+# reindex index concurrently of an index of claims; no read with a plan, so no
+# plan row holds it, and its own tests prove it). The plan rows of internal/store and
+# internal/record hold each of their lines except those of the kinds migration and index-build to
+# its index and bound. The internal/daemon line is the boot's replay of unapplied launches, which
+# runs once a boot, and no plan row holds it.
 internal/daemon workflowRuntime.replayLaunches 1 boot-database
 internal/record Postgres.AgentWaiters 1 token
 internal/record Postgres.AncestorsOf 1 token
@@ -37,13 +45,14 @@ internal/record Postgres.PlansOf 1 token
 internal/record Postgres.ProjectClaims 1 issues
 internal/record Postgres.QueuedRootsUnder 1 token
 internal/record Postgres.RecentClaimIssues 1 shown
+internal/record Postgres.RecordLiveStartFailure 1 token
 internal/record Postgres.RoleHolders 1 issue
 internal/record Postgres.RunningSteps 1 token
 internal/record Postgres.SessionClaim 1 token
 internal/record Postgres.SessionClaimsTree 1 session
 internal/record Postgres.SessionOfTree 1 session
 internal/record Postgres.SlottedIssues 1 token
-internal/record Postgres.StepAgentClaims 1 issue
+internal/record Postgres.StepAgentClaims 1 issue-architects
 internal/record Postgres.StoppedStep 1 token
 internal/record Postgres.TaskActsOf 1 token
 internal/record Postgres.TreeIssues 1 token
@@ -56,6 +65,7 @@ internal/record readRoleClaims 1 token
 internal/store ClaimTx 1 token
 internal/store IssueHasLiveRoleTx 1 issue
 internal/store MarkClaimMessageTx 1 token
+internal/store MarkClaimMessageTx 2 token
 internal/store PodRecords.ClaimBySession 1 session
 internal/store PodRecords.ClaimByToken 1 token
 internal/store PodRecords.ClaimInReleaseBySession 1 session
@@ -63,6 +73,7 @@ internal/store PodRecords.ClaimInReleaseByToken 1 token
 internal/store ReadPhaseCompletion 1 token
 internal/store ReleasedClaimsOf 1 issue
 internal/store StoppingPauseTx 1 issue
+internal/store Store.BuildClaimIndexes 1 index-build
 internal/store Store.ClaimActivity 1 token
 internal/store Store.ClaimByBootTokenHash 1 boot-hash
 internal/store Store.ClaimIssue 1 token
@@ -87,6 +98,7 @@ internal/store Store.IssuesClaimsTx 1 issues
 internal/store Store.LeftPodTurned 1 issue
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
+internal/store Store.LongClaimIssues 1 project
 internal/store Store.MergedHeads 1 issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 token
 internal/store Store.PausePodHoldOf 1 issue
@@ -122,6 +134,7 @@ internal/store lockCompletionTarget 1 token
 internal/store lockedClaim 1 token
 internal/store lockedClaim 2 issue
 internal/store markClaimSignOffTx 1 token
+internal/store markClaimSignOffTx 2 token
 internal/store pendingTreeClaims 1 tree-live
 internal/store putBackARetakenConfirmation 1 token
 internal/store readIdleView 1 issue

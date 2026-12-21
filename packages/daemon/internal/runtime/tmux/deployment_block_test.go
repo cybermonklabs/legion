@@ -60,6 +60,7 @@ const paneSudo = "/usr/bin/sudo"
 // until the guide says so, and a row for a variable nothing sets any more fails too.
 // What a reason says is a reader's to judge; that each row has one is this test's.
 func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.T) {
+	t.Parallel()
 	command := shimShellCommand(shimCommand{
 		tmux: "/usr/bin/tmux", socket: "/state/tmux/legion.sock", path: "/state/bin:/usr/bin",
 		workspace: "/state/workspaces/LEGION-43", legion: "/usr/local/bin/legion", streamAddress: "127.0.0.1:13371",

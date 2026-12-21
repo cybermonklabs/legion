@@ -100,7 +100,8 @@ const shortDeadline = 4 * time.Second
 // RequestTimeout waits (left) is half of what is left, where the shared give-up would leave a
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
-// the deadline and not before, naming what it waited for and testDeadline.
+// the deadline and not before, naming what it waited for and testDeadline. A deadline that has
+// already passed puts the wait's end at that deadline itself, never after it.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
 	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
@@ -161,6 +162,18 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		if !strings.Contains(never.message, want) {
 			t.Errorf("the wait on a fact that never holds failed with %q, want it to say %q", never.message, want)
 		}
+	}
+
+	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait's
+	// end is that deadline itself, never after it, so a check that a failure names no moment past
+	// the deadline the call was given holds whatever the stall was (testDeadline clamps what is
+	// left at zero). The wait gives up at once either way; the clamp decides only the moment the
+	// failure names, which TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline reads.
+	passed := time.Now().Add(-time.Second)
+	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
+	if stalledEnd := boundOf(stalled); !stalledEnd.bounded || !stalledEnd.end.Equal(passed) {
+		t.Errorf("a wait whose deadline passed a second ago ends at %s (bounded %t), want the deadline itself, %s",
+			stalledEnd, stalledEnd.bounded, passed.Format(time.RFC3339Nano))
 	}
 }
 
@@ -360,12 +373,25 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// recordsOwnFailure marks fatalRecorder as a selfRecorder: its Fatalf records the message, so
+// gaveUp need not copy it to stderr.
+func (f *fatalRecorder) recordsOwnFailure() {}
+
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
 	}
 	return time.Time{}, false
 }
+
+// deadlineRecorder is fatalRecorder with a test binary deadline of its own, given when the handle is
+// made, which testDeadline and the shared wait read in place of the test's.
+type deadlineRecorder struct {
+	*fatalRecorder
+	deadline time.Time
+}
+
+func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
 // A test gets one account however often it asks, so every connection it makes reaches the streams
 // any other made; a subtest gets an account of its own, where none of its parent's streams is.
@@ -914,21 +940,13 @@ const reloadRequestStep = time.Minute
 // (dispatch://INFRA-3904: CI run 45724862942 lost two answers, this test ran 1,111 s, and the
 // package's last tests failed for want of time).
 //
-// Before the requesters start, one request is sent until it is answered, each send bounded by
-// readWait, cut to what is left of the same end, and sent again until that end (until), as main
-// sent it on the bound it read before the connects. That works around a race in nats-server, not a
-// defect of this test: v2.15.1 (and 2.15.3) makes an exporting account's prefix for the replies of
-// its service imports on the first request through one, releases the account's lock, and only then
-// subscribes to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1, the lock
-// released at 2516 and the subscribe at 2521). A request another connection's read loop handles in
-// between takes the prefix, and its answer is published before the subscription exists, matches
-// nothing and is dropped; nothing sends it again. The global account's $JS.API.INFO requests go
-// through the system account's $JS.API.> export, and the requesters start 32 first requests from
-// four connections at once, so without that one answer, which reaches the client only through the
-// subscription, a run could lose a connection's first answers: in a build Job at GOMAXPROCS=2 under
-// load, one run in 3,200 lost all eight of a connection's first requests, sent before the first
-// reload, and the system account still held their eight response mappings. The awaited request can
-// go once nats-server subscribes to the prefix before it hands the prefix out.
+// The requesters start 32 first requests from four connections at once. nats-server before 2.15.4
+// could drop the answer to one of them: it made the exporting account's prefix for the replies of
+// its service imports on the first request through one, released the account's lock, and only
+// then subscribed to the prefix (newServiceReply, server/accounts.go 2504-2522 in 2.15.1), so a
+// request handled in between had its answer published before the subscription existed. v2.15.4,
+// the server this module links, makes every first request wait until that subscription exists
+// (server/accounts.go:2702-2711, nats-io/nats-server#8929), so the requesters start at once.
 func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -946,13 +964,6 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 		t.Cleanup(conn.Close)
 		conns[c] = conn
 	}
-	until(t, end, "the first request, whose answer shows nats-server subscribed to the replies of its JetStream API", func() (error, bool) {
-		_, err := conns[0].Request("$JS.API.INFO", nil, min(readWait, end.left()))
-		if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
-			t.Fatalf("the first request, whose answer shows nats-server subscribed to the replies of its JetStream API: %v", err)
-		}
-		return err, err == nil
-	})
 	pastEnd := func() bool { return end.bounded && !time.Now().Before(end.end) }
 	stop := make(chan struct{})
 	var answered atomic.Int64

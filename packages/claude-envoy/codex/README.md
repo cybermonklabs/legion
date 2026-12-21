@@ -46,13 +46,12 @@ During a turn, PostToolUse records a take only after its hook output has flushed
 The inbox's `taken/` rename is only a reservation.
 Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
 not consumed.
-The server first saves the fitted queue argument, its pre-spawn transcript byte boundary,
-its durable queue order and its original recipient in `turns/<encoded-thread>.queued/`.
-It records a take only when a later transcript user row matches that argument.
-One user event matches one queued message, even when two bodies are identical.
-This attribution survives a server restart and keeps the original recipient across `/new`;
-reading it at startup alone records no take.
-Neither identical timestamps nor a clock change can make a row before the queue boundary count.
+Before each run, the server keeps the fitted queue argument, with the message's take and its original recipient, in the thread's inbox under `codex-inbox/<encoded-thread>/sent/`.
+It records a take only when a transcript user row holds that argument and a version-7 client id that `codex queue` made during that run.
+A row of the same words typed at the terminal, or written before the run, takes nothing.
+Where two queued messages hold the same words, each row takes the message of the run that made its client id.
+A person's Send and a card are taken alike.
+Each later read of the transcript, after a server restart too, records the same takes, and a take keeps its original recipient across `/new`; reading the inbox at startup alone records no take.
 Cards carry a separate take id, not the id that describes a person's own user turn.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
@@ -63,10 +62,9 @@ The server also derives the installed plugin's data directory when both values a
 The hook reads no handled attempt or old inbox rename as proof.
 Unset or unreadable state excludes targeted items and logs why; lists from servers without the
 flag and unrelated items are unchanged.
-The shared stale-session sweep removes takes and queue attribution only after 30 days of total
-session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
-After that full cleanup, a fresh response at an old cut can exclude a previously taken targeted
-message whose take was removed, without changing unrelated items.
+The shared stale-session sweep removes takes only after 30 days of total session-state inactivity, not by marker age; cached/cut records count as activity and are not removed.
+After that full cleanup, a fresh response at an old cut can exclude a previously taken targeted message whose take was removed, without changing unrelated items.
+A queued message's take is the exception: its record lives in the inbox's `sent/`, which the sweep keeps, so a resumed session's server records it again when it reads the transcript.
 
 It is built from the same source as the Claude Code plugin, `@sjawhar/claude-envoy`, whose README
 describes both hosts: https://github.com/cybermonklabs/legion/tree/main/packages/claude-envoy

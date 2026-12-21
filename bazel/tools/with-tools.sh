@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, then
-# replace this process with the wrapped test, LEGION_WRAPPED_TEST, run with this target's args.
+# The program of a with_tools_test (bazel/tools/defs.bzl): resolve tool_attributes' runfiles, load
+# a requires-docker test's images, then replace this process with the wrapped test,
+# LEGION_WRAPPED_TEST, run with this target's args; under LEGION_RACE_MEMORY, a target's memory
+# cap (race_memory_limit_kb), replace it with race_memory.py running the wrapped test.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -94,7 +96,35 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
+if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
+  # A requires-docker test (bazel/sh/defs.bzl): CI's runner gives it a Docker of its own, which
+  # cannot pull, and a cgroup whose network the runner closes but to that Docker's containers and,
+  # on loopback, the TCP ports of the local port range, where Docker publishes them
+  # (.github/actions/setup-bazel/test-docker.sh says what else listens there). In CI a test with
+  # neither fails here rather than reach the job's own Docker or the internet. The test
+  # joins that cgroup before it loads its images and runs, so every process it starts is in it
+  # too; the containers it starts are the daemon's, which that script's rules close.
+  if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
+    export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST
+    procs="/sys/fs/cgroup${LEGION_TEST_NET_CGROUP:?the setup of the test Docker names the closed cgroup in LEGION_TEST_NET_CGROUP}/cgroup.procs"
+    if ! echo $$ > "$procs"; then
+      echo "with-tools.sh: this test could not join $procs, so its network is not closed" >&2
+      exit 2
+    fi
+  elif [ "${CI:-}" = true ]; then
+    echo "with-tools.sh: a requires-docker test in CI runs on the test Docker setup-bazel starts, and this job names none (LEGION_TEST_DOCKER_HOST)" >&2
+    exit 2
+  fi
+  export RUNFILES_DIR=$runfiles
+  for image in $LEGION_TEST_IMAGES; do
+    "$(resolve "$image")" >&2
+  done
+fi
+
 # exec keeps this process's environment (XML_OUTPUT_FILE, the test.log on standard output and
 # --test_env's variables) and its working directory, so the wrapped test runs as Bazel would run it.
 wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+if [ -n "${LEGION_RACE_MEMORY:-}" ]; then
+  exec python3 -B "$(resolve "$LEGION_RACE_MEMORY")" "$wrapped" "$@"
+fi
 exec "$wrapped" "$@"

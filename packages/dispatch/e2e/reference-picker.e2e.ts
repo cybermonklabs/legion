@@ -51,6 +51,7 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
+import { spendPageClock } from "./round-trips";
 import { searchable, searchPath } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
@@ -105,6 +106,8 @@ test("the three triggers select their own kinds and keyword search answers first
         searched.push(url.searchParams.get("q") ?? "");
       }
     });
+    // The page's clock, which the absence window below runs, from the load on.
+    await page.clock.install();
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
 
@@ -119,10 +122,10 @@ test("the three triggers select their own kinds and keyword search answers first
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);
     await expect(parties.getByRole("option", { name: SESSION_TITLE }).first()).toBeVisible();
-    // An absence window: the pause tier fires MEANING_PAUSE_MS after the last keystroke, so a
-    // search this door made is out well within twice that, and a read never made leaves nothing.
-    await page.waitForTimeout(2 * MEANING_PAUSE_MS);
-    expect(searched, "the @ door searched").toEqual([]);
+    // An absence window: the pause tier fires MEANING_PAUSE_MS after the last keystroke, so the
+    // pause is spent on the page's clock, and once the read after it has come back, a search this
+    // door made has reached the listener.
+    await spendPageClock(page, MEANING_PAUSE_MS, () => searched.length, 0, "the @ door searched");
     // The control: the same words behind `[[` reach the listener, so it sees a search when one
     // is made.
     await field.fill(`[[${SESSION_TITLE}`);
@@ -405,6 +408,8 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
       }
       await route.continue().catch(() => undefined);
     });
+    // The page's clock, which the absence window below runs, from the load on.
+    await page.clock.install();
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
     const list = refPicker(page);
@@ -456,10 +461,16 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     await field.pressSequentially(" on");
     await expect(field).toHaveValue("see #12 and on");
     // An absence window: a list or a search for `12 and on` would come within the pause tier's
-    // wait, and neither leaves anything to poll for when it does not come.
-    await page.waitForTimeout(2 * MEANING_PAUSE_MS);
+    // wait, so the pause is spent on the page's clock, and once the read after it has come back,
+    // such a search has reached the route and what the timers queued has been drawn.
+    await spendPageClock(
+      page,
+      MEANING_PAUSE_MS,
+      () => asked.filter((words) => words.startsWith("12 and ")).length,
+      0,
+      "a search for `12 and on` went out"
+    );
     await expect(twelve).toHaveCount(0);
-    expect(asked.filter((words) => words.startsWith("12 and "))).toEqual([]);
 
     // Escape closes the list and leaves the trigger the reader typed, and the list stays shut
     // while the reader writes on after it. The unit rows are useRefPicker.test.tsx's "Escape
@@ -801,15 +812,17 @@ test("each box the writing list leaves without a picker opens none at any door",
         await box.fill(`${door}cache`);
         await expect(box).toHaveValue(`${door}cache`);
         // An absence window: a mounted picker draws its list on the keystroke's own render, well
-        // inside the pause tier's wait, and a list that never comes leaves nothing to poll.
-        await page.waitForTimeout(MEANING_PAUSE_MS);
-        await expect(list, `${door} in ${name}`).toHaveCount(0);
+        // inside the pause tier's wait, so the pause is spent on the page's clock, and once the
+        // read after it has come back, what the keystroke and the timers queued has been drawn.
+        await spendPageClock(page, MEANING_PAUSE_MS, () => list.count(), 0, `${door} in ${name}`);
       }
       reached.add(name);
     };
 
     // The control: the same door in the priority's description, a covered box on the same page,
-    // opens the list, so the reading below can see one.
+    // opens the list, so the reading below can see one. The page's clock, which each absence
+    // window runs, from the first load on.
+    await page.clock.install();
     await page.goto(`/priorities/${priority.id}`);
     await page.getByRole("textbox", { exact: true, name: "Description" }).click();
     await page.keyboard.type("@cache");

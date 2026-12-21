@@ -1,5 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -47,7 +49,11 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useDrawnInboxCount, useInboxCount } from "./features/inbox/useInboxCount";
+import {
+  useDrawnInboxCount,
+  useInboxCount,
+  useInboxCountReads,
+} from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
@@ -180,6 +186,16 @@ export const DASHBOARD_ROUTES = createRoutesFromElements(
     ));
   })
 );
+
+/**
+ * The page the address names, out of `DASHBOARD_ROUTES`. A component of its own, memoized with no
+ * props, so that a render of the shell draws no page again: each render of `useRoutes` hands the
+ * route context a new `matches`, and every link and every reader of the route under it, a long
+ * thread's among them, draws again for it.
+ */
+const ShellRoutes = memo(function ShellRoutes(): ReactNode {
+  return useRoutes(DASHBOARD_ROUTES);
+});
 
 function IssuePageFallback(): ReactNode {
   usePageReadsPending(true);
@@ -532,6 +548,40 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
+/** The compact top bar's link to the Agents page while replies of agents wait unread, with their
+ *  count, and nothing while none does. It reads the total itself, so an answer of the agent states
+ *  draws it again only when the total moves, and never the shell. */
+function CompactUnreadReplies(): ReactNode {
+  const unread =
+    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
+      .data ?? 0;
+  return unread === 0 ? null : (
+    <Link
+      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      to="/agents"
+    >
+      {unreadRepliesLabel(unread)}
+    </Link>
+  );
+}
+
+/** The issue frame's icon rail, with the Inbox number it reads itself, so an answer of the
+ *  number's reads draws the rail again and not the shell. */
+function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
+  return <IconRail {...props} inboxCount={useInboxCount()} />;
+}
+
+/** The reads the shell holds on every page, whatever the page draws: the Inbox number's, which it
+ *  fetches and whose credential list it polls, and the reader's agent states. It draws nothing:
+ *  each element that shows one of them reads it itself (`CompactInboxBadge`,
+ *  `CompactUnreadReplies`, `ShellIconRail`, the sidebar), because a read in `AppShell` draws the
+ *  shell again at each answer, and with it the whole page. */
+function ShellReads(): null {
+  useInboxCountReads();
+  useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
+  return null;
+}
+
 /**
  * The signed-in frame, in three named groups in this order:
  *
@@ -673,7 +723,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       ? shellMainInset
       : `${shellMainInset} pb-32 xl:pb-6`;
   const { pathname } = location;
-  const dashboardPage = useRoutes(DASHBOARD_ROUTES);
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
     if (!rumTracking()) return;
@@ -717,11 +766,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     })();
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
-  // This call holds the reads that the three elements drawing the Inbox number only read
-  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
-  // every page: it stays in the shell, whatever else reads the number.
-  const inboxCount = useInboxCount();
-  const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
@@ -1038,6 +1082,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         className={`${fillsViewport ? "flex h-screen flex-col supports-[height:100dvh]:h-dvh xl:flex-row" : "xl:flex"} ${canvasText}`}
         data-testid="app-shell"
       >
+        <ShellReads />
         <a
           className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
@@ -1110,14 +1155,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                {unreadReplies === 0 ? null : (
-                  <Link
-                    className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                    to="/agents"
-                  >
-                    {unreadRepliesLabel(unreadReplies)}
-                  </Link>
-                )}
+                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">
@@ -1164,8 +1202,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </>
         ) : null}
         {iconRailShown ? (
-          <IconRail
-            inboxCount={inboxCount}
+          <ShellIconRail
             navigationOpen={navigationOpen}
             onOpenNavigation={() => setNavigationOpen(true)}
             project={routeProject}
@@ -1244,7 +1281,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                {dashboardPage}
+                <ShellRoutes />
               </Suspense>
             </ErrorBoundary>
             {/* The live views the person has open, inside `<main>` so each takes the layout and

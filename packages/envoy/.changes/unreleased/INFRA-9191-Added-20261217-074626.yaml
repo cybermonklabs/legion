@@ -4,27 +4,42 @@ body: |-
   sign-in: `client_id`, `token_url` (a method under `https://slack.com/api/`), `refresh_token`, and
   `access_token` with `expires_at`, `resource` and `client_secret` where the sign-in has them. Slack
   replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in a
-  table of its own database (`slack_login_chains`, migration 0064), sealed under a key drawn from the
-  sign-in's refresh token. A release serves the chain's access token while an hour or more is left,
-  and otherwise refreshes it at Slack under the chain's row lock and stores Slack's new pair before
-  it serves it, so releases at once on one broker pod or several make one refresh; it refreshes for
-  no other reason. A refresh Slack refuses is answered `MINT_FAILED`, the login needs a new sign-in,
-  with the pair left as it was. A refresh Slack answered whose new pair the broker could not store is
-  answered `MINT_FAILED` naming that case and logged `broker: Slack rotated a Slack login's tokens and
-  the broker could not store them`; the next release refreshes once more with the replaced refresh
-  token, which Slack takes only within a grace period it does not publish. A refresh that fails for
-  Slack's own reason (a 5xx, one of Slack's own failure codes, a Slack the broker could not reach or
-  that did not answer) serves the stored access token while it has not expired, logged at WARN
-  `broker: a Slack login's refresh failed and the broker served its stored access token, which has
-  not expired`, and is answered `MINT_FAILED` once it has. A refresh whose request may have reached
-  Slack and got no answer is logged at WARN `broker: a Slack login's refresh may have reached Slack
-  and its answer was lost, so Slack may have rotated its tokens`. The refresh follows no redirect,
-  and ends halfway between its start and the end of the release's work, so the write of Slack's
-  answer keeps the other half. Each stored refresh is logged `broker: a Slack login was refreshed`.
-  The chain's transaction names READ COMMITTED and is ended by the database after 75 seconds idle; a
-  new sign-in starts a chain of its own, and a use of the secret deletes its other chains that
-  nothing has seeded or refreshed for a day. The local stack points the minter at a stand-in with
-  `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL`, which a production start refuses.
+  table of its own database (`slack_login_chains`, migration 0067), sealed under a key drawn from the
+  sign-in's refresh token. The chain is the sign-in's, named by a digest of its refresh token alone,
+  so two secrets that hold one sign-in share one chain. A release serves the chain's access token
+  while an hour or more is left; it refreshes for no other reason. Otherwise it claims the chain in
+  `slack_login_refreshes`, under the chain's row lock in the transaction that read it, sends the
+  refresh only once that claim is stored, holding no database connection meanwhile, and stores
+  Slack's new pair, while the claim is still its own, before it serves it. A release that lost its
+  lock before its claim was stored sends nothing. A release that finds another's claim waits for it,
+  for half its time, and serves what it stored, so releases at once on one broker pod or several
+  make one refresh; past that wait it sends none and serves the stored access token while it has
+  not expired, logged at WARN `broker: a Slack login's refresh that another release began may still
+  be at Slack, so the broker sent none`. A claim lapses after two minutes, and its refresh is cut
+  before then. A refresh Slack refuses is answered `MINT_FAILED`, the login needs a new sign-in,
+  with the pair left as it was. A refresh Slack answered whose new pair the broker could not store
+  is answered `MINT_FAILED` naming that case and logged `broker: Slack rotated a Slack login's
+  tokens and the broker could not store them`; the next release refreshes once more with the
+  replaced refresh token, which Slack takes only within a grace period it does not publish. A
+  refresh that fails for Slack's own reason (a 5xx, one of Slack's own failure codes, an answer that
+  names no access token or no expiry for it, a Slack the broker could not reach or that did not
+  answer) stores only a refresh token Slack rotated to in its answer, serves the stored access token
+  while it has not expired, logged at WARN `broker: a Slack login's refresh failed and the broker
+  served its stored access token, which has not expired`, and is answered `MINT_FAILED` once it
+  has. An answer that names an access token and no new refresh token, which Slack's rotation
+  contract never gives, is served and logged at ERROR `broker: Slack refreshed a Slack login and
+  named no new refresh token, so the refresh token the broker keeps is likely revoked and the login
+  needs a new sign-in`. A refresh whose request may have reached Slack and got no answer is logged
+  at WARN `broker: a Slack login's refresh may have reached Slack and its answer was lost, so Slack
+  may have rotated its tokens`. The refresh follows no redirect, and ends halfway between its start
+  and the end of the release's work, so the write of Slack's answer keeps the other half. Each
+  stored refresh is logged `broker: a Slack login was refreshed`. The chain's transactions name
+  READ COMMITTED and are ended by the database after 75 seconds idle. A new sign-in starts a chain
+  of its own; a use of a secret takes the secret off the other chains it used that nothing has
+  seeded or refreshed for a day (`slack_login_chain_sources`), and a chain no secret is left on is
+  retired: its sign-in is refused from then on as a login that needs a new sign-in, with no call to
+  Slack. The local stack points the minter at a stand-in with `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL`,
+  which a production start refuses.
   `agent-secrets secret create --type slack-login --slack-client-id <client id>` and
   `secret set NAME --slack-client-id <client id>` run Slack's OAuth sign-in with PKCE and store it;
   `--slack-redirect-uri` names the loopback redirect the app lists

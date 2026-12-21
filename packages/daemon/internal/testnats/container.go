@@ -33,22 +33,16 @@ import (
 	"time"
 )
 
-// Release is the nats-server release the package's pool runs: 2.15.3, the clustered hub's. The
-// daemon refuses a server that can skip a message on a consumer filtering on a wildcard and a
+// Release is the nats-server release the package's pool runs and the clustered hub runs: 2.15.4.
+// The daemon refuses a server that can skip a message on a consumer filtering on a wildcard and a
 // literal at the same token (envoy's natsversion.Refusal, intake.OpenConsumers), which 2.10 is, and
-// the pool refuses a server older than this one (oldestServer).
-const Release = "2.15.3"
-
-// VMHubRelease is nats-server 2.15.1, the release the VM hub runs.
-const VMHubRelease = "2.15.1"
+// the pool refuses a server older than 2.15.3 (oldestServer). The daemon's real-server grant test
+// runs on it.
+const Release = "2.15.4"
 
 // SkippingRelease is nats-server 2.10.29, a server that can skip such a message (Release): the one
 // test that shows the daemon refusing it starts it.
 const SkippingRelease = "2.10.29"
-
-// HubReleases are the releases the two hubs run, each with the short name its subtest takes: the VM
-// hub's and the clustered hub's. The daemon's real-server grant test runs on each.
-var HubReleases = []struct{ Name, Release string }{{"2.15.1", VMHubRelease}, {"hub", Release}}
 
 // imageHelperEnv names the image helper's path in the test's runfiles, under RUNFILES_DIR, else
 // TEST_SRCDIR, as Bazel sets them.

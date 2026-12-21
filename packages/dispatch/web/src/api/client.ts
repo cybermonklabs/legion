@@ -9,6 +9,7 @@ import {
   type InboxThreadKind,
   type MessageThreadPage,
 } from "@legion/contracts";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -28,6 +29,7 @@ import {
   sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
+  DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -48,6 +50,7 @@ import {
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
+import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -294,6 +297,12 @@ export const REQUEST_DEADLINE_MS = 30_000;
  *  answer's `asks` member, so Dispatch serves markdown with none of an ask block's server-owned
  *  attributes rather than the form it keeps for one release for the readers of the release before. */
 const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
+
+/** What the history support probe sends beside the page's own headers:
+ *  `X-Dispatch-Agent-History-Probe: true` (`DISPATCH_AGENT_HISTORY_PROBE_HEADER`), which has
+ *  Dispatch answer a session with no valid history answer 200 `supported: false` rather than
+ *  `409 AGENT_HISTORY_NO_ANSWER`. A Dispatch older than the header ignores it and answers 409. */
+const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
 
 /** How many references one `getReferenceTargets` may name: `REFERENCE_TARGETS_MAX`, the literal in
  *  `@legion/contracts` that is generated into Go and that the server reads as its own cap
@@ -918,6 +927,13 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
   );
 }
 
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
 /** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
 export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
@@ -1185,34 +1201,51 @@ export function xhrUpload(
   };
 }
 
-/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
- *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
- *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
- *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
+/** Watches body progress for `exchange`, and counts the body's decoded bytes for the read
+ *  observation: `ended` is told them once the body has arrived, failed or been cancelled. With
+ *  `quiet`, each pending pull owns the clock and releases it when it settles or is cancelled
+ *  (`response`); otherwise each piece restarts the exchange's clock through `arrived`. Null bodies
+ *  and null-body statuses pass through: Chromium and WebKit can expose an empty stream for a 204,
+ *  but refuse a new 204 Response built around it. */
+function watchBody(
+  response: Response,
+  ended: (bytes: number) => void,
+  arrived?: () => void,
+  quiet?: () => void
+): Response {
   const body = response.body;
-  if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
+  if (body === null || NULL_BODY_STATUSES.has(response.status)) {
+    ended(0);
+    return response;
+  }
   const pieces = body.getReader();
   let cancelled = false;
+  let bytes = 0;
   const watched = new ReadableStream<Uint8Array>(
     {
       async pull(toReader) {
-        if (quiet !== undefined) arrived();
+        if (quiet !== undefined) arrived?.();
         try {
           const piece = await pieces.read();
           if (cancelled) return;
           if (piece.done) {
+            ended(bytes);
             toReader.close();
             return;
           }
-          if (quiet === undefined) arrived();
+          bytes += piece.value.byteLength;
+          if (quiet === undefined) arrived?.();
           toReader.enqueue(piece.value);
+        } catch (error) {
+          ended(bytes);
+          throw error;
         } finally {
           quiet?.();
         }
       },
       cancel(reason) {
         cancelled = true;
+        ended(bytes);
         quiet?.();
         return pieces.cancel(reason);
       },
@@ -1291,7 +1324,8 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    bodyRead: "exchange" | "caller" = "exchange"
+    bodyRead: "exchange" | "caller" = "exchange",
+    trees = true
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1309,7 +1343,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+        return await readAnswer(
+          await this.answered(path, init, undefined, timing, uploaded, undefined, trees)
+        );
       } catch (error) {
         timing?.failed();
         throw error;
@@ -1335,7 +1371,8 @@ export class DispatchApiClient {
           arrived,
           timing,
           uploaded,
-          bodyRead === "caller" ? quiet : undefined
+          bodyRead === "caller" ? quiet : undefined,
+          trees
         )
       );
     } catch (error) {
@@ -1361,7 +1398,9 @@ export class DispatchApiClient {
    *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
    *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
    *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
-   *  only once it could not be.
+   *  only once it could not be. Each attempt is one read of the read observation
+   *  (`lib/read-observation.ts`), ended with the bytes of its body as they arrive. `trees` false
+   *  asks for no display tree.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
@@ -1375,20 +1414,21 @@ export class DispatchApiClient {
     arrived?: () => void,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    quiet?: () => void
+    quiet?: () => void,
+    trees = true
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
-    // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // the display tree of every stored text it answers with (`Dispatch-Trees`), unless the read
+    // says it draws none; no other client sends it, and no other client's bytes change. It also
+    // names the page's build, which Dispatch writes on the request's log line and grants nothing
+    // by; a page with no build names none.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
       headers: [
         ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
+        ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
       ],
     } satisfies RequestInit;
@@ -1398,6 +1438,7 @@ export class DispatchApiClient {
     };
     const attempt = async (): Promise<Response> => {
       let answer: Response;
+      const observed = beginRead(path);
       try {
         const header = timing?.attempt();
         const outgoing: RequestInit =
@@ -1407,6 +1448,7 @@ export class DispatchApiClient {
             ? await this.upload(path, outgoing, progress)
             : await this.fetchImpl(path, outgoing);
       } catch (error) {
+        endRead(observed, 0);
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
         unreachable(routeOf(init.method, path));
@@ -1415,8 +1457,12 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response =
-        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
+      const response = watchBody(
+        answer,
+        (bytes) => endRead(observed, bytes),
+        arrived,
+        answer.ok ? quiet : undefined
+      );
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
@@ -1544,6 +1590,29 @@ export class DispatchApiClient {
     deadlineMs?: number | null
   ): Promise<Json200<Op<P, "get">>> {
     return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
+  }
+
+  /** One read of a route the document holds, for the read modules that each own one shape of a
+   *  page's reads: `params` fills the pattern's `{name}`s and `query` its query parameters.
+   *  `trees: false` sends no `Dispatch-Trees` header, so Dispatch adds no display tree to the
+   *  stored texts it answers; every `<field>_tree` member of the document is optional, so the
+   *  answer's type holds either form. */
+  get<P extends PathsOf<"get">>(
+    pattern: P,
+    params: PathParams<Op<P, "get">>,
+    query?: QueryParams<Op<P, "get">>,
+    options?: { trees?: boolean }
+  ): Promise<Json200<Op<P, "get">>> {
+    return this.exchange(
+      routeUrl(pattern, params, query),
+      {},
+      undefined,
+      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      undefined,
+      undefined,
+      "exchange",
+      options?.trees ?? true
+    );
   }
 
   /** The reading pane opts in only for a cold read it started in response to a row press. */
@@ -2099,6 +2168,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/answers", {}, page);
   }
 
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
+  }
+
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
    *  them, newest first, one page at a time. Needs the `person` scope. */
   listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
@@ -2297,12 +2373,16 @@ export class DispatchApiClient {
     );
   }
 
+  /** One page of a session's earlier turns before the cursor `before`, or, for
+   *  `AGENT_STREAM_HISTORY_PROBE`, the support probe, which alone sends `probesHistory`. Both
+   *  name only `before` in the query: a Dispatch refuses a query key it does not declare, and
+   *  `before` is the one key every Dispatch that serves the route declares. */
   getAgentStreamHistory(sessionID: string, before: string, signal: AbortSignal) {
     return this.read(
       "/api/v1/agents/{session_id}/stream/history",
       { session_id: sessionID },
       { before },
-      { signal }
+      { signal, ...(before === AGENT_STREAM_HISTORY_PROBE && { headers: probesHistory }) }
     );
   }
 
@@ -2387,8 +2467,7 @@ export class DispatchApiClient {
    *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
    *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
    *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
-   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
-   *  first entry whose trees would pass the limit, which this page then reads itself. */
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`). */
   getHandoffBodies(key: string, ids: readonly string[]) {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }

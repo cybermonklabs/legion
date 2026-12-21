@@ -11,12 +11,30 @@ A missing, malformed or incomplete manifest, wrong run or head, future attempt, 
 An earlier attempt of the same run and head is allowed: GitHub's rerun-failed-jobs can rerun a leg without rerunning `targets`.
 A validated empty part runs no tests and passes; the result reader itself refuses an empty requested set.
 
-`restores`, the first step after the selection's download, validates the manifest and writes step outputs of the leg's own job: `empty=true` for an empty part, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload; `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's two host-go readers, `//packages/envoy/infra:go_vet_darwin` or `//packages/envoy/infra/host:host_pulumilive_test` ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)); and `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+`restores`, the first step after the selection's download, validates the manifest and writes the step outputs of the leg's own job that `cmd_restores` in `.github/scripts/ci-leg.sh` names. Among them, one a line:
+
+- `docker`, on which `setup-bazel` starts the test Docker and the step "Check the test Docker's contract" runs its canary.
+- `empty=true` for an empty part whose entry says no `docker`, on which every restore, install and setup step skips, so an empty leg runs only `ci-leg.sh`'s steps, its checkout, its download and its upload.
+- `go-envoy-darwin-vet`, on which a test-x86_64 leg restores the envoy module's darwin vet's own build cache only for a part that holds `//packages/envoy:go_vet_darwin` ([the family](ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds)).
+- `go-envoy-infra`, on which the infra restore runs only for a part that holds one of that entry's host-go readers, which `cmd_restores` names ([the family](ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key)).
+
 `prepare` installs only what the selected tests need: user-namespace permission, checkout dependencies, tool modules and additional Postgres services; in the x86_64 image leg it builds the listener image for its readers ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 No step condition reads a part file; every other preparation decision stays inside the script.
 The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before tests can write them.
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
+
+## The build graph for the tests that read it
+
+A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
+After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
+"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
+It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
+Every other leg makes no graph, and no job uploads or downloads one.
+The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
+The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
+The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
+A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
 
 ## Restore ordering
 
@@ -39,21 +57,39 @@ Uncovered host, browser-payload, Docker/kernel and test-owned service dependenci
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
 `LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
-`ordinary` refuses a runtime.bazelrc whose SHA-256 is not the one `service` recorded, and runs with that frozen configuration.
+Both ordinary and fresh execution use this same frozen configuration.
 
 ## Execution, evidence and verdict
 
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
+`--config=ci` gives Bazel `--keep_going` (`.bazelrc`), so a failed build stops no other target of the part (a failing test never did: `--test_keep_going` is Bazel's default): the targets it does not reach still run, and those it reaches are FAILED TO BUILD. One run reports every failing test, and the verdict still fails the leg on each; a crash or an interrupt still ends the run.
 
-`evidence`, under `always()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json`, into the directory the leg uploads, since bazel-testlogs is outside it.
+`evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
 Each executed result of a Go test becomes test2json events under `ordinary/go-test-events/`, the layout `tools/bazelci/cmd/ci-test-results` reads.
 Before Bazel starts, `ordinary` writes that directory's pre-execution ledger: `bazel/invocations.jsonl`, which names the one invocation `<job>-<leg>`, and in `bazel/<job>-<leg>/` the requested labels as `targets.txt` and an empty `executed.jsonl`, so a missing or cut BEP never reads as a run that held nothing.
 `evidence` adds a copy of the BEP as `bep.json`, each executed result's events file to `executed.jsonl`, and `go-targets.txt`, the Go results the BEP configured, executed or reused.
 A Go result is a `go_test`'s, or a wrapper's whose data holds its ci-inner `go_test`, as a Go `service_test`'s does; a shell `service_test` is not one.
-A leg that runs no `bazel test` writes no ledger.
+A leg that runs no `bazel test` writes no ledger, and the daily pair's run from nothing keeps its own under `fresh/go-test-events/`.
+The upload and `verdict` run under `!cancelled()` too ([the evidence upload](#the-evidence-upload)).
+All three run after a failed test step, which is what they are for, but not once the run is cancelled: a run that a newer push replaced keeps nothing anyone reads, and each step it ran would hold the newer run's start (GitHub creates no job of the newer run until the older one ends).
+The daily pair's step, on the runs that owe it, runs under `!cancelled()` for the same reason, and with a limit of its own (`daily-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), so a full run from nothing after a cut test step still leaves the upload and the verdict their time inside the job's limit.
+The test step has a limit of its own, the leg's less its setup and `LEG_TAIL_MINUTES`, and on a run that owes the daily pair less the daily step's limit too (`targets`' output `ordinary-timeouts`, [the targets notes](ci-job-targets.md#graph-selection-and-partitioning)), and ci-leg.sh stops Bazel itself a minute before it.
+At the step's limit, and on the run's cancel, GitHub's runner sends the step's shell SIGINT, waits 7.5 s, sends SIGTERM, waits 2.5 s, and then kills that shell alone (`CancelAndKillProcessTree` in actions/runner's `ProcessInvoker.cs`, whose Linux kill is `Process.Kill()` on the one process); it signals no other process, so a Bazel client the shell started would keep its server running the tests, and the verdict's `bazel run` would wait for that server until the job's own limit cut the leg.
+In a job container (test-browser) the runner runs the step as `docker exec` and signals only that client on the host, which passes no signal in, so there the signal reaches no process of the step at all.
+So ci-leg.sh times the cut itself: its leg's entry in `selection.json` carries `step_minutes`, the step's limit, and a timer in ci-leg.sh sends it SIGUSR1 60 s (`CI_LEG_DEADLINE_MARGIN_SECONDS`) before that limit, counted from ci-leg.sh's own start, which is the step's, since the step runs it with `exec`.
+ci-leg.sh runs Bazel in the background and sends the client a SIGINT for each of the first two events, its deadline and the runner's SIGINT and SIGTERM together; each of those only cancels the run, and a third would make the client kill its server hard. The client exits 8, Bazel's interrupted. ci-leg.sh then clears its SIGUSR1 trap, so a deadline still on its way is no cut, and ends and reaps the timer; a kill of the step's shell, on a cancelled run or at the end of the runner's sequence, ends the timer with it.
+ci-leg.sh then writes `ordinary/status` as `8 cut: the leg's deadline, 60 s before the step's limit, and Bazel was interrupted`, or for a signal `8 cut: the step was signalled (SIGINT, then SIGTERM) at the step's limit or the run's cancel, and Bazel was interrupted` (a 130 or 143 is written only with `cut:` beside it), then `ordinary/wall-seconds`, and exits 1, so the step ends `failure` and the evidence, upload and verdict steps after it run, unless the run was cancelled.
+An entry with no `step_minutes` of at least 2 fails the step by name, and `targets` refuses a step limit under 2 minutes.
+A run whose shell is killed before it writes them (a lost runner, or a client still running 10 s after the runner's first signal) leaves neither `ordinary/status` nor `ordinary/wall-seconds`, and nothing needs them: `evidence` reads the BEP alone, keeps every event before a line the kill cut (`leg-evidence.test.sh`'s cut-BEP case), and with no BEP keeps nothing and exits 0; `verdict` judges the BEP, which a cut run leaves incomplete, so the leg fails, and reports the wall as unknown.
+`ci-leg.test.sh` runs the step's `run:` text from ci.yaml as the runner does (`bash -e`): the deadline alone, with no signal from outside; the runner's signals; the deadline then the runner's signals, of which two are forwarded; a plain run that leaves no process behind; and a broken copy for each part (no deadline timer, no `exec`, Bazel in the foreground with no forward, a bare `wait` under `set -e`).
+A client that takes longer than the 60 s margin to end leaves the step to its own limit. On a host leg the runner's signals arrive there, and ci-leg.sh forwards them. In the container they reach no process of the step, so the step ends at its limit with Bazel still running: the evidence and upload steps run and keep what Bazel wrote, and the verdict's `bazel run` then waits for the server until the job's limit cancels the leg. The leg ends `cancelled`, with the artifact its upload already kept. That path is not tested in the container; of the two interrupted runs measured, both clients ended about 0.1 s after their SIGINT (49882239289, 49879009811).
+A leg cut by its job's own `timeout-minutes` is `cancelled`, so it runs no step under `!cancelled()`, keeps no artifact, and its result fails `ci-ok`.
+With the test step's own limit below the job's, that takes ci-leg.sh's setup, or the steps after the test step, running past their measured bounds.
+A test's `deadline:` tag gives its leg a limit of the deadline plus setup, 15 minutes of builds and `LEG_TAIL_MINUTES`, so the test step's own limit is at least the deadline and the builds, and a hung test is ended by its own Bazel deadline, a `TIMEOUT` in the BEP of a leg that still keeps its evidence.
+The step's log holds what Bazel prints up to the cut; under `--test_output=errors` that is the output of tests that finished and failed, never of the test still running.
 
 `verdict` reads `bazel-cache verdict --command test --requested <part>` as JSON, not its exit status alone: PASS, FAIL and INCOMPLETE all return status 0 from that reader.
 Only a complete PASS for every requested label succeeds.
@@ -61,8 +97,8 @@ A FLAKY result or any failed attempt fails the leg.
 
 ## The evidence upload
 
-The upload, also under `always()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`.
-A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact.
+The upload, under `!cancelled()`, keeps the whole `leg/` directory as `bazel-bep-<job>-<leg>`; on a cancelled run it skips, with the evidence and verdict steps.
+A rerun replaces that leg's artifact with `overwrite: true`; legs not rerun keep their previous attempt's artifact, and so does a rerun leg that uploaded nothing.
 If validation fails before a new leg directory exists, no new artifact is uploaded, but the failed job still fails ci-ok.
 
 On test-arm64 and test-x86_64 a failed upload fails no leg (`continue-on-error: true`), and the step after it prints a warning that names the artifact and how its upload ended, so a missing artifact is never silent.
@@ -81,6 +117,24 @@ The largest leg artifact measured is 58 MB, `bazel-bep-test-x86_64-7` of run 496
 test-browser's upload still fails its leg: ci-ok's browser row accounting downloads every `bazel-bep-test-browser-<leg>` and fails without one (`.github/scripts/ci-ok-browser-rows.sh`), so a missing artifact there is a missing test record.
 That step shares the other legs' `with:` (the `upload-with` anchor), not their step.
 
+## The failed targets
+
+On a merge group and on the merge bot's staging run, a leg whose verdict step failed runs one more step, `Keep the failed targets` (`.github/actions/failed-targets`).
+It runs `ci-leg.sh failed-targets`, which runs `leg-failed-targets.sh` beside it: that asks `bazel query` for the source and BUILD files of `deps()` of each label the verdict did not pass, and of the tools `ci-executed.json` names, and hands them, the verdict and `ci-executed.json` to `merge-bot-check failed-targets`.
+The verdict (`bazel-cache verdict`) names each target's native status and the packages the command deleted, so the build events have one reader.
+That writes the leg's failed-target file, in the format `packages/envoy/internal/dispatch/mergebot/cause.go` defines: each failed target with its status and every repository file it reads (each symlink those paths cross, every hop of its chain, and every file under a linked directory, by the paths git records), every file ci.yaml executes among them, the packages of the checkout, and the global files whose change reaches every target (Bazel's configuration, `.bzl` files, and the files `MODULE.bazel` and its extensions read by label).
+The step uploads it alone as `bazel-failed-<check run id>`.
+A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
+A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
+So is a target the verdict does not show failing: a test that never ran (a run cut or crashed before it) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
+Under `--keep_going` a failed build leaves every other target a result, so a run whose only failures are FAILED TO BUILD can give a complete file: each target that failed to build names the members whose change reaches it, and a build failure no member reaches is one the group did not cause.
+The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`), or marks its result as one its inputs do not decide (`external`, which `service_test_tags` keeps on a service owner whose sandbox exits it takes away, since its tests still read the checkout and the host's tools). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
+The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
+
+ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
+The leg stays failed either way: the step changes no verdict.
+A pull request's run, a train, a dispatch other than the merge bot's staging run, and a leg whose verdict passed skip the step.
+
 ## Memory: what Bazel reserves for the largest actions
 
 Bazel starts a local action once the CPU and memory it reserves fit in what is left, and reserves 250 MB for an action that names nothing.
@@ -93,5 +147,15 @@ The largest actions now reserve what they were measured to use:
 - The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
+- bazel-remote, the job's remote cache server (`.github/actions/setup-bazel/remote-cache.sh`), runs outside Bazel's accounting as well. It keeps buffers for each blob read in flight (a read buffer of up to 2 MiB, gRPC's send buffer and a zstd decoder), and Bazel asks for every input a local action lacks at once, with up to 10,000 calls in flight by default. On 2026-12-17 five legs swapped and lost their runner after bazel-remote peaked at 7.1 to 10.0 GiB, with the swap full and under 1.8 GiB available at their last machine line (runs 49992365042, 49992367099, 50059635922, 50061574830 and 50078260347); the Bazel server (1.4 to 2.2 GiB), host-go compiles (up to 2.5 GiB) and links (up to 3.6 GiB) ran beside it. The start lets each Bazel command hold at most 100 calls to the cache at once (`--remote_max_connections=1` and `--remote_max_concurrency_per_connection=100`, [How many actions Bazel runs at once](ci-caches.md#how-many-actions-bazel-runs-at-once)).
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
+
+## The daily pair: the cacheable tests again from nothing
+
+On a run that owes the daily pair (the scheduled run of main, or a dispatch with `daily-comparison`), each leg runs `daily` after its ordinary run: its daily set (its tests not tagged `external` and not withheld) again from nothing, in an output base of their own with no cache, as [The daily run with no cache](ci-caches.md#the-daily-run-with-no-cache) says.
+Before starting it, the leg verifies that runtime.bazelrc still has the SHA-256 frozen by `service`.
+It compares the ordinary and the fresh BEPs with `bazel-cache daily` once.
+A leg whose daily set is empty writes `leg/daily/empty` and invokes neither the fresh run nor the comparator.
+When a daily pair is owed, the leg requires a complete PASS from both BEPs, a run from nothing no cache served (`leg/fresh/cache-hits.txt` empty) and comparator status 0.
+The artifact holds `ordinary/`, `fresh/` and `daily/` together so the comparison can be read from the actual executions, and the `daily-report` job reads every leg's.

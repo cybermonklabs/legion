@@ -12,13 +12,14 @@
 # and baseline to the module notes (`check`, or `check --exact` where
 # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
 # same golangci-lint (`prove`). It records each of those commands' statuses and fails at its end
-# when any failed; the version read, the install and the mode script fail it at once.
+# when any failed; the three version reads, the build and the mode script fail it at once.
 #
-# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request
-# fetches the commit the run checked out with its first parent. It runs under the lock
-# .github/scripts/with-legion-base.sh holds for its fetch of the change base, since Bazel runs
-# both beside each other in one checkout and two fetches with a depth into one .git at once fail.
-# golangci-lint is installed into this run's own scratch directory.
+# The mode script reads GITHUB_EVENT_NAME, which the target inherits, and on a pull request reads
+# the first parent of the commit the run checked out from the checkout, which the leg's step
+# "Fetch HEAD's and main's history, without their files" filled; it fetches nothing.
+# golangci-lint is built into this run's own scratch directory from tools/pinned/golangci-lint,
+# whose go.mod and go.sum hold its version and its modules; the check refuses that module where
+# its release is not GolangciVersion.
 #
 # Run from anywhere in the checkout, with GITHUB_EVENT_NAME set: .github/scripts/dispatch-boundary.sh
 set -euo pipefail
@@ -30,14 +31,16 @@ version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../to
 quality_cache=$(mktemp -d)
 trap 'rm -rf "$quality_cache"' EXIT
 golangci_staging=$(mktemp -d "$quality_cache/golangci-lint-install-XXXXXX")
-go_version=$(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go env GOVERSION) || true
+pinned_module=../../tools/pinned/golangci-lint
+go_version=$(cd "$golangci_staging" && GOWORK=off GOFLAGS='' go env GOVERSION) || true
 [ -n "$go_version" ] || { echo "::error::go env GOVERSION printed nothing"; exit 1; }
+pinned=$(GOWORK=off GOFLAGS='' go -C "$pinned_module" list -m -f '{{.Version}}' github.com/golangci/golangci-lint/v2) || true
+[ "$pinned" = "$version" ] || { echo "::error file=tools/pinned/golangci-lint/go.mod::this module builds golangci-lint ${pinned:-(none read)}, and tools/quality/internal/tools/golangci.go#GolangciVersion pins $version: move the two together"; exit 1; }
 golangci_dir="$quality_cache/golangci-lint-$version-$go_version"
-(cd "$golangci_staging" && GOBIN="$golangci_staging" GOWORK=off GOFLAGS='' go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version")
+GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci_staging/golangci-lint" github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 mv "$golangci_staging" "$golangci_dir"
 golangci="$golangci_dir/golangci-lint"
-lock="$(git rev-parse --absolute-git-dir)/legion-base-fetch.lock"
-mode=$(flock "$lock" ../../.github/scripts/dispatch-modules-mode.sh)
+mode=$(../../.github/scripts/dispatch-modules-mode.sh)
 status=0
 # shellcheck disable=SC2086 # the mode is `check` or `check --exact`, split on purpose
 go run ./cmd/dispatch-modules $mode || status=1

@@ -248,6 +248,7 @@ func (c *Client) Sever() {
 	if reset := severResetHook.Load(); reset != nil {
 		(*reset)()
 	}
+	markClosing(current.conn)
 	current.conn.Close()
 }
 

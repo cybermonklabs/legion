@@ -184,7 +184,14 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   labels, so they never collide with a label someone else applies.
 - **`--tier agent`** lets the owner's own sessions use it without asking, and **`--tier human`**
   sends every use to a person for approval. Both flags are required.
-- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-installations` for the
+- **`--type`** is optional. Use `github-app` for a GitHub App key, `github-app-kms` for a GitHub
+  App whose key exists only as a Cloud KMS key version, whose stored value names the App and that
+  version and no key:
+  `{"app_id": "<App id>", "kms_key_version": "projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>"}`
+  ([Concepts](/legion/broker/concepts/#a-github-app-key-in-cloud-kms)), which the broker serves
+  only once the deployment binds the secret to that version in `BROKER_KMS_APP_SECRETS`, an
+  administrator's setting ([Operate](/legion/broker/operate/)),
+  `github-installations` for the
   installation tokens a minter outside the broker stores again every few minutes, which a
   deployment writes and no person types ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-login` for an
@@ -224,7 +231,7 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   legion-envoy-v13.19.0 to the release before v16.0.0 read, and refuse; it stops no later broker
   from before the `type` tag. So once a secret carries a type, the first release that reads
   `type` is the broker's rollback floor: a rollback past it serves the secret's stored key.
-- **`--github-owners`** is required with `--type github-app` or `--type github-installations`, and
+- **`--github-owners`** is required with `--type github-app`, `--type github-app-kms` or `--type github-installations`, and
   refused with any other type. It lists the GitHub accounts the broker hands installation tokens
   over for, separated by spaces, so the
   shell quotes it: `--github-owners "acme-org ada"`. A comma is refused before anything is written.
@@ -248,11 +255,15 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   before anything is written. Whether an entry naming a service is one your deployment registers
   is the broker's to say
   ([what the broker answers after a write](#what-the-broker-answers-after-a-write)).
-- **`--scopes`** is optional, and read with `--type google-service-account` alone; with any other
-  type it is refused before anything is written. It lists the OAuth scopes the minted token
-  carries, each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by
-  spaces, so the shell quotes it: `--scopes "cloud-platform bigquery"`. Without it the token
-  carries `cloud-platform` alone. The short names keep the list inside an AWS tag value's 256
+- **`--scopes`** is optional. It is read with `--type google-service-account`, and with
+  `--type google-login` when `--owner` is a person. With any other type, or on a google-login
+  secret that no person owns, it is refused before anything is written. It lists OAuth scopes,
+  each the part of a Google scope after `https://www.googleapis.com/auth/`, separated by spaces, so
+  the shell quotes it: `--scopes "cloud-platform bigquery"`. On a google-service-account secret
+  they are the scopes the minted token carries, and without the flag the token carries
+  `cloud-platform` alone. On a person's google-login secret they are the scopes the login was
+  consented for, and the broker releases a minted token only when it carries exactly those scopes
+  and acts as the owner. The short names keep the list inside an AWS tag value's 256
   characters. A comma, a whole scope URL, a capital letter, and a scope named twice are each
   refused before anything is written. A retag that changes the list, or takes it off, ends each live
   grant of the secret, and of each profile of it with no `google` block of its own, at its next
@@ -598,6 +609,25 @@ When Slack refuses a refresh, each release is answered `MINT_FAILED`, saying the
 sign-in: run `agent-secrets secret set SLACK_MCP --slack-client-id <CLIENT_ID>`, which stores a new
 sign-in and starts a new chain.
 
+## Store your own credential in your container
+
+Where the broker's deployment declares container kinds, you store your own App key, token or
+Google login through the broker, with no grant on the store. Run it from your own shell, outside
+every agent session, on a machine logged in to the broker:
+
+```console
+$ agent-secrets container set githubtoken.ada --tier human < token.txt
+made githubtoken.ada, at human tier, at the broker AGENT_SECRETS_URL names (GCP Secret Manager)
+the broker serves githubtoken.ada now
+```
+
+The name is `<kind>.<the part of your email before its @>`; `agent-secrets` refuses a kind the
+broker does not declare, and a tier the kind does not offer, before it asks for the value. Give the
+value on standard input, or type it at the prompt. The broker writes the container with you as its
+owner and the kind's tags, and refuses another person's container (`NOT_YOUR_CONTAINER`). Running
+it again stores a new value in the same container
+([A person's container](/legion/broker/concepts/#a-persons-container)).
+
 ## Which sign-in may do what
 
 Before anything is read or written, every form asks AWS whose sign-in it holds
@@ -725,7 +755,7 @@ secret missing an owner or tier tag, name that tag too.
 
 `--type none` removes the type tag, the old `kind` tag and the `mint-service-account` tag written with it,
 `--github-owners none` removes the GitHub owners, `--requesters none` removes the list of who may
-ask, `--scopes none` removes the scopes, so the token carries `cloud-platform` alone again,
+ask, `--scopes none` removes the scopes, so a google-service-account token carries `cloud-platform` alone again and a google-login token is no longer checked,
 `--admin none` removes the administrator's mark, `--project none` removes the project, so the
 secret belongs to no project again, `--project-channels none` removes the channel limit,
 `--max-grant none` removes the max grant, and `--default-grant none` removes the opt-out. A
@@ -832,8 +862,9 @@ Where you must convert, before you store an App key or a Google login:
 - If you cannot read the log, wait at least five minutes after exit 0. That is the pod's own
   reload interval, and the wait is **the right action rather than a guarantee**: the reload is
   another listing read, and a store's listing lags a write by up to five minutes on Secrets
-  Manager and up to six hours on Secret Manager, so on Secret Manager five minutes is not a bound
-  at all. `dispatch://INFRA-375` tracks that
+  Manager and, on Secret Manager, usually by minutes and possibly by a few hours, with no maximum
+  Google states (the broker's Google driver takes six hours as its window), so on Secret Manager
+  five minutes is not a bound at all. `dispatch://INFRA-375` tracks that
   lag and the two ways to close it.
 
 Waiting costs nothing; storing early can hand the raw key to an agent through a process that still

@@ -42,9 +42,11 @@ type personNode struct {
 	// (personNodeTitleTrees), and absent otherwise and for an empty title. TitlePiece is whether
 	// Title is read as a piece of the node's text, a U+FEFF it starts with being its first
 	// character, rather than as the whole text it starts (refs.FirstLineWithin): the rule the
-	// title was cut by, carried to the read of TitleTree. No answer carries it.
+	// title was cut by, carried to the read of TitleTree. The page read sends it only beside
+	// TitleTree, so the page reads the title's references by the rule the tree was read by, and a
+	// caller that asked for no trees reads the bytes it read before.
 	Title      string                   `json:"title"`
-	TitlePiece bool                     `json:"-"`
+	TitlePiece bool                     `json:"title_piece,omitempty" description:"True where title is a piece of the node's text rather than its start, so a U+FEFF it starts with is its first character, as title_tree reads it. Absent where title starts the node's text, whose one leading U+FEFF is a byte order mark. Sent only beside title_tree, for a caller that sent Dispatch-Trees: 1."`
 	TitleTree  displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
@@ -445,4 +447,8 @@ func personNodeTitleTrees(rows []personNode, trees bool) {
 			reader.firstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)
 		}
 	})
+	for index := range rows {
+		row := &rows[index]
+		row.TitlePiece = row.TitlePiece && len(row.TitleTree) != 0
+	}
 }

@@ -5,7 +5,10 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3
-  jq -nr --argjson names "$names" --arg module "$module" '
+  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
+  # from a file.
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    $names[0] as $names |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
@@ -27,6 +30,27 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_nats_server <dir>: puts at <dir>/nats-server the nats-server release CI pins for this
+# machine's architecture, with the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
+# set), fetches the release tarball from its primary under the row's max_time, falls back to its
+# second source, refuses a tarball of another digest, and takes the binary out of it.
+# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
+# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
+# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
+# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
+# What it says goes to standard output where it succeeds and to standard error where it fails.
+daemon_go_nats_server() {
+  local dir=$1 said fetch
+  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
+  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
+    printf '%s\n' "$said" >&2
+    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+    return 1
+  fi
+  printf '%s\n' "$said"
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
   local -a verdict_rows=() step_codes=()
@@ -38,6 +62,20 @@ daemon_go_main() {
   export DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
+  # The leak guard's push tests record with LEGION_PREPUSH_STRACE: the install-strace build that the
+  # client copied into the Job's input. It is set only once the copy has the digest the client read
+  # beside that build.
+  local strace
+  strace=$(jq -c '.prepush_strace // empty' "$config")
+  if [ -n "$strace" ]; then
+    gcloud storage cp "$(jq -r '.object + "#" + .generation' <<<"$strace")" "$scratch/bin/prepush-strace"
+    if ! printf '%s  %s\n' "$(jq -r '.sha256' <<<"$strace")" "$scratch/bin/prepush-strace" | sha256sum --check --status; then
+      echo "the prepush strace recorder is not the build of sha256 $(jq -r '.sha256' <<<"$strace") that the client read" >&2
+      return 3
+    fi
+    chmod 0555 "$scratch/bin/prepush-strace"
+    export LEGION_PREPUSH_STRACE="$scratch/bin/prepush-strace"
+  fi
   legion-testpg ensure
   local pg_bin pg_user rolsuper max_connections max_prepared_transactions
   pg_bin=$(pg_config --bindir)
@@ -46,12 +84,12 @@ daemon_go_main() {
     -c 'ALTER ROLE legion_test SUPERUSER'
   legion-testpg stop
   "$pg_bin/pg_ctl" --pgdata "$LEGION_TESTPG_DIR/data" --log "$LEGION_TESTPG_DIR/server.log" --wait --timeout 120 \
-    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
+    --options "-p 5433 -k $LEGION_TESTPG_DIR/sockets -c listen_addresses=127.0.0.1 -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c shared_buffers=256MB -c shared_preload_libraries=pg_textsearch -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c wal_level=minimal -c max_wal_senders=0" start
   rolsuper=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'select rolsuper from pg_roles where rolname = current_user')
   max_connections=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_connections')
   max_prepared_transactions=$(psql "$LEGION_TEST_PG_DSN" -XAtq -v ON_ERROR_STOP=1 -c 'show max_prepared_transactions')
   [[ $rolsuper = t && $max_connections =~ ^[0-9]+$ && $max_prepared_transactions =~ ^[0-9]+$ ]] &&
-    [ "$max_connections" -ge 1039 ] && [ "$max_prepared_transactions" -ge 10 ] || {
+    [ "$max_connections" -ge 1055 ] && [ "$max_prepared_transactions" -ge 10 ] || {
       echo "invalid PostgreSQL settings: rolsuper=$rolsuper max_connections=$max_connections max_prepared_transactions=$max_prepared_transactions" >&2
       return 3
     }
@@ -64,7 +102,7 @@ daemon_go_main() {
   local -a package_parallel=()
   if [ "$(jq -r '.nats' "$config")" = true ]; then
     package_parallel=(-p 1)
-    GOBIN="$scratch/bin" go install github.com/nats-io/nats-server/v2@v2.15.3
+    daemon_go_nats_server "$scratch/bin" || return 3
     # The log exists before the start: the server's own redirect opens it in the background child,
     # which can run after the first grep below, and grep then says on stderr that it has no file.
     : >"$out/nats.log"
@@ -97,7 +135,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }

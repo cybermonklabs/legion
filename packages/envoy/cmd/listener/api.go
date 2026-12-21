@@ -279,17 +279,6 @@ func writeNATSError(w http.ResponseWriter, err error, status int, message string
 // which envoy-client's isBusUnanswered reads to tell this 503 from any other.
 const busUnansweredPrefix = contracts.BusUnansweredPrefix
 
-// publishDeniedPrefix opens the body of every answer this listener gives a publish the NATS server
-// refused under its connection's own publish permissions, so one string matches in a test, in a
-// deployed log filter and in the Legion daemon, whose notify.HTTPPublisher finishes a notice on a
-// 403 whose error opens with its copy of this string (publishDeniedPrefix,
-// packages/daemon/internal/notify/notify.go). Rewording it turns that denial back into a notice the
-// daemon retries without a cap, holding the architect's later notices behind it. It is
-// deliberately not busUnansweredPrefix: the bus answered this publish, and answered it with a
-// denial, so "the message bus did not answer" would be false of it, and the operator reading it
-// would go looking for an outage instead of for the grant that forbids the subject.
-const publishDeniedPrefix = "envoy: the message bus denied the publish under this listener's own permissions"
-
 // streamFullPrefix opens the body of every answer this listener gives a send or publish the stream
 // refused because it holds its byte limit (bus.ErrStreamFull: ENVOY_STREAM_MAX_BYTES with
 // DiscardNew), so one string matches in a test and in a deployed log filter. It is deliberately not
@@ -394,10 +383,10 @@ const grantGuardPrefix = "envoy: the role grant guard refused the claim because 
 //
 // A message the stream already held whose stored copy could not be read (errStoredCopyUnread) is
 // answered ahead of the denial and the bus-unavailable answers, a 503 with Retry-After under
-// storedCopyUnreadablePrefix, whatever the read met: its error names a read's cause in its text
-// and wraps none of it, so a read the server denied is not the publish's 403, and the stored
-// message is not lost to a refusal no retry gets past. The body carries the reason once, after the
-// prefix, without the sentinel's own words. A read that met a NATS reconnect is this 503 too, and
+// storedCopyUnreadablePrefix, whatever the wrapped read error was: this case precedes a denial,
+// so a read the server denied is not the publish's 403, and the stored message is not lost to a
+// refusal no retry gets past. The body carries the reason once, after the prefix, without the
+// sentinel's own words. A read that met a NATS reconnect is this 503 too, and
 // not the bus-unavailable one: its reason says `bus: NATS is reconnecting`, as the read's own
 // error does (bus.Client.NextStoredMessage). A late role forward that cannot be confirmed
 // (errLateFrameUnsettled) gets the same response under lateFrameUnsettledPrefix and always
@@ -418,7 +407,7 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		return writeRetryableStoredError(w, err, errStoredCopyUnread, storedCopyUnreadablePrefix, mayHaveStored(err))
 	}
 	if errors.Is(err, bus.ErrPublishDenied) {
-		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", publishDeniedPrefix, err))
+		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
 	stored, full, inProcess := mayHaveStored(err), errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
@@ -865,7 +854,7 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // bounds they take through sendRequestBound, the HTTP server's write timeout (newHTTPServer) and
 // the bus clients' request wait (listenerRequestWaitOptions: what bus.WithRequestWait names)
 // outlast every guard that runs the rows on a loaded node: the 30-minute deadline of cmd/listener's
-// race targets, listener_test and listener_group1_test (deadline = 1800 in its BUILD.bazel), and a
+// race targets, listener_test and its parts (deadline = 1800 in its BUILD.bazel), and a
 // guard raised past 2 h moves the alone rigs' value. No verdict reads the overridden value. It is
 // empty in every other build, and a build that
 // set it to no positive duration stops at the start.
@@ -906,9 +895,10 @@ func boundScaledTo(bound, budget time.Duration) time.Duration {
 // in a build whose budget is shorter (shortBudgetListenerBinary), whose clients keep the bus's own
 // waits. listenerDialOptions hands them to every bus client the listener connects (after
 // natsStart.options' storeRequestWaitBuild wait, so they win in the alone rigs). They reach the
-// waits bus.WithRequestWait names, and neither a JetStream context a package opens on the client's
-// connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a deadline
-// the bus arms from bus.RequestTimeout itself.
+// waits bus.WithRequestWait names, the default of each jetstream handle the bus opens on the
+// client's connection among them (bus.WithJetStreamDefaultTimeout), and neither a JetStream
+// context a package opens on that connection with a MaxWait of its own (store.Open,
+// session.OpenSessionRegistry) nor a deadline the bus arms from bus.RequestTimeout itself.
 func listenerRequestWaitOptions() []bus.ConnectOption {
 	if listenerSendRequestBudget <= sendRequestBudget {
 		return nil
@@ -941,9 +931,15 @@ const senderStampReadTimeout = 1 * time.Second
 // A stale cache, or a read that does not answer while a reconnect or a write holds nats.go's lock,
 // gives no 413: the route goes on to its usual answers. The size check before each send (bus
 // checkEnvelopePayload, answered through writeNATSError) still refuses such an envelope, and bytes
-// added later by the sender stamp and a keep's headers.
-func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope) bool {
-	err := d.client.TooLargeToPublish(ctx, item)
+// added later by the sender stamp and a keep's headers. byKey is whether the route will publish the
+// envelope under the message id of its own dedupe key (a request that names its key), which the
+// check then measures (bus.Client.TooLargeToPublishByKey).
+func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+	check := d.client.TooLargeToPublish
+	if byKey {
+		check = d.client.TooLargeToPublishByKey
+	}
+	err := check(ctx, item)
 	if err == nil {
 		return false
 	}
@@ -1080,11 +1076,16 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if caller, ok := brokerCaller(r); ok && caller.Delegated &&
+			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "") {
+			record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, delegationOnlyRefusal())
+			return
+		}
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role != "")
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, request.Role)
 		if refused {
 			return
 		}
@@ -1134,7 +1135,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
 			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
@@ -1310,7 +1311,13 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		// A send that names its idempotency_key is stored once under it whatever the key's form, so
+		// a caller answered 503 maybe_stored that sends again under that key is answered the copy
+		// the first send stored (listenerwire.CodeMaybeStored).
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if body.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
@@ -1620,22 +1627,25 @@ func refuseDispatchPost(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return true
 }
 
-// publisherLanes are the two lanes of notifications.> that one publisher alone writes, each with
+// publisherLanes are the three lanes of notifications.> that one publisher alone writes, each with
 // the source that publisher alone writes under and the publisher the route's refusals name. The
 // Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
-// deciding review from an event on GitHub's lane; Envoy's clients show an envelope of source
-// dispatch as Dispatch's delivery and one of source github as GitHub's event
+// deciding review from an event on GitHub's lane; a reader of the CI lane (contracts.CITopicPrefix)
+// takes each workflow_job and workflow_run there as GitHub's body; Envoy's clients show an
+// envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's event
 // (packages/envoy-client's delivery.ts and dispatch-subscribe.ts). The publish deny of every
-// other user's grant refuses a direct publish on either lane (packages/envoy/natsgrant,
-// dispatchLane and githubLane), and no grant reads an envelope's source. No grant can refuse a
-// caller of this route on the two listeners whose own user holds a lane: the listener beside
-// envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher writes
-// its lane straight to NATS, so no caller of this route needs either lane, nor either source but
-// Dispatch, for its delivery of a post and for a role publish that asks for a keep time
-// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal).
+// other user's grant refuses a direct publish on each lane (packages/envoy/natsgrant,
+// dispatchLane, githubLane and ciLane), and no grant reads an envelope's source. No grant can
+// refuse a caller of this route on the two listeners whose own user holds a lane: the listener
+// beside envoy-dispatch, which shares Dispatch's user, and the webhook listener. Each publisher
+// writes its lane straight to NATS, so no caller of this route needs any of the lanes, nor either
+// source but Dispatch, for its delivery of a post and for a role publish that asks for a keep time
+// (refuseDispatchPost, parseKeepFor, publisherSourceRefusal). A Legion daemon's token may ask for a
+// keep time too, under no source of a publisher's: a keep time makes no publish Dispatch's.
 var publisherLanes = []struct{ prefix, source, publisher string }{
 	{bus.DispatchTopicPrefix, "dispatch", "Dispatch"},
 	{contracts.GithubTopicPrefix, "github", "the listener that receives GitHub's webhook"},
+	{contracts.CITopicPrefix, "github", "the listener that receives GitHub's webhook"},
 }
 
 // publisherSourceRefusal is why a message under source, a source one publisher alone writes under
@@ -1652,8 +1662,8 @@ func publisherSourceRefusal(source string) string {
 }
 
 // publishHandler rejects a body under a source one publisher alone writes (publisherSourceRefusal),
-// on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane and
-// GitHub's lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
+// on every topic, agent-targeted topics (must use /v1/messages/send instead), Dispatch's lane,
+// GitHub's lane and the CI lane (publisherLanes), every Legion wake subject (bus.IsLegionWakeSubject) and the
 // listener's own lanes, the kept, resume and takeover ones, and sends the envelope. A role topic
 // is forwarded to its holder, answered once confirmed or when publishDeliveryWindow from the
 // request's arrival has passed
@@ -1672,15 +1682,15 @@ func publisherSourceRefusal(source string) string {
 // sequential (dispatch-<event id>), so a caller that chose one could make a host drop the real
 // event it names. The dispatch envelopes this route takes are Dispatch's delivery of a post and a
 // role publish that asks for a keep time, each from Dispatch's own principal (refuseDispatchPost,
-// parseKeepFor), and Dispatch never needs this route's key:
+// parseKeepFor, publisherSourceRefusal), and Dispatch never needs this route's key:
 // its outbox publishes to the bus directly and its sends go through /v1/messages/send, whose key
 // is the listener's. Like the send route, it answers through record, which writes this route's one
 // line per request with the answer; a confirmed send answers through it too.
 //
-// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat whose
-// dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent), such as one under the
-// same idempotency_key the shared transport mints, which the route makes the minted dedupe key
-// publish.<key>, and so the same message id - stored nothing new, and is answered 200 with
+// A publish to a topic the stream captures that the stream answers as a duplicate - a repeat under
+// the same idempotency_key, which the route makes the dedupe key publish.<key> and publishes under
+// that key's message id whatever its form (bus.PublishAckByKeyOn), or one whose dedupe key names
+// its event (contracts.DedupeKeyNamesTheUpstreamEvent) - stored nothing new, and is answered 200 with
 // duplicate and the copy the stream holds, read back at the sequence the verdict named
 // (publishHeld), as the send route answers its own repeat: never the envelope built for the
 // repeat, whose event_id no stored message carries. A copy that cannot be read is the 503 with
@@ -1709,9 +1719,11 @@ func publisherSourceRefusal(source string) string {
 // (roleSend.keepTellsNobody). Both are answered that 404. ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1
 // (listenerDeps.keepRoleWithoutSourceSession) keeps such a send all the same and answers 202, for
 // a daemon of an earlier release, and its copy ends telling no one. Dispatch's delivery of a post
-// (dispatch_post, refuseDispatchPost) and a send that asks for a keep time (keep_for,
-// parseKeepFor) are kept whatever that setting says, though they name no source session: the
-// walk tells Dispatch of their copies' ends with an expiry notice instead. A Dispatch of an
+// (dispatch_post, refuseDispatchPost) and Dispatch's send that asks for a keep time under source
+// dispatch (keep_for, parseKeepFor) are kept whatever that setting says, though they name no
+// source session: the walk tells Dispatch of their copies' ends with an expiry notice instead. A
+// Legion daemon's keep time is no such exception: its publish names its own session, or it is
+// refused that 404 like any other. A Dispatch of an
 // earlier release sends neither field, and its publish under source dispatch is the 400 naming
 // source every publish under a publisher's source gets. A publish that an earlier listener
 // refuses for naming no source session still gets that 404, since it ignores these fields. A
@@ -1742,7 +1754,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, isRole)
+		keepRole := ""
+		if isRole {
+			keepRole = lane
+		}
+		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, keepRole)
 		if refused {
 			return
 		}
@@ -1762,11 +1778,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// reads a message under either as that publisher's, so the route takes neither from any
 		// caller, on any topic. Of the refusals of the topic, only those of a field that needs a
 		// role topic (keep_for, connected_only, dispatch_post) answer before this one. The
-		// publishes under source dispatch it takes are Dispatch's own: its delivery of a post,
-		// which refuseDispatchPost took from Dispatch's own principal alone above, and a role
-		// publish with a keep time, whose keep_for parseKeepFor took from that principal alone
-		// above too. Source github is refused whatever the body carries.
-		takenFromDispatch := request.Source == "dispatch" && (request.DispatchPost != nil || keepFor > 0)
+		// publishes under source dispatch it takes are Dispatch's own, from Dispatch's verified
+		// principal alone: its delivery of a post, which refuseDispatchPost took from that
+		// principal above, and a role publish with a keep time. A Legion daemon's token may ask
+		// for a keep time too (parseKeepFor), and that makes no publish Dispatch's: its source
+		// dispatch is refused here. Source github is refused whatever the body carries.
+		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
+		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
 		if !takenFromDispatch {
 			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
@@ -1796,10 +1814,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
 			return
 		}
-		// Dispatch's lane and GitHub's lane are refused by name, as the agent topics are: the Legion
-		// daemon acts on an event there as its publisher's own, and on the listener beside
-		// envoy-dispatch and on the webhook listener no grant refuses a caller of this route the
-		// lane (publisherLanes).
+		// Dispatch's lane, GitHub's lane and the CI lane are refused by name, as the agent topics
+		// are: a reader of each takes an event there as its publisher's own, and on the listener
+		// beside envoy-dispatch and on the webhook listener no grant refuses a caller of this route
+		// the lane (publisherLanes).
 		for _, lane := range publisherLanes {
 			if strings.HasPrefix(request.Topic, lane.prefix) {
 				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
@@ -1890,7 +1908,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item) {
+		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "") {
 			return
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads
@@ -1968,7 +1986,15 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
+		// A publish that names its idempotency_key is stored once under it whatever the key's form,
+		// as a send is. An explicit dedupe_key keeps the event id's message id (envelopeMsgID): the
+		// daemon's state message names its outbox row there, a sequence of its own store, which a
+		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
+		// store's new message as the old one's repeat.
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if request.IdempotencyKey != "" {
+				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
+			}
 			return d.client.PublishAckOn(ctx, item, jetStream)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
@@ -2979,7 +3005,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// refreshing the entry. One registration per session id is a non-goal, and a process that
 		// wants a registration of its own registers (POST /v1/sessions/subscribe). A leader read that
 		// did not answer is the bus-unavailable 503, so a hiccup never wipes a session's projects.
-		prior, own, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
+		//
+		// registeredAt is the registration time the refresh left on the session's record, and the
+		// claim below is stamped at it (store.RoleClaimRequest.RegisteredAt says why).
+		prior, own, registeredAt, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true, registeringProjects(r))
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
@@ -3201,6 +3230,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				SessionID:           body.SessionID,
 				MachineID:           machineID,
 				ClientInstanceID:    claimantInstanceID,
+				RegisteredAt:        registeredAt,
 				Role:                body.Role,
 				PreviousSessionID:   previous,
 				Soft:                body.Soft,
@@ -3702,13 +3732,18 @@ func planWithoutLeftOut(sessionID string, plan store.InterestPlan) (store.Intere
 const registrationPlanAttempts = 3
 
 // registeredSession is what a registration that answers left behind: the interest row stored,
-// the plan that decided it — whose Roles the warnings are read against — and the session's
-// consumer. A registration whose session entry was not written leaves none of it
-// (sessionEntryWriteError, listenerDeps.registerPass).
+// the plan that decided it — whose Roles the warnings are read against — the session's consumer,
+// and the registration time its entry's write stamped. A registration whose session entry was not
+// written leaves none of it (sessionEntryWriteError, listenerDeps.registerPass).
 type registeredSession struct {
 	row      store.Interest
 	plan     store.InterestPlan
 	delivery sessionDeliveryOutcome
+	// registeredAt is the registration time (session.SessionEntry.UpdatedAt) the session entry's
+	// write stamped (session.SessionRegistry.PutWithin), the time a role lookup judges the
+	// session by, which the registration's renewal stamps on the claims it renews
+	// (store.Registry.RenewRoleClaims).
+	registeredAt int64
 	// dropped is the topics the edge's hold took out of that plan (edgeTopicHold.holdPlan):
 	// topics of the stored row the session may not follow there, which the row and the filter
 	// no longer hold and the answer's warnings name. It is empty on every other listener.
@@ -3763,16 +3798,17 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // window undelivered.
 //
 // Nothing a pass answers carries into the next, save the gap: a pass that can give no consumer
-// answers none, and that answer stands (sessionDelivery.register). The gap is the one thing this
-// loop keeps of its own, because only the pass that creates the consumer is told its start fell
-// below the stream's first sequence (bus.SessionConsumers.Ensure): a pass that is given no
-// consumer answers nothing at all, and a pass that finds the consumer already made answers a gap
-// of false (sessionDelivery.consumerFor). The flag starts false, is read out of each pass's
-// answer and never back out of it, and the loop sets it on the answer of the pass that answers,
-// which is the answer this registration returns. It holds within this registration's passes
-// alone: the session's next registration finds the consumer there and is told no gap, so this
-// answer is the only one telling the session that messages it would have been delivered are
-// gone.
+// answers none, and that answer stands (sessionDelivery.register). The loop keeps the gap because
+// only the pass that creates the consumer is told its start fell below the stream's first sequence
+// or was clamped from past its end (bus.SessionConsumers.Ensure). A later pass finds the consumer
+// already made and reports neither. A resume point naming another stream, or one of this stream
+// past its end, is answered a gap on every pass, whether it creates the consumer or finds it
+// (sessionDelivery.consumerFor).
+// The flag starts false, is read out of each pass's answer and never back out of it, and the loop
+// sets it on the answer of the pass that answers, which is the answer this registration returns.
+// The loop keeps it within this registration's passes alone: the session's next registration
+// finds the consumer there and is told no gap unless its resume point names another stream or is
+// past the stream's end.
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -3829,6 +3865,10 @@ func (d *listenerDeps) registerSession(
 	// The gap any pass of this registration found, which the answer below carries whichever pass
 	// answers.
 	gap := false
+	// The delivery warnings any pass of this registration was given - the failure of the
+	// session's last create, which the pass that creates the consumer again carries
+	// (keptCreate) - which the answer below carries whichever pass answers, as it carries the gap.
+	var deliveryWarnings []string
 	// Whether a pass of this registration sent a consumer call, which is the call that sets the
 	// filter: what the settle below holds to the bucket's newest row.
 	filtered := false
@@ -3914,17 +3954,19 @@ func (d *listenerDeps) registerSession(
 		// plan's.
 		filtered = true
 		// The gap is read out of each pass's answer and never back out of it: only the pass
-		// that creates the consumer is told of a gap, and a later pass finds the consumer
-		// already made and answers none (sessionDelivery.consumerFor).
+		// that creates the consumer is told its start was below the stream's first sequence or
+		// clamped from past its end; a later pass reports neither (sessionDelivery.consumerFor).
 		if registered.delivery.answer != nil && *registered.delivery.answer.Gap {
 			gap = true
 		}
+		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		// A pass that answers carries no error (listenerDeps.registerPass), so the switch
 		// below is left every error there is, the entry write's among them.
 		if answeredPass {
 			if registered.delivery.answer != nil {
 				registered.delivery.answer.Gap = &gap
 			}
+			registered.delivery.warnings = deliveryWarnings
 			registered.leftOut = leftOut
 			answered = true
 			return registered, nil, nil
@@ -4034,7 +4076,7 @@ func (d *listenerDeps) registerPass(
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped)
 	defer func() { unlock() }()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -4084,9 +4126,11 @@ func (d *listenerDeps) registerPass(
 	// The gap mark the session is owed (session.SessionEntry.RepositoryGap) is the write's own to
 	// carry over from the entry it replaces, read at the revision it writes over
 	// (session.SessionRegistry.PutWithin), so a registration never clears a mark no frame has
-	// carried, also one another listener set after this listener's copy last read the entry.
+	// carried, also one another listener set after this listener's copy last read the entry. The
+	// registration time the write stamped is kept for the renewal (registeredSession.registeredAt).
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects)
-	if err := d.sessions.PutWithin(locked, body.SessionID, entry); err != nil {
+	entry.AdmissionToken = id.New()
+	if registered.registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
 		// answers nothing: the error is the registration's. The caller's switch over it returns
@@ -4095,7 +4139,10 @@ func (d *listenerDeps) registerPass(
 		// pass again, the entry write with it.
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
-	if outcome.relayed() {
+	// A pass answered while its session's consumer create is still in flight confirms nothing: the
+	// repair would find no consumer and send a second create. The create's landing makes that
+	// repair once it lands, under the same lock (sessionDelivery.land).
+	if outcome.relayed() && !outcome.creating {
 		// The write stands whatever the client does with the answer, so the consumer this
 		// entry promises is confirmed on a context the client's own cannot cancel, as the
 		// consumer delete of a deregistration is (sessionDelivery.deleteAfterAnswer). The
@@ -4307,7 +4354,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
 				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
-			writeJSON(w, refusal.status, refusal)
+			writeJSON(w, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason})
 			return
 		}
 		// The registration writes the session's entry under the lock it holds, and a write the
@@ -4434,7 +4481,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		warnings = append(warnings, d.registry.LegacyTopicWarnings(body.SessionID, stored)...)
-		if delivery.relayed() {
+		warnings = append(warnings, delivery.warnings...)
+		// A session whose consumer create is still in flight is relayed once that create lands
+		// (sessionDelivery.land), so delivery waits for the consumer.
+		if delivery.relayed() && !delivery.creating {
 			// The mark tells it which of its runs restarted after this registration: those
 			// need no restart for its epoch (sessionRelays.apply); and which pause the
 			// registration ends at once: one on a frame sent before it (relayRun.waitPause),
@@ -4443,9 +4493,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		// The registration is this process's heartbeat, so it is where the claims it holds
 		// say they are still held: every claim naming this session and this client instance
-		// is stamped renewed, and a claim that names no process at all is adopted by the
-		// first registration of the session holding it that states a process, while no
-		// registration that states none has renewed it (store.RoleClaim.RenewedWithoutProcess).
+		// is stamped renewed at the registration time the entry's write stamped
+		// (registeredSession.registeredAt, store.Registry.RenewRoleClaims), and a claim that
+		// names no process at all is adopted by the first registration of the session holding
+		// it that states a process, while no registration that states none has renewed it
+		// (store.RoleClaim.RenewedWithoutProcess).
 		// A registration stating no process renews the claims of this session that name none
 		// and adopts nothing, so the claim of a client that states none ages out for nobody
 		// while it runs. The renewal comes after the records above, so it never costs them,
@@ -4476,7 +4528,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// At the edge the renewal is held to the token's projects as a new claim is
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole)
+		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.holdsRole)
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
 			slog.Any("roles", renewal.Set),
@@ -4528,7 +4580,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// record first, fenced on the admission above, and the registration's "listener subscribe"
 		// line just before its 200; its comment states the rule every answer of this route keeps,
 		// and why every 200 is answered there and no refusal is.
-		answerRegistration(w, r, d, admission, session.KnownSession{
+		answerRegistration(w, r, d, budgetEnds, admission, session.KnownSession{
 			SessionID:    body.SessionID,
 			Title:        body.Title,
 			Capabilities: body.Capabilities,
@@ -4559,6 +4611,27 @@ func knownRecordWriteBound() time.Duration {
 	return max(knownRecordWriteTimeout, sendRequestBound(knownRecordWriteTimeout))
 }
 
+// knownRecordRetryFirst is the pause before a registration writes its known-session record again
+// after an attempt that no answer settled (answerRegistration); each later pause doubles the one
+// before, up to knownRecordRetryMax. knownRecordLeaderRead is the end of the record's window that
+// a retry's write leaves to the read of the bucket's leader after it, so that read always has time
+// of its own. knownRecordAttempts bounds the attempts as well, so a clock that does not move in a
+// test still ends the retries.
+const (
+	knownRecordRetryFirst = 100 * time.Millisecond
+	knownRecordRetryMax   = 400 * time.Millisecond
+	knownRecordLeaderRead = 250 * time.Millisecond
+	knownRecordAttempts   = 5
+)
+
+// knownRecordUnsettled reports whether err, a registration's failed write of its known-session
+// record, is one that no answer settled: not a store answer, not a compare-and-swap the record
+// moved under, and not a bucket that is not open. Such a write may have landed with its answer
+// lost, or may land when sent again.
+func knownRecordUnsettled(err error) bool {
+	return err != nil && !storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince) && !errors.Is(err, session.ErrKnownSessionsUnavailable)
+}
+
 // answerRegistration is the one place subscribeHandler answers a registration it accepted: it
 // writes record, the session's known-session record with the topics the registration stored and
 // the principal it presented, logs the registration's "listener subscribe" line from body, the
@@ -4574,6 +4647,19 @@ func knownRecordWriteBound() time.Duration {
 // budget, and a write that shared it would then never be sent (bus.BoundedOn starts no call on a
 // context that has ended) while the registration is answered 200 (dispatch://INFRA-3149), so the
 // write is bounded on its own (knownRecordWriteTimeout).
+//
+// A first attempt that no answer settled (knownRecordUnsettled) - one that ran out of its bound or
+// lost its connection, as through a reconnect - is sent again after a pause
+// (knownRecordRetryFirst, doubling to knownRecordRetryMax), within what is left of the record's
+// window: the registration's budget, which ends at budgetEnds, and the write's own bound after it.
+// So the first attempt keeps its full bound, and the whole answer stays within the budget plus
+// that bound (4.5 s). A retry is made only while the window still holds its pause, a write and
+// the leader read after it (knownRecordLeaderRead), so that read is never left with no time, and
+// at most knownRecordAttempts attempts are made. A retry is the same compare-and-swap at the
+// admission's revision (session.KnownSessions.RecordRegistrationAgainWithin), so a record written
+// since is never written over. One the record moved under because an earlier attempt landed with
+// its answer lost finds the leader naming this registration's principal, and is answered as the
+// first exception below: the 200 with the write's WARN.
 //
 // The record names the principal of the credential this registration presented
 // (requestPrincipal), none included, which a claim naming this session as the one it replaces is
@@ -4639,16 +4725,42 @@ func knownRecordWriteBound() time.Duration {
 // and the line before its 200 as every other does; and a refusal - the delivery refusals, the 503s
 // above, and any refusal added later - must not, so a refused registration writes no record of a
 // session it did not register and no line of a registration the listener did not take.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, logger *logging.Logger) {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, body *listenerwire.SubscribeRequest, logger *logging.Logger) {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
+	// answered is the context of the last attempt, which says whether that attempt's answer came
+	// in time (writeStoreError).
+	answered, cancelRetry := ctx, context.CancelFunc(func() {})
+	defer func() { cancelRetry() }()
+	final := budgetEnds.Add(knownRecordWriteBound())
+	pause := knownRecordRetryFirst
+	for attempt := 2; attempt <= knownRecordAttempts && knownRecordUnsettled(err); attempt++ {
+		if final.Sub(d.clk().Now()) < pause+knownRecordRetryFirst+knownRecordLeaderRead {
+			break
+		}
+		logger.Warn("listener known-session record write sent again: no answer settled the attempt before",
+			slog.String("session_id", record.SessionID), slog.Int("attempt", attempt), slog.String("retry_in", pause.String()), slog.String("error", err.Error()))
+		// The pause is on the real clock: it bounds nothing, and final, on the route's clock,
+		// bounds the attempt after it.
+		if clock.Real().Sleep(r.Context(), pause) != nil {
+			break
+		}
+		cancelRetry()
+		var readCtx context.Context
+		readCtx, cancelRetry = d.clk().WithDeadline(r.Context(), final)
+		writeCtx, cancelWrite := d.clk().WithDeadline(readCtx, final.Add(-knownRecordLeaderRead))
+		err = d.known.RecordRegistrationAgainWithin(writeCtx, readCtx, admission, record)
+		cancelWrite()
+		answered = readCtx
+		pause = min(2*pause, knownRecordRetryMax)
+	}
 	switch {
 	case err == nil:
 	case errors.Is(err, session.ErrKnownSessionsUnavailable):
 		answer.Warnings = append(answer.Warnings, knownBucketNotOpenWarning)
 		warnKnownBucketNotOpen(logger, d.clk().Now(), record.SessionID)
-	case errors.Is(err, session.ErrRecordStands) && storeAnswer(err):
+	case errors.Is(err, session.ErrRecordStands) && (storeAnswer(err) || errors.Is(err, session.ErrRecordWrittenSince)):
 		logger.Warn("listener known-session record not written; the record that stands names this registration's principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 	case errors.Is(err, session.ErrPrincipalUnrecorded) && (errors.Is(err, session.ErrRecordWrittenSince) || storeAnswer(err)):
@@ -4660,10 +4772,11 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	default:
 		logger.Warn("listener known-session record not written; the registration is refused with the store's answer",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
-		writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+		writeStoreError(answered, w, err, http.StatusServiceUnavailable)
 		return
 	}
 	logger.Info("listener subscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics), slog.Int("port", body.Port), slog.Bool("self_subscribed", body.SelfSubscribed), slog.String("dir", body.Dir), slog.String("plugin", body.Plugin), slog.String("plugin_version", body.PluginVersion), slog.String("host", body.Host), slog.String("client_instance_id", body.ClientInstanceID))
+	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
 	writeJSON(w, http.StatusOK, answer)
 }
 

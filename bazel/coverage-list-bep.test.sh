@@ -7,9 +7,11 @@
 # the targets job's manifest (.github/scripts/leg_selection.py, whose contract
 # leg_selection.test.sh holds): a started leg it lacks, or one short of its invocation or
 # empty-part record, an artifact of a job the run did not start, another run's manifest and a call
-# without --run are refused; --from-graph puts each test in its class's unit and holds what each
-# wrapper runs (a deadline's src, a Go wrapper's inner test, a service owner's inner test or
-# harness).
+# without --run are refused; a pull request's run whose newest gate record
+# (ci-gate-<attempt>/gate.json) tested nothing covers nothing, and the same run without that record
+# is refused as partial; --from-graph puts
+# each test in its class's unit and holds what each wrapper runs (a deadline's src, a Go wrapper's
+# inner test, a service owner's inner test or harness).
 #
 # The fixture under testdata/coverage-list/bep/ is a pull-request run (`gh run download
 # 47158748266 -p 'bazel-bep-text-checks-*'`): the two legs of text-checks, each bep.json cut to its
@@ -21,9 +23,10 @@
 # manifest's SHA-256); ci-targets/selection.json, the manifest the targets job writes for such a run
 # (a pull request starts all three test jobs), written here by hand; query.jsonl, `bazel query
 # --output=streamed_jsonproto` of those targets at the head, each
-# rule cut to its name, rule class, srcs, data and args. The checkouts and graphs each case reads
-# are written here by hand, under $TMPDIR, and a stand-in Bazel answers each query from a fixture,
-# so nothing here reaches Bazel or the network.
+# rule cut to its name, rule class, srcs, data and args. testdata/coverage-list/graphs.sh holds the
+# graphs of the service owners and of the wrapped tests, which the harness sources and writes into
+# its work directory. The checkouts each case reads are written here by hand, under $TMPDIR, and a
+# stand-in Bazel answers each query from a fixture, so nothing here reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list-bep.test.sh
 set -euo pipefail
@@ -181,40 +184,12 @@ check "one query, of the seven targets the legs ran" \
   "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
 check "and of the inner tests in their data" "$(contains "$(cat "$work/stub.log")" 'labels(data, $ran)')"
 
-# The graph of the service owners bazel/go/defs.bzl and bazel/sh/defs.bzl write, as bazel query
-# --output=streamed_jsonproto prints it: a Go owner's public service_test holds its ci-inner Go test
-# in data and runs it through its manual runner, tagged ci-service-inner; a timed owner's public
-# timed_service_test holds the inner too, with the deadline and its manual service_test before its
-# args; a shell owner's service_test holds the harness runner and passes it the harness.
-srule() {
-  python3 - "$@" <<'PY'
-import json
-import sys
-
-label, kind, tags, srcs, data, race, *args = sys.argv[1:]
-listed = lambda text: [] if text == "-" else text.split(",")
-attributes = [{"name": name, "stringListValue": value} for name, value in
-              (("tags", listed(tags)), ("srcs", listed(srcs)), ("data", listed(data)), ("args", args))]
-if race != "-":
-    attributes.append({"name": "race", "stringValue": race})
-print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
-PY
-}
-{
-  srule //plain:plain_test go_test - //plain:plain_test.go //plain:all_files auto
-  srule //db:store_test service_test block-network - \
-    //db:fixture,//db:store_test_inner,//db:store_test_run,//bazel/go:service-test-run.sh - '-test.run=^TestKeep$'
-  srule //db:store_test_run sh_test manual,ci-service-inner //bazel/go:service-test-run.sh //db:store_test_inner -
-  srule //db:store_test_inner go_test ci-inner,manual //db:store_test.go //db:all_files on '-test.run=^TestKeep$'
-  srule //db:timed_test timed_service_test block-network,deadline:900 - \
-    //db:timed_test_service,//db:timed_test_inner,//db:timed_test_run - 900 '$(rootpath :timed_test_service)'
-  srule //db:timed_test_service service_test manual,ci-service-inner - //db:timed_test_inner,//db:timed_test_run -
-  srule //db:timed_test_run sh_test manual,ci-service-inner //bazel/go:service-test-run.sh //db:timed_test_inner -
-  srule //db:timed_test_inner go_test ci-inner,manual //db:store_test.go //db:all_files auto
-  srule //shell:db_test service_test block-network - //shell:db.test.sh,//bazel/sh:harness.sh,//:bazel_pins - \
-    shell/db.test.sh
-  srule //shell:db_test_inner sh_test manual,ci-service-inner //bazel/sh:harness.sh //shell:db.test.sh -
-} > "$work/service-query.jsonl"
+# The graph of the service owners bazel/go/defs.bzl, bazel/sh/defs.bzl and bazel/bun/defs.bzl
+# write, and the graph of the wrapped tests below: testdata/coverage-list/graphs.sh says what each
+# rule of them holds.
+# shellcheck source=bazel/testdata/coverage-list/graphs.sh
+source "$data/graphs.sh"
+service_graph > "$work/service-query.jsonl"
 
 echo "case: the graph lists each service owner's tests under its public label"
 status=0
@@ -233,6 +208,27 @@ check "lists no runner as a harness" "$(lacks "$list" "service-test-run.sh")"
 check "lists a shell owner as no Go test" "$(lacks "$list" "^go${tab}shell ")"
 check "leaves no owner's internal test in no unit" "$(lacks "$list" "^target${tab}")"
 check "lists no internal test as a holder" "$(lacks "$list" "_\(run\|service\|inner\)$")"
+check "lists a Bun owner's test file by the owner's label" \
+  "$(has "$list" "bun${tab}bunpkg/a.test.ts${tab}test-arm64/arm64${tab}//bunpkg:bun_test")"
+check "lists a timed Bun owner's test file by the owner's label" \
+  "$(has "$list" "bun${tab}bunpkg/b.test.ts${tab}test-arm64/arm64${tab}//bunpkg:timed_test")"
+check "lists no Bun runner or tools runner as a harness" "$(lacks "$list" "runner.sh\|with-tools.sh")"
+
+echo "case: a pull request's run whose gate tested nothing ran no leg, and reads as covering nothing"
+mkdir -p "$work/gated"
+STARTED="test-arm64 test-x86_64 test-browser" selected "$work/gated"
+mkdir -p "$work/gated/ci-gate-1"
+jq -n '{run_id: "1", run_attempt: "1", decision: "unapproved"}' > "$work/gated/ci-gate-1/gate.json"
+from_bep "$work/gated" 1 gated
+check "exits 0" "$(is "$status" 0)"
+check "says the gate's decision" "$(contains "$(cat "$work/err")" "gate decided unapproved, so it started no test job")"
+check "lists no test" "$(lacks "$(cat "$work/out")" "^go${tab}")"
+check "reports no missing leg" "$(lacks "$(cat "$work/err")" "UNKNOWN")"
+# The control: the same run without the gate record owes every started leg, and has none.
+rm -r "$work/gated/ci-gate-1"
+from_bep "$work/gated" 1 ungated
+check "without the gate record it is refused as partial" "$(is "$status" 2)"
+check "naming UNKNOWN" "$(contains "$(cat "$work/err")" "UNKNOWN")"
 
 echo "case: the BEP lists each service owner's tests under its public label"
 mkdir -p "$work/service-bep/bazel-bep-test-arm64-1/ordinary"
@@ -286,7 +282,7 @@ BAZEL="$work/bazel" STUB_LOG="$work/stub-service-missing.log" STUB_QUERY="$work/
   python3 "$tool" --from-bep "$work/service-bep" --run 1 --root "$root" > /dev/null 2> "$work/err" || status=$?
 check "exits 2" "$(is "$status" 2)"
 check "names the owner" \
-  "$(contains "$(cat "$work/err")" "//db:store_test: its service_test holds 0 inner tests the graph has and 0 harness runners in its data")"
+  "$(contains "$(cat "$work/err")" "//db:store_test: its service_test holds 0 inner tests the graph has and 0 runners in its data")"
 
 echo "case: a BEP directory that names no job of the head is refused"
 mkdir -p "$work/bep-odd"
@@ -377,76 +373,13 @@ check "--from-bep without --run exits 2" "$(is "$status:$(contains "$(cat "$work
 # --------------------------------------------------------------------- --from-graph, the wrappers
 
 # A head whose test targets are wrapped as bazel/go/defs.bzl, bazel/sh/defs.bzl and
-# packages/envoy/scripts/defs.bzl write them, each public test an sh_test: race_test, a Go test
-# given a deadline (deadline.sh runs its inner, a race build); smoke_test, a tagged Go wrapper
-# given a deadline (deadline.sh runs wrapper.sh, which runs its inner, built with the smoke tag);
-# scenario_test, a two-build scenario (deadline.sh runs dispatch-build-test.sh, which runs one
-# test of its inner, built with the twobuild tag); checked_test, a checked Go wrapper with no
-# deadline (wrapper.sh is its src and runs its inner, a plain build); walk_test, a harness given a
-# deadline; and, unwrapped, plain_test, a go_test, and e2e_test, a step_test tagged browser and
-# x86_64; tools_test, a with_tools_test with no deadline (with-tools.sh runs its inner, a plain
-# build with the pulumilive tag), and tools_deadline_test, one given a deadline (deadline.sh runs with-tools.sh, which runs
-# its inner, a race build), each naming its inner in its env's LEGION_WRAPPED_TEST. Each inner is
-# tagged ci-inner and manual.
+# packages/envoy/scripts/defs.bzl write them (graphs.sh's wrap_graph says each one).
 root="$work/root-wrap"
 mkdir -p "$root/.github/workflows" "$root/pkg"
-touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh"
+touch "$root/pkg/walk.test.sh" "$root/pkg/e2e.test.sh" "$root/pkg/tools.test.sh" "$root/pkg/b.test.ts" \
+  "$root/pkg/tool.test.sh" "$root/pkg/held.test.ts" "$root/pkg/check.sh" "$root/pkg/step.sh"
 cp "$work/root-bep/.github/workflows/ci.yaml" "$root/.github/workflows/ci.yaml"
-# rule <label> <rule class> <tags> <srcs> <data> <race> <gotags> [<arg>...]: one rule as bazel
-# query --output=streamed_jsonproto prints it; each list is comma-separated, - for none (and, for
-# race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry, KEY=VALUE.
-rule() {
-  python3 - "$@" <<'PY'
-import json
-import os
-import sys
-
-label, kind, tags, srcs, data, race, gotags, *args = sys.argv[1:]
-listed = lambda text: [] if text == "-" else text.split(",")
-attributes = [{"name": name, "stringListValue": value} for name, value in
-              (("tags", listed(tags)), ("srcs", listed(srcs)), ("data", listed(data)), ("gotags", listed(gotags)),
-               ("args", args))]
-if race != "-":
-    attributes.append({"name": "race", "stringValue": race})
-if os.environ.get("RULE_ENV"):
-    key, _, value = os.environ["RULE_ENV"].partition("=")
-    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
-print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
-PY
-}
-{
-  rule //pkg:plain_test go_test - //pkg:plain_test.go //pkg:all_files auto -
-  rule //pkg:race_test sh_test x86_64,deadline:900 //bazel/sh:deadline.sh //pkg:race_test_inner,//:bazel_pins - - \
-    900 '$(rootpath :race_test_inner)'
-  rule //pkg:race_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
-  rule //pkg:smoke_test sh_test deadline:300 //bazel/sh:deadline.sh \
-    //bazel/go:wrapper.sh,//pkg:smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests - - \
-    300 '$(rootpath //bazel/go:wrapper.sh)' --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke pkg \
-    '$(rootpath :smoke_test_inner)'
-  rule //pkg:smoke_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto smoke
-  rule //pkg:scenario_test sh_test x86_64,deadline:1800 //bazel/sh:deadline.sh \
-    //packages/envoy/scripts:dispatch-build-test.sh,//bazel/go:wrapper.sh,//pkg:scenario_inner - - \
-    1800 '$(rootpath //packages/envoy/scripts:dispatch-build-test.sh)' --build DISPATCH_PREVIOUS_BUILD=previous \
-    --wrapper '$(rootpath //bazel/go:wrapper.sh)' --check '$(rootpath //packages/envoy/scripts:require_one_go_test_pass)' \
-    --test TestOne '$(rootpath :scenario_inner)' -test.v=test2json
-  rule //pkg:scenario_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files auto twobuild
-  rule //pkg:checked_test sh_test x86_64 //bazel/go:wrapper.sh //pkg:checked_test_inner,//pkg:check.sh - - \
-    --check '$(rootpath :check.sh)' '$(rootpath :checked_test_inner)'
-  rule //pkg:checked_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files off -
-  rule //pkg:walk_test sh_test deadline:600 //bazel/sh:deadline.sh //bazel/sh:harness.sh,//pkg:walk.test.sh - - \
-    600 '$(rootpath //bazel/sh:harness.sh)' pkg/walk.test.sh
-  rule //pkg:e2e_test sh_test browser,x86_64,no-sandbox //bazel/sh:checkout.sh //pkg:e2e.test.sh - - \
-    --in pkg -- bash e2e.test.sh
-  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :tools_test_inner)' \
-    rule //pkg:tools_test sh_test - //bazel/tools:with-tools.sh //pkg:tools_test_inner,//bazel/tools:go - - \
-    -test.run '^(TestOne)$$'
-  rule //pkg:tools_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files off pulumilive
-  RULE_ENV='LEGION_WRAPPED_TEST=$(rlocationpath :tools_deadline_test_inner)' \
-    rule //pkg:tools_deadline_test sh_test deadline:900 //bazel/sh:deadline.sh \
-    //bazel/tools:with-tools.sh,//pkg:tools_deadline_test_inner,//bazel/tools:go - - \
-    900 '$(rootpath //bazel/tools:with-tools.sh)'
-  rule //pkg:tools_deadline_test_inner go_test ci-inner,manual //pkg:plain_test.go //pkg:all_files on -
-} > "$work/wrap.jsonl"
+wrap_graph > "$work/wrap.jsonl"
 
 echo "case: the head's graph puts each test in its class's unit and holds what each wrapper runs"
 status=0
@@ -473,10 +406,23 @@ check "a with_tools_test is the inner its env names, under its own label" \
   "$(has "$list" "go${tab}pkg tags=pulumilive race=off${tab}test-arm64/arm64${tab}//pkg:tools_test")"
 check "a with_tools_test given a deadline is the inner its env names, a race build" \
   "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-arm64/arm64${tab}//pkg:tools_deadline_test")"
-check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh")"
+check "a with_tools_test of a harness holds the harness its runner runs" \
+  "$(has "$list" "harness${tab}pkg/tools.test.sh${tab}test-arm64/arm64${tab}//pkg:tools_harness_test")"
+check "a with_tools_test of the Bun runner, given a deadline, holds the Bun files its run picks" \
+  "$(has "$list" "bun${tab}pkg/b.test.ts${tab}test-arm64/arm64${tab}//pkg:tools_bun_test")"
+check "a with_tools_test that wraps the Bun runner holds the Bun files its args run" \
+  "$(has "$list" "bun${tab}pkg/held.test.ts${tab}test-arm64/arm64${tab}//pkg:docker_bun_test")"
+check "a with_tools_test given a deadline that wraps harness.sh holds its harness" \
+  "$(has "$list" "harness${tab}pkg/tool.test.sh${tab}test-arm64/arm64${tab}//pkg:tool_harness_test")"
+check "a with_tools_test that wraps checkout.sh on a script holds that script" \
+  "$(has "$list" "harness${tab}pkg/check.sh${tab}test-arm64/arm64${tab}//pkg:tool_checkout_test")"
+check "a with_tools_test that wraps checkout.sh on a step holds the script the step runs" \
+  "$(has "$list" "harness${tab}pkg/step.sh${tab}test-arm64/arm64${tab}//pkg:tool_step_test")"
+check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh\|dispatch-build-test.sh\|with-tools.sh\|runner.sh\|harness.sh\|checkout.sh")"
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
-check "nine tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 9)"
+check "thirteen Go and harness tests, and two Bun files, in all" \
+  "$(is "$(count "$list" "^\(go\|harness\)${tab}")/$(count "$list" "^bun${tab}")" 13/2)"
 
 echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
 # The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no

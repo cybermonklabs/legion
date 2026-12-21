@@ -12,8 +12,16 @@
 import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
+import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
 import { expectTimeout } from "./expect-timeout";
-import { listedRequests, scannedRoutes, waitForRouteSettled } from "./review-routes";
+import {
+  listedRequests,
+  type ReviewedRoute,
+  type ReviewSeed,
+  readOnlyRowRequests,
+  scannedRoutes,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
@@ -36,14 +44,13 @@ type Impact = "critical" | "serious" | "moderate" | "minor";
  *  both: an entry whose route this process scanned, and which nothing matched, is stale, and a
  *  stale entry would hide the regression it once accepted.
  *
- *  The check is a hook and not a final row because no row can see the run. The shard job
- *  (.github/workflows/dispatch-browser.yaml) places this file's rows one by one, as it places
- *  every row of a fully parallel project (e2e/shard-split.ts), so they may land on any of its
- *  machines, and each machine's workers split its rows again: a final row would sit in one
- *  process and judge entries whose routes another process ran. `afterAll` runs once in each
- *  worker, after the rows that worker ran, which is exactly the set it can judge - and judging
- *  only the routes this process scanned is what keeps a worker that ran none of an entry's route
- *  from failing for it. */
+ *  The check is a hook and not a final row because no row can see the run. Most rows are in four
+ *  blocks seeded once (below), each of which the shard job places as one group
+ *  (e2e/shard-split.ts) and one worker runs in order, but a row that fails ends that worker and
+ *  the rows after it run in a new one: a final row would sit in one process and judge entries
+ *  whose routes another process ran. `afterAll` runs once in each worker, after the rows that
+ *  worker ran, which is exactly the set it can judge - and judging only the routes this process
+ *  scanned is what keeps a worker that ran none of an entry's route from failing for it. */
 const scannedHere = new Set<string>();
 const matchedHere = new Set<string>();
 
@@ -63,14 +70,24 @@ function exclusionKey(exclusion: AccessibilityExclusion): string {
  *  own key is in here. */
 const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
 
-for (const route of scannedRoutes) {
-  // SLOW(>=2s): a database reset, the review corpus, a sign-in and two axe scans of a drawn page.
+/** The scanned routes whose page writes to the corpus as it is read, a write the seed does not
+ *  hold: the Conversation tab moves the reader's read mark of the issue as it is read
+ *  (`ConversationTab.tsx`), which the block's write check caught. Each such row seeds a corpus of
+ *  its own and reads its Inbox number by the quiet window, as every row did before the block. */
+const WRITING_ROUTES: Record<string, true> = { "issue-conversation": true };
+
+/** One route's row: on `corpus`, the block's one seed, where the route only reads it, else on a
+ *  seed of the row's own. */
+function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): void {
+  // SLOW(>=2s): a sign-in and two axe scans of a drawn page, and in a row of its own a database
+  // reset and the review corpus.
   test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
     browser,
   }, testInfo) => {
-    // The seed's waits give up at the bound this row's own assertions use, inside the row's clock.
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    // The seed's waits give up at the bound the rows' own assertions use.
+    const seed = corpus?.() ?? (await seedReviewRoutes({ boundMs: expectTimeout }));
     await withAlice(browser, async (page) => {
+      const writes = corpus === undefined ? undefined : await guardBlockSeed(page, seed.readMarks);
       await page.goto(route.path(seed));
       // `styles.css` eases `color`, `background-color` and `border-color` over 150ms on every
       // button and link, and axe's `color-contrast` rule reads `getComputedStyle`, so a scan
@@ -95,7 +112,11 @@ for (const route of scannedRoutes) {
         // a 404 or a page still resolving itself: the first two would pass with no findings at
         // all, and the third would report findings about a state no reader sees
         // (`waitForRouteSettled`).
-        await waitForRouteSettled(page, route, listedRequests(page));
+        await waitForRouteSettled(
+          page,
+          route,
+          corpus === undefined ? listedRequests(page) : readOnlyRowRequests(page)
+        );
         // Legacy mode runs `axe.run` in this page. By default @axe-core/playwright (4.14.0's
         // `analyze`) runs `axe.runPartial` here, then opens a blank page in the context, loads
         // axe-core into it, hands it the partial results as JSON and runs `axe.finishRun` there:
@@ -147,12 +168,43 @@ for (const route of scannedRoutes) {
       // After both scans, so an entry is judged stale only against a route this process really
       // read, and a row that failed before it scanned leaves nothing behind to judge.
       scannedHere.add(route.name);
+      // Before the findings, so a row whose page wrote names the write rather than what its
+      // stopped write left on the page.
+      if (writes !== undefined) expectSeedKept(writes);
       expect(
         failures,
         "serious or critical axe violations no entry of e2e/accessibility-exclusions.ts covers"
       ).toEqual([]);
     });
   });
+}
+
+/** How many blocks the rows that only read the corpus are dealt into: one for each of the four
+ *  workers a target of the shard lane runs (packages/dispatch/browser-groups.bzl). A block runs
+ *  in one worker, in order, so one block held the file's whole scan on one worker while the other
+ *  three started the target's next files, and those files' rows ran beside it. Dealt in order into
+ *  four blocks of at most a quarter each, the rows fill the four workers at once, as before the
+ *  blocks, when Playwright packed the rows of this file (which has an `afterAll`) into groups of
+ *  that size itself (`createTestGroups`, Playwright 1.64.1's lib/runner/index.js:2443-2450).
+ *  Each block seeds once. */
+const BLOCKS = 4;
+
+// Every other row reads one review corpus, seeded once for its block (`seedOncePerBlock`): the
+// seed writes the read marks its pages write as they draw (`markWhatTheShotPagesRead`), and the
+// guard stops any other write a row's page sends, over HTTP or a socket, and fails that row by
+// name (`guardBlockSeed`, `expectSeedKept`), so no row scans another row's write.
+const readingRoutes = scannedRoutes.filter((route) => WRITING_ROUTES[route.name] !== true);
+const perBlock = Math.ceil(readingRoutes.length / BLOCKS);
+for (let block = 0; block < BLOCKS; block += 1) {
+  test.describe(() => {
+    const corpus = seedOncePerBlock(() => seedReviewRoutes({ boundMs: expectTimeout }));
+    for (const route of readingRoutes.slice(block * perBlock, (block + 1) * perBlock)) {
+      scanRow(route, corpus);
+    }
+  });
+}
+for (const route of scannedRoutes) {
+  if (WRITING_ROUTES[route.name] === true) scanRow(route, undefined);
 }
 
 test.afterAll(() => {

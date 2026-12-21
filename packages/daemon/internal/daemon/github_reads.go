@@ -13,61 +13,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// logReadFailure logs err, a GitHub read of the per-issue read that failed, at error level with
-// attributes, then err and GitHub's HTTP status when err carries one: as limited when the answer
-// was GitHub's rate limit, and as failed otherwise. It returns true for the rate limit: every
-// further read on the same installation meets the same limit, and the panes share it, so the
-// caller must stop the whole read there.
-func (w *workflowRuntime) logReadFailure(err error, limited, failed string, attributes ...any) bool {
-	attributes = append(attributes, "error", err)
-	var answer *githubrest.Answer
-	if errors.As(err, &answer) {
-		attributes = append(attributes, "status", answer.Status)
-	}
-	if answer != nil && answer.RateLimited {
-		w.log.Error(limited, attributes...)
-		return true
-	}
-	w.log.Error(failed, attributes...)
-	return false
-}
-
 // readEventID is the event id, under source "github", of a fact a read of GitHub builds about
 // pull request number of repo: kind, the Dispatch project, the pull request, and observed, what
 // the read saw - a review's id, GitHub's submitted_at, the two heads of a compare. It holds no
 // read time, no boot and nothing of who made the read, so one observation is one fact however
-// many reads, boots, daemons or outbox rows see it, and unapplied finds it applied before any
-// transaction. The per-issue read and the outbox row that make the same read of GitHub share
-// this id, which is what keeps them from applying one observation twice.
+// many reads, boots, daemons or outbox rows see it. The per-issue read and the outbox row that
+// make the same read of GitHub share this id, which is what keeps them from applying one
+// observation twice.
 func readEventID(kind, project, repo string, number int, observed ...string) string {
 	return fmt.Sprintf("%s:%s:%s#%d:%s", kind, project, repo, number, strings.Join(observed, ":"))
-}
-
-// clock is GitHub's time t as an event id spells it.
-func clock(t time.Time) string {
-	return t.UTC().Format(time.RFC3339Nano)
-}
-
-// unapplied says whether processed_events holds no eventID under source "github"
-// (intake.Applied), read with no transaction and no fact lock: a fact an earlier read, another
-// boot or a webhook applied already costs that one read and no wait behind the GitHub consumer's
-// facts. A failed read is logged and answered, leaving the fact to a later read, as a failed apply
-// would.
-func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) (bool, error) {
-	applied, err := intake.Applied(ctx, w.pool, "github", []string{eventID})
-	if err != nil {
-		if ctx.Err() == nil {
-			w.log.Warn("read whether a fact read from GitHub is applied; a later read applies it", "event", eventID, "error", err)
-		}
-		return false, err
-	}
-	return !applied[eventID], nil
 }
 
 // githubPullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in
@@ -295,13 +254,8 @@ func githubTrouble(err error) bool {
 // thousand pull requests of the size GitHub usually answers, and every base's rules beside them.
 const etagBytes = 16 << 20
 
-// implementClient is the client for repository's REST API on the implement App's installation
-// token for that repository's owner account: the App every read of an issue's own repository is
-// made as, the per-issue reads' and the outbox rows' alike. The token names no repository, so one
-// mint serves every repository of the owner the App is installed on. The mint failure is returned
-// bare, so each caller says in its own words what it was minting the token for. Its Scope
-// (implementScope) names that App, its write permissions and the owner, which the conditional
-// reads key what they keep by (githubrest.Client.Scope).
+// implementClient is the implement App's client for repository's REST API. Its installation
+// token reaches every repository on that owner, at the App's write permissions.
 func implementClient(ctx context.Context, tokens appauth.Tokens, githubAPI string, repository ghrepo.Repository) (githubrest.Client, error) {
 	lease, err := tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {

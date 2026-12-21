@@ -15,6 +15,16 @@ import (
 
 const inputLimit = 64 << 20
 
+// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
+type statusError struct {
+	method, path, message string
+	status                int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GitHub %s %s: HTTP %d", e.method, e.path, e.status)
+}
+
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
@@ -51,7 +61,11 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("GitHub %s %s: HTTP %d", method, req.URL.Path, resp.StatusCode)
+		var answer struct {
+			Message string `json:"message"`
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
+		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
@@ -149,10 +163,14 @@ func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, er
 }
 
 type artifact struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Expired   bool   `json:"expired"`
-	CreatedAt string `json:"created_at"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Expired     bool   `json:"expired"`
+	CreatedAt   string `json:"created_at"`
+	WorkflowRun struct {
+		ID      int64  `json:"id"`
+		HeadSHA string `json:"head_sha"`
+	} `json:"workflow_run"`
 }
 
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
@@ -170,8 +188,9 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 	if err != nil {
 		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
 	}
-	if name == "main-record.json" && len(z.File) != 1 {
-		return nil, fmt.Errorf("main-record archive must contain only main-record.json")
+	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
+	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
+		return nil, fmt.Errorf("%s archive must contain only %s", a.Name, name)
 	}
 	var found *zip.File
 	for _, f := range z.File {

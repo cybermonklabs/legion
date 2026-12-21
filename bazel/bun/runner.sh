@@ -7,7 +7,7 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps workspaces.txt, or -> <directory> [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
@@ -26,9 +26,15 @@
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
 #                         .bazelversion runfile links to
-#   --git-index           make the copy a git repository whose index holds each copied file that
-#                         the checkout's own index holds: for tests that ask git which files the
-#                         checkout tracks (`git ls-files`), where a copy is no repository
+#   --git-index PATH      make the copy a git repository whose index holds each path the runfiles
+#                         file PATH lists that the copy holds: the target's declared source files
+#                         (bazel/bun/defs.bzl's <name>_tracked), for tests that ask git which files
+#                         the checkout tracks (`git ls-files`), where a copy is no repository. The
+#                         checkout's own index is never read
+#   --runfile-kinds PATH  the runfiles file PATH lists, a line each, `<rlocationpath>\t<kind>` of
+#                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
+#                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
+#                         <name>_runfile_kinds)
 #   --store-in-copy       put the install's store (node_modules/.bun) inside the copy, hard-linked
 #                         where the filesystem allows it and copied where it does not, in place of
 #                         the one link to it: for tests that hold what a build reads to paths
@@ -41,8 +47,9 @@
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 # BUN_RUNNER_RUNFILE_ONLY_<name> names a declared rlocationpath consumed from TEST_SRCDIR,
-# not the copy. Its _main path is omitted from the copy unless it collides with checkout source,
-# in which case the runner refuses the action.
+# not the copy: a file a Bazel action wrote. Its _main path is omitted from the copy. One that
+# --runfile-kinds lists as a source file, which the copy would then hide, is refused, and so is one
+# it does not list, however the runfiles tree holds the file (a link or a real file).
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
@@ -53,7 +60,8 @@ junit=false
 check=
 tmpdir_left_empty=false
 checkout=false
-git_index=false
+git_index=
+runfile_kinds=
 store_in_copy=false
 output_files=()
 overlays=()
@@ -76,7 +84,16 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       output_files+=("$1")
       ;;
     --checkout) checkout=true ;;
-    --git-index) git_index=true ;;
+    --git-index)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --git-index needs a runfiles path" >&2; exit 2; }
+      shift
+      git_index=$TEST_SRCDIR/$1
+      ;;
+    --runfile-kinds)
+      [ "$#" -gt 1 ] && [ -n "$2" ] || { echo "runner.sh: --runfile-kinds needs a runfiles path" >&2; exit 2; }
+      shift
+      runfile_kinds=$TEST_SRCDIR/$1
+      ;;
     --store-in-copy) store_in_copy=true ;;
     --overlay)
       [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
@@ -114,12 +131,19 @@ if [ "$checkout" = true ]; then
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
-  # These declared executable runfiles are read through TEST_SRCDIR, not from the checkout.
-  # Copying them into the synthetic Git tree makes every tree_key hash their large contents.
-  # Refuse a source collision instead of concealing a checkout file from the copied tree.
+  # These declared runfiles are read through TEST_SRCDIR, not from the copy: copying them into the
+  # synthetic Git tree makes every tree_key hash their large contents. Each must be a file an
+  # action wrote, by the kind Bazel gave it (--runfile-kinds), whatever the runfiles tree makes of
+  # it: a source file, which leaving it out would hide from the copy, is refused.
   excludes=()
   runfile_only=()
   while IFS= read -r name; do runfile_only+=("$name"); done < <(compgen -A variable BUN_RUNNER_RUNFILE_ONLY_ || true)
+  declare -A kind_of=()
+  if [ "${#runfile_only[@]}" -gt 0 ]; then
+    [ -n "$runfile_kinds" ] || { echo "runner.sh: ${runfile_only[*]} name runfile-only files, and no --runfile-kinds says what kind each is" >&2; exit 2; }
+    [ -f "$runfile_kinds" ] || { echo "runner.sh: --runfile-kinds: no list at $runfile_kinds" >&2; exit 2; }
+    while IFS=$'\t' read -r path kind; do kind_of[$path]=$kind; done < "$runfile_kinds"
+  fi
   for name in "${runfile_only[@]}"; do
     value=${!name:-}
     case "$value" in
@@ -129,12 +153,17 @@ else
           echo "runner.sh: invalid $name runfile path: $value" >&2
           exit 2
         fi
-        source_root=$(checkout_root)
-        if [ -e "$source_root/$relative" ] || [ -L "$source_root/$relative" ] ||
-          [ -n "$(git -C "$source_root" ls-files -- "$relative")" ]; then
-          echo "runner.sh: $name collides with checkout path $relative" >&2
-          exit 2
-        fi
+        case ${kind_of[$value]:-} in
+          generated) ;;
+          source)
+            echo "runner.sh: $name names $relative, a source file the copy would then not hold" >&2
+            exit 2
+            ;;
+          *)
+            echo "runner.sh: $name names $relative, which --runfile-kinds does not list, so whether it is a source file is not known" >&2
+            exit 2
+            ;;
+        esac
         excludes+=("--exclude=./$relative")
         ;;
     esac
@@ -153,11 +182,10 @@ else
   done
 fi
 
-if [ "$git_index" = true ]; then
-  # The checkout is where the .bazelversion runfile links to; its index is read, never written.
-  tracked_by=$(checkout_root)
+if [ -n "$git_index" ]; then
+  [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
   git -C "$ws" init -q
-  git -C "$tracked_by" ls-files -z |
+  tr '\n' '\0' < "$git_index" |
     (cd "$ws" && while IFS= read -r -d '' path; do
       if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi
     done) |

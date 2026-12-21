@@ -7,6 +7,7 @@ package daemon
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -28,19 +29,22 @@ import (
 // the latch is set and the same read is 200.
 //
 // That 200 is answered while the daemon's pool has no free connection, which is what proves the
-// route reads no database. The daemon's DSN gives its pool one connection and nothing else shares
-// the application name (daemonDSN), the test's own transaction holds an access exclusive lock on
-// `claims` — a table the state projection reads (source.State's EveryClaimOfProjectTx) — and a
-// GET /legion/v1/state sent from a goroutine waits for that lock inside the transaction the route
-// holds that connection with. That request waits under replyContext, which sets it no span of its
-// own, so until replySpare before the test binary's deadline an answer before the readiness read
-// is the daemon's and never the client giving up. The test reads pg_locks on its own pool to see
-// the daemon's one backend's lock request queued before it asks, and again after, and checks that
-// the state request is still unanswered, so the connection was busy for the whole of the readiness
-// read (lockwaittest.Waiting, whose package comment says why not from the wait event). A route that
-// touched the pool would wait there with everything else, and each readiness read carries a
-// context of its own that ends readyzBound after the read is sent (readyz), so such a regression
-// fails this test rather than hanging the package.
+// route reads no database. The daemon's DSN gives its pool one connection (daemonDSN), the test's
+// own transaction holds an access exclusive lock on `claims` — a table the state projection reads
+// (source.State's EveryClaimOfProjectTx) — and a GET /legion/v1/state sent from a goroutine waits
+// for that lock inside the transaction the route holds that connection with. That request waits
+// under replyContext, which sets it no span of its own, so until replySpare before the test
+// binary's deadline an answer before the readiness read is the daemon's and never the client giving
+// up. The build of the indexes of claims (store.Store.BuildClaimIndexes) dials a connection of its
+// own under the same application name, and its read of the catalog would wait on that lock too, so
+// the test locks `claims` only once the daemon has logged that build's end: from then on the
+// daemon's pool connection is the only backend of that name that can wait on the lock. The test
+// reads pg_locks on its own pool to see the daemon's one backend's lock request queued before it
+// asks, and again after, and checks that the state request is still unanswered, so the connection
+// was busy for the whole of the readiness read (lockwaittest.Waiting, whose package comment says
+// why not from the wait event). A route that touched the pool would wait there with everything
+// else, and each readiness read carries a context of its own that ends readyzBound after the read
+// is sent (readyz), so such a regression fails this test rather than hanging the package.
 //
 // On this change's base the same read answers 404 with the catch-all body that names no route
 // (`{"error":"no route"}`): the mux has no /readyz at all.
@@ -62,11 +66,28 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	d := startDaemon(t, cfg, o)
+	logged := &syncBuffer{}
+	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
 
 	testwait.Receive(t, "the daemon to reach the seam before its latch", serving)
 	if status, body := readyz(t, d); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "the daemon to serve") {
 		t.Fatalf("GET /readyz while the daemon has not latched = %d %s, want 503 naming the serving it waits for", status, body)
+	}
+
+	// The build of the indexes of claims ends before the lock is taken: its own connection would
+	// otherwise wait on the lock as well, and be counted with the daemon's one connection below.
+	// Its first line after the start is its end, a retry or a refusal; only the end lets the test
+	// go on, and any other names what the build hit.
+	built := testwait.Until(t, "the daemon's build of the indexes of claims to end", func() (map[string]any, bool) {
+		for _, message := range []string{claimIndexBuildEnded, claimIndexBuildRetried, claimIndexBuildRefused} {
+			if lines := loggedMessages(t, logged.String(), message); len(lines) != 0 {
+				return lines[len(lines)-1], true
+			}
+		}
+		return nil, false
+	})
+	if built["msg"] != claimIndexBuildEnded || built["level"] != "INFO" {
+		t.Fatalf("the daemon's build of the indexes of claims did not end before the test's lock: %v", built)
 	}
 
 	// The daemon's one connection is made busy and held there, before the latch is released: the

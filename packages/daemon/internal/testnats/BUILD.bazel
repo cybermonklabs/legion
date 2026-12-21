@@ -4,6 +4,7 @@ go_library(
     name = "testnats",
     srcs = [
         "container.go",
+        "cutproxy.go",
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
@@ -16,6 +17,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/rolefile",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
@@ -67,7 +69,7 @@ go_test(
 )
 
 # The container rows need the host's Docker socket, so they run outside the sandbox and are not
-# cached. The two URLs are empty, so nothing of the package takes the job's 2.15.1 NATS, which an
+# cached. The two URLs are empty, so nothing of the package takes the job's NATS, which an
 # external test inherits where the runner exports it.
 go_test_part(
     name = "testnats_container_test",

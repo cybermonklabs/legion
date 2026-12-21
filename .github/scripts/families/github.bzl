@@ -4,6 +4,7 @@ decisions, the check-run posts and the harness pool's quality report.
 Each is a target of //.github/scripts: its BUILD.bazel calls github_targets()."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 def github_targets():
     """Declares the targets."""
@@ -27,7 +28,6 @@ def github_targets():
         ],
         tags = [
             "exclusive",
-            "no-sandbox",
         ],
     )
 
@@ -65,6 +65,18 @@ def github_targets():
         ],
     )
 
+    # Job test-arm64: ci-ok's reading of its own run before its verdict (a stand-in gh and a
+    # stand-in merge-bot-check).
+    harness_test(
+        name = "ci_ok_untouched_test",
+        src = "ci-ok-untouched.test.sh",
+        data = [
+            "ci-ok-untouched.sh",
+            "gh-read.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the quality-report check run's post from a pull request run's artifact (a
     # stand-in gh), and the refusal of an artifact whose provenance names another run, attempt or
     # head.
@@ -94,14 +106,14 @@ def github_targets():
 
     # Job test-arm64: the pull request payload both pr-title checks read (a stand-in gh), and
     # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on
-    # its own; that script runs edited-migrations-base.sh, which fetches through
-    # fetch-depth-if-shallow.sh.
+    # its own; that script runs edited-migrations-base.sh, in a checkout the history step
+    # (fetch-main-history.sh) made whole.
     harness_test(
         name = "find_pr_payload_test",
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
@@ -122,8 +134,9 @@ def github_targets():
     )
 
     # Job test-arm64: the check that the merge queue still holds a run's group (a bare repository
-    # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
-    harness_test(
+    # served through file://, a stand-in gh), and the steps of ci.yaml that run it, which it reads
+    # with the declared PyYAML.
+    tool_harness_test(
         name = "group_held_test",
         src = "group-held.test.sh",
         data = [
@@ -131,16 +144,7 @@ def github_targets():
             "test-lib.sh",
             "//:github_workflows",
         ],
-    )
-
-    # Job test-arm64: the check and the masks of the CI results secret (placeholder values).
-    harness_test(
-        name = "ci_results_private_forms_test",
-        src = "ci-results-private-forms.test.sh",
-        data = [
-            "ci-results-private-forms.sh",
-            "test-lib.sh",
-        ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
@@ -149,6 +153,7 @@ def github_targets():
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",
             "//:.github/workflows/ci.yaml",

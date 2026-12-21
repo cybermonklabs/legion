@@ -129,6 +129,7 @@ go_library(
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/consumernames",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
@@ -207,6 +208,8 @@ go_test(
         "gh_token_capture_test.go",
         "gh_watch_test.go",
         "git_commit_test.go",
+        "git_fifo_linux_test.go",
+        "git_fifo_other_test.go",
         "git_isolated_test.go",
         "git_isolated_values_test.go",
         "git_test.go",
@@ -278,6 +281,7 @@ go_test(
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//:.github/go-release-targets.json",  # keep
@@ -333,6 +337,7 @@ go_test(
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
@@ -369,6 +374,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
@@ -425,6 +431,14 @@ exports_files(
     ],
 )
 
+# The saved gh help's version, which //.github/scripts:check_gh_version holds to the worker
+# image's gh pin.
+# keep
+exports_files(
+    ["testdata/gh-help/VERSION"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
@@ -442,6 +456,7 @@ filegroup(
     srcs = glob(["testdata/gh-help/*"]),
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/ghtool:__pkg__",
     ],
 )
 
@@ -453,4 +468,18 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/ghroute:__pkg__",
     ],
+)
+
+# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
+# leakguardCurl is leakguardtest.NoCurl (internal/leakguard/leakguardtest/nocurl.go), which a go
+# build links with leakguardtest.NoCurlLinked. Bazel cannot read a Go constant, so the path is
+# written here too, and NoCurl's doc names this target: change both together.
+# keep
+go_binary(
+    name = "legion_test_nocurl",
+    basename = "legion",
+    embed = [":legion_lib"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
 )

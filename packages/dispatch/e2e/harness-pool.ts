@@ -47,11 +47,15 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import { isDispatchProcess } from "./harness-processes";
+import { harnessProcessCount, isDispatchProcess } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
-import { controlPortVariable } from "./process-control";
+import {
+  controlPortVariable,
+  processLogVariable,
+  type StartProcessOptions,
+} from "./process-control";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -248,13 +252,22 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
   res.end(message);
 }
 
-/** Parses the optional JSON body of `POST /start/{a|b}`: either empty or `{"webDist": "<abs>"}`.
- *  Returns the refusal sentence on invalid input. */
+/** The longest settle delay a `POST /start/{a|b}` body may name, in whole milliseconds: the
+ *  longest Go duration, 2^63-1 nanoseconds, which the server reads the delay as. */
+const maxSettleDelayMs = 9_223_372_036_854;
+
+/** The fields a `POST /start/{a|b}` body may name, each a `StartProcessOptions` field. */
+const startBodyFields = ["webDist", "binary", "settleDelayMs"];
+
+/** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
+ *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>}`, each field optional, the
+ *  settle delay a whole number of milliseconds from 1 to `maxSettleDelayMs`. Returns the refusal
+ *  sentence on invalid input. */
 function parseStartBody(
   pathname: string,
   raw: string
-): { readonly webDist: string | undefined } | { readonly refusal: string } {
-  if (raw.trim() === "") return { webDist: undefined };
+): StartProcessOptions | { readonly refusal: string } {
+  if (raw.trim() === "") return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -265,19 +278,37 @@ function parseStartBody(
     return { refusal: `POST ${pathname} body must be a JSON object.` };
   }
   const record = parsed as Record<string, unknown>;
-  const unexpected = Object.keys(record).filter((key) => key !== "webDist");
+  const unexpected = Object.keys(record).filter((key) => !startBodyFields.includes(key));
   if (unexpected.length > 0) {
     return {
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
     };
   }
-  const { webDist } = record;
+  const { binary, settleDelayMs, webDist } = record;
   if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
     return {
       refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
     };
   }
-  return { webDist };
+  if (binary !== undefined && (typeof binary !== "string" || !isAbsolute(binary))) {
+    return {
+      refusal: `POST ${pathname} field binary must be an absolute path, not ${JSON.stringify(binary)}.`,
+    };
+  }
+  // The server refuses to start on a settle delay that is not a positive Go duration, so a bad
+  // one is refused here, before the process is stopped for it.
+  if (
+    settleDelayMs !== undefined &&
+    (typeof settleDelayMs !== "number" ||
+      !Number.isInteger(settleDelayMs) ||
+      settleDelayMs < 1 ||
+      settleDelayMs > maxSettleDelayMs)
+  ) {
+    return {
+      refusal: `POST ${pathname} field settleDelayMs must be a whole number of milliseconds from 1 to ${maxSettleDelayMs}, not ${JSON.stringify(settleDelayMs)}.`,
+    };
+  }
+  return { binary, settleDelayMs, webDist };
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,
@@ -359,10 +390,21 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
-/** The stack's bucket in the file store the caller started, made here with one request. A bucket
- *  is mutable state every stack would otherwise share; a run of one stack keeps the caller's own,
- *  the bucket it made itself (`.github/workflows/dispatch-browser.yaml`'s shard job). */
-async function stackBucket(
+/** The variable that names the stacks' buckets in the file store the caller started, joined by
+ *  commas: entry `index` is stack `index`'s. A caller sets it only for buckets it made before the
+ *  run, as the real-stack browser groups do (`.github/scripts/dispatch-browser-shard-suite.sh`). */
+export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+
+/** The stack's bucket in the file store the caller started. A bucket is mutable state every stack
+ *  would otherwise share; a run of one stack keeps the caller's own.
+ *
+ *  A bucket `stackBucketsVariable` names is the caller's, and the stack takes it once a HeadBucket
+ *  of it answers 200. It sends that bucket no PutBucket, which SeaweedFS 3.97 answers with
+ *  BucketAlreadyExists for a bucket that exists (weed/s3api/s3api_bucket_handlers.go:111-137 at its
+ *  tag 3.97). Without that variable the stack makes a bucket of its own with one PutBucket, and
+ *  every answer but success is a refusal, an existing bucket's among them: a bucket this run did
+ *  not make can hold another run's objects. */
+export async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv
@@ -370,6 +412,24 @@ async function stackBucket(
   const endpoint = (env.DISPATCH_E2E_FILE_STORE_ENDPOINT ?? "").trim().replace(/\/$/, "");
   const bucket = (env.DISPATCH_E2E_FILE_STORE_BUCKET ?? "").trim();
   if (count === 1 || endpoint === "" || bucket === "") return undefined;
+  const listed = (env[stackBucketsVariable] ?? "").trim();
+  if (listed !== "") {
+    const buckets = listed.split(",");
+    if (buckets.length < count) {
+      throw new Error(
+        `${stackBucketsVariable} names ${buckets.length} buckets (${listed}) for ${count} stacks`
+      );
+    }
+    const own = buckets[index];
+    const there = await fetch(`${endpoint}/${own}`, { method: "HEAD" });
+    if (there.status !== 200) {
+      throw new Error(
+        `the file store at ${endpoint} answered a HeadBucket of stack ${index}'s bucket ${own}, ` +
+          `which ${stackBucketsVariable} names, with ${there.status}`
+      );
+    }
+    return own;
+  }
   const own = `${bucket}-worker-${index}`;
   const made = await fetch(`${endpoint}/${own}`, { method: "PUT" });
   if (!made.ok) {
@@ -464,11 +524,16 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         : undefined;
     const startStack = async (index: number): Promise<void> => {
       const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
+      // In two-process mode each server's output is also copied where a row reads what that one
+      // process logged (`processLogLines`, e2e/process-control.ts), beside wherever `logDir`
+      // sends it.
+      const processLogDir =
+        harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
       const database =
         postgres === undefined ? undefined : await postgres.start(index, stopping.signal);
       // Everything from here on runs with a server of this stack's own up, so each of them - the
-      // bus, the bucket the file store makes and the harness - stops it rather than leave it
-      // behind, and stops the bus too once that is up.
+      // bus, the stack's bucket and the harness - stops it rather than leave it behind, and stops
+      // the bus too once that is up.
       let stackOwnBus: StackBus | undefined;
       let harness: Harness | undefined;
       let control: ControlServer | undefined;
@@ -513,12 +578,14 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           env: own,
           listeners: options.listeners,
           logDir,
+          processLogDir,
           signal: stopping.signal,
         });
         if (harness.processControl !== undefined) {
           control = await startControlServer(harness.processControl);
           own[controlPortVariable] = String(control.port);
         }
+        if (processLogDir !== undefined) own[processLogVariable] = processLogDir;
         stacks.push({
           bus: stackOwnBus,
           control,

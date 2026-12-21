@@ -510,11 +510,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(statusChanges("ACME-4").map((body) => body.dry_run)).toEqual([undefined]);
   });
 
-  // A refusal lists every problem of the call, so its caller fixes all of them and calls once
-  // (the dispatch skill), and so it does when the call names no owner: with no --issue and no
-  // LEGION_ISSUE, a document named rows.jsonl breaks the owner part of dispatch artifact's rule and
-  // its Markdown-name part. Supplying the owner alone still leaves the name, so the first refusal
-  // names both.
+  // A refusal lists every problem of the call, so its caller fixes all of them and calls once, and
+  // so it does when the call names no owner: with no --issue and no LEGION_ISSUE, a document named
+  // rows.jsonl breaks the owner part of dispatch artifact's rule and its Markdown-name part.
+  // Supplying the owner alone still leaves the name, so the first refusal names both.
   test("dispatch artifact with no owner and a name that is not Markdown names both problems before anything is sent", async () => {
     const { code, stdout } = await run(["artifact", "--name", "rows.jsonl", "--content", "c"]);
 

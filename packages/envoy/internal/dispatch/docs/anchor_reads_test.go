@@ -78,9 +78,9 @@ const (
 )
 
 // anchorReads is every read of this package that finds a document's rows by its anchor, with the
-// statement main ran for each. recordedMarksQuery is left out: it already compared the uuid
-// expression before this change, and TestRecordedMarkRefsReadsThroughTheAnchorIndexes holds it
-// to its indexes.
+// statement main ran for each. recordedAskMarksQuery and recordedCommentMarksQuery are left out:
+// each compares the uuid expression already, and TestRecordedMarkRefsReadsThroughTheAnchorIndexes
+// holds them to their indexes.
 func anchorReads() []anchorRead {
 	return []anchorRead{
 		{

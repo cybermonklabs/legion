@@ -411,7 +411,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	want := map[string]string{
 		"system:serviceaccount:example:example-sa": "example-service",
 		"system:serviceaccount:example:another-sa": "example-service",
@@ -474,7 +474,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
@@ -525,7 +525,7 @@ func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTh
 		t.Fatal(err)
 	}
 	st := storetest.Open(t)
-	m := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil)
+	m := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
 	const value = `{"client_id":"1111.2222","token_url":"https://slack.com/api/oauth.v2.user.access","ref` + `resh_token":"seed-refresh"}`
 	for range 2 {
 		minted, err := m.Minters[policy.TypeSlackLogin](t.Context(), secrets.MintRequest{Name: "SLACK_LOGIN", Source: "SLACK_LOGIN", Type: policy.TypeSlackLogin, HumanTier: true, Value: value})
@@ -534,7 +534,8 @@ func TestTheSlackLoginMinterRefreshesAtTheLocalStacksStandInAndKeepsItsChainInTh
 		}
 	}
 	var chains int
-	if err := st.Pool.QueryRow(t.Context(), `select count(*) from slack_login_chains where source = 'SLACK_LOGIN' and refreshed_at is not null`).Scan(&chains); err != nil {
+	if err := st.Pool.QueryRow(t.Context(), `select count(*) from slack_login_chains c join slack_login_chain_sources s on s.chain = c.chain
+		where s.source = 'SLACK_LOGIN' and c.refreshed_at is not null`).Scan(&chains); err != nil {
 		t.Fatal(err)
 	}
 	if refreshes.Load() != 1 || chains != 1 {
@@ -1412,6 +1413,16 @@ func TestTheBrokerRefusesUppercaseNamesWhenTheSwitchIsOff(t *testing.T) {
 func profilesFile(t *testing.T, profiles string) string {
 	t.Helper()
 	return writeTempFile(t, "profiles.json", []byte(profiles))
+}
+
+// emptyProfilesAt is the BROKER_PROFILES_FILE setting of a file that serves no profile, at
+// generation: what a broker of no profiles file needs when it starts on a database another
+// configuration's broker committed the policy head of, with a configuration of its own, since a
+// changed configuration needs a greater generation (store.CommitPolicyRevision refuses it at the
+// head's).
+func emptyProfilesAt(t *testing.T, generation int64) string {
+	t.Helper()
+	return "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, `{"profiles": []}`, generation))
 }
 
 // airlockCAFiles writes a self-signed certificate authority and its key into files of t's own

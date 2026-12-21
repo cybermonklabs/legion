@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The restore is the rollback of the pass (RestoreSpecVectors, which envoy-dispatch
@@ -264,7 +265,7 @@ func (f *filler) restoreBatch(ctx context.Context, after sweepKey) (restoreResul
 // fleet and the marks, never on keys the restore's keyset cursor has already passed, and a batch
 // of the pass that follows reads the fleet after this transaction has.
 func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("keyword spec vector restore: begin a batch: %w", err)

@@ -51,8 +51,11 @@ var processDSN string
 // test's own default; the guard keeps all three, so a developer may set any of them by hand. It
 // keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and
-// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It
-// drops the migrated template testDSN and isolatedOutboxPool clone their databases from
+// LEGION_NEWS_MODEL_TRACE, which prints each seed's steps. It also keeps LEGION_CLAIMS_MEASURE,
+// which selects the claim-index build proofs' large seed and scan row, so a builds Job cannot
+// silently run their small-seed mode.
+//
+// It drops the migrated template testDSN and isolatedOutboxPool clone their databases from
 // (testpg.Main), drops the one template each scratch Dispatch of this process's build clones its
 // database from (scratchDispatchTemplateMain), removes the directory the tests' Envoy binaries
 // were built into (testbuild.Main), and shuts down testnats' in-process servers and ends its image
@@ -89,7 +92,8 @@ func TestMain(m *testing.M) {
 	// After the idle rig's role process above, which keeps the default transport as it is.
 	testtransport.Install()
 	fixtureenv.MustGuard("LEGION_KEPT_PROPERTY_SEED", "LEGION_KEPT_PROPERTY_RUNS", "LEGION_KEPT_PROPERTY_STEPS",
-		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE")
+		"LEGION_NEWS_MODEL_SEED", "LEGION_NEWS_MODEL_RUNS", "LEGION_NEWS_MODEL_STEPS", "LEGION_NEWS_MODEL_TRACE",
+		"LEGION_CLAIMS_MEASURE")
 	processDSN = os.Getenv("LEGION_TEST_PG_DSN")
 	executable, err := os.Executable()
 	if err == nil {
@@ -172,10 +176,11 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 }
 
 // A request on http.DefaultTransport keeps its connection when another server of this process
-// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch,
-// broker and GitHub calls on http.DefaultTransport (daemon_credentials.go, rate_reading.go), and a
-// reply lost to another server's Close makes the outbox run its row again. TestMain's
-// testtransport.Install is what keeps the connection open.
+// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch
+// calls on http.DefaultTransport and their broker and GitHub calls on the transport under it
+// (clientBase; daemon_credentials.go, rate_reading.go), and a reply lost to another server's
+// Close makes the outbox run its row again. TestMain's testtransport.Install is what keeps the
+// connection open.
 func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
 	t.Parallel()
 	testtransport.RequireCloseLeavesConnectionOpen(t)

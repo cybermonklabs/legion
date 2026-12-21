@@ -122,8 +122,8 @@ A target holds what it runs. A wrapper whose data holds an inner test that its a
 packages/envoy/scripts/defs.bzl) runs that inner; a test given a deadline runs the src its args name
 after the seconds, with the args after it (bazel/sh/defs.bzl, deadline_test); a service owner (a
 service_test, or a timed_service_test with a deadline) runs the one inner test its data holds (a Go
-test with services), or else the harness runner its data holds with its args (a harness_test with
-services), and one with neither fails the list. Then, by its rule:
+test with services), or else the runner its data holds with its args (a harness_test or a bun_test
+with services), and one with neither fails the list. Then, by its rule:
   go_test              its package, under each tag set and race flag its unit's steps give it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them), its own gotags added, and its own race where it sets on or off;
@@ -228,14 +228,18 @@ GO_WRAPPER = "//bazel/go:wrapper.sh"
 # The src of the sh_test `<name>_run` that a Go service owner runs its inner test through
 # (bazel/go/defs.bzl): it carries no test of its own.
 SERVICE_TEST_RUN = "//bazel/go:service-test-run.sh"
+# The src of a with_tools_test (bazel/tools/defs.bzl), which execs what its env's
+# LEGION_WRAPPED_TEST names with its args: an inner test, or a runner (a Bun target's, a harness's).
+WITH_TOOLS = "//bazel/tools:with-tools.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS, DEADLINE_RUNNER, GO_WRAPPER,
-           SERVICE_TEST_RUN}
+           SERVICE_TEST_RUN, WITH_TOOLS}
 # The tag of a wrapper's inner test, which only the wrapper's public test runs.
 INNER = "ci-inner"
-# A service owner's public test (bazel/go/defs.bzl's go_test, bazel/sh/defs.bzl's harness_test, with
-# services): a service_test, or a timed_service_test where it has a deadline, whose args come after
-# the seconds and the $(rootpath) of its service_test. The owner's own service_test (where timed),
-# runner and shell inner are tagged SERVICE_INNER and run only under it.
+# A service owner's public test (bazel/go/defs.bzl's go_test, bazel/sh/defs.bzl's harness_test and
+# bazel/bun/defs.bzl's bun_test, with services): a service_test, or a timed_service_test where it has
+# a deadline, whose args come after the seconds and the $(rootpath) of its service_test. The owner's
+# own service_test (where timed), runner and shell inner are tagged SERVICE_INNER and run only under
+# it.
 SERVICE_KINDS = {"service_test": 0, "timed_service_test": 2}
 SERVICE_INNER = "ci-service-inner"
 # Every test of the graph but the rig's test executables (packages/daemon/rig_binaries.bzl), which
@@ -1015,10 +1019,12 @@ def runs_as(label, rule, rules):
     with_tools_test with nothing between it and the inner (bazel/tools/defs.bzl), which names the
     inner in its env as LEGION_WRAPPED_TEST=$(rlocationpath <inner>), with or without a deadline. A
     test whose src is deadline.sh runs the src its args name after the seconds, with the args after
-    it (bazel/sh/defs.bzl, deadline_test). A service owner (SERVICE_KINDS) runs the one inner test
-    its data holds (a Go owner), or else, with its own args, the harness runner its data holds (a
-    harness_test with services); one that holds neither cannot be read, which fails the list. Any
-    other test runs itself."""
+    it (bazel/sh/defs.bzl, deadline_test). A with_tools_test whose env names no inner runs the
+    runner LEGION_WRAPPED_TEST names with its own args, after a deadline or without one (a Bun
+    target, a requires-docker one among them, or a harness given tools). A service owner
+    (SERVICE_KINDS) runs the one inner test its data holds (a Go owner), or else, with its own
+    args, the runner its data holds (a harness_test or a bun_test with services); one that
+    holds neither cannot be read, which fails the list. Any other test runs itself."""
     package = label[2:].partition(":")[0]
     for word in rule["args"] + [rule.get("wrapped", "")]:
         variable = LABEL_VARIABLE.fullmatch(word)
@@ -1028,15 +1034,19 @@ def runs_as(label, rule, rules):
     args = rule["args"]
     if rule["kind"] in SERVICE_KINDS:
         inners = [item for item in rule["data"] if INNER in rules.get(item, {}).get("tags", [])]
-        runners = [item for item in rule["data"] if item in (HARNESS_RUNNER, CHECKOUT_RUNNER)]
+        runners = [item for item in rule["data"] if item in (HARNESS_RUNNER, CHECKOUT_RUNNER, BUN_RUNNER)]
         if len(inners) == 1:
             return inners[0], rules[inners[0]]
         if not inners and len(runners) == 1:
             return label, {**rule, "kind": "sh_test", "srcs": runners, "args": args[SERVICE_KINDS[rule["kind"]]:]}
         raise Failed(f"{label}: its {rule['kind']} holds {len(inners)} inner tests the graph has and "
-                     f"{len(runners)} harness runners in its data, so what it runs cannot be read")
+                     f"{len(runners)} runners in its data, so what it runs cannot be read")
     if rule["srcs"] == [DEADLINE_RUNNER] and len(args) > 1 and (variable := LABEL_VARIABLE.fullmatch(args[1])):
-        return label, {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+        rule = {**rule, "srcs": [absolute(variable.group(1), package)], "args": args[2:]}
+    if rule["srcs"] == [WITH_TOOLS] and (variable := LABEL_VARIABLE.fullmatch(rule.get("wrapped", ""))):
+        wrapped = absolute(variable.group(1), package)
+        if wrapped in RUNNERS:
+            rule = {**rule, "srcs": [wrapped]}
     return label, rule
 
 
@@ -1423,6 +1433,10 @@ def from_bep(directory, run_id, checkout, units_file):
         raise Failed(f"UNKNOWN: {error}") from error
     if older:
         print(f"coverage-list: {older}", file=sys.stderr)
+    # A pull request's run whose gate decided that it tests nothing ran no leg: it covers nothing,
+    # which is what it means, not a partial sample (leg_selection.gate_decision).
+    if not started and leg_selection.gate_decision(directory, run_id) not in (None, "test"):
+        return Listing()
     legs = []
     for where, leg in bep_legs(directory, units, started):
         bep = Path(directory) / leg.artifact / "ordinary" / "bep.json"

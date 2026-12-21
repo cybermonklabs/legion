@@ -34,11 +34,13 @@ import {
   linesOf,
   previewCounter,
   projectNaming,
+  queryKey,
   readerBrowser,
   readThroughBoth,
   resetProxyRequests,
   type Source,
   seedSources,
+  snippetAnswers,
   snippetAnswersHandled,
   snippetUpstreams,
   tenToTwelve,
@@ -179,74 +181,11 @@ async function checkDrawn(scope: Locator, pinned: string): Promise<void> {
   await expect(scope.getByRole("alert")).toHaveCount(0);
 }
 
-/** One answer of the snippet route: the whole query it answered (`queryKey`) and its body. */
-interface SnippetAnswer {
-  readonly key: string;
-  readonly body: unknown;
-}
-
-/** A snippet query as the route reads it: the blob, the first line, and the last, "" for a link
- *  to one line, which sends none. A link at a commit, one to one line and one past the file's end
- *  send one blob, so only the whole query tells their answers apart. */
-function queryKey(blob: string, from: string, to: string): string {
-  return `${blob}#${from}-${to}`;
-}
-
 /** The query a standalone link `href` sends the snippet route (`queryKey`). */
 function linkKey(href: string): string {
   const url = new URL(href);
   const [, from = "", to = ""] = /^#L(\d+)(?:-L(\d+))?$/.exec(url.hash) ?? [];
   return queryKey(decodeURIComponent(url.pathname.split("/blob/")[1] ?? ""), from, to);
-}
-
-/** Every answer the snippet route gives `page` from now on, of `repo` when one is named, in the
- *  order the page is given each. Each read goes through the test, which keeps its answer:
- *  Chromium keeps no body of a read the page ends early, so a response listener can lose one. The
- *  read carries the page read's headers and the context's cookies. A read whose page has closed
- *  is not an answer. */
-async function snippetAnswers(page: Page, repo?: string): Promise<SnippetAnswer[]> {
-  const answers: SnippetAnswer[] = [];
-  await page.route(
-    (url) =>
-      /\/api\/v[12]\/repositories\/[^/]+\/[^/]+\/snippet$/.test(url.pathname) &&
-      (repo === undefined || url.pathname.endsWith(`/repositories/${repo}/snippet`)),
-    async (route) => {
-      const request = route.request();
-      if (
-        request.resourceType() !== "fetch" ||
-        new URL(request.url()).origin !== new URL(page.url()).origin
-      ) {
-        throw new Error(`not a same-origin fetch: ${request.resourceType()} ${request.url()}`);
-      }
-      // Chromium adds the fetch metadata after the route pauses the read, so a routed read
-      // sends the values Chromium gives a same-origin fetch().
-      const headers = {
-        ...Object.fromEntries(
-          Object.entries(await request.allHeaders()).filter(([name]) => name !== "cookie")
-        ),
-        "sec-fetch-dest": "empty",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-site": "same-origin",
-      };
-      const response = await route.fetch({ headers }).catch((error: unknown) => {
-        if (page.isClosed()) return null;
-        throw error;
-      });
-      if (response === null) return;
-      const query = new URL(request.url()).searchParams;
-      const key = queryKey(query.get("blob") ?? "", query.get("from") ?? "", query.get("to") ?? "");
-      const body: unknown = await response.json();
-      const given = await route.fulfill({ response }).then(
-        () => true,
-        (error: unknown) => {
-          if (page.isClosed()) return false;
-          throw error;
-        }
-      );
-      if (given) answers.push({ body, key });
-    }
-  );
-  return answers;
 }
 
 type Surface = "comment" | "ask" | "message" | "document" | "agent";

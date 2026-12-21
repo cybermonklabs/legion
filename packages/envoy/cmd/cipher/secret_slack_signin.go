@@ -11,6 +11,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
@@ -316,11 +317,13 @@ func slackRedirectCode(query url.Values, state, rerun string) (string, error) {
 }
 
 // slackScopes is the scopes the Slack MCP server's protected-resource metadata advertises, joined
-// by spaces, which the link asks for, as omp's own sign-in to that server asks for them.
+// by spaces, which the link asks for, as omp's own sign-in to that server asks for them. A failed
+// call is named by its class alone (secrets.TransportFailure), as every Slack call of the form is:
+// net/http's own error quotes bytes of an answer it could not read.
 func slackScopes(rerun string) (string, error) {
 	response, err := redirects.Refused(cipherclient.HTTPClient()).Get(slackResourceMetadataURL)
 	if err != nil {
-		return "", fmt.Errorf("read the Slack MCP server's metadata for the scopes to ask for: %w; nothing was stored; run %s again", err, rerun)
+		return "", fmt.Errorf("read the Slack MCP server's metadata for the scopes to ask for: %s; nothing was stored; run %s again", secrets.TransportFailure(context.Background(), err), rerun)
 	}
 	defer response.Body.Close()
 	var metadata struct {
@@ -357,7 +360,7 @@ func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (sec
 	asked := time.Now()
 	response, err := redirects.Refused(cipherclient.HTTPClient()).Do(request)
 	if err != nil {
-		return secrets.SlackLoginValue{}, fmt.Errorf("trade the code at Slack: %w; nothing was stored; run %s again", err, rerun)
+		return secrets.SlackLoginValue{}, fmt.Errorf("trade the code at Slack: %s; nothing was stored; run %s again", secrets.TransportFailure(request.Context(), err), rerun)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -365,7 +368,7 @@ func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (sec
 	}
 	payload, err := io.ReadAll(io.LimitReader(response.Body, slackAnswerLimit))
 	if err != nil {
-		return secrets.SlackLoginValue{}, fmt.Errorf("read Slack's answer to the trade of the code: %w; nothing was stored; run %s again", err, rerun)
+		return secrets.SlackLoginValue{}, fmt.Errorf("read Slack's answer to the trade of the code: %s; nothing was stored; run %s again", secrets.TransportFailure(request.Context(), err), rerun)
 	}
 	var answer slackCodeAnswer
 	// encoding/json's syntax errors quote the byte they stopped at, and the answer holds the
@@ -393,7 +396,8 @@ func exchangeSlackCode(clientID, redirectURI, code, verifier, rerun string) (sec
 // bearer and, for an app that rotates its tokens, revokes that one token alone. It is sent on a
 // client that refuses redirects, as the exchange is, within slackRevokeBound. Slack answers a
 // refusal 200 with "ok": false and its code, and says whether it revoked the token in "revoked".
-// The error names Slack's code, the HTTP status or the failed request, never the token.
+// The error names Slack's code, the HTTP status or the class of the failed call, never the token
+// or any text of the answer.
 func revokeSlackToken(token string) error {
 	request, err := http.NewRequest(http.MethodPost, slackRevokeURL, nil)
 	if err != nil {
@@ -406,7 +410,7 @@ func revokeSlackToken(token string) error {
 	client.Timeout = slackRevokeBound
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return errors.New(secrets.TransportFailure(request.Context(), err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {

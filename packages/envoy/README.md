@@ -57,6 +57,11 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 
 - `github-app`: stores an App id and private key; releases installation tokens for its listed GitHub owners.
 
+- `github-app-kms`: stores an App id and the full name of the Cloud KMS key version that holds the App's private key, and no key;
+  releases installation tokens as `github-app` does, each App JSON Web Token signed by Cloud KMS, and no App JSON Web Token itself.
+  `BROKER_KMS_APP_SECRETS` binds each such secret, by name, to its one key version (whitespace-separated `<SECRET NAME>=<key version>` entries), and the binding, not the value, chooses what Cloud KMS signs: a secret it binds to no version, or to another, is refused and signs nothing (`class=binding`).
+  The broker's Google identity needs `roles/cloudkms.signer` on the key, and `roles/cloudkms.publicKeyViewer` for each binding check to log the key version's public-key fingerprint, in the form the App's settings page lists its keys in.
+
 - `google-login`: stores an `authorized_user` credential; releases a Google access token, not the refresh token.
 
 - `azure-login`: stores `{"tenant_id":"<tenant>","client_id":"<client>"}`;
@@ -89,15 +94,18 @@ The secrets broker (`cmd/cipherd`) supports these types for `agent-secrets secre
 - `slack-login`: stores one Slack OAuth sign-in, `{"client_id":"<client>","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"<token>"}`, with `access_token` and `expires_at` (RFC 3339), `resource` and `client_secret` where the sign-in has them;
   releases the sign-in's current access token.
   Slack replaces the refresh token at each refresh, so the broker keeps the sign-in's refresh chain in its own database (`slack_login_chains`), sealed with AES-256-GCM under a key drawn from the sign-in's refresh token, which only the secret store holds.
-  A new sign-in starts a chain of its own; a use of the secret deletes its other chains that nothing has seeded or refreshed for a day, so an older sign-in's live refresh token does not stay in the database, while a pod that has not yet read the new value can still use the older chain.
-  The chain's transaction names READ COMMITTED, and the database ends it if its connection sits idle for 75 seconds, so a pod whose connection went half-open frees the chain's row for the others.
-  A release serves the chain's access token while an hour or more of it is left; otherwise it refreshes the chain at Slack under the chain's row lock and stores Slack's new pair before it serves it, so releases at once on one broker pod or several make one refresh.
+  The chain is the sign-in's, named by a digest of its refresh token alone, so two secrets that hold one sign-in share one chain and never refresh one refresh token apart.
+  A new sign-in starts a chain of its own. A use of a secret takes the secret off the other chains it used that nothing has seeded or refreshed for a day (`slack_login_chain_sources`), and the broker retires a chain no secret is left on, so an older sign-in's live refresh token does not stay in the database, while a pod that has not yet read the new value can still use the older chain, and a chain another secret still holds is kept. A retired chain's sign-in is refused from then on as a login that needs a new sign-in, without a call to Slack.
+  The chain's transactions name READ COMMITTED, and the database ends one whose connection sits idle for 75 seconds, so a pod whose connection went half-open frees the chain's row for the others.
+  A release serves the chain's access token while an hour or more of it is left. Otherwise it claims the chain in `slack_login_refreshes`, under the chain's row lock in the transaction that read it, sends the refresh only once that claim is stored, holding no database connection while it is at Slack, and stores Slack's new pair, while the claim is still its own, before it serves it. A release that lost its lock before its claim was stored sends nothing.
+  A release that finds another's claim waits for it to end, for half its time, and serves what it stored, so releases at once on one broker pod or several make one refresh; past that wait it sends no refresh of its own: it serves the stored access token while it has not expired and is answered `MINT_FAILED` once it has, logging at WARN either way. A claim lapses after two minutes, and its refresh is cut before then.
   It refreshes for no other reason, a 401 a client met included: Slack keeps two tokens of a sign-in live and revokes the oldest of any more.
   A refresh Slack refuses leaves the pair as it was, and the release is answered `MINT_FAILED`: the login needs a new sign-in.
-  A refresh that fails for Slack's own reason (a 5xx, one of Slack's own failure codes, a Slack the broker could not reach or that did not answer) leaves the pair as it was too: the release serves the stored access token while its expiry has not come and logs the failure at WARN, and once that expiry has come it is answered `MINT_FAILED`.
+  A refresh that fails for Slack's own reason (a 5xx, one of Slack's own failure codes, an answer that names no access token or no expiry for it, a Slack the broker could not reach or that did not answer) leaves the pair as it was too, but for a refresh token Slack rotated to in its answer, which is stored: the release serves the stored access token while its expiry has not come and logs the failure at WARN, and once that expiry has come it is answered `MINT_FAILED`.
+  An answer that names an access token and no new refresh token breaks Slack's rotation contract, which gives a new refresh token with every refresh and revokes the one sent after a short grace period: the release serves the access token, which works to its expiry, and logs at ERROR that the login needs a new sign-in.
   A refresh whose request may have reached Slack and got no answer logs at WARN that Slack may have rotated the login's tokens.
-  The refresh follows no redirect, and ends halfway between its start and the end of the release's work, which keeps the other half for the write of Slack's answer.
-  A refresh Slack answered whose new pair the broker could not store loses that pair: that release is answered `MINT_FAILED` naming the case, without trying again, and logs it at ERROR; the next release refreshes once more with the refresh token Slack replaced, which Slack takes only within a grace period whose length it does not publish, and past it the login needs a new sign-in.
+  The refresh follows no redirect, and ends halfway between its start and the end of the release's work, which keeps the other half for the write of Slack's answer; that write is made once more on a new connection when its first fails.
+  A refresh Slack answered whose new pair the broker could not store loses that pair: that release is answered `MINT_FAILED` naming the case, and logs it at ERROR; the next release refreshes once more with the refresh token Slack replaced, which Slack takes only within a grace period whose length it does not publish, and past it the login needs a new sign-in.
   `agent-secrets secret create … --type slack-login --slack-client-id <client id>` runs Slack's OAuth sign-in with PKCE and stores it (`cmd/cipher/README.md`, "Store a Slack sign-in").
   `BROKER_AIRLOCK_TEST_SLACK_TOKEN_URL` points every chain's refresh at a stand-in; a production start refuses it.
 
@@ -119,6 +127,8 @@ The broker reads each typed secret’s value once for each new version or type, 
 - `internal/verify` — GitHub and Slack signature verification
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
+
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
 - `docker/Dockerfile` — the one Envoy image, holding the listener, Dispatch, the broker and `agent-secrets`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
@@ -155,7 +165,7 @@ A failed transaction is retried, not acknowledged.
 The existing `applied_deliveries`, `github_repository_generations`, `github_connections`, `github_reader_proofs` and `events` tables hold this work.
 No new table or migration is required.
 The `dispatch_github_authority` Postgres channel tells each process to compare durable generations and evict affected hot entries.
-The browser event `github_repository.invalidated` is withheld: this release appends none, because the release a rollback reaches does not know the type, and a page keeps its snippet copies until it reloads.
+The browser event is `github_repository.invalidated`.
 
 
 ## Development
@@ -168,11 +178,24 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
+
+The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
+`go vet ./...` runs none of them, so the last line builds the tool and vets the module with
+it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
+files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
+file its build leaves out, which some analyzers also read (`pass.IgnoredFiles`). CI runs the same
+vet with `GOOS=linux` as the Bazel test
+`//packages/envoy:code_rules_vet`, once for each tag set that
+`.github/scripts/go_build_tags.py . linux <arch>` prints, so it compiles every file of the module
+that linux builds under some tags. It starts from an empty `GOCACHE` under its own
+`TEST_TMPDIR`, for the same reason (`go_code_rules_vet` in `bazel/go/defs.bzl` at the repository
+root).
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -236,9 +259,10 @@ Dispatch's `GET /api/v2/repositories/{owner}/{repo}/forward-merge` route shares 
 For each forward-merge pair, both rules require `from` to be an ancestor of `to`.
 They examine the commits reachable from `to` that neither `from` nor `base` reaches (`git rev-list from..to ^base`).
 Each commit must have exactly two parents, at least one of which `base` reaches, in either parent position.
+A commit beside a parent the branch already holds brings no `base` commit in: both rules accept it only where it records the tree of its other parent, so it hides no edit.
 `forward_merge_only` is true only when every re-merge of those parents is clean and writes the commit's recorded tree.
-`base_merges_only` also accepts two-parent base merges whose parents conflict when re-merged.
-Both rules reject ordinary commits, clean merges with an edited tree, and merges of three or more parents.
+`base_merges_only` accepts each such merge whatever tree it records: one whose parents conflict when re-merged, and one whose tree differs from the tree a clean re-merge writes.
+Both rules reject ordinary commits and merges of three or more parents.
 
 A forward-merge request may carry `deadline`, an RFC 3339 time when its caller stops waiting.
 For a future deadline, the worker returns all completed pairs five seconds before it, or sooner if every pair has finished.
@@ -334,6 +358,8 @@ The header of `cmd/listener/project_scope.go` lists the rules and the function t
 
 - **A `503` and the balancer's retry**: Google's balancer sends a request that carries no body once more after a `502`, `503` or `504`, with the same headers, its DPoP proof among them, and a proof is good for one request.
   So the listener answers every `503` it can before it checks or records the proof: the closed `/v1` gate answers before any credential is read (`startingGate.ahead`, `v1API`), on every listener, and a broker or a spent-proof store that did not answer ends the check before the proof is recorded.
+  The proof's create waits at most the listener's route budget, 3.5 s (`spentProofCreateBound`): a create the bucket does not answer by then is that `503`, `Retry-After: 1`, `this access token could not be checked; try again in a minute`, logged as `listener: broker token rejected` with the reason `check_failed`, and the client sends the request again with a fresh proof.
+  The bucket handle alone would wait 10 s, past the 5 s the client gives each attempt; with the bound the listener answers inside that attempt wherever the broker's introspection, which runs first under a 5 s bound of its own, answered in the 1.5 s the attempt has left.
   On the edge, and on any listener for a request from a peer in `ENVOY_TRUSTED_PROXY_RANGES`, a `503` a route answers after the proof was recorded, to a request with no body, gives the proof back: the listener deletes the record that request's own presentation wrote, and only that record, before it writes the `503` (`proofReleasingWriter`).
   The balancer's retry is then served, and a proof presented again after a request it served is still refused as a replay.
   A `503` says the listener cannot tell whether it acted, and the body-less routes are idempotent, so the retry has the outcome the client's own retry with a fresh proof would have.
@@ -539,8 +565,10 @@ are in [`consumernames/README.md`](consumernames/README.md).
   `ENVOY_STREAMS_OPERATOR_MADE`, null when unset) before its first NATS connect.
 - **A host's listener.** `ENVOY_LISTENER_ROLE=host`, read exactly, marks a listener that connects
   as the NATS user its host's sessions share (`natsgrant.Host`). It runs fixed names for good, reads
-  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. The `host:Listener` component
-  renders the role only under its input `hostUser: true`.
+  no cutover marker, and refuses `ENVOY_CONSUMER_NAMES=fresh`. Its user holds no stream's create or
+  update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS`, ends naming it when the
+  server holds none, and opens only buckets it finds at the deployment's copies. The
+  `host:Listener` component renders the role only under its input `hostUser: true`.
 - **The fixed mode's marker gate.** The session consumers' connection and the main client, on
   which the durable is created and bound, each make no consumer call and no durable create,
   correction or bind until a read of the selection bucket's cutover marker (`envoy.bucket`) on that
@@ -549,8 +577,12 @@ are in [`consumernames/README.md`](consumernames/README.md).
   such read).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
-    `503 consumer_error` naming the marker.
+  - A read that fails keeps the gate shut and is read again.
+  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
+    while a failed read waits to run again, reads the marker on the current connection itself,
+    sharing a read another registration has out, within its own budget. It is answered once that
+    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
+    cutover is done or does not answer within the budget.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
   - A read the listener's user may not make is no marker, so the gate opens: the listener beside

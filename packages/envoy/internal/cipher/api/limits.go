@@ -186,6 +186,9 @@ const MaxSupportedReplicas = 4
 // pod (the fan-out, Deps.NotifyReread), so the fleet spends replicas² × this rate, and the
 // budget is divided by that square. A count below MinReplicas is counted as MinReplicas. The
 // burst is the budget's own, undivided.
+// A peer adopts an equal complete reread candidate without listing. An unequal candidate costs
+// that peer one catch-up full listing as well, plus the describes needed to rebuild it; the
+// per-name cost above, which the rate and burst are set from, leaves that rarer path out.
 func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 	n := max(replicas, MinReplicas)
 	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}
@@ -469,12 +472,15 @@ func edgeAddressKey(addr netip.Addr) string {
 // refuseAddress writes 429 RATE_LIMITED and reports refused when r's source address has no request
 // left in its bucket: POST /v1/launcher-credentials/token's first limit, spent before the token is
 // verified. Otherwise it answers giveBack, which returns the request to the bucket at the time it
-// is called: tokenLogin calls it for a login whose token verified and that the broker then could
-// not complete (5xx), and for one whose token check reached no verdict because the issuer's
-// discovery document or key set could not be read (503 ISSUER_UNAVAILABLE), a set oidc.Keys reads
-// at most once per its FailureSpacing however many tokens arrive, so the give-back costs the
-// issuer no extra read. Every other failure before the token verified, a refusal or any other
-// 5xx, keeps the request it spent.
+// is called. tokenLogin calls it for a login whose token verified and that the broker then could
+// not complete (5xx), and for one whose token check reached no verdict about the login: the
+// issuer's discovery document or key set could not be read (503 ISSUER_UNAVAILABLE), the person
+// pods' cluster did not answer (503 CLUSTER_UNAVAILABLE), or the roster group of a person's pod's
+// namespace has no fresh read (503 ROSTER_UNAVAILABLE). Each of those three says nothing about
+// the login, and the caller sends it again through the outage; a key set that cannot be read is
+// read at most once per oidc.Keys' FailureSpacing however many tokens arrive, so the give-back
+// costs the issuer no extra read. Every other failure before the token verified, a refusal or any
+// other 5xx, keeps the request it spent.
 func (l *launcherLimiter) refuseAddress(w http.ResponseWriter, r *http.Request) (giveBack func(), refused bool) {
 	giveBackAt, ok := l.perAddress.TakeAt(l.address(r), time.Now())
 	if ok {

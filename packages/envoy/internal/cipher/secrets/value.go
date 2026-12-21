@@ -17,6 +17,7 @@ import (
 // a value ParseValue decodes, so the two lists cannot drift apart.
 const (
 	typeGitHubApp            = "github-app"
+	typeGitHubAppKMS         = "github-app-kms"
 	typeGitHubInstallations  = "github-installations"
 	typeGoogleLogin          = "google-login"
 	typeGoogleServiceAccount = "google-service-account"
@@ -29,6 +30,7 @@ const (
 // decoded as holds its fields, and every other field is zero.
 type Value struct {
 	GitHubApp            GitHubAppValue
+	GitHubAppKMS         GitHubAppKMSValue
 	GitHubInstallations  GitHubInstallationsValue
 	GoogleLogin          GoogleLoginValue
 	GoogleServiceAccount GoogleServiceAccountValue
@@ -42,6 +44,14 @@ type Value struct {
 type GitHubAppValue struct {
 	AppID string
 	Key   *rsa.PrivateKey
+}
+
+// GitHubAppKMSValue is a github-app-kms secret's value: the App's id, a run of ASCII digits, and the
+// full resource name of the Cloud KMS key version that holds the App's private key
+// (projects/…/cryptoKeyVersions/<n>). It holds no key: only Cloud KMS signs with it.
+type GitHubAppKMSValue struct {
+	AppID      string
+	KeyVersion string
 }
 
 // GoogleLoginValue is a google-login secret's value: an authorized_user credential's three fields.
@@ -99,13 +109,19 @@ type SlackLoginValue struct {
 	Expires      time.Time
 }
 
-// githubAppSecret, googleLoginSecret, googleServiceAccountSecret, azureLoginSecret,
-// anthropicFederationSecret and slackLoginSecret are the JSON objects each type stores, as
-// ParseValue decodes them.
+// githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
+// azureLoginSecret, anthropicFederationSecret and slackLoginSecret are the JSON objects each type
+// stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read only to refuse a
+// value that holds one, under its name in any case, as encoding/json matches a field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
 		PrivateKey string `json:"private_key"`
+	}
+	githubAppKMSSecret struct {
+		AppID      string           `json:"app_id"`
+		KeyVersion string           `json:"kms_key_version"`
+		PrivateKey *json.RawMessage `json:"private_key"`
 	}
 	googleLoginSecret struct {
 		Type         string `json:"type"`
@@ -145,6 +161,9 @@ type (
 //
 //   - github-app: a JSON object whose app_id is a run of ASCII digits and whose private_key
 //     githubappjwt.ParseKey reads and githubappjwt.Sign signs a JWT with.
+//   - github-app-kms: one JSON object of exactly app_id, a run of ASCII digits, and
+//     kms_key_version, a Cloud KMS key version's full resource name, and of no private key
+//     (parseGitHubAppKMS).
 //   - github-installations: a JSON object of installations, each an installation token a minter
 //     stored under its account's GitHub login (parseGitHubInstallations).
 //   - google-login: a JSON object of type authorized_user, naming its client_id, client_secret
@@ -169,6 +188,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeGitHubApp:
 		parsed, err := parseGitHubApp(value)
 		return Value{GitHubApp: parsed}, err
+	case typeGitHubAppKMS:
+		parsed, err := parseGitHubAppKMS(value)
+		return Value{GitHubAppKMS: parsed}, err
 	case typeGitHubInstallations:
 		parsed, err := parseGitHubInstallations(value)
 		return Value{GitHubInstallations: parsed}, err
@@ -210,6 +232,42 @@ func parseGitHubApp(value string) (GitHubAppValue, error) {
 		return GitHubAppValue{}, fmt.Errorf("%w: sign GitHub App JWT: %w", ErrMintStoredValue, err)
 	}
 	return GitHubAppValue{AppID: secret.AppID, Key: key}, nil
+}
+
+var githubAppKMSRule = &keyRule{keys: []string{"app_id", "kms_key_version"}}
+
+var kmsKeyVersionPattern = regexp.MustCompile(`^projects/[A-Za-z0-9_-]+/locations/[A-Za-z0-9_-]+/keyRings/[A-Za-z0-9_-]+/cryptoKeys/[A-Za-z0-9_-]+/cryptoKeyVersions/[1-9][0-9]*$`)
+
+// ValidKMSKeyVersion reports whether version is a Cloud KMS key version's full resource name, the
+// form a github-app-kms value's kms_key_version must hold. The broker's binding of those secrets
+// (BROKER_KMS_APP_SECRETS) is held to it too, so the binding never names a version no value can.
+func ValidKMSKeyVersion(version string) bool {
+	return kmsKeyVersionPattern.MatchString(version)
+}
+
+// parseGitHubAppKMS is ParseValue for a github-app-kms value. A value holding a private key is
+// refused before anything else is read of it: the type exists so that no stored value holds the
+// App's key, and a key written into one beside the version would be read by every reader of the
+// secret while the minter signed with Cloud KMS alone. Its errors name no field's value, the key
+// version's included, which a malformed value could make something else.
+func parseGitHubAppKMS(value string) (GitHubAppKMSValue, error) {
+	var secret githubAppKMSSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: decode GitHub App KMS secret: not one JSON object of app_id and kms_key_version", ErrMintStoredValue)
+	}
+	if secret.PrivateKey != nil {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: a GitHub App KMS secret holds no private key: Cloud KMS holds the App's key, and the value names its key version alone", ErrMintStoredValue)
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), githubAppKMSRule); why != "" {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret holds app_id and kms_key_version alone, each as written, and each once: %s", ErrMintStoredValue, why)
+	}
+	if !validGitHubAppID(secret.AppID) || secret.KeyVersion == "" {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret needs an app_id and a kms_key_version", ErrMintStoredValue)
+	}
+	if !ValidKMSKeyVersion(secret.KeyVersion) {
+		return GitHubAppKMSValue{}, fmt.Errorf("%w: GitHub App KMS secret's kms_key_version is no Cloud KMS key version's name, projects/<project>/locations/<location>/keyRings/<key ring>/cryptoKeys/<key>/cryptoKeyVersions/<number>", ErrMintStoredValue)
+	}
+	return GitHubAppKMSValue{AppID: secret.AppID, KeyVersion: secret.KeyVersion}, nil
 }
 
 // validGitHubAppID reports whether id is a non-empty run of ASCII digits.

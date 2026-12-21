@@ -19,14 +19,15 @@ import (
 	"weak"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -35,9 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
-
-import "github.com/sjawhar/envoy/internal/clock"
 
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.
@@ -204,10 +204,11 @@ type Deps struct {
 // its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
 // room's load. Head is the version Load would fold up to now, which says whether a state loaded
 // earlier is still the stored one. DocumentStamp names the stored state a read of the document
-// meets now, and LoadDocument is that state decoded once with the stamp it was read under, which
-// a read of a document no room holds caches its rendering by (coldRead). compactRoom is the
-// compaction every path Dispatch compacts a document on runs (a room's close, the compaction
-// queue, the compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
+// meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
+// state decoded once with the stamp it was read under, which a read of a document no room holds
+// caches its rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a
+// document on runs (a room's close, the compaction queue, the compaction sweep), under the tail
+// rule; Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -218,11 +219,13 @@ type VersionedStore interface {
 	AppendRoomFlush(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit) (persistence.Version, error)
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
+	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
+	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
@@ -594,10 +597,21 @@ type Service struct {
 	// closeRoomOnReplacedHistory). They flush the room through the store, so shutdown joins them
 	// before it closes.
 	evictions duty.Work
+	// refusals counts the durable rewrites after a guarded landing refused page content
+	// (refuseGuardedLater). They run outside the document goroutine and every lock, and Shutdown
+	// joins them before the store goes.
+	refusals duty.Work
+	// pageApplies holds the transaction origins ygo uses for page applies now inside onPeerUpdate.
+	// The room's judged-origin predicate reads it under the document lock, so it calls nothing.
+	pageApplies sync.Map
+	// pageCheckJudged sees each item the page membership check visits; nil outside tests.
+	pageCheckJudged func(crdt.InsertedItem)
+	// afterGuardedRefusal runs after a guarded refusal's transaction; nil outside tests.
+	afterGuardedRefusal func(room string, won []crdt.ID, err error)
 	// gateMu makes the stop of admission one moment: stopAccepting stores stopping and stops
-	// settles and evictions under it, and every new admission of either takes its Begin under it,
-	// so an admission comes wholly before that stop, counted, or wholly after it, refused by both
-	// groups, and no admission succeeds once a reader of stopping can see it set.
+	// settles, evictions and refusals under it, and every new admission of each takes its Begin
+	// under it, so an admission comes wholly before that stop, counted, or wholly after it,
+	// refused by every group, and no admission succeeds once a reader of stopping can see it set.
 	//
 	// Lock order: a room's mu is taken BEFORE this - failRoomLocked and
 	// scheduleSettleAfterLocked both run under it - so nothing may take a room's mu while
@@ -630,6 +644,14 @@ type Service struct {
 	// socket ends: the token's answer reads it (authorizeSchemaVersion), and so does the re-check
 	// that closes a socket the live fleet no longer admits (RunSchemaAdmission).
 	schemaAdmissions schemaAdmissions
+	// schemaRechecks counts the re-check's passes and the sockets they closed
+	// (recheckSchemaAdmissions); the test hooks serve it (SchemaRechecks).
+	schemaRechecks schemaRecheckCounts
+	// schemaRecheckWindow is the re-check's period (schemaRecheckPeriod); zero, which New leaves
+	// it, means the registry's live window, processes.LiveWindow. Only a test sets it, before it
+	// starts RunSchemaAdmission, to see the ticker's passes in milliseconds: a test that wrote
+	// processes.LiveWindow instead would change the window under every test beside it.
+	schemaRecheckWindow time.Duration
 	// renderings holds, for each resident room document, a weak pointer to the rendering state its
 	// room keeps (weak.Pointer[roomRendering]), which classifies its commits and feeds its
 	// resident reads, keyed by a weak pointer to that document (keepRendering).
@@ -1270,6 +1292,10 @@ func New(deps Deps) *Service {
 	// room's integrated commits alone. Only the answer waits: the room relays an update to its
 	// other peers as soon as it applies it.
 	srv.AnswerOnceStored = true
+	// A page frame's relay carries what its own apply integrated. A part it guards waits for
+	// its predecessor and reaches other pages only in the separate judged landing commit.
+	// AnswerParkedNotApplied stays off, so the frame keeps the answer an unjudged apply gets.
+	srv.RelayIntegratedOnly = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),
 	// which ygo reads as each room loads. It is also the most a room's peers can park in it, about
@@ -1312,13 +1338,13 @@ func New(deps Deps) *Service {
 	// awareness.Awareness.SetMaxClients). Unbounded, ygo's default, one peer's frame can claim
 	// client ids each with a state of up to 1 MiB, and a frame of thousands of ids with
 	// cursor-sized states - or of nulls for ids the room has never held, which cost no bytes at
-	// all - grows the room's map by every id it names, which the byte bound does not stop. What
-	// keeps a room to its readers is the bound each socket is held to before ygo reads its
-	// frames (maxAwarenessClientsPerSocket, awareness_limit.go) and the entry a client gives
-	// back as it leaves (reclaimAwarenessSlots); the client bound stands above every client
-	// those sockets can hold - maxRoomConnections of them, each holding
-	// maxAwarenessClientsPerSocket - so it refuses no reader of a room, here or on another
-	// process, only a path that reaches a room's awareness without passing either.
+	// all - grows the room's map by every id it names, which the byte bound does not stop.
+	// The per-socket filter (maxAwarenessClientsPerSocket, awareness_limit.go) bounds its own
+	// tracked live-id set to four, while reclaimAwarenessSlots frees departed clients' entries
+	// rather than retaining their tombstones for two expiries.
+	// Local clients, relayed clients and tombstones share a fixed 4,000-entry budget; it does
+	// not grow with configured socket capacity or the number of processes and can refuse new
+	// client ids even for legitimate readers when full.
 	srv.MaxAwarenessClientsPerRoom = maxAwarenessClientsPerRoom
 	srv.MaxAwarenessBytesPerRoom = maxAwarenessBytesPerRoom
 
@@ -1340,6 +1366,8 @@ func New(deps Deps) *Service {
 	srv.OnInject = service.allowInject
 	srv.OnPeerUpdate = service.onPeerUpdate
 	srv.OnLoadDocument = service.onLoadDocument
+	// It runs after persistence and relay observers exist, before any peer can use the room.
+	srv.OnRoomReady = service.onRoomReady
 	// ygo calls it as a room's first browser joins it, after the browser is in the room.
 	srv.OnFirstPeer = service.takeUpSettlementRoom
 	srv.OnLastPeer = service.settleLastPeer
@@ -1643,6 +1671,8 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	// A room that failed evicts itself on its own goroutine, and that eviction flushes the
 	// room through the store, so it has to finish before the store can go.
 	s.waitEvictions(ctx)
+	// A guarded refusal rewrites stored blobs through the store too.
+	_ = s.refusals.WaitContext(ctx)
 	if err := ctx.Err(); err != nil {
 		return settlementsUnconfirmed(err, owed, rooms)
 	}
@@ -2334,11 +2364,6 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
-	// The settlement's own transaction commits here rather than through Ledger.Commit, so the
-	// display tree of the version it wrote is stored here too: a settlement's version is a text
-	// a reader is shown like any other, and its markdown is this write's own, not the markdown of
-	// the version the route before it wrote.
-	ledger.storeVersionTrees(ctx)
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
@@ -2661,12 +2686,12 @@ func transactionHead(ctx context.Context, tx pgx.Tx, artifactID string) (int64, 
 // Shutdown will not wait long behind a writer, so a settlement during it waits for the lock at
 // most 100 ms, in one statement: pg_advisory_xact_lock under lock_timeout, inside a savepoint. A
 // lock still held when that runs out fails the statement (lock_not_available, 55P03); rolling back
-// to the savepoint undoes the statement and the timeout alone, so the transaction stays usable,
-// and the settlement leaves the document to resume, as one that finds its lock held has always
-// done. Taken, the lock moves to the transaction as the savepoint is released, and the previous
-// lock_timeout, read before the wait, is set again first: a setting made with set_config's local
-// flag outlives a released savepoint (as SET LOCAL does, writeAdvice), and the rest of the
-// settlement runs under the timeout it had.
+// to the savepoint, and then releasing it, undoes the statement and the timeout alone, so the
+// transaction stays usable, and the settlement leaves the document to resume. Taken, the lock
+// moves to the transaction as the savepoint is released, and the previous lock_timeout, read
+// before the wait, is set again first: a setting made with set_config's local flag outlives a
+// released savepoint (as SET LOCAL does, writeAdvice), and the rest of the settlement runs under
+// the timeout it had.
 //
 // The bound is what makes joining the lock's queue safe here. What can be ahead of the settlement
 // is whatever holds or waits for the document's lock - a live write's transaction, a room's batch
@@ -2692,12 +2717,18 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
 	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		undo := &pgx.Batch{}
-		undo.Queue(`rollback to savepoint shutdown_settlement_lock`)
-		undo.Queue(`release savepoint shutdown_settlement_lock`)
-		if err := tx.SendBatch(ctx, undo).Close(); err != nil {
+	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		// The failure aborted the transaction, and until the rollback has run Postgres takes no
+		// other statement in it, so the rollback goes on its own and the release after it. A pgx
+		// batch of the two would not do: pgx prepares each statement of a batch that its
+		// connection has not prepared before it runs any of them (QueryExecModeCacheStatement, the
+		// pool's default), and Postgres refuses to prepare the release in the aborted transaction
+		// (SQLSTATE 25P02).
+		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {
 			return fmt.Errorf("leave the document cursor lock's wait during shutdown: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `release savepoint shutdown_settlement_lock`); err != nil {
+			return fmt.Errorf("release the document cursor lock's wait during shutdown: %w", err)
 		}
 		return errors.New("document cursor lock remained held during shutdown")
 	}
@@ -2762,7 +2793,7 @@ type BlockIDBackfill struct {
 // the gate refuses its stamp (gateAppend, ErrDocumentDeleted), and the document is as the delete
 // left it, which is what the delete asked for.
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `select a.id::text from artifacts a where a.kind = 'doc'
 		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`)
 	if err != nil {
@@ -2899,21 +2930,22 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	return report
 }
 
-// stopAccepting closes the gate: it stores stopping and stops settles and evictions in one hold of
-// gateMu, so after it returns every new admission of a settle or an eviction is refused, the two
-// groups having stopped at one moment, and a wait that follows waits only for what was admitted
-// before. It holds gateMu around the stop alone - never across work that locks a room, which
-// would invert the room-then-gate order.
+// stopAccepting closes the gate: it stores stopping and stops settles, evictions and refusals in
+// one hold of gateMu, so after it returns every new admission of each is refused, the groups
+// having stopped at one moment, and a wait that follows waits only for what was admitted before.
+// It holds gateMu around the stop alone - never across work that locks a room, which would invert
+// the room-then-gate order.
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)
 	s.settles.Stop()
 	s.evictions.Stop()
+	s.refusals.Stop()
 }
 
-// admit counts one settle or eviction in group under gateMu, the hold stopAccepting stops both
-// groups in, and answers false, counting nothing, once the gate has closed.
+// admit counts one unit of work in group under gateMu, the hold stopAccepting stops every group
+// in, and answers false, counting nothing, once the gate has closed.
 func (s *Service) admit(group *duty.Work) bool {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
@@ -3051,7 +3083,7 @@ func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
 // close does. The settlement a browser's departure runs, which takes it, runs on that browser's
 // goroutine once ygo has let the close go on (settleLastPeer). Nor does the close take a
 // connection of the shared pool on this goroutine: under a ctx the pool tracks, as the removal
-// lane's is, that would be refused (store.ErrNestedAcquire).
+// lane's is, that would be refused (poolguard.ErrNestedAcquire).
 //
 // The delete took the room's lock (LockDocumentRoom) before it wrote its mark, as this build's
 // removal takes it before it reads what the document holds, so every append the room made before
@@ -3248,7 +3280,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 		if s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
 			s.setRoomIssueOpen(ctx, room, false, true)
 			return
@@ -3298,7 +3330,7 @@ func (s *Service) refuseDeletedDocumentAppend(room string, instance *roomInstanc
 			s.beforeRefusedAppendClose(room)
 		}
 		if instance == nil {
-			s.documentRemoved(store.WithTransactionTracking(context.Background()), room)
+			s.documentRemoved(poolguard.WithTransactionTracking(context.Background()), room)
 			return
 		}
 		s.closeDeletedRefusalRoom(room, instance)
@@ -3507,7 +3539,7 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 				return
 			}
 		}
-		closed, err := s.closeRoomBehindHead(store.WithTransactionTracking(context.Background()), room, live)
+		closed, err := s.closeRoomBehindHead(poolguard.WithTransactionTracking(context.Background()), room, live)
 		switch {
 		case err != nil:
 			if s.srv.GetDoc(room) == live {
@@ -3916,14 +3948,18 @@ func (s *Service) failRoom(room string, cause error) {
 }
 
 // failRoomLocked fails room: it drops the room's settlement and starts the room's eviction
-// (evictFailed), which closes the room's sockets. It logs the failure and its cause once,
-// whichever of its callers made it; some of them log a cause of their own first, as livewrite.go
-// and the settlement retry above do.
+// (evictFailed), which closes the room's sockets. It logs the failure once, whichever of its
+// callers made it, naming its cause by class alone (roomFailureClass), with a database answer's
+// SQLSTATE code (roomFailureSQLState): a cause's message can quote the document, an update or a
+// credential. The room keeps the cause itself (state.failed), which every refusal of the failed
+// room wraps (failureLocked). Some callers log an error of their own, with its message, before
+// they fail the room with it, as the publish of a committed live write (publishLiveWrite) and the
+// settlement retry above do.
 func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	if state.failed != nil {
 		return
 	}
-	s.log().Warn("dispatch: a document room failed", "room", room, "error", LoggedError(cause))
+	s.log().Warn("dispatch: a document room failed", "room", room, "error", roomFailureClass(cause), roomFailureSQLState(cause))
 	state.failed = cause
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
@@ -3985,9 +4021,10 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		// A room that stays failed is otherwise visible only in its callers' 503s, which
 		// reach no server log at all: the refusal is what the server knows about the
-		// failure, so it names the room and the cause it refused for.
+		// failure, so it names the room and the class of the cause it refused for
+		// (roomFailureClass), as the room's failure did.
 		s.log().Warn("dispatch: refuse a transaction's operation on a failed document room",
-			"room", room, "error", LoggedError(failure))
+			"room", room, "error", roomFailureClass(failure), roomFailureSQLState(failure))
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {
@@ -4016,7 +4053,7 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
-// the shared pool is what deadlocks it (store.ErrNestedAcquire).
+// the shared pool is what deadlocks it (poolguard.ErrNestedAcquire).
 func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx

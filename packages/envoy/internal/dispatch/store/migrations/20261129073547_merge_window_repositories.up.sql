@@ -1,4 +1,5 @@
 -- 20261129073547_merge_window_repositories.up.sql
+-- replaces: 20261129073547_merge_window_repositories.up.sql sha256:fcd294b5e0de717bcdb6072c042f1062e6f499879c71df7d9f0a188187b68cb0
 --
 -- The merge window's repositories: what the reconcile read of each one.
 --   repo              the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
@@ -10,8 +11,9 @@
 --   read_at           when the reconcile's last complete read of the repository began.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0.
+-- neither reads nor writes it, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`).
+-- replaces: 20261129073547_merge_window_repositories.up.sql sha256:25011d492ba34f770cc01dd3843690f737b54cac7b791230b87b2c891aabc809
 create table merge_window_repositories (
     repo text primary key,
     default_branch text not null,
