@@ -291,93 +291,75 @@ func (gh *r4NativeGitHubStandIn) exchanges() []r4NativeGitHubExchange {
 	return slices.Clone(gh.trace)
 }
 
-// r4NativeGitHubWireRows is a table row of each distinct selected exchange, and the keys of the
-// rows whose every exchange record's pass sent (identifierStandInLaunches), none where record is
-// nil. A row's key pairs it with the other program's: the row's digest with each created window
-// its target asks for left out, since each program's window is its own pass's and the target's
-// binding checks it, and, in the order the stand-in received them, an ordinal for each later row
-// whose digest is the same.
-func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
+// r4NativeGitHubWireRows is a table row of every exchange gh received, and the keys of the rows
+// whose exchange record's pass sent (identifierStandInLaunches), none where record is nil. A row
+// holds the request whole as the stand-in read it, its credential named by the kind the stand-in
+// checked it is, and the status it answered. Its key pairs it with the other program's: the window
+// of windows whose span holds its receipt, or "between" where none does, its method and its target
+// with each created window the target asks for left out, since each program's window is its own
+// pass's and the target's binding checks it, and, in the order the stand-in received them, an
+// ordinal for each later row of the same key, so a call repeated is a row of its own. It fails t
+// where selectCall, the exchange the case drives, picks none.
+func r4NativeGitHubWireRows(t *testing.T, gh *r4NativeGitHubStandIn, record *identifierPassRecord, windows map[string]*identifierRequestEffectDelta, selectCall func(r4NativeGitHubExchange) bool) ([]r4TableRow, []string) {
 	t.Helper()
 	calls := gh.exchanges()
 	slices.SortStableFunc(calls, func(a, b r4NativeGitHubExchange) int { return cmp.Compare(a.receipt.Mono, b.receipt.Mono) })
-	seen := map[string]int{}
-	pairings := map[string]int{}
-	var rows []r4TableRow
-	var sent []bool
-	for _, call := range calls {
-		if !selectCall(call) {
-			continue
+	segment := func(call r4NativeGitHubExchange) string {
+		for _, name := range slices.Sorted(maps.Keys(windows)) {
+			if windows[name] != nil && windows[name].Window.contains(call.receipt.Wall) {
+				return name
+			}
 		}
-		headers := call.headers.Clone()
-		auth := headers.Get("Authorization")
+		return "between"
+	}
+	ordinals := map[string]int{}
+	var rows []r4TableRow
+	var passKeys []string
+	selected := false
+	for _, call := range calls {
+		chosen := selectCall(call)
+		selected = selected || chosen
+		headers := map[string]any{}
+		for name, values := range call.headers {
+			items := make([]any, len(values))
+			for i, value := range values {
+				items[i] = value
+			}
+			headers[name] = items
+		}
+		auth := call.headers.Get("Authorization")
 		switch {
 		case strings.HasPrefix(auth, "Bearer ghs_r4_"):
 			n, err := strconv.ParseInt(strings.TrimPrefix(auth, "Bearer ghs_r4_"), 10, 64)
 			if err != nil || n < 1 || n > gh.mints.Load() {
 				t.Error("GitHub request used a token the stand-in did not mint")
 			}
-			headers.Set("Authorization", "<minted-installation-token>")
+			headers["Authorization"] = []any{"<minted-installation-token>"}
 		case strings.HasPrefix(auth, "Bearer ") && strings.Count(auth, ".") == 2:
-			headers.Set("Authorization", "<signed-app-jwt>")
-		default:
+			headers["Authorization"] = []any{"<signed-app-jwt>"}
+		case chosen:
 			t.Error("GitHub request has no fixture-bound authorization")
 		}
-		var decoded struct {
-			Message string `json:"message"`
-		}
-		isJSON := json.Unmarshal(call.body, &decoded) == nil
-		names := make([]string, 0, len(headers))
-		for name := range headers {
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		stable := map[string][]string{}
-		for _, name := range []string{"Accept", "Authorization", "Content-Type", "If-None-Match", "User-Agent", "X-Github-Api-Version"} {
-			if values, ok := headers[name]; ok {
-				stable[name] = values
-			}
-		}
-		stableJSON, _ := json.Marshal(stable)
-		columns := map[string]any{
-			"method": call.method, "target": call.target,
-			"header_names": strings.Join(names, ","), "headers": string(stableJSON),
-			"request_sha256": sha256HexString(string(call.request)),
-			"status":         float64(call.status), "response_sha256": sha256HexString(string(call.body)),
-			"json": isJSON, "message_sha256": sha256HexString(decoded.Message),
-		}
-		bySender := record != nil && gh.launchedAt(record.started, call.receipt)
-		raw, _ := json.Marshal(columns)
-		digest := sha256HexString(string(raw))
-		if index, ok := seen[digest]; ok {
-			sent[index] = sent[index] && bySender
-			continue
-		}
-		pairing := maps.Clone(columns)
 		target := call.target
-		windows, _ := identifierTargetWindows(target)
-		for index := len(windows) - 1; index >= 0; index-- {
-			target = target[:windows[index].At] + "<created>" + target[windows[index].End:]
+		windowsAsked, _ := identifierTargetWindows(target)
+		for index := len(windowsAsked) - 1; index >= 0; index-- {
+			target = target[:windowsAsked[index].At] + "<created>" + target[windowsAsked[index].End:]
 		}
-		pairing["target"] = target
-		raw, _ = json.Marshal(pairing)
-		key := sha256HexString(string(raw))
-		pairings[key]++
-		if n := pairings[key]; n > 1 {
+		key := segment(call) + " " + call.method + " " + target
+		ordinals[key]++
+		if n := ordinals[key]; n > 1 {
 			key += "#" + strconv.Itoa(n)
 		}
-		seen[digest] = len(rows)
-		rows = append(rows, r4TableRow{Key: key, Columns: columns})
-		sent = append(sent, bySender)
-	}
-	if len(rows) == 0 {
-		t.Fatal("no selected native GitHub exchanges were observed")
-	}
-	var passKeys []string
-	for index, row := range rows {
-		if sent[index] {
-			passKeys = append(passKeys, row.Key)
+		rows = append(rows, r4TableRow{Key: key, Columns: map[string]any{
+			"method": call.method, "target": call.target, "headers": headers,
+			"request": string(call.request), "status": float64(call.status),
+		}})
+		if record != nil && gh.launchedAt(record.started, call.receipt) {
+			passKeys = append(passKeys, key)
 		}
+	}
+	if !selected {
+		t.Fatal("no selected native GitHub exchanges were observed")
 	}
 	slices.SortFunc(rows, func(a, b r4TableRow) int { return strings.Compare(a.Key, b.Key) })
 	return rows, passKeys
@@ -852,7 +834,9 @@ func r4NativeLogFrontConnections(t *testing.T, s *identifierRoleStack) {
 	}
 }
 
-func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
+// r4NativeGitHubLiveFreshness is the first freshness frame s's delivery live socket sends that
+// names a last_error: that last_error, and the whole frame as its side compares it.
+func r4NativeGitHubLiveFreshness(t *testing.T, s *identifierRoleStack) (string, map[string]any) {
 	t.Helper()
 	header := s.credentialHeaders(t, credPersonalPerson, http.MethodGet, "/ws/live")
 	header.Set("Host", idRefCanonicalHost)
@@ -907,7 +891,7 @@ func r4NativeGitHubLiveError(t *testing.T, s *identifierRoleStack) string {
 			}
 		}
 		if frame.Type == "freshness" && frame.Freshness.LastError != nil && *frame.Freshness.LastError != "" {
-			return *frame.Freshness.LastError
+			return *frame.Freshness.LastError, r4NativeDecodeObject(t, s.Role+" delivery live freshness frame", raw)
 		}
 	}
 }
@@ -929,7 +913,9 @@ func r4NativeListenFreshness(t *testing.T, s *identifierRoleStack) *r4NativeFres
 	return &r4NativeFreshnessListener{conn: conn}
 }
 
-func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) string {
+// lastError is the first delivery_freshness notification that names a last_error: that last_error,
+// and the whole payload as its side compares it.
+func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) (string, map[string]any) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -942,7 +928,7 @@ func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) string 
 			LastError *string `json:"last_error"`
 		}
 		if json.Unmarshal([]byte(note.Payload), &payload) == nil && payload.LastError != nil && *payload.LastError != "" {
-			return *payload.LastError
+			return *payload.LastError, r4NativeDecodeObject(t, role+" delivery_freshness payload", []byte(note.Payload))
 		}
 	}
 }
@@ -950,6 +936,204 @@ func (l *r4NativeFreshnessListener) lastError(t *testing.T, role string) string 
 func (l *r4NativeFreshnessListener) close() {
 	_, _ = l.conn.Exec(context.Background(), "UNLISTEN *")
 	l.conn.Release()
+}
+
+// The tables of a native GitHub case's whole copies of a stored text: the delivery_freshness
+// notification's payload and the live socket's freshness frame.
+const (
+	r4NativeNotifyTable = "freshness_notify"
+	r4NativeLiveTable   = "live_frame"
+)
+
+// r4NativeDecodeObject is raw, which what names, decoded whole as a JSON object with its numbers as
+// written.
+func r4NativeDecodeObject(t *testing.T, what string, raw []byte) map[string]any {
+	t.Helper()
+	decoded, err := decodeStrictJSON(raw)
+	object, ok := decoded.(map[string]any)
+	if err != nil || !ok {
+		t.Fatalf("%s is no JSON object: %v", what, err)
+	}
+	return object
+}
+
+// r4NativeFrontObject is v with s's GitHub front named as one in each text it holds
+// (r4NativeFrontValue), failing t where one names another stack's front.
+func r4NativeFrontObject(t *testing.T, s *identifierRoleStack, what string, v map[string]any) map[string]any {
+	t.Helper()
+	own := s.Probes.GitHubURL
+	r4NativeFrontValue(what, v, own, r4OtherGitHubFronts(own), func(path string, err error) {
+		t.Errorf("%s %s %v", s.Role, path, err)
+	})
+	return v
+}
+
+// r4NativeFrontAnswer is observed with s's GitHub front named as one in its body
+// (r4NativeFrontText), failing t where the body names another stack's front. Its Content-Length,
+// where it has one, is that body's length: the two sides' fronts can differ in length, and the
+// comparison holds each answer's Content-Length to its own body.
+func r4NativeFrontAnswer(t *testing.T, s *identifierRoleStack, what string, observed identifierObservedAnswer) identifierObservedAnswer {
+	t.Helper()
+	body := r4NativeFront(t, s, what, string(observed.Body))
+	if body == string(observed.Body) {
+		return observed
+	}
+	observed.Body = []byte(body)
+	if observed.Header.Get("Content-Length") != "" {
+		observed.Header = observed.Header.Clone()
+		observed.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	return observed
+}
+
+// r4NativeHealthzAnswer is ans, s's answer to a GET /healthz sent inside win, observed whole with
+// s's GitHub front named as one (r4NativeFrontAnswer).
+func r4NativeHealthzAnswer(t *testing.T, s *identifierRoleStack, ans httpAnswer, win identifierTimeWindow) identifierObservedAnswer {
+	t.Helper()
+	if ans.status != http.StatusOK {
+		t.Fatalf("%s GET /healthz status=%d", s.Role, ans.status)
+	}
+	return r4NativeFrontAnswer(t, s, "/healthz", identifierObservedAnswer{
+		Method: http.MethodGet, Status: ans.status, Header: ans.header, Body: ans.body, Window: win,
+		BuildCommit: s.Health.Commit, BuiltCommit: s.Input.DispatchCommit,
+	})
+}
+
+// r4NativeHealthzConfig binds, in cfg's comparison of left's /healthz answer named answer with
+// right's, what each side's own process gives it: the build and schema it reported when it came up
+// (health, each stack's dispatchHealthzSnapshot), and the time of each GitHub read's newest attempt
+// to the window its side's case observed, inside which every attempt of the case's stack ran.
+func r4NativeHealthzConfig(cfg *r4ComparisonConfig, answer string, left, right r4Observation, health [2]dispatchHealthzSnapshot) {
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	answerCfg := cfg.AnswerConfigs[answer]
+	answerCfg.TimestampPaths = maps.Clone(answerCfg.TimestampPaths)
+	if answerCfg.TimestampPaths == nil {
+		answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+	}
+	fleet := func(h dispatchHealthzSnapshot) any {
+		if h.FleetCommit == "" {
+			return nil
+		}
+		return h.FleetCommit
+	}
+	own := map[string][2]any{
+		"$.commit":         {health[0].Commit, health[1].Commit},
+		"$.fleet_commit":   {fleet(health[0]), fleet(health[1])},
+		"$.schema_version": {json.Number(strconv.FormatInt(health[0].SchemaVersion, 10)), json.Number(strconv.FormatInt(health[1].SchemaVersion, 10))},
+	}
+	for path, want := range own {
+		answerCfg.TimestampPaths[path] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+			if jsonEqualExact(l, want[0]) && jsonEqualExact(r, want[1]) {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-health", Source: "each side's own process's /healthz as it came up"})
+				return
+			}
+			res.differ(path+" is not its own process's /healthz value as it came up", identifierGeneratedFact("stack-health", path, "value is not its own process's /healthz value as it came up", l, r))
+		}}
+	}
+	if body, err := decodeStrictJSON(left.Answers[answer].Body); err == nil {
+		reads, _ := identifierJSONPathValue(body, "$.github")
+		members, _ := reads.(map[string]any)
+		for read := range members {
+			if at, _ := identifierJSONPathValue(body, "$.github."+read+".at"); at != nil {
+				answerCfg.TimestampPaths["$.github."+read+".at"] = identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
+					compareTimestampValue(path, l, r, left.Window, right.Window, identifierTimestampBinding{SourceColumn: "github_read_attempts.at"}, res)
+				}}
+			}
+		}
+	}
+	cfg.AnswerConfigs[answer] = answerCfg
+}
+
+// r4NativeRowText is the text left holds at a table location, false where it holds none.
+func r4NativeRowText(left r4Observation, at r4Location) (string, bool) {
+	for _, row := range left.Tables[at.Table] {
+		if row.Key == at.PrimaryKey {
+			value, _ := identifierJSONPathValue(row.Columns, "$."+at.Column)
+			text, ok := value.(string)
+			return text, ok
+		}
+	}
+	return "", false
+}
+
+// r4NativeBindRowTimes binds, in cfg's comparison, each time left's row key of table holds at one
+// of paths to its side's observation window: the row was read once the operation that wrote it
+// ended. A path that holds no time on the left is left to compare as it stands.
+func r4NativeBindRowTimes(cfg *r4ComparisonConfig, left r4Observation, table, key string, paths ...string) {
+	if cfg.TableTimestamps == nil {
+		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
+	}
+	for _, path := range paths {
+		if _, ok := r4NativeRowText(left, r4TableLocation(table, key, path)); ok {
+			cfg.TableTimestamps[fmt.Sprintf("table:%s[%s].%s", table, key, path)] = identifierTimestampBinding{}
+		}
+	}
+}
+
+// r4NativeDeliverySettingsTimes is each time s's delivery_settings row holds, named by its column,
+// as it stands once the pass a case drove has ended; a null column is absent.
+func r4NativeDeliverySettingsTimes(t *testing.T, s *identifierRoleStack) map[string]time.Time {
+	t.Helper()
+	var updated, event, reconcile *time.Time
+	if err := s.Pool.QueryRow(context.Background(), `SELECT updated_at, last_event_at, last_reconcile_at FROM delivery_settings WHERE singleton`).Scan(&updated, &event, &reconcile); err != nil {
+		t.Fatalf("%s read delivery_settings times: %v", s.Role, err)
+	}
+	times := map[string]time.Time{}
+	for column, at := range map[string]*time.Time{"updated_at": updated, "last_event_at": event, "last_reconcile_at": reconcile} {
+		if at != nil {
+			times["delivery_settings."+column] = *at
+		}
+	}
+	return times
+}
+
+// r4NativeBindAnswerTimes binds, in cfg's comparison of left's answers named answers with the other
+// side's, each time they print that is one of times[0]'s, a time its side stored or asked for
+// before the read, to the time of that name on each side (times[1] the other side's).
+func r4NativeBindAnswerTimes(cfg *r4ComparisonConfig, left r4Observation, times [2]map[string]time.Time, answers ...string) {
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	names := slices.Sorted(maps.Keys(times[0]))
+	for _, answer := range answers {
+		value, err := decodeStrictJSON(left.Answers[answer].Body)
+		if err != nil {
+			continue
+		}
+		answerCfg := cfg.AnswerConfigs[answer]
+		answerCfg.TimestampPaths = maps.Clone(answerCfg.TimestampPaths)
+		if answerCfg.TimestampPaths == nil {
+			answerCfg.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		var walk func(path string, node any)
+		walk = func(path string, node any) {
+			switch v := node.(type) {
+			case map[string]any:
+				for key, member := range v {
+					walk(path+"."+key, member)
+				}
+			case []any:
+				for index, element := range v {
+					walk(fmt.Sprintf("%s[%d]", path, index), element)
+				}
+			case string:
+				at, err := time.Parse(time.RFC3339Nano, v)
+				if err != nil {
+					return
+				}
+				for _, name := range names {
+					if at.Equal(times[0][name]) {
+						answerCfg.TimestampPaths[path] = identifierTimestampBinding{SourceColumn: name, LeftExpected: times[0][name], RightExpected: times[1][name], Preexisting: true}
+						return
+					}
+				}
+			}
+		}
+		walk("$", value)
+		cfg.AnswerConfigs[answer] = answerCfg
+	}
 }
 
 var (
@@ -1259,6 +1443,11 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		pass         *identifierPassRecord
 		obs          r4Observation
 		listings     []string
+		// times is, by name, each time the settings and timeline reads print that was stored or asked
+		// for before them (r4NativeBindAnswerTimes).
+		times map[string]time.Time
+		// health is the stack's own /healthz as it came up, which its /healthz read reports again.
+		health dispatchHealthzSnapshot
 	}
 
 	raw := r4ExpectsRaw(h)
@@ -1322,13 +1511,14 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			cause = *cPtr
 		}
 		passEffects := passWindow.end(t)
-		notified := listener.lastError(t, role)
+		notified, notifiedPayload := listener.lastError(t, role)
+		times := r4NativeDeliverySettingsTimes(t, eph.Stack)
 
-		// The settings response, the timeline and the live frame are copies of last_error,
-		// compared in diagnostics. The reads' access lines, the live socket's written as it
-		// closes, are no producer the comparison covers, so they are not compared.
+		// The settings read and the timeline read are compared whole beside their windows. Their
+		// access lines, and the live socket's written as it closes, are no producer the comparison
+		// covers, so they are not compared.
 		settingsWindow := beginR4Window(t, eph.Stack.Pool, role+" "+mode.name+" settings read")
-		setAns, _, setLogs := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		setAns, setObs, setLogs := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/settings/delivery",
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d14-get-" + role + "-" + mode.name),
 		})
@@ -1347,10 +1537,12 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		}
 
 		now := time.Now().UTC()
+		from, to := now.Add(-24*time.Hour).Truncate(time.Second), now.Add(time.Hour).Truncate(time.Second)
+		times["the timeline read's from"], times["the timeline read's to"] = from, to
 		timelineWindow := beginR4Window(t, eph.Stack.Pool, role+" "+mode.name+" timeline read")
-		tlAns, _, _, _, tlClocks := eph.Stack.sendBuiltWitnessed(t, identifierBuiltRequest{
+		tlAns, tlObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodGet,
-			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
+			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", from.Format(time.RFC3339), to.Format(time.RFC3339)),
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("d14-tl-" + role + "-" + mode.name),
 		})
@@ -1363,25 +1555,13 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		if tlAns.status != http.StatusOK || json.Unmarshal(tlAns.body, &tlResp) != nil || tlResp.Freshness.LastError == nil || *tlResp.Freshness.LastError == "" {
 			t.Fatalf("%s %s GET /api/v1/delivery/timeline missing freshness.last_error (status=%d)", role, mode.name, tlAns.status)
 		}
-		identifierRequireWitnessed(t, role+" "+mode.name+" GET /api/v1/delivery/timeline", tlAns.body, tlClocks)
-		liveErr := r4NativeGitHubLiveError(t, eph.Stack)
+		identifierRequireWitnessed(t, role+" "+mode.name+" GET /api/v1/delivery/timeline", tlAns.body, tlObs.Clocks)
+		liveErr, liveFrame := r4NativeGitHubLiveFreshness(t, eph.Stack)
 
+		hzStart := time.Now().UTC()
 		hzAns := doHTTPRequest(t, eph.Stack.DirectHTTP, http.MethodGet, eph.Stack.Process.url("/healthz"), "", http.Header{}, "")
-		var hz struct {
-			GitHub *struct {
-				DeliveryReconcile struct {
-					State string  `json:"state"`
-					Cause *string `json:"cause"`
-				} `json:"delivery_reconcile"`
-			} `json:"github"`
-		}
-		if err := json.Unmarshal(hzAns.body, &hz); err != nil || hz.GitHub == nil {
-			t.Fatalf("%s %s decode /healthz github member: %v", role, mode.name, err)
-		}
-		var healthzCause string
-		if hz.GitHub.DeliveryReconcile.Cause != nil {
-			healthzCause = *hz.GitHub.DeliveryReconcile.Cause
-		}
+		hzObs := r4NativeHealthzAnswer(t, eph.Stack, hzAns, identifierTimeWindow{Start: hzStart, End: time.Now().UTC()})
+		healthzCause, _ := identifierJSONPathValue(r4NativeDecodeObject(t, role+" /healthz", hzObs.Body), "$.github.delivery_reconcile.cause")
 		output := strings.Split(eph.Stack.Process.Output.String(), "\n")
 		var logErr string
 		for _, line := range output {
@@ -1413,24 +1593,20 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		if notified != notifiedWant || liveErr != notifiedWant {
 			t.Errorf("%s %s: notification or live-frame last_error is not the stored value's first 1000 characters", role, mode.name)
 		}
-		if mode.wantCause && healthzCause != cause {
+		if mode.wantCause && healthzCause != r4NativeFront(t, eph.Stack, "github_read_attempts.cause", cause) {
 			t.Errorf("%s %s: /healthz delivery_reconcile cause differs from github_read_attempts.cause", role, mode.name)
 		}
 		front := func(what, text string) string { return r4NativeFront(t, eph.Stack, what, text) }
 		copies := []r4TableRow{
-			{Key: "copy=settings_response", Columns: map[string]any{"text": front("settings response last_error", *settingsRead.LastError)}},
-			{Key: "copy=timeline", Columns: map[string]any{"text": front("timeline last_error", *tlResp.Freshness.LastError)}},
-			{Key: "copy=notification", Columns: map[string]any{"text": front("notified last_error", notified)}},
-			{Key: "copy=live_frame", Columns: map[string]any{"text": front("live frame last_error", liveErr)}},
 			{Key: "copy=reconcile_log", Columns: map[string]any{"text": front("reconcile log error", logErr)}},
 		}
 		if mode.wantCause {
-			copies = append(copies,
-				r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": front("github_read_attempts.cause", cause)}},
-				r4TableRow{Key: "copy=healthz_cause", Columns: map[string]any{"text": front("healthz cause", healthzCause)}})
+			copies = append(copies, r4TableRow{Key: "copy=cause", Columns: map[string]any{"text": front("github_read_attempts.cause", cause)}})
 		}
 		first := true
-		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, map[string]*identifierRequestEffectDelta{
+			"pass": passEffects, "settings": settingsEffects, "timeline": timelineEffects,
+		}, func(call r4NativeGitHubExchange) bool {
 			selected := first && strings.Contains(call.target, leftTok)
 			first = first && !selected
 			return selected
@@ -1438,18 +1614,25 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 		obs := r4Observation{
 			Role:   role,
 			Window: identifierTimeWindow{Start: start, End: end},
+			Answers: map[string]identifierObservedAnswer{
+				"settings": r4NativeFrontAnswer(t, eph.Stack, "settings read", setObs),
+				"timeline": r4NativeFrontAnswer(t, eph.Stack, "timeline read", tlObs),
+				"healthz":  hzObs,
+			},
 			Tables: map[string][]r4TableRow{
 				"delivery_settings": {{Key: "singleton", Columns: map[string]any{
 					"deploy_repo": settingsRead.DeployRepo, "deploy_workflow_path": settingsRead.DeployWorkflow,
 					"pr_checks_workflow_path": settingsRead.PRChecksWorkflow, "last_error": front("delivery_settings.last_error", lastErr),
 				}}},
 				"diagnostics":        copies,
-				"github_read_state":  {{Key: "read=delivery_reconcile", Columns: map[string]any{"healthz_state": hz.GitHub.DeliveryReconcile.State}}},
+				r4NativeNotifyTable:  {{Key: "payload", Columns: r4NativeFrontObject(t, eph.Stack, "delivery_freshness payload", notifiedPayload)}},
+				r4NativeLiveTable:    {{Key: "freshness", Columns: r4NativeFrontObject(t, eph.Stack, "live freshness frame", liveFrame)}},
 				"github_wire":        wire,
 				r4NativePassLogTable: passLog,
 			},
 		}
-		r4NativeObservePass(t, &obs, pass, passWire, "delivery_settings", "diagnostics", r4NativePassLogTable)
+		r4NativeObservePass(t, &obs, pass, passWire, "delivery_settings", "diagnostics", "settings", "timeline", "healthz",
+			r4NativeNotifyTable, r4NativeLiveTable, r4NativePassLogTable)
 		r4NativeObserveWindow(t, &obs, "pass", passEffects, eph.Stack)
 		identifierObservePassWindow(t, &obs, "window:pass", pass, nil)
 		r4NativeObserveWindow(t, &obs, "settings", settingsEffects, eph.Stack)
@@ -1463,6 +1646,8 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 			pass:         pass,
 			obs:          obs,
 			listings:     listings,
+			times:        times,
+			health:       eph.Stack.Health,
 		}
 	}
 
@@ -1539,7 +1724,34 @@ func r4NativeCaseGitHubWorkflowAllFailures(t *testing.T, h *identifierRefusalsHa
 				perms = append(perms, r4TablePermission{RuleID: "D14", Location: r4TableLocation("diagnostics", row.Key, "text"), Check: check})
 				r4NativeWorkflowViewControls(t, "r4/github/workflow/"+mode.name+"/"+row.Key, wfCR, repo, windowCap, row.Columns["text"].(string))
 			}
-			wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms}
+			copied := []r4Location{
+				r4TableLocation(r4NativeNotifyTable, "payload", "last_error"),
+				r4TableLocation(r4NativeLiveTable, "freshness", "freshness.last_error"),
+			}
+			for _, at := range copied {
+				perms = append(perms, r4TablePermission{RuleID: "D14", Location: at, Check: check})
+				if text, ok := r4NativeRowText(left.obs, at); ok {
+					r4NativeWorkflowViewControls(t, "r4/github/workflow/"+mode.name+"/"+at.canonicalPath(), wfCR, repo, windowCap, text)
+				}
+			}
+			answerPerms := map[string]identifierComparisonConfig{
+				"settings": {R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.last_error", Check: check}}},
+				"timeline": {R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.freshness.last_error", Check: check}}},
+			}
+			if mode.wantCause {
+				answerPerms["healthz"] = identifierComparisonConfig{R4Permissions: []identifierR4Permission{{RuleID: "D14", Path: "$.github.delivery_reconcile.cause", Check: check}}}
+			}
+			wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{TablePermissions: perms, AnswerConfigs: answerPerms}
+			bindReads := func(cfg *r4ComparisonConfig, l, r wfObs) {
+				r4NativeBindAnswerTimes(cfg, l.obs, [2]map[string]time.Time{l.times, r.times}, "settings", "timeline")
+				r4NativeBindRowTimes(cfg, l.obs, r4NativeNotifyTable, "payload", "last_event_at", "last_reconcile_at")
+				r4NativeBindRowTimes(cfg, l.obs, r4NativeLiveTable, "freshness", "freshness.last_event_at", "freshness.last_reconcile_at")
+				r4NativeHealthzConfig(cfg, "healthz", l.obs, r.obs, [2]dispatchHealthzSnapshot{l.health, r.health})
+			}
+			if wObs != nil && bObs != nil {
+				bindReads(&wToB, *wObs, *bObs)
+			}
+			bindReads(&bToH, *left, hObs)
 			var wCmp, bCmp *r4Observation
 			var sides []wfObs
 			if wObs != nil {
@@ -1663,14 +1875,17 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 				repo+" "+wfCR).Scan(&step, &scope, &through)
 			return err == nil && scope != ""
 		})
-		passEffects := passWindow.end(t)
-		if !strings.Contains(scope, wfCR) {
-			t.Errorf("%s backfill delivery_reconcile_progress.scope did not retain exact workflow path", role)
-		}
+		// The window ends once the pass has, so it holds the progress row whole as the pass left it,
+		// and the count of rows the exact scope finds is read before anything else can write one.
+		r4NativeAwaitPassEnd(t, eph.Stack)
 		var exactMatches int
 		if err := eph.Stack.Pool.QueryRow(context.Background(),
 			`SELECT count(*) FROM delivery_reconcile_progress WHERE step = $1 AND scope = $2`, step, scope).Scan(&exactMatches); err != nil {
 			t.Fatalf("%s exact progress lookup: %v", role, err)
+		}
+		passEffects := passWindow.end(t)
+		if !strings.Contains(scope, wfCR) {
+			t.Errorf("%s backfill delivery_reconcile_progress.scope did not retain exact workflow path", role)
 		}
 		warn := parseSlogTextLine(warnLine)
 		if warn["window_start"] != through.UTC().Format(time.RFC3339) {
@@ -1679,7 +1894,7 @@ func r4NativeCaseGitHubWorkflowBackfill(t *testing.T, h *identifierRefusalsHarne
 		passLog := r4NativePassLogRows(r4NativePassLogs(t, eph.Stack))
 		end := time.Now()
 		calls := 0
-		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, map[string]*identifierRequestEffectDelta{"pass": passEffects}, func(call r4NativeGitHubExchange) bool {
 			if strings.Contains(call.target, leftTok) {
 				calls++
 				return calls == 2
@@ -2110,7 +2325,8 @@ func r4NativeCaseGitHubResponseAllContributions(t *testing.T, h *identifierRefus
 		logs := r4NativePassLogs(t, eph.Stack)
 		failures, _ := r4PreparedReconcileFailures(t, eph.Stack.Process)
 		end := time.Now()
-		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, map[string]*identifierRequestEffectDelta{"pass": passEffects},
+			func(call r4NativeGitHubExchange) bool { return call.status >= http.StatusBadRequest })
 		out := contribObs{
 			lastErr: r4NativeFront(t, eph.Stack, "delivery_settings.last_error", lastErr), cause: r4NativeFront(t, eph.Stack, "github_read_attempts.cause", *cPtr),
 			rawLastErr: lastErr, failures: failures, pass: pass, fixtures: gh.fixtureTimes(),
@@ -2366,6 +2582,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 	}
 	type proxyResult struct {
 		ans httpAnswer
+		win identifierTimeWindow
 		err error
 	}
 
@@ -2438,15 +2655,6 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 		})
 		defer eph.stop(t)
 		defer openRelease()
-		unlistedRow := func(consumer string, ans httpAnswer) r4TableRow {
-			code, message := r4NativeJSONErrorField(t, ans.body)
-			return r4TableRow{Key: "consumer=" + consumer, Columns: map[string]any{
-				"status": float64(ans.status), "code": code,
-				"error":        r4NativeFront(t, eph.Stack, "unlisted "+consumer+" error", message),
-				"content_type": ans.header.Get("Content-Type"),
-			}}
-		}
-
 		mu.Lock()
 		failCheckSource = true
 		mu.Unlock()
@@ -2459,7 +2667,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			"actor":                   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
 		checkWindow := beginR4Window(t, eph.Stack.Pool, role+" unlisted check source")
-		checkSource, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		checkSource, checkObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodPut, Path: "/api/v1/settings/delivery", Body: string(putBody),
 			Credential: credPersonalPerson, UserAgent: h.nextUserAgent("d15-unlisted-" + role),
 		})
@@ -2510,6 +2718,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			}
 			req.Host = idRefCanonicalHost
 			req.Header = proxyHeader
+			sent := time.Now().UTC()
 			resp, err := eph.Stack.DirectHTTP.Do(req)
 			if err != nil {
 				proxyDone <- proxyResult{err: err}
@@ -2517,7 +2726,8 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			}
 			defer resp.Body.Close()
 			answer, err := io.ReadAll(resp.Body)
-			proxyDone <- proxyResult{ans: httpAnswer{status: resp.StatusCode, header: resp.Header, body: answer}, err: err}
+			win := identifierTimeWindow{Start: sent, End: time.Now().UTC()}
+			proxyDone <- proxyResult{ans: httpAnswer{status: resp.StatusCode, header: resp.Header, body: answer}, win: win, err: err}
 		}()
 		profileLog := eph.Stack.Process.logLines(`msg="dispatch: pprof listening"`)
 		if len(profileLog) != 1 {
@@ -2646,7 +2856,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			t.Errorf("%s unlisted GitHub proxy token failure status=%d, want 502", role, proxy.ans.status)
 		}
 
-		lastErr := listener.lastError(t, role)
+		lastErr, notifiedPayload := listener.lastError(t, role)
 		var cPtr *string
 		r4NativeWaitUntil(t, 10*time.Second, role+" named consumer cause", func() bool {
 			err := eph.Stack.Pool.QueryRow(context.Background(), `SELECT cause FROM github_read_attempts WHERE read = 'delivery_reconcile'`).Scan(&cPtr)
@@ -2675,21 +2885,31 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			t.Errorf("%s: counted %d earlier successful DeliveryPermissions lookups, want 1", role, permissions)
 		}
 		shared = shared && lookups == 1
-		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, func(call r4NativeGitHubExchange) bool {
+		wire, passWire := r4NativeGitHubWireRows(t, gh, pass, map[string]*identifierRequestEffectDelta{
+			"check-source": checkEffects, "pass": passEffects,
+		}, func(call r4NativeGitHubExchange) bool {
 			return call.status == http.StatusUnprocessableEntity || call.method == http.MethodGet && call.target == installPath
 		})
+		proxyObs := identifierObservedAnswer{
+			Method: http.MethodGet, Status: proxy.ans.status, Header: proxy.ans.header, Body: proxy.ans.body, Window: proxy.win,
+			BuildCommit: eph.Stack.Health.Commit, BuiltCommit: eph.Stack.Input.DispatchCommit,
+		}
 		obs := r4Observation{
 			Role:   role,
 			Window: identifierTimeWindow{Start: start, End: end},
+			Answers: map[string]identifierObservedAnswer{
+				"check-source": r4NativeFrontAnswer(t, eph.Stack, "unlisted check-source answer", checkObs),
+				"github-proxy": r4NativeFrontAnswer(t, eph.Stack, "unlisted github-proxy answer", proxyObs),
+			},
 			Tables: map[string][]r4TableRow{
-				"unlisted":    {unlistedRow("check-source", checkSource), unlistedRow("github-proxy", proxy.ans)},
-				"named":       {{Key: "read=delivery_reconcile", Columns: map[string]any{"last_error": namedLast, "cause": namedCause}}},
-				"github_wire": wire,
+				"named":             {{Key: "read=delivery_reconcile", Columns: map[string]any{"cause": namedCause}}},
+				r4NativeNotifyTable: {{Key: "payload", Columns: r4NativeFrontObject(t, eph.Stack, "delivery_freshness payload", notifiedPayload)}},
+				"github_wire":       wire,
 			},
 			Logs:   logs,
 			Probes: map[string]int64{"pair_lookup_requests": lookups},
 		}
-		r4NativeObservePass(t, &obs, pass, passWire, "named", r4NativePassLogStream, r4NativeBackfillLogStream)
+		r4NativeObservePass(t, &obs, pass, passWire, "named", r4NativeNotifyTable, r4NativePassLogStream, r4NativeBackfillLogStream)
 		r4NativeObserveWindow(t, &obs, "check-source", checkEffects, eph.Stack)
 		r4NativeObserveWindow(t, &obs, "pass", passEffects, eph.Stack)
 		identifierObservePassWindow(t, &obs, "window:pass", pass, nil)
@@ -2740,7 +2960,7 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			var perms []r4PermittedTransform
 			if form.hasLoneCR {
 				perms = []r4PermittedTransform{
-					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "last_error"), Kind: r4TransformLoneCRToLF},
+					{RuleID: "D15", Location: r4TableLocation(r4NativeNotifyTable, "payload", "last_error"), Kind: r4TransformLoneCRToLF},
 					{RuleID: "D15", Location: r4TableLocation("named", "read=delivery_reconcile", "cause"), Kind: r4TransformLoneCRToLF},
 				}
 			}
@@ -2752,10 +2972,12 @@ func r4NativeCaseGitHubNamedVsUnlisted(t *testing.T, h *identifierRefusalsHarnes
 			if bOut != nil {
 				if wOut != nil {
 					r4NativePassLogConfig(&wToB, &wOut.obs, &bOut.obs, wOut.pass, bOut.pass, false)
+					r4NativeBindRowTimes(&wToB, wOut.obs, r4NativeNotifyTable, "payload", "last_event_at", "last_reconcile_at")
 				}
 				bCmp = &bOut.obs
 			}
 			r4NativePassLogConfig(&bToH, &left.obs, &hOut.obs, left.pass, hOut.pass, true)
+			r4NativeBindRowTimes(&bToH, left.obs, r4NativeNotifyTable, "payload", "last_event_at", "last_reconcile_at")
 			r4NativePermitWindowCopies(&bToH, left.obs, hOut.obs)
 			r4NativeAssertHeadWitnessed(t, raw, "r4/github/named-vs-unlisted-shared-error/"+form.name, wCmp, bCmp, hOut.obs, wToB, bToH)
 		})
@@ -2828,9 +3050,9 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 		inRequest = true
 		mu.Unlock()
 		window := beginR4Window(t, eph.Stack.Pool, role+" merge-bot read")
-		// The shadow route is an unlisted caller: the unlisted row compares the error and body it
-		// keeps, and its access line is no producer the comparison covers, so it is not compared.
-		ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		// The shadow route is an unlisted caller, whose answer is compared whole; its access line is
+		// no producer the comparison covers, so it is not compared.
+		ans, observed, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: path, Credential: credPersonCookie,
 			UserAgent: h.nextUserAgent("d15-merge-bot-" + role + "-" + stage),
 		})
@@ -2897,22 +3119,13 @@ func r4NativeCaseGitHubUnlistedMergeBot(t *testing.T, h *identifierRefusalsHarne
 			t.Errorf("%s merge-bot %s changed the unlisted failure or did not reach its one supplied response (status=%d code=%q supplied_during_request=%d route_reads_outside_request=%d error_sha256=%s)",
 				role, stage, ans.status, code, routeSupplied, unattributed, sha256HexString(message))
 		}
-		var decoded map[string]any
-		if err := json.Unmarshal(ans.body, &decoded); err != nil {
-			t.Fatalf("%s decode merge-bot refusal: %v", role, err)
-		}
-		decoded["error"] = r4NativeFront(t, eph.Stack, "merge-bot shadow error", message)
 		// The route's window is the day it was asked for, so its created qualifier compares exactly.
-		wire, _ := r4NativeGitHubWireRows(t, gh, nil, routeExchange)
+		wire, _ := r4NativeGitHubWireRows(t, gh, nil, map[string]*identifierRequestEffectDelta{"merge-bot": effects}, routeExchange)
 		obs := r4Observation{
-			Role: role,
-			Tables: map[string][]r4TableRow{
-				"unlisted": {{Key: "consumer=merge-bot-shadow", Columns: map[string]any{
-					"status": float64(ans.status), "content_type": ans.header.Get("Content-Type"), "body": decoded,
-				}}},
-				"github_wire": wire,
-			},
-			Probes: probes,
+			Role:    role,
+			Answers: map[string]identifierObservedAnswer{"merge-bot-shadow": r4NativeFrontAnswer(t, eph.Stack, "merge-bot shadow answer", observed)},
+			Tables:  map[string][]r4TableRow{"github_wire": wire},
+			Probes:  probes,
 		}
 		r4NativeObserveWindow(t, &obs, "merge-bot", effects, eph.Stack)
 		return obs
@@ -3038,7 +3251,7 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		reason         string
 		lastErr, cause *string
 		jobCalls       int64
-		unlisted       map[string]any
+		proxy          identifierObservedAnswer
 		window         identifierTimeWindow
 		// windows holds the R4 window of the pass that marks the run, of the next pass, which lists
 		// the marked run and must not read its jobs again, each the one pass of a process launched
@@ -3145,9 +3358,9 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			delete(eph.env, "DISPATCH_TEST_RECONCILE_AT_START")
 		})
 		proxyWindow := beginR4Window(t, eph.Stack.Pool, role+" "+tc.name+" unlisted proxy read")
-		// The proxy read is an unlisted caller: the unlisted row compares the error it keeps, and
-		// its access line is no producer the comparison covers, so it is not compared.
-		proxy, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
+		// The proxy read is an unlisted caller, whose answer is compared whole; its access line is no
+		// producer the comparison covers, so it is not compared.
+		proxy, proxyObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/github/rest/repos/" + repo + "/pulls/1",
 			Credential: credPersonCookie, UserAgent: h.nextUserAgent("d16-proxy-" + role + "-" + tc.name),
 		})
@@ -3159,11 +3372,10 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		}) {
 			t.Errorf("%s %s: the unlisted proxy read sent no installation token mint that the stand-in refused with 422", role, tc.name)
 		}
-		code, message := r4NativeJSONErrorField(t, proxy.body)
-		out.unlisted = map[string]any{
-			"status": float64(proxy.status), "code": code,
-			"error": r4NativeFront(t, eph.Stack, "unlisted_default_renderer.error", message),
+		if _, message := r4NativeJSONErrorField(t, proxy.body); role == "H" && (proxy.status != http.StatusBadGateway || !strings.Contains(message, "status 422")) {
+			t.Errorf("H %s: unlisted GitHub proxy did not answer the token mint's 422 through its default renderer", tc.name)
 		}
+		out.proxy = r4NativeFrontAnswer(t, eph.Stack, "unlisted_default_renderer answer", proxyObs)
 		for name, effects := range out.windows {
 			r4NativeFrontRows(t, eph.Stack, name, effects)
 		}
@@ -3180,14 +3392,14 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 		t.Run(tc.name, func(t *testing.T) {
 			observation := func(role string, o permObs) r4Observation {
 				obs := r4Observation{
-					Role:   role,
-					Window: o.window,
+					Role:    role,
+					Window:  o.window,
+					Answers: map[string]identifierObservedAnswer{"unlisted_default_renderer": o.proxy},
 					Tables: map[string][]r4TableRow{
 						"delivery_runs": {{Key: "run=1", Columns: map[string]any{"jobs_unfetchable_reason": o.reason}}},
 						"nil_return": {{Key: "read=delivery_reconcile", Columns: map[string]any{
 							"last_error": r4NativeNullableText(o.lastErr), "cause": r4NativeNullableText(o.cause),
 						}}},
-						"unlisted_default_renderer": {{Key: "consumer=github-proxy", Columns: o.unlisted}},
 					},
 					Probes: map[string]int64{"jobs_requests": o.jobCalls},
 					Logs:   maps.Clone(o.logs),
@@ -3223,9 +3435,6 @@ func r4NativeCaseGitHubPermanentJobs(t *testing.T, h *identifierRefusalsHarness)
 			observed = append(observed, hObs)
 			for _, obs := range observed {
 				r4NativeRequireNoPassValue(t, "r4/github/permanent-jobs/"+tc.name, obs)
-			}
-			if hOut.unlisted["status"] != float64(http.StatusBadGateway) || !strings.Contains(hOut.unlisted["error"].(string), "status 422") {
-				t.Errorf("H %s: unlisted GitHub proxy did not answer the token mint's 422 through its default renderer", tc.name)
 			}
 			if hOut.lastErr != nil && *hOut.lastErr != "" {
 				t.Errorf("H %s: permanent jobs 404 must not populate delivery_settings.last_error", tc.name)
@@ -3275,11 +3484,13 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 	)
 
 	type prUnfObs struct {
-		reason404      string
-		reasonNoInst   string
-		apiReason404   string
-		apiReasonNoIns string
-		window         identifierTimeWindow
+		reason404    string
+		reasonNoInst string
+		timeline     identifierObservedAnswer
+		// times is, by name, each time the timeline read prints that was stored or asked for before
+		// it (r4NativeBindAnswerTimes).
+		times  map[string]time.Time
+		window identifierTimeWindow
 		// The R4 windows of the pass that records both reasons, the one pass of a process launched
 		// for it (r4NativeReconcilePass), and of the timeline read.
 		windows  map[string]*identifierRequestEffectDelta
@@ -3358,14 +3569,18 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		r4NativeAwaitPassEnd(t, eph.Stack)
 		out.windows["pass"] = passWindow.end(t)
 		out.logs = r4NativeProcessPassLogs(t, eph.Stack, out.pass.process, "")
+		out.times = r4NativeDeliverySettingsTimes(t, eph.Stack)
+		out.times["delivery_pull_requests.created_at"], out.times["delivery_pull_requests.merged_at"] = created, merged
 
 		now := time.Now().UTC()
+		from, to := now.Add(-24*time.Hour).Truncate(time.Second), now.Add(time.Hour).Truncate(time.Second)
+		out.times["the timeline read's from"], out.times["the timeline read's to"] = from, to
 		timelineWindow := beginR4Window(t, eph.Stack.Pool, role+" unfetchable timeline read")
-		// The timeline read is the reasons' display output, compared in delivery_pull_requests;
-		// its access line is no producer the comparison covers, so it is not compared.
-		tlAns, _, _, _, tlClocks := eph.Stack.sendBuiltWitnessed(t, identifierBuiltRequest{
+		// The timeline read is the reasons' display output, compared whole beside its window; its
+		// access line is no producer the comparison covers, so it is not compared.
+		tlAns, tlObs, _ := r4NativeObservedSend(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodGet,
-			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", now.Add(-24*time.Hour).Format(time.RFC3339), now.Add(time.Hour).Format(time.RFC3339)),
+			Path:       fmt.Sprintf("/api/v1/delivery/timeline?from=%s&to=%s", from.Format(time.RFC3339), to.Format(time.RFC3339)),
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("d16-pr-tl-" + role),
 		})
@@ -3376,7 +3591,8 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		if tlAns.status != http.StatusOK {
 			t.Fatalf("%s GET /api/v1/delivery/timeline status=%d", role, tlAns.status)
 		}
-		identifierRequireWitnessed(t, role+" GET /api/v1/delivery/timeline", tlAns.body, tlClocks)
+		identifierRequireWitnessed(t, role+" GET /api/v1/delivery/timeline", tlAns.body, tlObs.Clocks)
+		out.timeline = r4NativeFrontAnswer(t, eph.Stack, "unfetchable timeline read", tlObs)
 		var tlResp struct {
 			PRs []struct {
 				Repo              string  `json:"repo"`
@@ -3387,16 +3603,20 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		if err := json.Unmarshal(tlAns.body, &tlResp); err != nil {
 			t.Fatalf("%s decode timeline response: %v", role, err)
 		}
+		var apiReason404, apiReasonNoInst string
 		for _, pr := range tlResp.PRs {
 			if pr.Repo == repo && pr.Number == prNum404 && pr.UnfetchableReason != nil {
-				out.apiReason404 = *pr.UnfetchableReason
+				apiReason404 = *pr.UnfetchableReason
 			}
 			if pr.Repo == deletedRepo && pr.Number == prNumNoInst && pr.UnfetchableReason != nil {
-				out.apiReasonNoIns = *pr.UnfetchableReason
+				apiReasonNoInst = *pr.UnfetchableReason
 			}
 		}
-		if out.apiReason404 == "" || out.apiReasonNoIns == "" {
-			t.Fatalf("%s timeline missing unfetchable_reason for seeded PRs (404=%q noInst=%q)", role, out.apiReason404, out.apiReasonNoIns)
+		if apiReason404 == "" || apiReasonNoInst == "" {
+			t.Fatalf("%s timeline missing unfetchable_reason for seeded PRs (404=%q noInst=%q)", role, apiReason404, apiReasonNoInst)
+		}
+		if role == "H" && (apiReason404 != out.reason404 || apiReasonNoInst != out.reasonNoInst) {
+			t.Errorf("H timeline API UnfetchableReason did not match stored delivery_pull_requests.unfetchable_reason")
 		}
 		out.fixtures = gh.fixtureTimes()
 		out.window = identifierTimeWindow{Start: start, End: time.Now()}
@@ -3417,17 +3637,15 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 	if hOut.reason404 == "" || hOut.reasonNoInst == "" {
 		t.Fatalf("H delivery_pull_requests.unfetchable_reason empty")
 	}
-	if hOut.apiReason404 != hOut.reason404 || hOut.apiReasonNoIns != hOut.reasonNoInst {
-		t.Errorf("H timeline API UnfetchableReason did not match stored delivery_pull_requests.unfetchable_reason")
-	}
 	observation := func(role string, o prUnfObs) r4Observation {
 		obs := r4Observation{
-			Role:   role,
-			Window: o.window,
+			Role:    role,
+			Window:  o.window,
+			Answers: map[string]identifierObservedAnswer{"timeline": o.timeline},
 			Tables: map[string][]r4TableRow{
 				"delivery_pull_requests": {
-					{Key: "pr=404", Columns: map[string]any{"db_reason": o.reason404, "api_reason": o.apiReason404}},
-					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": o.reasonNoInst, "api_reason": o.apiReasonNoIns}},
+					{Key: "pr=404", Columns: map[string]any{"db_reason": o.reason404}},
+					{Key: "pr=no_inst", Columns: map[string]any{"db_reason": o.reasonNoInst}},
 				},
 			},
 			Logs: maps.Clone(o.logs),
@@ -3456,6 +3674,10 @@ func r4NativeCaseGitHubPRUnfetchableUnchanged(t *testing.T, h *identifierRefusal
 		}
 	}
 	r4NativeBindFixtureTimes(&bToH, leftObs, hObs, left.fixtures, hOut.fixtures)
+	if wOut != nil && bOut != nil {
+		r4NativeBindAnswerTimes(&wToB, *wObs, [2]map[string]time.Time{wOut.times, bOut.times}, "timeline")
+	}
+	r4NativeBindAnswerTimes(&bToH, leftObs, [2]map[string]time.Time{left.times, hOut.times}, "timeline")
 	r4NativePassLogConfig(&bToH, &leftObs, &hObs, left.pass, hOut.pass, true)
 	completions := []identifierPartialRow{{repo, prNum404}, {deletedRepo, prNumNoInst}}
 	r4NativeBindPartialCompletions(&wToB, "window:pass", completions...)

@@ -1264,6 +1264,18 @@ func r4NativeSendRouted(t *testing.T, s *identifierRoleStack, req identifierBuil
 	return ans, observed, lines
 }
 
+// r4NativeObservedSend sends req on s and answers what came back as r4NativeSendObserved observes
+// it, with no window of its own: for a request inside a window its case opened and ends only once
+// the work the request started has landed, which then puts the answer beside that window
+// (r4ObserveWindow).
+func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
+	t.Helper()
+	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
+	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
+	observed.Clocks, observed.BuiltCommit = clocks, s.Input.DispatchCommit
+	return ans, observed, logs
+}
+
 // r4NativeRetryWriteRecipients is the write_recipients value the compatibility list's WB-1 holds
 // B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
 // roleName to (identifierWToBFixture.AnswerRecipients), derived from the fixture rather than from
