@@ -72,6 +72,7 @@ import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
+import * as markdownEngine from "./features/refs/markdown-engine";
 import {
   buildPersonPath,
   buildProjectPath,
@@ -129,7 +130,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -738,6 +739,15 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
+  // A move inside the app to a route whose first screen draws Markdown starts the Markdown
+  // engine's load after its first paint, in parallel with its reads, as `main.tsx` starts it for
+  // the first route; a route that draws none downloads none of the engine. The load keeps its one
+  // promise (`loadEngine`), so a timer left by a move away starts nothing new and needs no
+  // clearing.
+  useEffect(() => {
+    if (!routeAt(pathname)?.markdown) return;
+    setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
+  }, [pathname]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had

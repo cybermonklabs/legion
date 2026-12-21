@@ -17,10 +17,11 @@ import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
-// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
-// route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. These
-// modules are loaded here, with the test file, and no row starts or waits for that load.
+// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
+// route where it draws). A module's first compile is not what a wait is for, and a load a row
+// starts and ends before lands in a later row as React's report of a suspended resource outside
+// `act`. These modules are loaded here, with the test file, and no row starts or waits for that
+// load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
