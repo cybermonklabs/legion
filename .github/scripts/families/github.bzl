@@ -9,7 +9,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 def github_targets():
     """Declares the targets."""
     # Job test-arm64: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It
-    # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so
+    # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive-if-local, so
     # Bazel runs it alone. Its real Runner.Worker case passes over under Bazel, whose server is no
     # child of the step: ci-leg.sh prepare runs that case on its step's shell in the leg that holds
     # this target.
@@ -27,7 +27,8 @@ def github_targets():
             "test-lib.sh",
         ],
         tags = [
-            "exclusive",
+            "cpu:16",
+            "exclusive-if-local",
         ],
     )
 
