@@ -141,6 +141,14 @@ jobs:
       dockerfile: .github/tar-build/tar-build.Dockerfile
       context: .github/tar-build
 
+  worker-runtime-base-image:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/worker-runtime-base/worker-runtime-base.Dockerfile
+      context: .github/worker-runtime-base
+
   # The tar-build row keeps its digest until a change of its own moves it, so after a recipe change
   # merges, every push to main would build tar-build again. This tags the image the call built
   # with its recipe (ci_images.recipe_tag), which the next push's prepare job reuses; an image the
@@ -153,7 +161,11 @@ jobs:
     permissions:
       contents: read
       packages: write
-    steps:
+    env:
+      DOCKERFILE: .github/tar-build/tar-build.Dockerfile
+      DIGEST: ${{ needs.tar-build-image.outputs.digest }}
+      REF: ${{ needs.tar-build-image.outputs.ref }}
+    steps: &tag-main-recipe
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -165,9 +177,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Tag the image this run built with its recipe
-        env:
-          DIGEST: ${{ needs.tar-build-image.outputs.digest }}
-          REF: ${{ needs.tar-build-image.outputs.ref }}
         run: |
-          tag=$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/ci_images.py recipe-tag .github/tar-build/tar-build.Dockerfile "$DIGEST")
+          tag=$(PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/ci_images.py recipe-tag "$DOCKERFILE" "$DIGEST")
           if [ -n "$tag" ]; then crane tag "$REF" "$tag"; else echo "$DIGEST is the row's own digest, so this run built nothing to tag"; fi
+
+  worker-runtime-base-recipe-tag:
+    needs: worker-runtime-base-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DOCKERFILE: .github/worker-runtime-base/worker-runtime-base.Dockerfile
+      DIGEST: ${{ needs.worker-runtime-base-image.outputs.digest }}
+      REF: ${{ needs.worker-runtime-base-image.outputs.ref }}
+    steps: *tag-main-recipe

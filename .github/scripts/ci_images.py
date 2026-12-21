@@ -145,9 +145,8 @@ class BuiltImage(NamedTuple):
 # for each of them on a push to main, and for each row that accepts any ref on a dispatch of any
 # branch or tag too, and that workflow's attest job signs every digest it pushes, so the reusable
 # workflow is the signer GitHub names in the attestation's certificate. A row that accepts any ref
-# takes the digest a pull request that changes its recipe dispatched on its own branch. The
-# tar-build row builds the tar of the worker image that production runs, so it takes only a
-# digest that main published, and build_outputs refuses to build its image on any other ref.
+# takes the digest a pull request that changes its recipe dispatched on its own branch. Worker
+# bases supply production executables and packages, so only main may publish them.
 BUILT_WORKFLOW = ".github/workflows/ci-image-build.yaml"
 BUILT_IMAGES = {
     ".github/docker/browser.Dockerfile": BuiltImage(
@@ -161,6 +160,12 @@ BUILT_IMAGES = {
     ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
+        ("linux/amd64",),
+        BUILT_WORKFLOW,
+        "refs/heads/main",
+    ),
+    ".github/worker-runtime-base/worker-runtime-base.Dockerfile": BuiltImage(
+        "legion.worker-runtime-base-image.source-sha256",
         ("linux/amd64",),
         BUILT_WORKFLOW,
         "refs/heads/main",
@@ -404,9 +409,8 @@ def build_outputs(dockerfile: str, context: str) -> None:
 
 
 def recipe_tag_output(dockerfile: str, digest: str) -> None:
-    """Print the recipe tag image-publish.yaml's tar-build-recipe-tag job puts on `digest`, the
-    digest its build reported, or nothing where that is the row's own digest: a build that
-    reused the row's image built nothing, and that image may be one another ref built."""
+    """Print the recipe tag for `digest`, or nothing if that digest is already pinned.
+    A build that reused the pinned image built nothing, and another ref may have built it."""
     import yaml
 
     document = yaml.safe_load(Path(".github/ci-images.yaml").read_text())

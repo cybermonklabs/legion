@@ -59,6 +59,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:github_pgvector_textsearch",
     "//:github_tar_build",
     "//:github_workflows",
+    "//:github_worker_runtime_base",
 ] + _CI_IMAGES_REACH
 
 def images_targets():

@@ -547,6 +547,14 @@ filegroup(
     ],
 )
 
+# The worker runtime base's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_worker_runtime_base",
+    srcs = glob([".github/worker-runtime-base/**"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # No test builds the images of .github/ci-images.yaml's `built:` rows
 # (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
 # and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which

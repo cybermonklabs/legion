@@ -142,6 +142,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
+    "$root/.github/worker-runtime-base" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
@@ -221,6 +222,10 @@ YAML
   cat > "$root/.github/tar-build/tar-build.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the tar builder packages
+YAML
+  cat > "$root/.github/worker-runtime-base/worker-runtime-base.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the worker runtime packages
 YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
@@ -1054,6 +1059,18 @@ build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD_NEXT"
 check "the image a run on main built takes the recipe tag" "$(is "$out" "$recipe_tag")"
 build_out refs/heads/main push recipe-tag "$TAR_DOCKERFILE" "$TAR_BUILD"
 check "and the row's own image, which the run reused, takes none" "$(is "$out" "")"
+
+echo "case: publishers admit the worker runtime base only on main"
+runtime_base=.github/worker-runtime-base
+build_out refs/heads/feature workflow_dispatch "$runtime_base/worker-runtime-base.Dockerfile" "$runtime_base"
+check "the runtime base refuses a feature branch" "$(is "$status" 1)"
+check "the refusal names main, not a missing or unregistered recipe" \
+  "$(contains "$err" "is built and attested on refs/heads/main alone")"
+check "the refusal supplies no build inputs" "$(is "$out" "")"
+build_out refs/heads/main workflow_dispatch "$runtime_base/worker-runtime-base.Dockerfile" "$runtime_base"
+check "main can publish the first digest before the pin exists" "$(is "$status" 0)"
+check "the publisher gets no stale digest" "$(contains "$out" '^digest=$')"
+check "the publisher gets a recipe hash" "$(contains "$out" '^source=[0-9a-f]{64}$')"
 
 echo "case: a row carrying both upstream: and built:"
 root=$(fixture row-both-kinds)
