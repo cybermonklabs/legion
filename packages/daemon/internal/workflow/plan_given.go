@@ -99,7 +99,7 @@ type givenVersion struct {
 	stored     *record.StoredPlan
 	changed    []string
 	textOnly   []string
-	replaced   map[string]bool
+	taskDiff   plan.TaskChanges
 	source     string
 	taken      bool
 	passedOver *record.PlanVersion
@@ -227,7 +227,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return givenVersion{}, intake.PlanStaleGeneration(fact.Issue, fact.Generation, issue.Generation), nil
 		}
 	}
-	refusal, err := e.compareVersion(ctx, tx, fact, &given)
+	refusal, err := e.compareVersion(ctx, tx, &fact, &given)
 	if err != nil {
 		return givenVersion{}, nil, err
 	}
@@ -328,8 +328,10 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // runs in: the giver's tree for a plan waiting for its release (givenVersion.released), the
 // issue's own otherwise. A give of the version in force itself is taken (sameVersion), and compares
 // nothing. A later version is compared with the plan in force only where the route read that
-// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
-func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
+// version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged). Before
+// it compares, it gives fact's version the held block ID of each task the plan in force cannot let
+// go (keepHeldBlocks), so givenRows writes that ID.
+func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
@@ -363,12 +365,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
-	changed, replaced := plan.ChangedAndReplacedTasks(held, fact.Plan)
-	given.replaced = replaced
+	fact.Plan = keepHeldBlocks(given.stored, held, fact.Plan)
+	given.taskDiff = plan.CompareTasks(held, fact.Plan)
 	var running []plan.Refusal
-	for _, id := range changed {
+	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
-		if !ok {
+		removing := given.taskDiff.Removes(id)
+		if !ok || (removing && task.CanRemoveFromPlan()) {
 			given.changed = append(given.changed, id)
 			continue
 		}
@@ -376,14 +379,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
+		if removing {
+			running = append(running, plan.RunningTaskChanged(id))
+			continue
+		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.
 		if !state.RunningOrHeld() && state != record.TaskPassed {
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil &&
-			(given.replaced[id] || !e.definesRefusedRole(fact, given.stored, task, held)) {
+		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
 			running = append(running, *refusal)
 			continue
 		}
@@ -392,7 +398,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
-		moved, err := e.startedTasksMoved(*given.issue, fact, *given, running)
+		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, running)
 		if err != nil {
 			return nil, err
 		}
@@ -402,6 +408,31 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil
+}
+
+// keepHeldBlocks is next with the held block ID on each task whose block ID differs from the held
+// one but that is not a new task. A run Dispatch dates from at or before the version Legion holds
+// is one Legion already took (plan.Task.Replaces). A run that began later is a new task only where
+// a version may remove the held one (record.PlanTask.CanRemoveFromPlan), so a block the owner
+// restores after Legion refused its removal keeps belonging to the held task, even once it stops.
+func keepHeldBlocks(stored *record.StoredPlan, held, next plan.Plan) plan.Plan {
+	cloned := false
+	for i, task := range next.Tasks {
+		at := slices.IndexFunc(held.Tasks, func(h plan.Task) bool { return h.ID == task.ID })
+		if at < 0 || task.BlockID == "" || held.Tasks[at].BlockID == "" || task.BlockID == held.Tasks[at].BlockID {
+			continue
+		}
+		if task.Replaces(held.Tasks[at], held.Version) {
+			if row, ok := stored.TaskOf(task.ID); !ok || row.CanRemoveFromPlan() {
+				continue
+			}
+		}
+		if !cloned {
+			next.Tasks, cloned = slices.Clone(next.Tasks), true
+		}
+		next.Tasks[i].BlockID = held.Tasks[at].BlockID
+	}
+	return next
 }
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
@@ -586,10 +617,10 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if given.stored != nil {
 		for _, task := range given.stored.Tasks {
 			written.started = written.started || task.Place.Started()
-			if given.replaced[task.Task] || !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
+			if given.taskDiff.Removes(task.Task) {
 				removed = append(removed, task.Task)
 			}
-			if !given.replaced[task.Task] && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
+			if !given.taskDiff.Replaces(task.Task) && task.State == record.TaskStopped && slices.Contains(given.changed, task.Task) {
 				written.stopped = append(written.stopped, task.Task)
 			}
 		}
@@ -959,7 +990,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 // task the version leaves as it was keeps its stored steps; any other task takes the steps its
 // block names (StepsOf), or, for a block that names none, defaults, the project's default steps
 // (Config.DefaultSteps), each with the type its role has among the roles of d, the engine's
-// deployment, and of the version (plan.RolesOf, planSteps).
+// deployment, and of the version (plan.RolesOf, planSteps). A task of a default plan in force keeps
+// the block ID the daemon gave it (defaultRows) under a version that keeps its id, so the verdicts
+// given on it stay its own.
 func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, d plan.Deployment, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	version := record.PlanVersion{Issue: fact.Issue, Generation: fact.Generation, Version: fact.Plan.Version, ArtifactID: fact.Plan.ArtifactID,
 		Source: given.source, GivenBy: fact.GivenBy, GivenAt: now, Added: addedTasks(given, fact.Plan)}
@@ -968,7 +1001,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		blockID := task.BlockID
-		if given.source == record.PlanSourceDefault {
+		if given.stored != nil && (given.source == record.PlanSourceDefault || given.stored.Version.Source == record.PlanSourceDefault) {
 			if held, ok := given.stored.TaskOf(task.ID); ok {
 				blockID = held.BlockID
 			}
@@ -992,7 +1025,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 func addedTasks(given givenVersion, next plan.Plan) []string {
 	added := []string{}
 	for _, task := range next.Tasks {
-		if _, held := given.stored.TaskOf(task.ID); !held || given.replaced[task.ID] {
+		if _, held := given.stored.TaskOf(task.ID); !held || given.taskDiff.Replaces(task.ID) {
 			added = append(added, task.ID)
 		}
 	}

@@ -3020,6 +3020,10 @@ type IssueEventPayload struct {
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string         `json:"acceptance_previous_status,omitempty"`
 	TakenIn                  *TakeInReceipt `json:"taken_in,omitempty"`
+	// ClosedByPerson is set only on a close whose writer's credential holds the person scope. A
+	// bearer records its actor as a session even when a person writes with it, so the actor's kind
+	// alone cannot tell the proven daemon's acceptance undo that a person closed this issue.
+	ClosedByPerson bool `json:"closed_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
@@ -3281,6 +3285,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	}
 	*a = AskAnswer(value)
 	return nil
+}
+
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
 }
 
 // OpenAskOwner identifies the issue or standalone project document holding an ask.

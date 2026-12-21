@@ -182,7 +182,13 @@ func TestAttestationVisibilityUsesTheRegisteredPlanOfItsGeneration(t *testing.T)
 	putPlan(t, pool, plan, minute(2))
 	assertVisible(attestationOf(legacy, minute(0)))
 
-	plan.Document.Version++
+	partial := plan
+	partial.Document.Version++
+	partial.Tasks = []PlanTask{plan.Tasks[0], plan.Tasks[1], {ID: "d", BlockID: uuid.NewString(), Steps: []string{"reviewer"}}}
+	putPlan(t, pool, partial, minute(2))
+	assertVisible()
+
+	plan.Document.Version = partial.Document.Version + 1
 	plan.Tasks[0].BlockID = scoped.TaskBlockID
 	plan.Tasks[1].BlockID = scoped.AttesterBlockID
 	plan.Tasks[1].Steps = []string{"implementer"}
