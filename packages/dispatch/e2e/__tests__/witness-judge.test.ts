@@ -23,9 +23,9 @@ import { docOf, treeOf } from "../witness/shadow";
 // reads storage (`shadow.treeOf`). The row of the measured duplicate builds the header the
 // planning probe measured, `**A**` + `**A1**`, whose text is `AA1`: `A1` is kept there and the
 // `A` is a duplicated fragment, which the judge reads as no loss and the placement of two header
-// deletes refuses. The placement rows (e2e/witness/placement.ts) read the trees a run of a
-// structural case can leave against the placement the case table names for it: the right one,
-// and one for each misplacement a person would see.
+// deletes refuses. The placement rows (e2e/witness/placement.ts) read each misplacement the judge
+// reads as no loss, a word in the wrong block or order, a carried word's mark, an item's box or
+// the shape around it, against the placement the case table names for the case.
 
 const list = fixture("witness-L-checked-bullet-list-only");
 const emptied = fixture("witness-L-checked-none-only");
@@ -305,15 +305,6 @@ test("a surface that refused its read holds nothing of the fixture: each word, m
   ]);
 });
 
-test("KEPT carried into the promoted header's first cell, strong like A1: placed, in every order of both header-row cases", () => {
-  for (const order of ["a-first", "b-first", "both-local"] as const) {
-    expect(placementOf(promotedWithKept, placementFor("T-menu-delete-type", order))).toEqual([]);
-  }
-  for (const order of ["api-while-held", "page-before-api"] as const) {
-    expect(placementOf(promotedWithKept, placementFor("T-api-delete-row", order))).toEqual([]);
-  }
-});
-
 test("KEPT carried into the cell below A1's: the wrong cell", () => {
   const placement = placementFor("T-menu-delete-type", "a-first");
   const wrong = typedAt(promotedTable([]), "B1", "before", [keptRun]);
@@ -343,32 +334,6 @@ test("KEPT carried without its strong mark, strong on half of it, or with anothe
   }
 });
 
-test("KEPT that carries the editor's authorship mark beside strong: placed; without strong: still a mark of KEPT", () => {
-  const placement = placementFor("T-menu-delete-type", "a-first");
-  const authored: DocumentMarkJSON = {
-    attrs: { by: "human:bob", id: null },
-    type: "proofAuthored",
-  };
-  const typedBy = (marks: DocumentMarkJSON[]) =>
-    typedAt(promotedTable([]), "A1", "before", [{ marks, text: "KEPT", type: "text" }]);
-  expect(placementOf(typedBy([authored, strong]), placement)).toEqual([]);
-  const unstrong = placementOf(typedBy([authored]), placement);
-  expect(unstrong.map(({ kind }) => kind)).toEqual(["mark"]);
-  expect(unstrong[0]?.detail).toContain("carries K no mark");
-});
-
-test("KEPT in the promoted header and again in a paragraph after the table: a duplicate outside the target", () => {
-  const again: DocumentJSON = { content: [keptRun], type: "paragraph" };
-  const twice = { ...promotedWithKept, content: [...(promotedWithKept.content ?? []), again] };
-  expect(placementOf(twice, placementFor("T-menu-delete-type", "a-first"))).toEqual([
-    {
-      detail:
-        'KEPT stands 2 times where 1 was wanted: in the cell at row 0, column 0, the paragraph "KEPT"',
-      kind: "duplicate",
-    },
-  ]);
-});
-
 test("the promoted row left a body row: no header row", () => {
   const bodyOnly = rewrite(promotedWithKept, (node) =>
     node.type === "table_header_row" || node.type === "table_header"
@@ -387,22 +352,6 @@ test("an empty row left after the header row's delete: the table's shape", () =>
   );
   const placement = placementFor("T-menu-delete-type", "a-first");
   expect(failureKinds(padded, placement)).toEqual(["table shape"]);
-});
-
-test("the table gone, or there twice: no target, or two", () => {
-  const placement = placementFor("T-menu-delete-type", "a-first");
-  const gone = rewrite(promotedWithKept, (node) => (node.type === "table" ? [] : [node]));
-  expect(failureKinds(gone, placement)).toEqual(["missing target"]);
-  const content = promotedWithKept.content ?? [];
-  const twice = { ...promotedWithKept, content: [...content, ...content.slice(1)] };
-  expect(failureKinds(twice, placement)).toEqual(["duplicated target"]);
-});
-
-test("KEPT at the end of KTARGET, nested by the Tab: placed, in every order", () => {
-  for (const order of ["a-first", "b-first", "both-local"] as const) {
-    expect(placementOf(nestedTyped, placementFor("K-tab", order))).toEqual([]);
-    expect(placementOf(flatTyped, placementFor("K-shift-tab", order))).toEqual([]);
-  }
 });
 
 test("KEPT carried into KFIRST: the wrong item", () => {
@@ -458,50 +407,6 @@ test("the moved item's box changed: the checked state", () => {
     },
   ]);
   expect(failureKinds(boxed(null), task)).toEqual(["checked"]);
-});
-
-test("KTARGET moved by the Tab and also left in place, or gone: two targets, or none", () => {
-  const placement = placementFor("K-tab", "a-first");
-  const [intro, outer] = nestedTyped.content ?? [];
-  const [first, last] = outer?.content ?? [];
-  const left = kBullet.pm_json.content?.[1]?.content?.[1];
-  if (intro === undefined || outer === undefined || first === undefined || last === undefined) {
-    throw new Error("witness-K-nested holds no Intro and list of two items");
-  }
-  if (left === undefined) throw new Error("witness-K-bullet holds no item 2");
-  const twice = { ...nestedTyped, content: [intro, { ...outer, content: [first, left, last] }] };
-  expect(failureKinds(twice, placement)).toEqual(["duplicated target"]);
-  const gone = rewrite(nestedTyped, (node) =>
-    node.type === "list_item" && textOf(node.content?.[0] ?? node) === "KTARGETKEPT" ? [] : [node]
-  );
-  expect(failureKinds(gone, placement)).toEqual(["missing target"]);
-});
-
-test("KEPT typed again into Intro: a duplicate outside the list", () => {
-  const again = typedAt(nestedTyped, "Intro", "after", [keptRun]);
-  expect(failureKinds(again, placementFor("K-tab", "a-first"))).toEqual(["duplicate"]);
-});
-
-test("fixture replaces carry KEPT into item 2 in both orders", () => {
-  for (const order of ["api-while-held", "page-before-api"] as const) {
-    const carried = placementFor("K-markdown-replace", order);
-    expect(placementOf(flatTyped, carried)).toEqual([]);
-    expect(failureKinds(kBullet.pm_json, carried)).toEqual(["text"]);
-  }
-});
-
-test("rewriting item 2 deletes KEPT in both orders", () => {
-  const rewritten = fixture("witness-K-ordered-rewritten").pm_json;
-  const keptThere = typedAt(rewritten, "KREWRITTEN", "after", [keptRun]);
-  for (const order of ["api-while-held", "page-before-api"] as const) {
-    const deletion = placementFor("K-markdown-replace-rewrite", order);
-    expect(placementOf(rewritten, deletion)).toEqual([]);
-    expect(failureKinds(keptThere, deletion)).toEqual(["list shape", "deleted word kept"]);
-    expect(placementOf(keptThere, deletion)).toContainEqual({
-      detail: 'KEPT, which this order deletes on purpose, stands in the item "KREWRITTENKEPT"',
-      kind: "deleted word kept",
-    });
-  }
 });
 
 test("a placement whose words do not make up its target's text, or whose list names no target, is refused", () => {

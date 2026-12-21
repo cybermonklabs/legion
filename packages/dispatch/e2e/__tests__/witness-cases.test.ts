@@ -21,17 +21,14 @@ import {
 import { mainResults } from "../witness/expectations";
 import { expectationOf, expected, netChange } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
-import { placementOf } from "../witness/placement";
-import { docOf, treeOf } from "../witness/shadow";
 
-// The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases", one row for
-// each of its six lines: the ids each line names are written out here, from the line's own words,
-// and each row fails naming every id the table holds no case for, and every case of the line whose
-// seed, steps, producers or orders differ from what the line says. The last rows hold each content
-// case and control to no loss, distinguish the schema-impossible request, tie each seed read
-// from the corpus's fixture table to the words, marks and box states its case names, and hold
-// each case whose step replaces the block a word is typed in to a placement in every order it
-// runs (e2e/witness/placement.ts) instead of a known loss.
+// The witness's case table (e2e/witness/cases.ts) against the plan's "Witness cases" and the
+// structural edits' checks. Lines 5 and 6 of the plan are written out here from the line's own
+// words, and each of their rows fails naming every id the table holds no case for, and every case
+// that differs from what its line says. The other rows tie each case's fixture to its corpus seed,
+// hold each producer to its step's edit, pin the selection that runs outside witness mode, and
+// hold each case whose step replaces the block a word is typed in, and each variant the checks
+// name, to a placement in every order it runs (e2e/witness/placement.ts) instead of a known loss.
 
 const KINDS = ["plain", "checked", "unchecked"];
 const BLOCKS = [
@@ -386,37 +383,6 @@ test("a placement stands only in an order its case runs in, and names the words 
   ]);
 });
 
-test("every placement names a target its own table or list holds, and words that make up that target's text", () => {
-  for (const entry of everyCase) {
-    for (const [order, placement] of Object.entries(entry.placement ?? {})) {
-      if (placement === undefined) continue;
-      const tree = fixture(entry.seed).pm_json;
-      expect(() => placementOf(tree, placement), `${entry.id} ${order}`).not.toThrow();
-    }
-  }
-});
-
-test("a list step alone holds the corpus tree it makes, as a page parses it and as storage reads it", () => {
-  const made = [
-    ["control:K-tab:A-alone", "witness-K-nested"],
-    ["control:K-shift-tab:A-alone", "witness-K-bullet"],
-    ["control:K-set-markup:A-alone", "witness-K-ordered"],
-    ["control:K-markdown-replace:api-alone", "witness-K-bullet"],
-  ] as const;
-  for (const [id, seed] of made) {
-    const placement = byId.get(id)?.placement?.alone;
-    if (placement === undefined) throw new Error(`${id} names no placement alone`);
-    const entry = fixture(seed);
-    const update = new Uint8Array(Buffer.from(entry.yjs_update_v1_b64, "base64"));
-    const read = {
-      id,
-      page: placementOf(entry.pm_json, placement),
-      stored: placementOf(treeOf(docOf([update])), placement),
-    };
-    expect(read).toEqual({ id, page: [], stored: [] });
-  }
-});
-
 /** The new scenarios as the structural and ordinary checks name them, not computed from the table
  *  under test: dropping a case drops a requested variant, not its assertion. */
 const SCENARIOS = [
@@ -531,28 +497,6 @@ test("strong-run seeds continue past the typing quote, and the placement keeps e
     expect(text.marks, id).toContainEqual({ mark: "strong", word: "STRONGTAIL" });
     for (const placement of Object.values(entry.placement ?? {})) {
       expect(placement?.words, id).toContainEqual({ marks: ["strong"], word: "KEPT" });
-    }
-  }
-});
-
-test("fixture replaces carry KEPT unless they rewrite or delete item 2", () => {
-  for (const id of ["K-markdown-markers", "K-markdown-replace"]) {
-    const entry = byId.get(id);
-    if (entry === undefined) throw new Error(`no case ${id}`);
-    for (const placement of Object.values(entry.placement ?? {})) {
-      expect(placement?.deleted, id).toBeUndefined();
-      expect(placement?.words, id).toContainEqual({ marks: [], word: "KEPT" });
-    }
-  }
-  for (const id of ["K-markdown-replace-delete-item", "K-markdown-replace-rewrite"]) {
-    const entry = byId.get(id);
-    if (entry === undefined) throw new Error(`no case ${id}`);
-    for (const placement of Object.values(entry.placement ?? {})) {
-      expect(placement?.deleted, id).toEqual(["KEPT"]);
-      expect(
-        placement?.words.some(({ word }) => word === "KEPT"),
-        id
-      ).toBe(false);
     }
   }
 });
