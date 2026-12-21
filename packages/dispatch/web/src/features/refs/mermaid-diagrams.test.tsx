@@ -13,6 +13,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import * as codeHighlighting from "./code-highlighting";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -26,6 +27,7 @@ import {
   type MermaidReply,
   type MermaidRequest,
 } from "./mermaid-render.worker";
+import { type PageTasks, pageTasks } from "./painted-holders-fixture";
 import { WHOLE_TEXT } from "./task-comments";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -1170,6 +1172,37 @@ describe("Mermaid diagrams", () => {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(figuresIn(view.container)[0]?.contains(body.querySelector("pre"))).toBe(true);
     } finally {
+      view.unmount();
+    }
+  });
+
+  test("in an Inbox result selected again whose rebuild fails, the diagram held for its blocks is let go", async () => {
+    FakeWorker.answer = () => undefined;
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Let go");
+    const draw = (generation: string) => (
+      <InboxOpenGenerationContext value={generation}>
+        {inResult(<MarkdownBody markdown={diagram} taskComments={WHOLE_TEXT} />)}
+      </InboxOpenGenerationContext>
+    );
+    const view = render(draw("1"));
+    const highlighter = spyOn(codeHighlighting, "drawCodeHighlights");
+    let tasks: PageTasks | undefined;
+    try {
+      await waitFor(() => expect(FakeWorker.sent).toHaveLength(1));
+      highlighter.mockImplementation(() => {
+        throw new Error("The highlighter failed.");
+      });
+      tasks = pageTasks(() => {});
+      view.rerender(draw("2"));
+      expect(() => tasks?.until(() => false)).toThrow("The highlighter failed.");
+      tasks.restore();
+      tasks = undefined;
+      await act(async () => {});
+      // Nothing draws the diagram any more, so the worker drawing it is stopped.
+      expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([true]);
+    } finally {
+      tasks?.restore();
+      highlighter.mockRestore();
       view.unmount();
     }
   });

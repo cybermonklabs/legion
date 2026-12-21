@@ -9,7 +9,12 @@ import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
-import { nodeCount, opensForAttach, type SliceYield } from "./reconcile-markdown";
+import {
+  leadsWithWholeHolder,
+  nodeCount,
+  opensForAttach,
+  type SliceYield,
+} from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
@@ -128,15 +133,21 @@ function* buildBlockInSlices(
   return element;
 }
 
-/** Attach a small subtree whole, and a text holder whole however large, in a task of its own.
- *  Attach a larger block container's shell first, then its children (`opensForAttach`). */
-function* attachNode(parent: Node, node: Node, batch: { left: number }): Generator<SliceYield> {
+/** Attach a small subtree whole, and a text holder whole however large, in a task of its own with
+ *  the shells it leads (`leadsWithWholeHolder`). Attach a larger block container's shell first,
+ *  then its children (`opensForAttach`), the first in the shell's own task. */
+function* attachNode(
+  parent: Node,
+  node: Node,
+  batch: { left: number },
+  intoEmptyShell = false
+): Generator<SliceYield> {
+  if (!intoEmptyShell && batch.left < ATTACH_BATCH && leadsWithWholeHolder(node, ATTACH_BATCH)) {
+    batch.left = ATTACH_BATCH;
+    yield "page";
+  }
   const size = nodeCount(node, ATTACH_BATCH + 1);
   if (size <= ATTACH_BATCH || !opensForAttach(node)) {
-    if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
-      batch.left = ATTACH_BATCH;
-      yield "page";
-    }
     parent.appendChild(node);
     batch.left -= size;
     if (batch.left <= 0) {
@@ -155,8 +166,10 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
     batch.left = ATTACH_BATCH;
     yield "page";
   }
+  let first = true;
   while (waiting.firstChild !== null) {
-    yield* attachNode(node, waiting.firstChild, batch);
+    yield* attachNode(node, waiting.firstChild, batch, first);
+    first = false;
   }
 }
 

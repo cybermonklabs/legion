@@ -53,6 +53,7 @@ import {
   RefLink,
 } from "./RefLink";
 import {
+  leadsWithWholeHolder,
   nodeCount,
   opensForAttach,
   type PaintOutlet,
@@ -204,9 +205,10 @@ const SLICE_MS = 50;
  *
  * `replaceBlockInSlices`, the reconciler's `attach` and a reselection's swap (`swapInBlocks`) use
  * this threshold for new nodes, and put a text holder in whole however many nodes it holds, in a
- * task of its own, so its first paint shows all its words (`opensForAttach`). The reconciler
- * moves a kept subtree whole, even if it exceeds the threshold. `paintsAcrossTasks` uses the
- * same threshold to decide which bodies need slices.
+ * task of its own with the shells it leads, so its first paint shows all its words
+ * (`opensForAttach`, `leadsWithWholeHolder`). The reconciler moves a kept subtree whole, even if
+ * it exceeds the threshold. `paintsAcrossTasks` uses the same threshold to decide which bodies
+ * need slices.
  */
 export const ATTACH_BATCH = 500;
 
@@ -580,10 +582,12 @@ function takeAttributes(shell: Element, built: Element): () => void {
  * shows as one list at every task end, each item at its own number, and a list item holding a
  * nested list stays the one item it was. A table goes in as a shell of its own beside its
  * counterpart, whose sideways offset it takes at the end of each task that fills it, and so does
- * a container of another kind than its counterpart. A text holder goes in whole, with the new
- * paint's tag, and so does a portal's outlet (`outlets`), whose children React mounted and
- * removes from it itself. Each new block takes the sideways offsets of the one it replaces. A
- * swap a newer paint interrupts undoes every step, so the element shows what it showed before.
+ * a container of another kind than its counterpart; such a shell goes in with its first block, so
+ * no frame shows it empty. A text holder goes in whole, with the new paint's tag, in a task of its
+ * own where it holds more than a batch, with the shells it leads (`leadsWithWholeHolder`), and so
+ * does a portal's outlet (`outlets`), whose children React mounted and removes from it itself.
+ * Each new block takes the sideways offsets of the one it replaces. A swap a newer paint
+ * interrupts undoes every step, so the element shows what it showed before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -592,25 +596,28 @@ function* swapInBlocks(
 ): Generator<SliceYield> {
   const undo: (() => void)[] = [];
   const batch = { left: ATTACH_BATCH };
-  /** Fills `parent` from `old` with `fresh`, calling `beforePage` before it ends each task. */
+  /** Whether the swap fills `node` a block at a time; a portal's outlet goes in whole. */
+  const opensInSwap = (node: Node): node is HTMLElement =>
+    node instanceof HTMLElement && !outlets.has(node) && opensForAttach(node);
+  /** Fills `parent` from `old` with `fresh`, calling `beforePage` before it ends each task.
+   *  `parent` is a shell put in empty where `intoEmptyShell` says, whose first block goes in
+   *  with it. */
   function* swap(
     parent: Node,
     old: readonly ChildNode[],
     fresh: readonly ChildNode[],
-    beforePage: () => void
+    beforePage: () => void,
+    intoEmptyShell = false
   ): Generator<SliceYield> {
     for (let at = 0; at < Math.max(old.length, fresh.length); at += 1) {
       const prior = old[at];
       const next = fresh[at];
+      const leading = intoEmptyShell && at === 0;
       let filled = false;
       if (next !== undefined) {
         const before = prior?.parentNode === parent ? prior : null;
         const size = nodeCount(next, ATTACH_BATCH + 1);
-        const opens =
-          size > ATTACH_BATCH &&
-          next instanceof HTMLElement &&
-          !outlets.has(next) &&
-          opensForAttach(next);
+        const opens = size > ATTACH_BATCH && opensInSwap(next);
         const inPlace =
           opens &&
           prior instanceof Element &&
@@ -622,6 +629,16 @@ function* swapInBlocks(
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
           filled = true;
         } else if (opens) {
+          // A shell whose first block goes in whole, in a task of its own, goes in with it.
+          if (
+            !leading &&
+            batch.left < ATTACH_BATCH &&
+            leadsWithWholeHolder(next, ATTACH_BATCH, opensInSwap)
+          ) {
+            batch.left = ATTACH_BATCH;
+            beforePage();
+            yield "page";
+          }
           // The old container's own offset, read before its children leave it, which clamps it
           // to what the children left allow. The new one takes it at the end of every task that
           // fills it, so its rows never show at another offset than the old ones beside them, and
@@ -648,11 +665,12 @@ function* swapInBlocks(
               : () => {
                   beforePage();
                   next.scrollLeft = offset;
-                }
+                },
+            true
           );
           if (offset !== 0) next.scrollLeft = offset;
         } else {
-          if (size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
+          if (!leading && size > ATTACH_BATCH && batch.left < ATTACH_BATCH) {
             batch.left = ATTACH_BATCH;
             beforePage();
             yield "page";
@@ -664,13 +682,24 @@ function* swapInBlocks(
           if (prior !== undefined) keepSidewaysOffsets(prior, next);
         }
       }
-      if (prior !== undefined && !filled) {
-        const from = prior.parentNode;
-        const after = prior.nextSibling;
-        const giveBack = holdSidewaysOffsets(prior);
-        prior.remove();
+      // An old container whose last block this takes out goes with it, so no frame shows it empty
+      // beside the new one; an old block already gone that way needs no step of its own.
+      if (prior !== undefined && !filled && prior.parentNode !== null) {
+        let gone: ChildNode = prior;
+        while (
+          gone.parentNode instanceof Element &&
+          gone.parentNode !== element &&
+          gone.parentNode.isConnected &&
+          gone.parentNode.childNodes.length === 1
+        ) {
+          gone = gone.parentNode;
+        }
+        const from = gone.parentNode;
+        const after = gone.nextSibling;
+        const giveBack = holdSidewaysOffsets(gone);
+        gone.remove();
         undo.push(() => {
-          from?.insertBefore(prior, after);
+          from?.insertBefore(gone, after);
           giveBack();
         });
       }
@@ -1310,7 +1339,10 @@ export function useRenderedMarkdown(
         if (element.closest(`[${OUTLINE_HIDDEN_ATTR}]`) === null) element.getBoundingClientRect();
       };
 
+      // A body that keeps its painted nodes, the agent live view's, is drawn in no Inbox scope, so
+      // only a body that replaces its nodes is ever selected again.
       if (
+        retained === undefined &&
         buildInSlices !== undefined &&
         painted.current !== undefined &&
         shownTiming.current !== inboxOpenTiming
@@ -1321,65 +1353,41 @@ export function useRenderedMarkdown(
         const openFence = openMermaidFence ?? endsInOpenMermaidFence(parsed, markdown, reparse);
         let rebuilt: PreparedPaint | undefined;
         const rebuild = (function* (): Generator<PaintYield> {
-          const built = yield* buildInSlices(parsed, engine, taskComments, inboxOpenTiming);
-          rebuilt = prepare(built);
-          // Its portals are on the new blocks by the next task: React renders them at the end of
-          // the commit that set them, or `stage` rendered them already.
-          yield "page";
-          // Only what the add-ons hold cached draws here; an answer still owed draws once the
-          // blocks are on the page, as on any paint (`finish`).
-          drawAddOns(built, openFence)();
-          const decoding = decodeLoadedPictures(shownPictures.current, rebuilt.pictures);
-          if (decoding !== undefined) yield decoding;
-          yield* swapInBlocks(element, built, paintOutlets(rebuilt));
+          try {
+            const built = yield* buildInSlices(parsed, engine, taskComments, inboxOpenTiming);
+            rebuilt = prepare(built);
+            // Its portals are on the new blocks by the next task: React renders them at the end
+            // of the commit that set them, or `stage` rendered them already.
+            yield "page";
+            // Only what the add-ons hold cached draws here; an answer still owed draws once the
+            // blocks are on the page, as on any paint (`finish`).
+            drawAddOns(built, openFence)();
+            const decoding = decodeLoadedPictures(shownPictures.current, rebuilt.pictures);
+            if (decoding !== undefined) yield decoding;
+            yield* swapInBlocks(element, built, paintOutlets(rebuilt));
+          } catch (error) {
+            // A rebuild that fails never reaches `finish`, which gives the hold up.
+            releaseDiagrams();
+            throw error;
+          }
         })();
-        const complete = (): void => {
+        let running = true;
+        const stop = paintAcrossTasks(rebuild, layoutBatch, () => {
+          running = false;
+          replacingPaint.current = undefined;
           if (rebuilt === undefined) throw new Error("A swap landed a body it never prepared.");
           painted.current = markdown;
           paintedTree.current = tree;
-          blockPaint.current =
-            retained === undefined
-              ? undefined
-              : {
-                  element,
-                  fromMarkdown: tree === undefined,
-                  large: paintsAcrossTasks(parsed),
-                  outlets: paintOutlets(rebuilt),
-                };
+          blockPaint.current = undefined;
           finish(rebuilt, openFence);
-        };
-        if (retained === undefined) {
-          let running = true;
-          const stop = paintAcrossTasks(rebuild, layoutBatch, () => {
-            running = false;
-            replacingPaint.current = undefined;
-            complete();
-          });
-          if (running) {
-            replacingPaint.current = () => {
-              stop();
-              releasePlace();
-              setStaged(undefined);
-            };
-          }
-          return;
-        }
-        retained.runner.start({
-          slices: (function* (): Generator<PaintYield> {
-            yield* rebuild;
-            complete();
-          })(),
-          inSlices: true,
-          afterPageBatch: layoutBatch,
-          abandon: (failed) => {
-            try {
-              releasePlace();
-              setStaged(undefined);
-            } finally {
-              if (failed && preservingPaint.current === runner) settlePending();
-            }
-          },
         });
+        if (running) {
+          replacingPaint.current = () => {
+            stop();
+            releasePlace();
+            setStaged(undefined);
+          };
+        }
         return;
       }
 
