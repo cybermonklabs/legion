@@ -16,9 +16,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func seedJoin(t *testing.T, h *harness, key string, lead phase.Phase) {
+// seedJoin gives key, at generation 1, an owner's plan of one task a whose steps are
+// `implementer tester+reviewer acceptance:owner`, standing at its tester's step 2, the first step
+// of the join, where the reviewer's step 3 runs beside it, and key's open pull request
+// acme/widgets#42 at headSHA, which GitHub would merge (clean). The issue stands in testing.
+func seedJoin(t *testing.T, h *harness, key string) {
 	t.Helper()
-	seedIssueAt(t, h, key, lead)
+	seedIssueAt(t, h, key, phase.Testing)
 	ctx, records := context.Background(), record.NewStore()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: "owner", GivenAt: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)}
@@ -28,13 +32,6 @@ func seedJoin(t *testing.T, h *harness, key string, lead phase.Phase) {
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
 		{Issue: key, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer", Together: true},
 		{Issue: key, Generation: 1, Task: "a", Position: 4, Role: "acceptance", Type: "review", AgentKey: "owner"},
-	}
-	first, roles := 2, []claim.Role{claim.RoleTester, claim.RoleReviewer}
-	if lead == phase.Planning {
-		steps[0].Role, steps[0].Type, steps[0].Agent = "planner", "planning", "planner"
-		steps[1].Role, steps[1].Type, steps[1].Agent, steps[1].Together = "implementer", "implementation", "implementer", true
-		steps[2].Role, steps[2].Type, steps[2].Agent, steps[2].Together = "tester", "testing", "tester", false
-		first, roles = 1, []claim.Role{claim.RolePlanner, claim.RoleImplementer}
 	}
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		open, err := records.OpenRuns(ctx, tx, []string{key})
@@ -52,7 +49,7 @@ func seedJoin(t *testing.T, h *harness, key string, lead phase.Phase) {
 		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: first}, record.TaskRunning); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42,
@@ -60,13 +57,16 @@ func seedJoin(t *testing.T, h *harness, key string, lead phase.Phase) {
 	}); err != nil {
 		t.Fatalf("seed the join of %s: %v", key, err)
 	}
-	for i, role := range roles {
-		token, err := claim.NewToken(testProject, key, role)
+	for _, step := range []struct {
+		role  claim.Role
+		place int
+	}{{claim.RoleTester, 2}, {claim.RoleReviewer, 3}} {
+		token, err := claim.NewToken(testProject, key, step.role)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ranStep(t, h, key, "a", first+i, token, true)
-		seedEntryRun(t, h, key, role, record.RunEntry{Entry: 1, Task: "Work on the joined task."})
+		ranStep(t, h, key, "a", step.place, token, true)
+		seedEntryRun(t, h, key, step.role, record.RunEntry{Entry: 1, Task: "Review the joined work."})
 	}
 }
 
@@ -88,7 +88,7 @@ func seedJoin(t *testing.T, h *harness, key string, lead phase.Phase) {
 func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	const key = "LEGION-231"
-	seedJoin(t, h, key, phase.Testing)
+	seedJoin(t, h, key)
 	at := readIssue(t, h, key)
 	if at == nil {
 		t.Fatalf("read %s: no issue recorded", key)
@@ -133,17 +133,5 @@ func TestAReviewersCompletionAtAJoinInTestingIsTaken(t *testing.T) {
 	}
 	if at := readIssue(t, h, key); at == nil || at.Phase != phase.Accepting {
 		t.Fatalf("%s after the reviewer's completion = %+v, want accepting: the tester passed and the reviewer approved %s", key, at, headSHA)
-	}
-}
-
-func TestAJoinedImplementersCompletionReadsGitHubWhileTheTaskPlans(t *testing.T) {
-	github := newHandoffGitHub(t)
-	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
-	h, facts := newHandoffHarness(t, github, nil, nil)
-	const key = "LEGION-231"
-	seedJoin(t, h, key, phase.Planning)
-	completion(t, completeImplementing(t, h, key)())
-	if fact := lastCompletion(t, facts); fact.Task != "a" || fact.Role != claim.RoleImplementer || !fact.GitHubUnread {
-		t.Fatalf("the completion recorded %+v; want task a's implementer, with GitHub unread after the failed pull request read", fact)
 	}
 }

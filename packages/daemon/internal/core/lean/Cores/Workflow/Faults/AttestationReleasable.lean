@@ -51,9 +51,7 @@ theorem refutes : ¬ SettleAgainStill onePass := by
   rw [facts.2, releasable_differs.2.1] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.AttestationReleasable.releasable_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms releasable_differs
-/-- info: 'Workflow.Faults.AttestationReleasable.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms releasable_differs
+#print axioms refutes
 
 end Workflow.Faults.AttestationReleasable

@@ -362,6 +362,31 @@ func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
+// RetractJoinedReport takes back the report of the step at place, a step of the join at the place
+// of the running task of the plan of issue at generation (PlanTask.JoinReported), so that step runs
+// again, and writes returnTo, the step the join returns to (0 for none), in place of the one it
+// kept (PlanTask.JoinReturnTo): the caller decides whether the target a report named still holds,
+// as the workflow's startJoinedAgain keeps the current-head tester's and drops a stale tester's. A
+// place whose report the join has not taken stays untaken. A place below 1, a step to return to
+// below 0, and a task that is not running or not in the plan are refused.
+func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
+	describe := fmt.Sprintf("take back the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
+	if place < 1 || returnTo < 0 {
+		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set
+		join_reported = array_remove(join_reported, $4), join_return_to = $5
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // SetJoinReports writes reported, the places of the steps of the join at the place of the running
 // task of the plan of issue at generation whose reports the join has taken, in place order, and
 // returnTo, the earliest step a taken failure returns the task to (0 for none), as the workflow core

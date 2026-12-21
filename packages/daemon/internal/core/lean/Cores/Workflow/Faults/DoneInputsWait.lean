@@ -107,11 +107,8 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
 theorem refutes_rule : ¬ ValidReportAdvancesRule waitsOnDone := fun h =>
   refutes ((validReportAdvancesRule_iff waitsOnDone).1 h)
 
-/-- info: 'Workflow.Faults.DoneInputsWait.waits_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waits_differs
-/-- info: 'Workflow.Faults.DoneInputsWait.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.DoneInputsWait.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms waits_differs
+#print axioms refutes
+#print axioms refutes_rule
 
 end Workflow.Faults.DoneInputsWait

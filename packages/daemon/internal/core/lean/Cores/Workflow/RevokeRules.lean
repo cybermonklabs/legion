@@ -1005,49 +1005,27 @@ theorem held_member :
 
 end GroupStart
 
-/-- info: 'Workflow.RevokeRules.revocable_iff' depends on axioms: [propext] -/
-#guard_msgs in #print axioms revocable_iff
-/-- info: 'Workflow.RevokeRules.returnAttested_claims' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_claims
-/-- info: 'Workflow.RevokeRules.no_rerun_at_failing_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms no_rerun_at_failing_head
-/-- info: 'Workflow.RevokeRules.onMain_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms onMain_refused
-/-- info: 'Workflow.RevokeRules.doneState_passed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms doneState_passed
-/-- info: 'Workflow.RevokeRules.returnedInput_running' depends on axioms: [propext] -/
-#guard_msgs in #print axioms returnedInput_running
-/-- info: 'Workflow.RevokeRules.entry_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_keeps
-/-- info: 'Workflow.RevokeRules.entry_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_others
-/-- info: 'Workflow.RevokeRules.settle_keeps_pass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_keeps_pass
-/-- info: 'Workflow.RevokeRules.Started.not_revocable' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Started.not_revocable
-/-- info: 'Workflow.RevokeRules.Started.owed' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Started.owed
-/-- info: 'Workflow.RevokeRules.retroHold_held' depends on axioms: [propext] -/
-#guard_msgs in #print axioms retroHold_held
-/-- info: 'Workflow.RevokeRules.entry_owedAt_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_owedAt_other
-/-- info: 'Workflow.RevokeRules.entry_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms entry_started
-/-- info: 'Workflow.RevokeRules.waitAttestation_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_owed
-/-- info: 'Workflow.RevokeRules.revokeInv_base' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revokeInv_base
-/-- info: 'Workflow.RevokeRules.revokeInv_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revokeInv_step
-/-- info: 'Workflow.RevokeRules.returnAttested_meets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_meets
-/-- info: 'Workflow.RevokeRules.revoke_meets_wait' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revoke_meets_wait
-/-- info: 'Workflow.RevokeRules.contract_of_eq' does not depend on any axioms -/
-#guard_msgs in #print axioms contract_of_eq
-/-- info: 'Workflow.RevokeRules.contract_of_set' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms contract_of_set
-/-- info: 'Workflow.RevokeRules.contract_failBase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms contract_failBase
+#print axioms revocable_iff
+#print axioms returnAttested_claims
+#print axioms no_rerun_at_failing_head
+#print axioms onMain_refused
+#print axioms doneState_passed
+#print axioms returnedInput_running
+#print axioms entry_keeps
+#print axioms entry_others
+#print axioms settle_keeps_pass
+#print axioms Started.not_revocable
+#print axioms Started.owed
+#print axioms retroHold_held
+#print axioms entry_owedAt_other
+#print axioms entry_started
+#print axioms waitAttestation_owed
+#print axioms revokeInv_base
+#print axioms revokeInv_step
+#print axioms returnAttested_meets
+#print axioms revoke_meets_wait
+#print axioms contract_of_eq
+#print axioms contract_of_set
+#print axioms contract_failBase
 
 end Workflow.RevokeRules

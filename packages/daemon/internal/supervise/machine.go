@@ -1676,9 +1676,6 @@ type Deps struct {
 	// turn is in another task's working copy holds nothing, and one whose working copy its machine
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
-	// AdoptionCopyKnown wakes an issue's other claims after a prompt answer narrows the hold of
-	// a turn that started before its answer. The turn can still hold its own working copy.
-	AdoptionCopyKnown func(claim.Token)
 	// TakeAdoption takes the one running adoption of the clone the adoption's working copy belongs
 	// to for adoption.Claim and answers true, or names the claim whose send holds it and answers
 	// false: another claim, or adoption.Claim itself where a let-go or a rebuild cleared its send
@@ -3435,17 +3432,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 				"claim", claimOf(ev), "request", name, "deciding", deciding)
 		}
 		m.mu.Lock()
-	}
-	if _, ack := ev.(PromptAcked); ack && m.deps.AdoptionCopyKnown != nil &&
-		m.claim.State == StateWorking && m.claim.Role != claim.RoleArchitect && m.agentCopy == "" {
-		token, generation := m.claim.Token, m.claim.Generation
-		// Check the published result, not the decision's uncommitted copy. A waiting claim
-		// must be able to see the narrower hold when it retries.
-		defer func() {
-			if after := m.view.Load(); after.Generation == generation && after.AgentCopy != "" {
-				m.deps.AdoptionCopyKnown(token)
-			}
-		}()
 	}
 	defer m.unlock()
 	if read != nil {

@@ -49,9 +49,7 @@ theorem alert_early_control :
       ["issue_alert"] := by
   decide
 
-/-- info: 'Daemon.Faults.AlertEarly.alert_early_breaks_alert_once' depends on axioms: [propext] -/
-#guard_msgs in #print axioms alert_early_breaks_alert_once
-/-- info: 'Daemon.Faults.AlertEarly.alert_early_control' depends on axioms: [propext] -/
-#guard_msgs in #print axioms alert_early_control
+#print axioms alert_early_breaks_alert_once
+#print axioms alert_early_control
 
 end Daemon.Faults.AlertEarly

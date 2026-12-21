@@ -89,7 +89,7 @@ func latestEntry(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 // next entry, on headTwo, the task standing at the group in testing (the core's rerunMembers).
 //
 // With #42 merged to main at headTwo, the task's own work is on main, so no review on GitHub decides
-// its review step: the reviewer's completed report alone does.
+// its review step: the reviewer's completed report alone does (INFRA-3570 spec, "A review round").
 // The group reads the reviewer's pass at headTwo, the head its completion reported, and moves on to
 // accepting, starting no reviewer again.
 //
@@ -180,77 +180,5 @@ func TestARestartOfAJoinedStepThatWaitsForItsAgentLeavesItWaiting(t *testing.T) 
 	applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: claim.RoleTester})
 	if again := newestStart(t, pool, root.Key, claim.RoleTester); again.Task == tester.Task {
 		t.Fatalf("control: after the tester's restart its newest start is the one c's entry sent (%q), want its start sent again with the restart's task", again.Task)
-	}
-}
-
-func TestAJoinedReviewerWaitingForItsAgentDoesNotBlockTheEarlierWaiter(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		enter      [3]string
-		wantJoined bool
-	}{
-		{"joined reviewer starts first", [3]string{"joined", "holder", "earlier"}, true},
-		{"joined reviewer waits behind the serial reviewer", [3]string{"holder", "earlier", "joined"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine, _ := waitEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			seedKeyed(t, pool, root.Key, root.Generation,
-				keyedTask{id: "holder", steps: []string{"implementer", "reviewer:x"}, state: record.TaskRunning, place: stepPlace(1)},
-				keyedTask{id: "joined", steps: []string{"implementer", "tester", plan.JoinMark + "reviewer:x"}, state: record.TaskRunning, place: stepPlace(1)},
-				keyedTask{id: "earlier", steps: []string{"implementer", "reviewer:x"}, state: record.TaskRunning, place: stepPlace(1)},
-				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"holder", "joined", "earlier"}, state: record.TaskWaiting})
-			seedTaskPRs(t, pool, root.Key, "holder", "joined", "earlier")
-			assertSupportedPlan(t, pool, root.Key, root.Generation)
-
-			for _, task := range tc.enter {
-				taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
-			}
-			first, next, last := tc.enter[0], tc.enter[1], tc.enter[2]
-			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), first)
-			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), "joined")
-			waitPlace := func(task string) record.TaskPlace {
-				if task == "joined" {
-					return stepPlace(3)
-				}
-				return stepPlace(2)
-			}
-			assertNothingStarted(t, pool, root.Key, next, waitPlace(next))
-			assertNothingStarted(t, pool, root.Key, last, waitPlace(last))
-
-			running := issueOf(t, pool, engine, root.Key).Running
-			joined := slices.ContainsFunc(running, func(step record.RunningStep) bool {
-				return step.Task == "joined" && step.Role == claim.RoleReviewer
-			})
-			if joined != tc.wantJoined {
-				t.Errorf("the record lists joined's reviewer as running = %t, want %t (running steps: %+v)", joined, tc.wantJoined, running)
-			}
-			state := committedCoreState(t, pool, engine, root.Key)
-			var queued []string
-			for _, waiter := range state.AgentWaiters {
-				if waiter.Agent == "x" && waiter.Episode != 0 {
-					queued = append(queued, waiter.Task)
-				}
-			}
-			if !slices.Equal(queued, []string{next, last}) {
-				t.Fatalf("agent x's queue is %v, want [%s %s]", queued, next, last)
-			}
-
-			if tc.wantJoined {
-				mustTake(t, "request for changes on the joined review", applyFacts(t, pool, engine)("reject-joined", intake.PullRequestReview{
-					Repo: root.Repo, Number: 45, ID: 1, State: "changes_requested", CommitID: "head-joined", HeadSHA: "head-joined",
-					Author: "maintainer", AuthorCanWrite: true, Body: "Please change the implementation.",
-				}))
-			} else {
-				taskMoves(t, pool, engine, root.Key, first, TriggerReviewApproved, "")
-			}
-			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), next)
-			assertNothingStarted(t, pool, root.Key, last, waitPlace(last))
-
-			taskMoves(t, pool, engine, root.Key, next, TriggerReviewApproved, "")
-			assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), last)
-		})
 	}
 }

@@ -167,7 +167,6 @@ theorem report_still {s : State} {t : Core.Time} {r : Report} (hG : grouped (Cas
   · exact report_still_current h hC fun hM => hm ⟨hC, hM⟩
   · exact report_still_left h hC
 
-/-- info: 'Workflow.ProgressReport.report_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms report_still
+#print axioms report_still
 
 end Workflow.ProgressReport

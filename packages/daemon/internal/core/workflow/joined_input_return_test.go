@@ -5,7 +5,12 @@ import (
 	"testing"
 )
 
-// The implementer needs the failure reason even if another member starts last.
+// An input whose implementation step is joined to the step after it returns to its group when a
+// failure revokes it, and the implementer's start carries why the input failed: the input goes
+// back to its last implementation step (returnInput), and the start owed there names the failure
+// the implementer is to fix. Plan intake takes such a join (R25: "Steps of one task that the plan
+// joins run together on one head"), so the entry starts each member of the group, and the reason
+// belongs to the start at the implementation place, whichever member's start the entry makes last.
 //
 // Planted control: TestAFailureRevokesADoneInputNotOnMain is the same revocation of an input that
 // joins nothing, where the implementer's start is the entry's one start.

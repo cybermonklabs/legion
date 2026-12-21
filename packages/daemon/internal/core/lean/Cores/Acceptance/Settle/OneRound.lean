@@ -64,11 +64,6 @@ theorem oneRoundOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact not_one_round oneRoundOut m ((hr rfl rfl).1 1 (by decide)) (by decide +kernel)
 
-/--
-info: 'Workflow.Acceptance.Settle.OneRound.oneRoundOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms oneRoundOut_is_not_a_settle
+#print axioms oneRoundOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.OneRound

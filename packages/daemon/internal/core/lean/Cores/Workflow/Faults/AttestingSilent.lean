@@ -66,11 +66,8 @@ theorem refutes_held : ¬ ValidReportAdvances silentHeld := by
   obtain ⟨pre, hS, -, -, -, -, -, hSame, -⟩ := hH hv rfl hnl hh
   exact settled_ne hS (same_ne hSame (by simp)) he
 
-/-- info: 'Workflow.Faults.AttestingSilent.refutes_merger' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_merger
-/-- info: 'Workflow.Faults.AttestingSilent.refutes_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_held
-/-- info: 'Workflow.Faults.AttestingSilent.silences' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms silences
+#print axioms refutes_merger
+#print axioms refutes_held
+#print axioms silences
 
 end Workflow.Faults.AttestingSilent

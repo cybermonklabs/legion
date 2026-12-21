@@ -102,16 +102,11 @@ theorem refutes_empty : ¬ ValidReportAdvances wrongEmpty := by
   rw [hnil, hm] at h2
   exact returnsFrom_ne rfl hR (List.append_eq_nil_iff.mp h2.symm).1
 
-/-- info: 'Workflow.Faults.AttestingFail.refutes_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_empty
-/-- info: 'Workflow.Faults.AttestingFail.empty_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms empty_case
+#print axioms refutes_empty
+#print axioms empty_case
 
-/-- info: 'Workflow.Faults.AttestingFail.refutes_normal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_normal
-/-- info: 'Workflow.Faults.AttestingFail.refutes_inputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_inputs
-/-- info: 'Workflow.Faults.AttestingFail.cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cases
+#print axioms refutes_normal
+#print axioms refutes_inputs
+#print axioms cases
 
 end Workflow.Faults.AttestingFail

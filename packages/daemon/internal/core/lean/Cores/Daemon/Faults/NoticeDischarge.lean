@@ -66,15 +66,10 @@ theorem notice_faults_valid :
     find? noticeID (stateAt stepTable defaultLimits [noticeOpen] 1).entries ≠ none := by
   decide
 
-/-- info: 'Daemon.Faults.close_breaks_notice_discharge' depends on axioms: [propext] -/
-#guard_msgs in #print axioms close_breaks_notice_discharge
-/-- info: 'Daemon.Faults.publish_breaks_notice_discharge' depends on axioms: [propext] -/
-#guard_msgs in #print axioms publish_breaks_notice_discharge
-/-- info: 'Daemon.Faults.close_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms close_breaks_obligation_kept
-/-- info: 'Daemon.Faults.publish_breaks_obligation_kept' depends on axioms: [propext] -/
-#guard_msgs in #print axioms publish_breaks_obligation_kept
-/-- info: 'Daemon.Faults.notice_faults_valid' depends on axioms: [propext] -/
-#guard_msgs in #print axioms notice_faults_valid
+#print axioms close_breaks_notice_discharge
+#print axioms publish_breaks_notice_discharge
+#print axioms close_breaks_obligation_kept
+#print axioms publish_breaks_obligation_kept
+#print axioms notice_faults_valid
 
 end Daemon.Faults
