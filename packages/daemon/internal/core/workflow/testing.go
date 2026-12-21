@@ -103,13 +103,14 @@ func formerHead(t Task, row Row, tested string) (string, bool) {
 	return t.PullHead, t.PullReadAt > row.Completed
 }
 
-// waitingTester is the tester's row and run of the step t stands at where its report waits on the
-// check states: t runs at a step of testing and waits on nothing else, and that step's row is
-// completed with a serial and no verdict. A task the decision held at its gate waits on its
-// attestation, so a decided report is never decided again.
-func waitingTester(s State, t Task) (Row, Run, bool) {
+// standingTester is the tester's row and run of the step t stands at where its report waits on the
+// check states, whatever else t waits for: t runs at a step of testing, that step's row is completed
+// with a serial and no verdict, and t does not wait on its attestation, which a decided report
+// holds at its gate. Its bound belongs to the report, so a report stands through t's wait for its
+// agent or its join, and the bound tells the owner even then.
+func standingTester(s State, t Task) (Row, Run, bool) {
 	step, ok := stepAt(t, t.At)
-	if !ok || t.State != TaskRunning || t.Wait != "" || step.Phase != Testing {
+	if !ok || t.State != TaskRunning || t.Wait == WaitAttestation || step.Phase != Testing {
 		return Row{}, Run{}, false
 	}
 	row, held := rowOf(s.Rows, t.ID, t.At, step.Role)
@@ -117,6 +118,16 @@ func waitingTester(s State, t Task) (Row, Run, bool) {
 		return Row{}, Run{}, false
 	}
 	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	return row, entry, true
+}
+
+// waitingTester is a standing report (standingTester) whose task waits on nothing else: the only
+// report the check states decide.
+func waitingTester(s State, t Task) (Row, Run, bool) {
+	row, entry, ok := standingTester(s, t)
+	if !ok || t.Wait != "" {
+		return Row{}, Run{}, false
+	}
 	return row, entry, true
 }
 
@@ -141,10 +152,11 @@ func testingWaitOf(t Task, row Row, entry Run, head string) TestingWait {
 // at the report, at the end of the read where it still waits for the head, and at the bound where it
 // still waits for anything; nothing else tells. A report with no tested head asks for no bound: it
 // tells the owner at once, and that tell counts as the bound's (ToldTestingBound), since nothing can
-// end that wait. It answers whether it moved the task.
+// end that wait. A report taken while its task waits for its agent or its join decides nothing, and
+// asks its bound all the same. It answers whether it moved the task.
 func (st *stepping) decideTesting(ti int, cause string) bool {
 	t := st.s.Tasks[ti]
-	row, entry, ok := waitingTester(st.s, t)
+	row, entry, ok := standingTester(st.s, t)
 	if !ok {
 		return false
 	}
@@ -152,6 +164,12 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	if head == "" {
 		if cause == causeReport {
 			st.tellTestingBoundOnce(t, row, entry, testingMove{WaitsFor: WaitsForTestedHead, Record: row.Record})
+		}
+		return false
+	}
+	if t.Wait != "" {
+		if cause == causeReport {
+			st.askTestingBound(testingWaitOf(t, row, entry, head))
 		}
 		return false
 	}
@@ -185,9 +203,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	}
 	if move.WaitsFor != "" {
 		if cause == causeReport {
-			w := testingWaitOf(t, row, entry, head)
-			st.emit(Effect{Kind: EffectWaitBound, Wait: w})
-			st.s.WaitBounds = append(slices.Clone(st.s.WaitBounds), w)
+			st.askTestingBound(testingWaitOf(t, row, entry, head))
 		}
 		st.testingWaits(t, row, entry, cause, move)
 		return false
@@ -211,6 +227,12 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	ended.Why, ended.Head, ended.Failing = move.sentence(), move.Head, move.Failing
 	st.returnWork(ti, namedReturn(st.s.Issue, st.s.Tasks[ti], row), carried, move.sentence(), ended, worked)
 	return true
+}
+
+// askTestingBound asks the bound of the report w names and holds it pending (WaitBounds).
+func (st *stepping) askTestingBound(w TestingWait) {
+	st.emit(Effect{Kind: EffectWaitBound, Wait: w})
+	st.s.WaitBounds = append(slices.Clone(st.s.WaitBounds), w)
 }
 
 // testingWaits holds the task in testing for move, decided by cause, telling the owner of the
@@ -325,16 +347,17 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 // testingEvent decides again the testing move of each task whose tester's report waits on the
 // check states, in task order, for e's cause. The end of a read and a wait's bound act only on the
 // task their wait names, and only while that wait's report still stands: taken at the same time, on
-// the same record and serial; a later run of the step leaves the report as it is. It settles
-// attestations only where a decision moved a task. A wait's bound also drops that wait from the
-// pending bounds, whatever it decided, since its timer fired; no decision at a bound asks a bound,
-// so the drop comes last.
+// the same record and serial; a later run of the step leaves the report as it is. A report stands
+// through its task's wait for its agent or its join, which no cause decides; its bound then tells
+// the owner once what the task waits for. It settles attestations only where a decision moved a
+// task. A wait's bound also drops that wait from the pending bounds, whatever it decided, since
+// its timer fired; no decision at a bound asks a bound, so the drop comes last.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
-		row, _, ok := waitingTester(st.s, t)
+		row, entry, ok := standingTester(st.s, t)
 		if !ok {
 			continue
 		}
@@ -343,6 +366,12 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 			if w.Task != t.ID || w.Completed != row.Completed || w.Record != row.Record || w.Serial != row.Serial {
 				continue
 			}
+		}
+		if t.Wait != "" {
+			if e.Cause == CauseWaitBound {
+				st.tellTestingBoundOnce(t, row, entry, testingMove{Head: row.TestedHead, WaitsFor: WaitsForTaskWait, Recorded: t.Wait, Bound: true})
+			}
+			continue
 		}
 		if st.decideTesting(ti, e.Cause) {
 			moved = true

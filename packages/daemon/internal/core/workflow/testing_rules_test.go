@@ -689,10 +689,16 @@ func testingSequences() []sequence {
 			},
 		},
 		{
-			name:    "a tester's report of a task that waits on its join is not decided, whatever the states read",
-			control: "waitingTester takes a task that waits on anything but its attestation",
-			start:   joinWaits,
-			steps:   []step{{stateEvent(300), joinWaits, nil}, {boundEvent(310, waitOf(3)), joinWaits, nil}},
+			name: "a tester's report of a task that waits on its join is not decided, whatever the states read, and its bound tells " +
+				"the owner once what the task waits for",
+			control: "waitingTester takes a task that waits on anything but its attestation; or the bound of a report whose task " +
+				"waits tells nothing, or tells again",
+			start: joinWaits,
+			steps: []step{{stateEvent(300), joinWaits, nil},
+				{boundEvent(310, waitOf(3)), boundTold(joinWaits, 3), []Effect{waitTold(3, "tests pass", "h2", WaitsForTaskWait,
+					"at the bound of its wait the move still holds the task in testing, and nothing moves it until the wait ends: "+
+						"the task waits for join, and the check states at h2 decide the tester's report once it no longer does")}},
+				{boundEvent(320, waitOf(3)), boundTold(joinWaits, 3), nil}},
 		},
 		{
 			name:    "a tester's report of a task that waits on its agent is not decided, whatever the states read",
