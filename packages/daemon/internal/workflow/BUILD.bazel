@@ -303,6 +303,7 @@ go_test(
         "join_wait_held_approval_test.go",
         "join_wait_move_glue_test.go",
         "join_wait_move_test.go",
+        "joined_github_round_test.go",
         "kept_approval_cleared_test.go",
         "kept_prompt_rows_test.go",
         "late_pull_request_test.go",

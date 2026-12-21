@@ -411,10 +411,11 @@
 // delivery id. A WorkPoint of an agent-wait start rechecks only that start against the current
 // agent and FIFO snapshot: if it can start, Close (started) ends its wait and owe_task opens its
 // step wait; otherwise it emits nothing, so the composed step tells the owner of the still-open
-// wait. A technical_read work point closes its matching deferred read and tells the reviewer-stuck
-// notice of that task unless a merge forward is owed. A hold, ongoing serial testing or a lingering
-// tree can leave the wait open for another point of the same episode. No owner check, alert or
-// outage point stands for this kind. An unknown or already ended work point changes nothing.
+// wait. A technical_read work point ends its matching deferred read and tells the reviewer-stuck
+// notice of that task unless a merge forward is owed. A decisive answer to that pull request and
+// head ends its wait even during a hold. Without an answer, a hold, ongoing serial testing or a
+// lingering tree can leave the wait open for another point of the same episode. No owner check,
+// alert or outage point stands for this kind. An unknown or already ended point changes nothing.
 //
 // AgentAvailable reconciles retained starts: a removed, superseded or changed-claim task moots its
 // old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
