@@ -126,8 +126,13 @@ private theorem wait_answer (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
   cases ht : terminalWaitAt st.s t
   · cases hc : childrenHold st t n.phase
     · simp [ht, hc] at h
-    · simp only [waitBase, waitChildren, ht, hc, Bool.false_eq_true, ↓reduceIte] <;> rfl
-  · simp only [waitBase, waitChildren, ht, ↓reduceIte] <;> rfl
+    · have hn : terminalWaitAt st.s t ≠ true := fun hp => Bool.noConfusion (ht.symm.trans hp)
+      rw [show waitBase st t n = st from if_neg hn,
+        show waitChildren st t = st.s.openChildren from if_neg hn]
+      simp only [ht, hc, Bool.false_eq_true, ↓reduceIte]
+  · rw [show waitBase st t n = tellEnded st n from if_pos ht,
+      show waitChildren st t = completionChildren st.s from if_pos ht]
+    simp only [ht, ↓reduceIte]
 
 private theorem waitBase_frame (st : Stepping) (t : Task) (n : Notice) :
     (waitBase st t n).s.issue = st.s.issue ∧ (waitBase st t n).s.tasks = st.s.tasks ∧
