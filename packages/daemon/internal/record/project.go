@@ -1859,7 +1859,15 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
 		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
-			if issue.ReturnsFromBacklog() {
+			// A member returns only into a tree that runs (live, and not waiting for its root's
+			// promotion: inUnopenedTree), as every other member of the line stands in it only then
+			// (NeedsSlot and inUnopenedTree below). A person can take a stopped root out of the
+			// workflow, and Dispatch then shows its members no ancestor in backlog while their tree
+			// lingers. Such a member keeps its stopped episode until its tree is opened again. A
+			// root's own return is its tree's, whatever the tree reads now.
+			_, treeLive := live[issue.Tree]
+			runs := claim.IsTreeRoot(issue.Key, issue.Tree) || treeLive && !inUnopenedTree(issue)
+			if issue.ReturnsFromBacklog() && runs {
 				_, holds := slotted[issue.Key]
 				returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning,
 					Holds: holds, Waits: facts.Waits[issue.Key]}, at: *issue.BacklogAt})
