@@ -318,25 +318,29 @@ type r4PreparedRosterRun struct {
 	admitted []string
 }
 
-func r4PreparedRosterAdmission(status int, body []byte) map[string]any {
+// r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
+// sent by method inside an R4 window, which ended at end, to obs as name with the rows that window
+// changed beside it (r4ObserveWindow).
+func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
+	r4ObserveWindow(obs, name, delta)
 	var refusal struct {
 		Error string `json:"error"`
 		Code  string `json:"code"`
 		Field string `json:"field"`
 	}
-	if status != http.StatusOK {
-		_ = json.Unmarshal(body, &refusal)
+	if ans.status != http.StatusOK {
+		_ = json.Unmarshal(ans.body, &refusal)
 	}
-	return map[string]any{
-		"status": json.Number(strconv.Itoa(status)), "error": refusal.Error, "code": refusal.Code, "field": refusal.Field,
-	}
+	r4PreparedObserveRow(obs, "admission", name, map[string]any{
+		"status": json.Number(strconv.Itoa(ans.status)), "error": refusal.Error, "code": refusal.Code, "field": refusal.Field,
+	})
 }
 
 func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fields map[string]any) {
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" native registration")
 	ans := r4PreparedTryRegister(r.t, s, id, fields)
-	r4ObserveWindow(r.obs, "register:"+label, window.end(r.t))
-	r4PreparedObserveRow(r.obs, "admission", "register:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
+	end := time.Now()
+	r4PreparedRosterAdmission(r.t, r.obs, "register:"+label, http.MethodPost, ans, end, window.end(r.t))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native registration %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, id)
@@ -348,9 +352,42 @@ func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role s
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/roles/set"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}, "Content-Type": {"application/json"}},
 		r4PreparedJSON(r.t, map[string]any{"session_id": sessionID, "role": role}))
-	r4ObserveWindow(r.obs, "role:"+label, window.end(r.t))
-	r4PreparedObserveRow(r.obs, "admission", "role:"+label, r4PreparedRosterAdmission(ans.status, ans.body))
+	end := time.Now()
+	r4PreparedRosterAdmission(r.t, r.obs, "role:"+label, http.MethodPost, ans, end, window.end(r.t))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
+}
+
+// TestPreparedRosterComparesEachMemberOfAListenerAnswer holds a roster case's native registration
+// answer to being compared whole: two equal refusals compare equal, and a refusal whose body
+// carries a member the other build's does not is a difference at that member.
+func TestPreparedRosterComparesEachMemberOfAListenerAnswer(t *testing.T) {
+	start := time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)
+	observe := func(role string, offset time.Duration, body string) *r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Window = identifierTimeWindow{Start: start.Add(offset), End: start.Add(offset + 3*time.Second)}
+		win := identifierTimeWindow{Start: start.Add(offset + time.Second), End: start.Add(offset + 2*time.Second)}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: win}
+		ans := httpAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+		r4PreparedRosterAdmission(t, obs, "register:lone", http.MethodPost, ans, win.End, delta)
+		return obs
+	}
+	const refusal = `{"error":"session_id is invalid","code":"SESSION_ID_INPUT","field":"session_id"}`
+	b := observe("B", 0, refusal)
+	compare := func(h *r4Observation) identifierComparisonResult {
+		t.Helper()
+		cfg := r4Control(r4ComparisonConfig{})
+		if err := r4PreparedBindObservations(&cfg, b, h); err != nil {
+			t.Fatal(err)
+		}
+		return compareR4BToH(*b, *h, cfg)
+	}
+	if res := compare(observe("H", time.Minute, refusal)); !res.Equal {
+		t.Fatalf("two equal listener refusals compared unequal: %v", res.Differences)
+	}
+	extra := `{"error":"session_id is invalid","code":"SESSION_ID_INPUT","field":"session_id","detail":"R4ROSTERA\rR4ROSTERB"}`
+	if res := compare(observe("H", time.Minute, extra)); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "detail") }) {
+		t.Fatalf("an extra member of the listener's refusal was not reported: %v", res.Differences)
+	}
 }
 
 // r4PreparedRosterMachineID is the machine id of a second native listener a roster case starts on
@@ -476,8 +513,8 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 	window := beginR4Window(r.t, s.Pool, r.obs.Role+" machine-id registration")
 	ans := doHTTPRequest(r.t, s.DirectHTTP, http.MethodPost, proc.url("/v1/interests/subscribe"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, r4PreparedJSON(r.t, body))
-	r4ObserveWindow(r.obs, "register:"+sessionID, window.end(r.t))
-	r4PreparedObserveRow(r.obs, "admission", "register:"+sessionID, r4PreparedRosterAdmission(ans.status, ans.body))
+	end := time.Now()
+	r4PreparedRosterAdmission(r.t, r.obs, "register:"+sessionID, http.MethodPost, ans, end, window.end(r.t))
 	if ans.status == http.StatusOK {
 		r.admitted = append(r.admitted, sessionID)
 	}
