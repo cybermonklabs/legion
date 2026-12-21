@@ -1796,6 +1796,23 @@ func r4NativeCaseClientRefusalLogConsumers(t *testing.T, h *identifierRefusalsHa
 	}
 }
 
+// r4NativeHandoverRecipients is the write_recipients the D31 handover comment's answer carries on
+// B, built from the case's setup, never from B's answer or rows: the issue's creator's routed copy
+// (outbox/recipients.go:45-55, outbox/write_recipients.go:100-103 at B), then the role the comment
+// mentions, held by the session the case seeded as its holder, whose attempt 1 the comment's write
+// opens pending in the comment's own mode (api/comment_create.go:1159-1161,
+// api/write_recipients.go:234-405 at B). B's rows at the end of the window hold the attempt as its
+// send left it, queued, and the send's comment.delivery event, which the write's answer predates.
+// comment and event are the side's own comment id and comment.created event id.
+func r4NativeHandoverRecipients(creator, role, holder, delivery, comment string, event int64) expectedWriteRecipients {
+	return expectedWriteRecipients{Known: true, EventIDs: []int64{event}, Items: []expectedRecipientItem{
+		{Kind: "session", ID: creator, State: "routed"},
+		{Kind: "role", ID: role, State: "attempted", SessionID: &holder, Attempts: []expectedRecipientAttempt{{
+			ItemID: comment, Target: "role:" + role, SessionID: &holder, State: "pending", Delivery: delivery, Attempt: 1,
+		}}},
+	}}
+}
+
 func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHarness, form r4NativeIdentifierForm) {
 	leftTok, rightTok, badID := form.left, form.right, form.value
 	reasonL, reasonR := strings.Replace(form.left, "CLRID", "CLRRS", 1), strings.Replace(form.right, "CLRID", "CLRRS", 1)
@@ -1821,6 +1838,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		messageID string
 		directID  string
 		commentID string
+		// commentEvent is the id of the handover comment's comment.created event in the side's own
+		// events row, the one value of its WB-1 recipients the case cannot know before the write.
+		commentEvent int64
 	}
 
 	probe := func(t *testing.T, role string, input identifierRoleInput) d31Obs {
@@ -1909,7 +1929,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 
 		cmtBody, _ := json.Marshal(map[string]any{
 			"body":     "d31 comment handover",
-			"delivery": "aside",
+			"delivery": d31Delivery,
 			"mentions": []map[string]any{{"target": "role:" + handoverRole}},
 		})
 		cAns, cObs := r4NativeSetupSend(t, eph.Stack, "handover comment", http.StatusCreated, identifierBuiltRequest{
@@ -1920,6 +1940,11 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 			ID string `json:"id"`
 		}
 		_ = json.Unmarshal(cAns.body, &cOut)
+		var cmtEvent int64
+		if err := eph.Stack.Pool.QueryRow(context.Background(),
+			`SELECT id FROM events WHERE issue_key = $1 AND type = 'comment.created' AND payload->>'id' = $2`, issueKey, cOut.ID).Scan(&cmtEvent); err != nil {
+			t.Fatalf("%s find D31 handover comment's event: %v", role, err)
+		}
 		r4NativeWaitUntil(t, 10*time.Second, role+" handover comment mention settles taken", func() bool {
 			var st string
 			return eph.Stack.Pool.QueryRow(context.Background(),
@@ -2026,12 +2051,13 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				Answers: answers,
 				Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
-			logs:      allLogs,
-			reqLogs:   reqLogs,
-			issueKey:  issueKey,
-			messageID: msgOut.ID,
-			directID:  dmOut.ID,
-			commentID: cOut.ID,
+			logs:         allLogs,
+			reqLogs:      reqLogs,
+			issueKey:     issueKey,
+			messageID:    msgOut.ID,
+			directID:     dmOut.ID,
+			commentID:    cOut.ID,
+			commentEvent: cmtEvent,
 		}
 		r4OutputsObserveRequestLogs(&out.obs, reqLogs)
 		out.native = mark.collect(t, nil,
@@ -2150,6 +2176,9 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 				}
 				planned := []identifierWToBPlannedAttempt{r4NativeListenerAttempt(1, d31Delivery, d31Capabilities)}
 				c.Fixture.AttemptPlans = map[string][]identifierWToBPlannedAttempt{"setup:issue_message": planned, "setup:direct_message": planned}
+				c.Fixture.AnswerRecipients = map[string]expectedWriteRecipients{
+					"setup:handover_comment": r4NativeHandoverRecipients(idRefSharedAgentSess, handoverRole, handoverHolder, d31Delivery, bOut.commentID, bOut.commentEvent),
+				}
 			})
 			r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bForWLogs, false)
 			r4BindWindows(&wb, wOut.obs, bForW)
