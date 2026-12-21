@@ -559,6 +559,14 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 	if !ok {
 		return TaskScope{}, fmt.Errorf("read %s at generation %d for the step of task %s: its plan holds no such task", issue.Key, issue.Generation, step.Task)
 	}
+	if at, lead := step.At, s.walk.Place; at.Kind == record.PlaceStep && lead.Kind == record.PlaceStep {
+		if at == lead {
+			return s, nil
+		}
+		if at.Position > lead.Position && s.walk.joinOf(at) == s.walk.joinOf(lead) {
+			return s.stepView(at.Position), nil
+		}
+	}
 	return s.of(step.Role), nil
 }
 

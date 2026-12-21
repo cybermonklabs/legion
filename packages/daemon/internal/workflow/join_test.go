@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,72 @@ func TestTesterAndReviewerStartOnTheSameHead(t *testing.T) {
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 1 {
 		t.Fatalf("the reviewer's starts after the tester's pass = %d, want the one start of the implementer's pass", len(starts))
 	}
+}
+
+func TestTheOperatorsRetryResendsOnlyTheJoinedReviewerEntry(t *testing.T) {
+	t.Parallel()
+	for _, display := range []phase.Phase{phase.Testing, phase.Implementing} {
+		t.Run(string(display), func(t *testing.T) {
+			assertJoinedReviewerRetry(t, display)
+		})
+	}
+}
+
+func assertJoinedReviewerRetry(t *testing.T, display phase.Phase) {
+	t.Helper()
+	pool, engine, root := joinRoot(t)
+	apply := applyFacts(t, pool, engine)
+	if got := apply("implement-1", implementerCompletion(t, root.Key, headOne, "implement-1")); got.Refusal != nil {
+		t.Fatalf("the implementer's completion was refused: %+v", got.Refusal)
+	}
+	if display == phase.Implementing {
+		seedTasks(t, pool, root.Key, root.Generation,
+			planTask{id: "other", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
+				state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "integrate", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"},
+				state: record.TaskWaiting, needs: []string{plan.DefaultTask, "other"}})
+	}
+	projected := issueOf(t, pool, engine, root.Key)
+	if projected.Phase != display || !projected.RunsAt(phase.Testing, claim.RoleReviewer) ||
+		projected.RunsAt(display, claim.RoleReviewer) != (display == phase.Testing) {
+		t.Fatalf("issue display phase is %s with running steps %+v; want %s with the joined reviewer running at testing", projected.Phase, projected.Running, display)
+	}
+	tester := roleStartsOf(t, pool, root.Key, claim.RoleTester)
+	reviewer := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(tester) != 1 || len(reviewer) != 1 || tester[0].Entry <= 0 || reviewer[0].Entry <= 0 || reviewer[0].Obligation == nil {
+		t.Fatalf("expected both joined starts and the reviewer's obligation; tester %+v, reviewer %+v", tester, reviewer)
+	}
+	before := joinStepStarts(t, pool, root.Key)
+	if len(before) != 2 {
+		t.Fatalf("the first start of each member was not recorded: %v", before)
+	}
+	token, err := reviewer[0].ClaimOf("legion", root.Key)
+	if err != nil || token != reviewClaim {
+		t.Fatalf("the reviewer's queued claim is %q (%v), want %q", token, err, reviewClaim)
+	}
+	got := apply("retry-reviewer", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: token, FreshSession: true})
+	if got.Refusal != nil {
+		t.Fatalf("the joined reviewer retry was refused: %+v", got.Refusal)
+	}
+	after := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+	if len(after) != 1 || !after[0].ResendEntry || !after[0].FreshSession || after[0].Entry != reviewer[0].Entry ||
+		after[0].PlanTask != plan.DefaultTask || after[0].Generation != root.Generation || after[0].Phase != phase.Testing ||
+		after[0].ObligationGeneration != root.Generation || after[0].OwedEffect != reviewer[0].OwedEffect ||
+		!reflect.DeepEqual(after[0].Obligation, reviewer[0].Obligation) {
+		t.Fatalf("reviewer starts after retry = %+v; want one fresh resend of the same reviewer entry and obligation", after)
+	}
+	retriedClaim, err := after[0].ClaimOf("legion", root.Key)
+	if err != nil || retriedClaim != token {
+		t.Fatalf("the retry names claim %q (%v), want the exact saved reviewer claim %q", retriedClaim, err, token)
+	}
+	if after[0].Obligation.Subject != fmt.Sprintf("%s/%s/4/reviewer/%d", root.Key, plan.DefaultTask, reviewer[0].Entry) {
+		t.Fatalf("the retry carries obligation %+v, want the reviewer's step 4", after[0].Obligation)
+	}
+	if !reflect.DeepEqual(roleStartsOf(t, pool, root.Key, claim.RoleTester), tester) || !maps.Equal(joinStepStarts(t, pool, root.Key), before) ||
+		issueOf(t, pool, engine, root.Key).Phase != display {
+		t.Fatal("the joined reviewer retry changed the tester's start, a saved run, or the task's lead phase")
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), plan.DefaultTask, record.TaskRunning, stepPlace(3))
 }
 
 // A failure of one step of the join and the report of the other at one head return the work once,

@@ -382,6 +382,115 @@ func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	}
 }
 
+func TestHeldJoinedReviewerRecoveryKeepsTesterStart(t *testing.T) {
+	t.Parallel()
+
+	const testerEntry, reviewerEntry = 7, 11
+	tester := Owed{Effect: 5, Claim: "t", Task: "a", Place: 3, Role: Tester, Entry: testerEntry}
+	fixture := func() State {
+		s := s6At(3)
+		s.Tasks[0].Line[3].Together = true
+		s.Runs[2].Entry, s.Runs[2].Phase = testerEntry, Testing
+		s.Runs = append(s.Runs, Run{Task: "a", Place: 4, Role: Reviewer, Claim: "v", Entry: reviewerEntry, Phase: Reviewing, Given: true})
+		s.Rows = []Row{
+			{Task: "a", Place: 3, Role: Tester, Claim: "t"},
+			{Task: "a", Place: 4, Role: Reviewer, Claim: "v"},
+		}
+		s.Owed, s.LastEffect = []Owed{tester}, 6
+		s.LostWorkers = []LostWorker{{Claim: "v", Task: "a", Place: 4, Entry: reviewerEntry, N: 1, At: 100}}
+		return s
+	}
+	reviewer := Retry{Task: "a", Role: Reviewer, Claim: "v", Generation: 3, Place: 4, Entry: reviewerEntry}
+
+	t.Run("tester_retry_control", func(t *testing.T) {
+		next, effects := Step(fixture(), NewRetry(200, Retry{Task: "a", Role: Tester, Claim: "t"}))
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry}) {
+			t.Fatalf("ordinary tester retry emitted %v: want one resend, with no new obligation", got)
+		}
+		if o := effects[0].Owe; o.Task != "a" || o.Place != 3 || o.Role != Tester || o.Claim != "t" || o.Entry != testerEntry || !o.Resent {
+			t.Errorf("ordinary tester retry emitted %+v: want a resend of the tester's saved entry %d at step 3", o, testerEntry)
+		}
+		want := fixture()
+		want.LastEffect = next.LastEffect
+		if !reflect.DeepEqual(next, want) {
+			t.Errorf("ordinary tester retry changed the saved state:\n%s\nwant:\n%s", encoded(next), encoded(want))
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		change func(*State, *Retry)
+	}{
+		{"old_generation", func(_ *State, r *Retry) { r.Generation-- }},
+		{"missing_task", func(_ *State, r *Retry) { r.Task = "left" }},
+		{"different_place", func(_ *State, r *Retry) { r.Place = 3 }},
+		{"not_joined", func(s *State, _ *Retry) { s.Tasks[0].Line[3].Together = false }},
+		{"superseded_claim", func(_ *State, r *Retry) { r.Claim = "v-old" }},
+		{"superseded_entry", func(s *State, _ *Retry) { s.Runs[3].Entry++ }},
+		{"newer_obligation_without_run", func(s *State, _ *Retry) {
+			s.Owed = append(s.Owed, Owed{Effect: 7, Claim: "v", Task: "a", Place: 4, Role: Reviewer, Entry: reviewerEntry + 1})
+			s.LastEffect = 8
+		}},
+		{"report_taken", func(s *State, _ *Retry) { s.Tasks[0].GroupTaken = []int64{4} }},
+		{"completed_reviewer", func(s *State, _ *Retry) {
+			s.Rows[1].Completed, s.Rows[1].Commit = 150, "h2"
+			s.Rows[1].Decision = ReviewDecision{State: DecisionApproved, Head: "h2"}
+		}},
+		{"still_waiting_member", func(s *State, _ *Retry) {
+			s.Tasks[0].Line[2].Agent, s.Tasks[0].Line[3].Agent = "shared", "shared"
+			s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: Reviewer, Claim: "v", Agent: "shared", ClaimAgent: "v",
+				Since: 150, Episode: 7, Start: Owe{Claim: "v", Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing}}}
+			s.LastEffect = 8
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, r := fixture(), reviewer
+			tc.change(&s, &r)
+			before := encoded(s)
+			next, effects := Step(s, NewRetry(200, r))
+			if got := refusalCodes(effects); !slices.Equal(got, []string{"PHASE_NOT_RESTARTED"}) {
+				t.Errorf("ineligible retry emitted %v with refusals %v: want only PHASE_NOT_RESTARTED", kinds(effects), got)
+			}
+			next.LastEffect = s.LastEffect
+			if got := encoded(next); got != before {
+				t.Errorf("ineligible reviewer retry changed the saved state:\n%s\nwant:\n%s", got, before)
+			}
+		})
+	}
+
+	t.Run("matching_reviewer", func(t *testing.T) {
+		next, effects := Step(fixture(), NewRetry(200, reviewer))
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
+			t.Fatalf("saved reviewer retry emitted %v (refusal codes %v): want owe_entry and open for the reviewer only", got, refusalCodes(effects))
+		}
+		owe, open := effects[0], effects[1].Open
+		if o := owe.Owe; o.Task != "a" || o.Place != 4 || o.Phase != Reviewing || o.Role != Reviewer || o.Claim != "v" || o.Entry != reviewerEntry || o.Resent {
+			t.Errorf("saved reviewer retry owes %+v: want a new obligation for the reviewer's existing entry %d at step 4", o, reviewerEntry)
+		}
+		if open.Kind != ObligationStep || open.Subject != "L-7/a/4/reviewer/11" || open.Episode != int64(owe.ID) || owe.ID == tester.Effect {
+			t.Errorf("saved reviewer retry opens %+v: want a distinct step obligation for L-7/a/4/reviewer/11 at effect %d", open, owe.ID)
+		}
+		want := fixture()
+		want.LastEffect = next.LastEffect
+		want.Owed = append(want.Owed, Owed{Effect: owe.ID, Claim: "v", Task: "a", Place: 4, Role: Reviewer, Entry: reviewerEntry})
+		if !reflect.DeepEqual(next, want) {
+			t.Errorf("saved reviewer retry changed more than the reviewer's obligation:\n%s\nwant:\n%s", encoded(next), encoded(want))
+		}
+
+		again, effects := Step(next, NewRetry(201, reviewer))
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry}) {
+			t.Fatalf("retry of the owed reviewer emitted %v: want one resend, with no new obligation", got)
+		}
+		if o := effects[0].Owe; o.Task != "a" || o.Place != 4 || o.Role != Reviewer || o.Claim != "v" || o.Entry != reviewerEntry || !o.Resent {
+			t.Errorf("retry of the owed reviewer emitted %+v: want a resend of step 4 entry %d", o, reviewerEntry)
+		}
+		want.LastEffect = again.LastEffect
+		if !reflect.DeepEqual(again, want) {
+			t.Errorf("retry of the owed reviewer changed its obligation or sibling:\n%s\nwant:\n%s", encoded(again), encoded(want))
+		}
+	})
+}
+
 func TestStepRetryRefusals(t *testing.T) {
 	t.Parallel()
 	other := testerRetry()

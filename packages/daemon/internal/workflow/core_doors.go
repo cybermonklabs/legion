@@ -324,6 +324,9 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return err
 	}
+	if step.At.Kind == record.PlaceStep && s.walk.Stored && s.walk.Place != step.At {
+		return fmt.Errorf("send entry %d of %s: its task %s no longer stands at step %d", run.Entry.Entry, issue.Key, step.Task, step.At.Position)
+	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {

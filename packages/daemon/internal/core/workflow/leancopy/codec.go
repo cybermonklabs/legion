@@ -220,16 +220,21 @@ func PutRetry(w *leancodec.Writer, r workflow.Retry) {
 	w.String(r.Claim)
 	w.Bool(r.Fresh)
 	w.String(r.Reason)
+	w.Int64(r.Generation)
+	w.Int64(r.Place)
+	w.Int64(r.Entry)
 }
 
 func GetRetry(r *leancodec.Reader) workflow.Retry {
-	return workflow.Retry{Task: r.String(), Role: r.String(), Claim: r.String(), Fresh: r.Bool(), Reason: r.String()}
+	return workflow.Retry{Task: r.String(), Role: r.String(), Claim: r.String(), Fresh: r.Bool(), Reason: r.String(),
+		Generation: r.Int64(), Place: r.Int64(), Entry: r.Int64()}
 }
 
 func MarkRetry(at int64, r workflow.Retry) workflow.Retry {
 	return workflow.Retry{Task: leancodec.MarkString(at+1, r.Task), Role: leancodec.MarkString(at+2, r.Role),
 		Claim: leancodec.MarkString(at+3, r.Claim), Fresh: leancodec.MarkBool(at+4, r.Fresh),
-		Reason: leancodec.MarkString(at+5, r.Reason)}
+		Reason: leancodec.MarkString(at+5, r.Reason), Generation: leancodec.MarkInt64(at+6, r.Generation),
+		Place: leancodec.MarkInt64(at+7, r.Place), Entry: leancodec.MarkInt64(at+8, r.Entry)}
 }
 
 func PutWorkerLost(w *leancodec.Writer, l workflow.WorkerLost) {

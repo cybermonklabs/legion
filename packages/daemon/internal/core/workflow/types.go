@@ -408,13 +408,18 @@ type Backward struct {
 
 // Retry is a retry of the worker of Role's step (legion claims retry, the controller's and the agent
 // door's retry): of Task where it names one, by Claim where it names one, Fresh where it asks for a
-// fresh session, with its Reason.
+// fresh session, with its Reason. Generation, Place and Entry are all zero for an ordinary retry.
+// A scoped retry names all three and retries only that run of an unreported joined member of Task.
 type Retry struct {
 	Task   string
 	Role   string
 	Claim  string
 	Fresh  bool
 	Reason string
+
+	Generation int64
+	Place      int64
+	Entry      int64
 }
 
 // WorkerLost is the session of Claim, working Role, ended with no running session: a request
