@@ -24,11 +24,12 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 	return route.Handler
 }
 
-// reportsContextEnd is handler, which writes contextEndLine, with the request's method, path and
-// remote address and the listener sends the handler has in flight, once the context handler is
-// given ends before handler returns. A process test waits for that line to know that the server
-// has had a client's cancellation: the server learns of a closed connection on a goroutine of its
-// own, and nothing else it does shows that moment while the handler still runs.
+// reportsContextEnd is handler, which writes contextEndLine, with the request's method, its path,
+// decoded, or the words that stand for a path where that holds a lone carriage return
+// (shownKeyPath), its remote address and the listener sends the handler has in flight, once the
+// context handler is given ends before handler returns. A process test waits for that line to know
+// that the server has had a client's cancellation: the server learns of a closed connection on a
+// goroutine of its own, and nothing else it does shows that moment while the handler still runs.
 //
 // The context is the one routeLayers hands the route's own handler, which is not always the
 // request's. A keyed write's layer serves its handler on context.WithoutCancel of the request's,
@@ -49,7 +50,7 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 // own, is not named at all.
 func (s *server) reportsContextEnd(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		method, path, remote := r.Method, r.URL.Path, r.RemoteAddr
+		method, path, remote := r.Method, shownKeyPath(r.URL.Path), r.RemoteAddr
 		recorder := new(dispatchenvoy.SendRecorder)
 		ctx, cancel := context.WithCancel(dispatchenvoy.RecordSendsIn(r.Context(), recorder))
 		stop := context.AfterFunc(r.Context(), func() {
