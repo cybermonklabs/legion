@@ -759,8 +759,9 @@ test.skipIf(skip)(
     const timerDirectory = extensionDirectory();
     const blocksFile = join(timerDirectory, "loop-blocks.jsonl");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
-    // Each block of the host's event loop, with the wall time it began; the first line marks the
-    // timer's start, so a timer that never ran fails the case rather than passing it.
+    // Each block of the host's event loop, with the wall time it began, and a line each second.
+    // A block is written only when it ends, so the case reads the log once a later line shows the
+    // loop ran past the window: every block that began in it has then ended and been written.
     await writeFile(
       loopTimer,
       `import { appendFileSync } from "node:fs";
@@ -770,11 +771,15 @@ export default function loopTimer() {
   const tick = 50;
   const write = (at, ms) => appendFileSync(${JSON.stringify(blocksFile)}, JSON.stringify({ at, ms }) + "\\n");
   let last = Date.now();
-  write(last, 0);
+  let beat = last;
   setInterval(() => {
     const now = Date.now();
     const ms = now - last - tick;
     if (ms >= 250) write(last + tick, ms);
+    if (now - beat >= 1000) {
+      write(now, 0);
+      beat = now;
+    }
     last = now;
   }, tick).unref();
 }
@@ -918,15 +923,19 @@ export default function loopTimer() {
       ids.every((id) => session.accepted.has(id))
     );
     await session.observe("the host to settle after the Stop", () => !runningTurn(session.frames));
-    const settledAt = Date.now();
-    await span(10_000, "the 10 s after the stopped turn's end, which the loop timer watches");
-    const blocks = (await readFile(blocksFile, "utf8").catch(() => ""))
-      .split("\n")
-      .filter((line) => line !== "")
-      .map((line) => LoopBlock.parse(JSON.parse(line)));
+    const windowEnd = Date.now() + 10_000;
+    const blocks = await session.observe(
+      "the loop timer to run past the 10 s after the stopped turn's end",
+      async () => {
+        const logged = (await readFile(blocksFile, "utf8").catch(() => ""))
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => LoopBlock.parse(JSON.parse(line)));
+        return logged.some((block) => block.at > windowEnd) ? logged : undefined;
+      }
+    );
     const longAfterStop = blocks.filter(
-      (block) =>
-        block.ms >= LONG_BLOCK_MS && block.at >= pressedAt && block.at <= settledAt + 10_000
+      (block) => block.ms >= LONG_BLOCK_MS && block.at >= pressedAt && block.at <= windowEnd
     );
     const aborted = (await newestEntries(session.sessions)).some(
       (entry) => AssistantEntry.safeParse(entry).data?.message.stopReason === "aborted"
@@ -970,7 +979,6 @@ export default function loopTimer() {
       }
     }
     if (!aborted) failures.push("the session file holds no aborted reply");
-    if (blocks.length === 0) failures.push("the session's loop timer recorded nothing");
     for (const block of longAfterStop) {
       failures.push(
         `the session's event loop blocked ${block.ms} ms, ${block.at - pressedAt} ms after the Stop`
