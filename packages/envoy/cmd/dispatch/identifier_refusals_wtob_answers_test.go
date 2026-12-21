@@ -1055,6 +1055,7 @@ const (
 	wtobKeptRolePattern
 	wtobPendingRolePattern
 	wtobRoutedAttemptedPattern
+	wtobEnvoyRefusedPattern
 
 	wtobV1Patterns wtobPatterns = 0
 	// wtobCensus10Patterns is every census-10 pattern, which the list extends to WB-1 and to the
@@ -1065,9 +1066,10 @@ const (
 	// header on a fresh keyed 204 without the preference.
 	wtobWB4cHeaderPatterns = wtobRoutedPattern
 	// wtobWB1Patterns are the census-10 patterns and list v3's, which only WB-1 admits: the kept
-	// role and the pending role (wtobKeptRole, wtobPendingRole), and a routed session then an
-	// attempted one.
-	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern
+	// role and the pending role (wtobKeptRole, wtobPendingRole), a routed session then an
+	// attempted one, and the unknown audience of a stack whose Envoy refused connections
+	// (wtobEnvoyRefusedAudience).
+	wtobWB1Patterns = wtobCensus10Patterns | wtobKeptRolePattern | wtobPendingRolePattern | wtobRoutedAttemptedPattern | wtobEnvoyRefusedPattern
 )
 
 func (p wtobPatterns) has(pattern wtobPatterns) bool { return p&pattern != 0 }
@@ -1261,6 +1263,9 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 			add(expectedRecipientItem{Kind: "person", ID: login, State: "inbox"})
 		}
 	}
+	if wtobEnvoyRefused(c) {
+		want.Known = false
+	}
 	if wtobUnknownAudienceRoute(c) {
 		want.Known = false
 	}
@@ -1407,6 +1412,8 @@ func wtobContractPattern(c *identifierWToBCase, want expectedWriteRecipients, ad
 	items := want.Items
 	if !want.Known {
 		switch {
+		case admits.has(wtobEnvoyRefusedPattern) && wtobEnvoyRefusedAudience(c, want):
+			return "unknown audience where Envoy refused", nil
 		case !admits.has(wtobFreshUnknownPattern) || !wtobUnknownAudienceRoute(c):
 			return "", errors.New("an unknown audience here is no pattern of the positive value contract")
 		case len(items) == 0 && len(want.EventIDs) == 0:
