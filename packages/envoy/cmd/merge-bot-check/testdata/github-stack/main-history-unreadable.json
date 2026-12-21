@@ -5,10 +5,10 @@
     {
       "type": "pull_request",
       "parameters": {
-        "required_approving_review_count": 0,
+        "required_approving_review_count": 1,
         "dismiss_stale_reviews_on_push": false,
         "required_reviewers": [],
-        "require_code_owner_review": false,
+        "require_code_owner_review": true,
         "dismissal_restriction": { "enabled": false, "allowed_actors": [] },
         "require_last_push_approval": false,
         "required_review_thread_resolution": false,
@@ -38,6 +38,26 @@
     }
   ],
   "ruleset_bypass": [{ "ruleset_id": 28951581, "current_user_can_bypass": "never" }],
+  "code_owners": {
+    "main": "9e912699fe48a2cd47264225fed164d082ba2d2b",
+    "paths": [
+      "merge-bot-stack-0123456789abcdef/group/plain.txt",
+      "merge-bot-stack-0123456789abcdef/group/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/group/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/no-merge-method/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/no-merge-method/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/lower-layer-unchecked/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/lower-layer-unchecked/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/layer-1.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/layer-2.txt",
+      "merge-bot-stack-0123456789abcdef/moved-head/moved.txt"
+    ],
+    "files": [
+      { "path": ".github/CODEOWNERS", "http_status": 404 },
+      { "path": "CODEOWNERS", "http_status": 404 },
+      { "path": "docs/CODEOWNERS", "http_status": 404 }
+    ]
+  },
   "app": { "id": 5341240, "slug": "legion-implementer" },
   "group": {
     "tested_main": "9e912699fe48a2cd47264225fed164d082ba2d2b",

@@ -37,11 +37,9 @@ func ownersFile(path string, status int, text string) map[string]any {
 // noOwnersFile is a place where GitHub found no CODEOWNERS.
 func noOwnersFile(path string) map[string]any { return ownersFile(path, 404, "") }
 
-// requireCodeOwners makes pass.json's pull_request rule require a code owner's review, as ruleset
-// 12331919 does, and gives the record a read of CODEOWNERS at its tested main that names paths and
-// holds files.
+// requireCodeOwners gives pass.json, whose pull_request rule requires a code owner's review as
+// ruleset 12331919 does, a read of CODEOWNERS at its tested main that names paths and holds files.
 func requireCodeOwners(r map[string]any, paths []any, files ...map[string]any) {
-	stackSet(r, true, "main_rules", 0, "parameters", "require_code_owner_review")
 	list := make([]any, len(files))
 	for i, file := range files {
 		list[i] = file
@@ -80,7 +78,7 @@ func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 			requireCodeOwners(r, stackRunPaths, noOwnersFile(".github/CODEOWNERS"), noOwnersFile("CODEOWNERS"), noOwnersFile("docs/CODEOWNERS"))
 		}, 0, nil},
 		{"code owners required, and no read of CODEOWNERS", func(r map[string]any) {
-			stackSet(r, true, "main_rules", 0, "parameters", "require_code_owner_review")
+			delete(r, "code_owners")
 		}, 3, []string{"main's rules require a code owner's review (ruleset 28951581), and the record holds no read of CODEOWNERS"}},
 		{"a CODEOWNERS whose patterns miss the run's files", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, noOwnersFile(".github/CODEOWNERS"), noOwnersFile("CODEOWNERS"),
@@ -96,10 +94,10 @@ func TestGithubStackCodeOwnersFromChangedPass(t *testing.T) {
 		{"the first CODEOWNERS found decides: .github's misses the run's files, the root's owns every file", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, ownersFile(".github/CODEOWNERS", 200, "/docs/ @acme/docs\n"), ownersFile("CODEOWNERS", 200, "* @acme/owners\n"))
 		}, 0, nil},
-		{"code owners not required, so a CODEOWNERS that owns every file is not judged", func(r map[string]any) {
+		{"code owners not required: the rules are not the route's, whatever CODEOWNERS holds", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, ownersFile(".github/CODEOWNERS", 200, "* @acme/owners\n"))
 			stackSet(r, false, "main_rules", 0, "parameters", "require_code_owner_review")
-		}, 0, nil},
+		}, 3, []string{"main's rules do not require a code owner's review (require_code_owner_review, ruleset 28951581)"}},
 		{"an unreadable CODEOWNERS", func(r map[string]any) {
 			requireCodeOwners(r, stackRunPaths, ownersFile(".github/CODEOWNERS", 403, ""))
 		}, 3, []string{".github/CODEOWNERS on main is unreadable (HTTP 403)"}},

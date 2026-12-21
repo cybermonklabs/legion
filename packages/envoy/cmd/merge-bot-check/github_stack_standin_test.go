@@ -658,6 +658,17 @@ func TestGithubStackStandIn(t *testing.T) {
 			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
 		}
 	})
+	t.Run("main's rules that require no approval refuse the run before any write", func(t *testing.T) {
+		s := newStackStandIn(t)
+		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
+		stackValue(rules, 0, "parameters").(map[string]any)["required_approving_review_count"] = 0
+		s.rules = rules
+		code, out, _ := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || len(writes) != 0 || !strings.Contains(out, "required_approving_review_count 0") {
+			t.Fatalf("live exit %d, writes %v: %s", code, writes, out)
+		}
+	})
 	t.Run("a layer without a stack object stops the run before any post", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.noStack = 3
@@ -779,29 +790,39 @@ func TestGithubStackStandIn(t *testing.T) {
 // Each fault flag plants its fault in the group of a live run, alone, and opens no negative case:
 // the plain pull request #1 and stack #42 (#2 to #4). The check must then fail the run, live and on
 // replay, for the fault it names, and leave no merge-bot success on a head that did not merge.
+// moved-layer fails both where GitHub takes the call and fails its request, and where it refuses
+// the call at the stale sha with HTTP 409, as moved-head allows.
 func TestGithubStackStandInFaults(t *testing.T) {
 	for _, tc := range []struct {
+		name    string
 		fault   string
+		knob    func(*stackStandIn)
 		failure string
 		merged  []int
 		planted func(*stackStandIn) bool
 	}{
-		{"no-merge-method", `the group's merge-async asked merge_method ""`, []int{1}, func(s *stackStandIn) bool {
+		{"no-merge-method", "no-merge-method", nil, `the group's merge-async asked merge_method ""`, []int{1}, func(s *stackStandIn) bool {
 			return len(s.asyncCalls) == 1 && s.asyncCalls[0]["merge_method"] == nil
 		}},
-		{"lower-unposted", "lower-unposted: the group's merge call came with no merge-bot on layer #2's head", []int{1}, func(s *stackStandIn) bool {
+		{"lower-unposted", "lower-unposted", nil, "lower-unposted: the group's merge call came with no merge-bot on layer #2's head", []int{1}, func(s *stackStandIn) bool {
 			return len(s.checks[s.prs[2].heads[0]]) == 0 && len(s.checks[s.prs[3].heads[0]]) > 0
 		}},
-		{"moved-layer", "the group's merge request reads failed (" + headModified, []int{1}, func(s *stackStandIn) bool {
+		{"moved-layer", "moved-layer", nil, "the group's merge request reads failed (" + headModified, []int{1}, func(s *stackStandIn) bool {
 			return len(s.prs[4].heads) == 2 && len(s.asyncCalls) == 1 && s.asyncCalls[0]["sha"] == s.prs[4].heads[0]
 		}},
-		{"wrong-staging", "not the staging tree", []int{1, 2, 3, 4}, func(s *stackStandIn) bool {
+		{"moved-layer refused with HTTP 409", "moved-layer", func(s *stackStandIn) { s.conflictMovedHead = true }, "GitHub refused the group's merge-async on #4: HTTP 409 " + headModified, []int{1}, func(s *stackStandIn) bool {
+			return len(s.prs[4].heads) == 2 && len(s.asyncCalls) == 1 && s.asyncCalls[0]["sha"] == s.prs[4].heads[0]
+		}},
+		{"wrong-staging", "wrong-staging", nil, "not the staging tree", []int{1, 2, 3, 4}, func(s *stackStandIn) bool {
 			return slices.ContainsFunc(s.written, func(path string) bool { return strings.HasSuffix(path, "/group/staging-only.txt") })
 		}},
 	} {
-		t.Run(tc.fault, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := newStackStandIn(t)
 			s.fault = tc.fault
+			if tc.knob != nil {
+				tc.knob(s)
+			}
 			code, out, replay := runStackAgainst(t, s)
 			if code != 1 || replay != 1 || !strings.Contains(out, tc.failure) {
 				t.Fatalf("live exit %d, replay exit %d, want 1 naming %q: %s", code, replay, tc.failure, out)
@@ -821,14 +842,6 @@ func TestGithubStackStandInFaults(t *testing.T) {
 	}
 }
 
-// codeOwnerRules answers pass.json's rules on main with its pull_request rule requiring a code
-// owner's review, as ruleset 12331919 does.
-func codeOwnerRules(t *testing.T) []any {
-	rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
-	stackValue(rules, 0, "parameters").(map[string]any)["require_code_owner_review"] = true
-	return rules
-}
-
 // readsOf answers what follows prefix in each read the run sent under it, in order, and whether
 // every one came before the run's first write.
 func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
@@ -844,13 +857,14 @@ func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
 	return reads, early
 }
 
-// When main's rules require a code owner's review, the run reads CODEOWNERS at main's head where
-// GitHub looks for it, in GitHub's order, before its first write, and refuses when the first file
-// found gives any of the run's files a code owner or cannot be read.
+// main's rules require a code owner's review, as the route's ruleset 12331919 does and pass.json's
+// rules, the stand-in's default, do, so the run reads CODEOWNERS at main's head where GitHub looks
+// for it, in GitHub's order, before its first write, and refuses when the first file found gives any
+// of the run's files a code owner or cannot be read. Rules without that review are not the route's,
+// and refuse the run before any write, with no read of CODEOWNERS.
 func TestGithubStackStandInCodeOwners(t *testing.T) {
 	t.Run("with no CODEOWNERS the group lands, and the read names every file the run writes", func(t *testing.T) {
 		s := newStackStandIn(t)
-		s.rules = codeOwnerRules(t)
 		code, out, replay := runStackAgainst(t, s)
 		if code != 0 || replay != 0 {
 			t.Fatalf("live exit %d, replay exit %d: %s", code, replay, out)
@@ -897,7 +911,7 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 	} {
 		t.Run(tc.name+" refuses the run before any write", func(t *testing.T) {
 			s := newStackStandIn(t)
-			s.rules, s.codeOwners = codeOwnerRules(t), tc.owners
+			s.codeOwners = tc.owners
 			if tc.knob != nil {
 				tc.knob(s)
 			}
@@ -913,25 +927,30 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rules without a code owner's review refuse the run before any write, and read no CODEOWNERS", func(t *testing.T) {
+		s := newStackStandIn(t)
+		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
+		stackValue(rules, 0, "parameters").(map[string]any)["require_code_owner_review"] = false
+		s.rules, s.codeOwners = rules, map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}
+		code, out, replay := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if reads, _ := s.readsOf("contents/"); code != 3 || replay != 3 || len(writes) != 0 || len(reads) != 0 || !strings.Contains(out, "require_code_owner_review") {
+			t.Fatalf("live exit %d, replay exit %d, writes %v, CODEOWNERS read at %v: %s", code, replay, writes, reads, out)
+		}
+	})
 	for _, tc := range []struct {
 		name   string
-		rules  func(*testing.T) []any
 		owners map[string]string
 		reads  []string
 	}{
-		{"the first CODEOWNERS found decides: a .github one that misses the run's files, beside a root one that owns every file,", codeOwnerRules,
+		{"the first CODEOWNERS found decides: a .github one that misses the run's files, beside a root one that owns every file,",
 			map[string]string{".github/CODEOWNERS": "/docs/ @acme/docs\n", "CODEOWNERS": "* @acme/owners\n"}, []string{".github/CODEOWNERS"}},
-		{"a docs/CODEOWNERS whose patterns miss the run's files", codeOwnerRules,
+		{"a docs/CODEOWNERS whose patterns miss the run's files",
 			map[string]string{"docs/CODEOWNERS": "*.go @acme/go\n/docs/ @acme/docs\n"}, []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}},
-		{"with no code owner's review required, a CODEOWNERS that owns every file is not read, and", func(*testing.T) []any { return nil },
-			map[string]string{".github/CODEOWNERS": "* @acme/owners\n"}, nil},
 	} {
 		t.Run(tc.name+" lets the group land", func(t *testing.T) {
 			s := newStackStandIn(t)
 			s.codeOwners = tc.owners
-			if rules := tc.rules(t); rules != nil {
-				s.rules = rules
-			}
 			code, out, replay := runStackAgainst(t, s)
 			if reads, early := s.readsOf("contents/"); code != 0 || replay != 0 || !early || !slices.Equal(reads, tc.reads) {
 				t.Fatalf("live exit %d, replay exit %d, CODEOWNERS read at %v (before the first write: %v), want %v: %s", code, replay, reads, early, tc.reads, out)

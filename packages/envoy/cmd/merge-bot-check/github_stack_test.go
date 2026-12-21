@@ -72,9 +72,11 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 // two refusals carry GitHub's messages for a merge commit refused and a moved head on PUT .../merge,
 // and the moved commit is named moved-head-of-41. The probe read pull requests under API version
 // 2026-03-10, which drops merge_commit_sha; the checker reads under 2022-11-28, so each merged pull
-// request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only and
-// legion's required_linear_history beside the probe's rules, which held neither; rules-probe-spike
-// keeps them as the probe read them. The writes keep the run's reviews, posts and merge calls, and
+// request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only,
+// legion's required_linear_history, and ruleset 12331919's one approving review with a code owner's
+// review beside the probe's rules, which held none of them, and each record holds the read of
+// CODEOWNERS such rules need: none in any of GitHub's three places. rules-probe-spike keeps the
+// rules as the probe read them. The writes keep the run's reviews, posts and merge calls, and
 // leave out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the
 // probe posted no failure, and the check does not judge them. The probe's repository required no
 // approval, so the probe posted no review: each review here holds the fields the run keeps from
@@ -102,7 +104,7 @@ func TestGithubStackFromFile(t *testing.T) {
 		{"tree-differs", 1, []string{"not the staging tree 2f5b3e346eb90d2b12e0fb7b1c154335c7eccd05"}},
 		{"squash-out-of-order", 1, []string{"out of stack order"}},
 		{"two-parents", 1, []string{"has 2 parents"}},
-		{"rules-probe-spike", 3, []string{"do not require linear history", "squash as their one merge method"}},
+		{"rules-probe-spike", 3, []string{"do not require linear history", "squash as their one merge method", "required_approving_review_count 0", "require_code_owner_review"}},
 		{"no-merge-method-merge-commit", 1, []string{"no-merge-method left a merge commit on main"}},
 		{"lower-layer-merged", 1, []string{"lower-layer-unchecked: layer #47 merged"}},
 		{"moved-head-merged", 1, []string{"moved-head: layer #40 merged"}},
@@ -429,10 +431,15 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"x7: rules that require two approvals", func(r map[string]any) {
 			stackSet(r, 2, "main_rules", 0, "parameters", "required_approving_review_count")
 		}, nil, 3, []string{"required_approving_review_count 2"}},
-		{"rules that require one approval and a code owner's review, as ruleset 12331919 does, with no CODEOWNERS", func(r map[string]any) {
-			stackSet(r, 1, "main_rules", 0, "parameters", "required_approving_review_count")
-			requireCodeOwners(r, stackRunPaths, noOwnersFile(".github/CODEOWNERS"), noOwnersFile("CODEOWNERS"), noOwnersFile("docs/CODEOWNERS"))
-		}, nil, 0, nil},
+		{"rules that require no approval", func(r map[string]any) {
+			stackSet(r, 0, "main_rules", 0, "parameters", "required_approving_review_count")
+		}, nil, 3, []string{"required_approving_review_count 0 (ruleset 28951581), not the route's 1"}},
+		{"rules that record no approving-review count", func(r map[string]any) {
+			delete(stackValue(r, "main_rules", 0, "parameters").(map[string]any), "required_approving_review_count")
+		}, nil, 3, []string{"main's rules record no required_approving_review_count (ruleset 28951581)"}},
+		{"rules without a code owner's review", func(r map[string]any) {
+			stackSet(r, false, "main_rules", 0, "parameters", "require_code_owner_review")
+		}, nil, 3, []string{"main's rules do not require a code owner's review (require_code_owner_review, ruleset 28951581)"}},
 		{"rules that name required reviewers", func(r map[string]any) {
 			stackSet(r, []any{map[string]any{"minimum_approvals": 1, "file_patterns": []any{"*"}, "reviewer": map[string]any{"id": 3351051, "type": "Team"}}}, "main_rules", 0, "parameters", "required_reviewers")
 		}, nil, 3, []string{"required_reviewers"}},
