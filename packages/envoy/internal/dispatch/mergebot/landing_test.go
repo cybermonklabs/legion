@@ -666,10 +666,9 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			r, g := newLandingRig(t)
 			st := r.first(t)
 			push := st.Pushes[len(st.Pushes)-1]
-			r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), mergebot.LegionVerificationCheck)
+			requireLegionVerification(r)
 			for i := range r.readiness.Snapshot.PullRequests {
 				pr := &r.readiness.Snapshot.PullRequests[i]
-				pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), mergebot.LegionVerificationCheck)
 				if pr.Number == 2 {
 					pr.Rank.HasIssue, pr.Rank.IssueKey = true, "ACME-2"
 				}
