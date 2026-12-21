@@ -21,8 +21,10 @@ go_library(
 )
 
 # The cases that run the event store, a ClickHouse and a NATS server in containers of their own
-# (telemetrytest): telemetry_containers_test. Every test of the package that starts the store
-# (migratedStore, telemetrytest.Start) is one, so telemetry_test, which loads no image, runs none.
+# (telemetrytest): telemetry_containers_test and, for the views of GitHub API use,
+# telemetry_github_use_containers_test. Every test of the package that starts the store
+# (migratedStore, telemetrytest.Start) is in one of the two lists, so telemetry_test, which loads
+# no image, runs none.
 # keep
 CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
@@ -30,14 +32,6 @@ CONTAINERS = [
     "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
-    "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
-    "TestGithubUseViewsCountACopiedMessageOnce",
-    "TestGithubUseViewsGiveTheHandCount",
-    "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
-    "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
-    "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
-    "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
-    "TestGithubUseViewsTimeoutBoundary",
     "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
     "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
@@ -50,6 +44,21 @@ CONTAINERS = [
     "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     "TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown",
     "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
+]
+
+# The container cases of the views of GitHub API use (github_use_test.go,
+# github_use_instant_test.go): a part of their own, because with them telemetry_containers_test
+# came within about 25 s of its 900 s limit on test-arm64 (892.2 s in .github/ci/test-times.json).
+# keep
+GITHUB_USE_CONTAINERS = [
+    "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
+    "TestGithubUseViewsCountACopiedMessageOnce",
+    "TestGithubUseViewsGiveTheHandCount",
+    "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
+    "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
+    "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
+    "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
+    "TestGithubUseViewsTimeoutBoundary",
 ]
 
 go_test(
@@ -67,7 +76,7 @@ go_test(
     # The container cases are telemetry_containers_test's.
     args = [
         "-test.skip",
-        anchored(CONTAINERS),
+        anchored(CONTAINERS + GITHUB_USE_CONTAINERS),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
     data = ["REFERENCE.md"],  # keep
@@ -118,6 +127,38 @@ go_test_part(
     args = [
         "-test.run",
         anchored(CONTAINERS),
+    ],
+    data = [
+        "REFERENCE.md",
+        "//packages/envoy/internal/eventstoreimage",
+    ],
+    env = {
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    tags = [
+        "requires-docker",
+        "resources:memory:1500",
+    ],
+)
+
+# The container cases of the views of GitHub API use, with telemetry_containers_test's images,
+# helper, timeout and memory, which each of these cases needs alike.
+# keep
+go_test_part(
+    name = "telemetry_github_use_containers_test",
+    timeout = "long",
+    of = "telemetry_test",
+    args = [
+        "-test.run",
+        anchored(GITHUB_USE_CONTAINERS),
     ],
     data = [
         "REFERENCE.md",
