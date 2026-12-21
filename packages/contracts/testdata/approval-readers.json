@@ -604,12 +604,7 @@
         ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {
@@ -862,7 +857,6 @@
     "dispatch/web/src",
     "pi-envoy/extensions",
     "pi-envoy/src",
-    "pi-shared/src",
     "claude-envoy/src"
   ],
   "other_approvals": {
