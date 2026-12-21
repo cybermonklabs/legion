@@ -30,7 +30,7 @@ fragments=packages/daemon/.changes/unreleased
 entry=$api/contract_20261201000000_first-entry.go
 fixture=$fixtures/contracts/20261201000000_first-entry.json
 listed=("$fixtures/contracts/" "packages/daemon/.changes/")
-read=("$fixtures/released-contracts.json" "$fixtures/answers.json" "$api/")
+read=("$fixtures/released-contracts.json" "$fixtures/answers.json" "$api/version.go" "$api/contract_*")
 
 # The scratch repository whose last commit is the base.
 origin=$work/origin
@@ -40,6 +40,7 @@ printf '[{"id": "a", "since": 1, "typedSettings": []}]\n' > "$origin/$fixtures/a
 printf 'package api\n\n// 1: the first numbered entry.\n//\n// 2: the second numbered entry.\nconst x = 1\n' > "$origin/$api/version.go"
 printf 'package api\n\n// 20261201000000 first-entry: the first entry.\nconst y = 1\n' > "$origin/$entry"
 printf 'package api\n' > "$origin/$api/handler.go"
+printf '# A Bazel package boundary, not a contract input.\n' > "$origin/$api/BUILD.bazel"
 printf '{"shape": 1}\n' > "$origin/$fixture"
 printf 'kind: Added\nbody: A change beside daemon API contract 2.\n' > "$origin/$fragments/one.yaml"
 printf '{"name": "root"}\n' > "$origin/package.json"
@@ -103,7 +104,8 @@ copy
 run
 check "it exits 0" "$(is "$status" 0)"
 check "the check compares with the change base" "$(contains "$out" "passes, compared with the base, DAEMON_API_CONTRACT_BASE (change-base)")"
-check "it names what it read" "$(contains "$out" "3 read and 2 listed paths (5 files by their bytes, 2 by their ids)")"
+check "it reads the entries and version.go, not BUILD.bazel or the handler" \
+  "$(contains "$out" "4 read and 2 listed paths (4 files by their bytes, 2 by their ids)")"
 
 echo "case: a numbered entry renumbered"
 copy
@@ -155,6 +157,14 @@ rm -rf -- "$repo/files"
 run
 check "it exits 2" "$(is "$status" 2)"
 check "it says the base was read wrong" "$(contains "$out" "holds no file of the paths it reads")"
+repository base
+
+echo "case: a package boundary hides the API files but leaves the frozen records"
+copy
+rm "$repo/files/$api/version.go" "$repo/files/$entry"
+run
+check "it exits 2 on an incomplete base" "$(is "$status" 2)"
+check "it names the missing version.go, not a contract violation" "$(contains "$out" "is missing the required base file $api/version.go")"
 repository base
 
 echo "case: the no-base fact"

@@ -84,7 +84,8 @@ oci.pull(
 
 # The clickhouse-server row: the Image of the event store's image helper
 # (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
-# (telemetry_containers_test and the event_store_containers_test of cmd/dispatch and cmd/listener).
+# (the telemetry_containers_*_test parts of internal/dispatch/telemetry and the
+# event_store_containers_test of cmd/dispatch and cmd/listener).
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
@@ -737,6 +738,13 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
+# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
+# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
+# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
+proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+
+proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
 
@@ -796,7 +804,8 @@ change_base(
         "packages/contracts/fixtures/daemon-api/enumerated-fields.json",
         "packages/contracts/fixtures/daemon-api/released-contracts.json",
         "packages/contracts/fixtures/daemon-api/request-shapes.json",
-        "packages/daemon/internal/api/",
+        "packages/daemon/internal/api/contract_*",
+        "packages/daemon/internal/api/version.go",
     ],
 )
 

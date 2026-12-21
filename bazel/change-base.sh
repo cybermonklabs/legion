@@ -3,9 +3,11 @@
 # <out>/files/<path>, the bytes the commit holds at each path it holds as a file, for the
 # repository of the change base (bazel/change_base.bzl). A path that ends in / names a directory: it
 # writes each file the commit holds below it, at any depth, so a test reads a set whose members the
-# base alone decides. A path the commit does not hold writes nothing. A file's path the commit holds
-# as a directory, a symbolic link or a submodule fails, as does a directory's path it holds as no
-# directory or a symbolic link or a submodule below one, and a commit that neither the checkout nor
+# base alone decides. A path ending in * selects matching filenames directly in its directory
+# (api/contract_*), without copying other files such as the package's BUILD.bazel.
+# A path the commit does not hold writes nothing. A file's path the commit holds as a directory,
+# a symbolic link or a submodule fails, as does a directory's path it holds as no directory or
+# a selected symbolic link or submodule below one, and a commit that neither the checkout nor
 # its origin holds: a test must not compare with a base it did not read.
 #
 # With --list, it also writes <out>/listing: for each file the commit holds below each listed
@@ -65,6 +67,10 @@ for path in "$@" ${listed[@]+"${listed[@]}"}; do
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
     exit 2
   fi
+  if [[ $path == *\* && ( ${name%?} != */?* || ${name%?} == *\** ) ]]; then
+    echo "change-base.sh: $path is not a file prefix such as api/contract_*" >&2
+    exit 2
+  fi
 done
 [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
   fail "$commit is not a full commit id"
@@ -96,12 +102,27 @@ fi
 # path, and nothing where it holds no such path. It fails on an entry that is no file, and on a
 # directory's path held as no directory.
 collect() {
-  local path=$1 into=$2 name=${1%/} entry mode type oid line
+  local path=$1 into=$2 name=${1%/} entry mode type oid line prefix=
+  if [[ $path == *\* ]]; then
+    prefix=${path%?}
+    name=${prefix%/*}
+  fi
   entry=$("${store[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "$name") ||
     fail "could not list $name at $commit"
   [ -n "$entry" ] || return 0
   read -r mode type oid _ <<< "$entry"
-  if [ "$name" = "$path" ]; then
+  if [ -n "$prefix" ]; then
+    [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
+    "${store[@]}" ls-tree -z "$oid" > "$work/entries" ||
+      fail "could not list the files below $name at $commit"
+    : > "$work/scan"
+    while IFS= read -r -d '' line; do
+      entry=$name/${line#*$'\t'}
+      if [[ $entry == "$prefix"* && ${line%% *} != 040000 ]]; then
+        printf '%s\t%s\0' "${line%%$'\t'*}" "$entry" >> "$work/scan"
+      fi
+    done < "$work/entries"
+  elif [ "$name" = "$path" ]; then
     printf '%s %s %s\t%s\0' "$mode" "$type" "$oid" "$path" > "$work/scan"
   else
     [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"

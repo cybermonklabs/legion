@@ -12,9 +12,8 @@
 # check reads, and lists by blob id the entry fixtures and every changelog fragment, of which the
 # check reads only whether the change adds or edits one: a listed file whose bytes are not HEAD's is
 # held by its id alone. Outside those paths the two trees are one, so the diff the check reads is
-# the change's over the paths it judges; a file the base holds beside the entries (a handler of
-# packages/daemon/internal/api) reads as deleted, which no rule of the check judges. The run reads
-# no history or index of the checkout's and fetches nothing.
+# the change's over the paths it judges. The run reads no history or index of the checkout's
+# and fetches nothing.
 #
 # Each path the check compares with the base (COMPARED_PATHS, tree_files' list) must lie below a
 # path the change-base repository reads, or it would read as unchanged: a fragment of a new
@@ -71,26 +70,32 @@ uncovered=$(awk '
   {
     for (i = 1; i <= n; i++) {
       p = read[i]
-      if (substr(p, length(p)) == "/" ? index($0, p) == 1 : $0 == p) next
+      last = substr(p, length(p))
+      if (last == "/" && index($0, p) == 1) next
+      if (last == "*") {
+        prefix = substr(p, 1, length(p) - 1)
+        if (index($0, prefix) == 1 && index(substr($0, length(prefix) + 1), "/") == 0) next
+      } else if ($0 == p) next
     }
     print
   }' <(printf '%s\n' "${read_paths[@]}") "$compared")
 [ -z "$uncovered" ] ||
   fail "the check compares these files with the base, and MODULE.bazel's daemon_api_contract_base reads no path that holds them, so each would read as unchanged: $(paste -sd ' ' <<< "$uncovered"). Name each one's directory in that repository's listed (or its paths)"
 
-# The base's tree: HEAD's, less each path the repository reads, plus each listed file by its id and
+# The base's tree: HEAD's, less the compared head paths, plus each listed file by its id and
 # each read file by its bytes. The runfiles are links into the repository's directory: find follows
 # them, and hash-object reads each file at the path a link names, since given a link it would hash
 # the link's own text.
 export GIT_INDEX_FILE=$TEST_TMPDIR/base.index
 git read-tree HEAD
-git rm -r -q --cached --ignore-unmatch -- "${read_paths[@]}"
+tr '\n' '\0' < "$compared" | git update-index --force-remove -z --stdin
 git update-index -z --index-info < "$base/listing"
 mapfile -d '' -t read_files < <(cd "$base/files" 2> /dev/null && find -L . -type f -print0 | sort -z)
-# Every base holds version.go and released-contracts.json: a repository that holds no file of its
-# paths was read wrong, and the check would compare the change with an empty base.
 [ "${#read_files[@]}" -gt 0 ] ||
-  fail "the change-base repository $base holds no file of the paths it reads ($(paste -sd ' ' "$base/paths")), and every base holds version.go and released-contracts.json"
+  fail "the change-base repository $base holds no file of the paths it reads ($(paste -sd ' ' "$base/paths"))"
+for path in packages/daemon/internal/api/version.go packages/contracts/fixtures/daemon-api/released-contracts.json; do
+  [ -f "$base/files/$path" ] || fail "the change-base repository $base is missing the required base file $path"
+done
 mapfile -t oids < <(realpath -- "${read_files[@]/#./$base/files}" | git hash-object -w --stdin-paths)
 [ "${#oids[@]}" -eq "${#read_files[@]}" ] || fail "git hash-object wrote ${#oids[@]} of the base's ${#read_files[@]} files"
 for i in "${!read_files[@]}"; do

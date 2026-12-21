@@ -544,8 +544,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"ask_blocks": {
-		meets: "ask_blocks_check, a block at a position and a block removed",
-		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
+		meets: "ask_blocks_check, a block at a position and a block removed; backlink_mark_ask_blocks, which refuses a row whose node id is not " +
+			"ask/<ask_id>#<block_id>, by each node id the ask the seed's key gives its row (parentKeys: the asks by id text, the first for row 1 and the second, " +
+			"where there is one, for row 2), which leaves ask_id to that key so the table comes after asks",
+		rows: []map[string]string{
+			{"removed_at": "null", "block_id": "'seed-1'",
+				"node_id": "'ask/' || (select id::text from asks order by id::text limit 1) || '#seed-1'"},
+			{"removed_at": "'2026-01-03 00:00:00+00'", "block_id": "'seed-2'",
+				"node_id": "'ask/' || coalesce((select id::text from asks order by id::text offset 1 limit 1), (select id::text from asks order by id::text limit 1)) || '#seed-2'"},
+		},
 	},
 	"ask_rewrites": {
 		meets: "ask_rewrites_state_check and ask_rewrites_finished, a finished run and one still rewriting",
@@ -660,6 +667,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
 	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind":  {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
