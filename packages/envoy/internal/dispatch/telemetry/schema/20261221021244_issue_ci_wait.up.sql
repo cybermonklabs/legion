@@ -118,8 +118,11 @@ SELECT project, issue_key, repo, number, g.head_sha AS head_sha, job_id, best.1 
         OR (best.5 IN ('cancelled', 'failure') AND best.11 = '')
         OR (best.5 = 'cancelled' AND (best.7 IS NULL OR best.8 < best.7))), false)) AS did_not_run,
     toUInt8(ifNull(NOT is_open AND NOT did_not_run AND best.7 IS NOT NULL AND best.8 IS NOT NULL AND best.8 < best.7, false)) AS invalid_run,
-    if(NOT is_open AND NOT did_not_run AND best.6 IS NOT NULL AND best.7 IS NOT NULL AND best.7 >= best.6,
-        dateDiff('millisecond', best.6, best.7) / 1000, NULL) AS observed_queue_seconds,
+    multiIf(is_open, NULL,
+        did_not_run, if(best.5 != 'skipped' AND best.6 IS NOT NULL AND best.8 IS NOT NULL AND best.8 >= best.6,
+            dateDiff('millisecond', best.6, best.8) / 1000, NULL),
+        best.6 IS NOT NULL AND best.7 IS NOT NULL AND best.7 >= best.6,
+            dateDiff('millisecond', best.6, best.7) / 1000, NULL) AS observed_queue_seconds,
     multiIf(did_not_run, toNullable(toFloat64(0)),
         NOT is_open AND NOT invalid_run AND best.7 IS NOT NULL AND best.8 IS NOT NULL AND best.8 >= best.7,
             toNullable(dateDiff('millisecond', best.7, best.8) / 1000), NULL) AS observed_run_seconds,
@@ -277,7 +280,7 @@ FROM (
         FROM (
             SELECT *,
                 ifNull(started_at, queued_at) AS unsplit_start,
-                if(observation = 'job' AND NOT is_open AND NOT did_not_run, started_at, NULL) AS queue_end,
+                if(observation = 'job' AND NOT is_open, if(did_not_run, no_run_queue_end, started_at), NULL) AS queue_end,
                 if(observation = 'job' AND NOT is_open AND NOT did_not_run, completed_at, NULL) AS run_end,
                 if(observation = 'run' AND status = 'completed', completed_at, NULL) AS unsplit_end,
                 ifNull(observation = 'job' AND queued_at IS NOT NULL AND queue_end IS NOT NULL AND queue_end >= queued_at, false) AS queue_valid,
@@ -291,7 +294,8 @@ FROM (
                     FROM (
                         SELECT project, issue_key, repo, number, 'job' AS observation, job_id AS object_id, run_id,
                             ifNull(run_attempt, toUInt32(0)) AS attempt, status, queued_at, started_at, completed_at, superseded,
-                            is_open, did_not_run, invalid_run, open_start, open_state
+                            is_open, did_not_run, invalid_run, open_start, open_state,
+                            if(did_not_run AND conclusion != 'skipped', completed_at, NULL) AS no_run_queue_end
                         FROM events.issue_ci_jobs(project = {project:String}, issue_key = {issue_key:String})
                         UNION ALL
                         SELECT project, issue_key, repo, number, 'run', run_id, run_id,
@@ -302,7 +306,8 @@ FROM (
                                 status = 'completed' OR (open_start IS NOT NULL AND now64(3, 'UTC') >= open_start + INTERVAL 35 DAY), 'end_missing',
                                 superseded, 'unknown',
                                 status IN ('queued', 'waiting', 'requested', 'pending', 'in_progress'), 'still_running',
-                                'unknown') AS open_state
+                                'unknown') AS open_state,
+                            CAST(NULL AS Nullable(DateTime64(3, 'UTC')))
                         FROM events.issue_ci_runs(project = {project:String}, issue_key = {issue_key:String})
                     )
                 ) WHERE observation = 'job' OR matched_jobs = 0
