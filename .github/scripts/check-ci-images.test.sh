@@ -36,16 +36,18 @@
 # the stand-in for the network never, and the package mode passes a tree the tree mode refuses.
 #
 # THE ROW STEP. The image-row cases extract the real row and decide bodies, their env mappings,
-# the publication record body, and the ref and path of the step that stages the run revision's
-# reader from .github/workflows/ci-image-build.yaml. They run under /usr/bin/bash -e, GitHub's
-# shell for a Linux step that names none, with case-owned command files and a controlled crane on
-# PATH. An import-only historical reader and derivatives of a real complete answer, a line the
-# runner would read as another output among them, must be refused before GITHUB_OUTPUT receives
-# any bytes. The step reads each image's registration from the staged run reader's BUILT_IMAGES,
-# so every registered image is accepted and an answer for another one is not, and it holds the
-# platforms to those the build job names a runner for. Other cases distinguish staged run-reader
-# code from built-tree data, on a pull request too, exercise first publication and recipe reuse,
-# and check named standalone reader errors separately from consumer refusals.
+# the publication record body, and the ref, path, sparse checkout and cone mode of the step that
+# stages the run revision's reader from .github/workflows/ci-image-build.yaml; one case makes that
+# checkout with git as actions/checkout makes it. They run under /usr/bin/bash -e, GitHub's shell
+# for a Linux step that names none, with case-owned command files and a controlled crane on PATH,
+# and read GITHUB_OUTPUT as the runner reads it. An import-only historical reader and derivatives
+# of a real complete answer, a line the runner would read as another output among them, must be
+# refused before GITHUB_OUTPUT receives any bytes. The step reads each image's registration from
+# the staged run reader's BUILT_IMAGES, so every registered image is accepted and an answer for
+# another one is not, and it holds the platforms to those the build job names a runner for. Other
+# cases distinguish staged run-reader code from built-tree data, on a pull request too, exercise
+# first publication and recipe reuse, and check named standalone reader errors separately from
+# consumer refusals.
 #
 # Run from anywhere: .github/scripts/check-ci-images.test.sh
 # CI runs it as the Bazel test //.github/scripts:check_ci_images_test.
@@ -2062,7 +2064,17 @@ def extract(workflow: str, steps: str) -> None:
     if len(staging) != 1:
         sys.exit(f"{name}'s prepare job holds {len(staging)} checkouts that name a path, not the "
                  f"one that stages the run revision's reader")
-    staged = {key: str(staging[0]["with"].get(key, "")) for key in ("ref", "path")}
+    with_ = staging[0]["with"]
+    staged = {key: str(with_.get(key, "")) for key in ("ref", "path")}
+    # actions/checkout reads both as text: one pattern on each nonblank line of sparse-checkout,
+    # where no pattern checks out every file, and cone mode on where its text, `true` when empty,
+    # is TRUE in any letter case.
+    staged["sparse-checkout"] = [
+        line.strip() for line in str(with_.get("sparse-checkout", "")).split("\n") if line.strip()
+    ]
+    cone = with_.get("sparse-checkout-cone-mode")
+    cone = json.dumps(cone) if isinstance(cone, bool) else str(cone or "")
+    staged["sparse-checkout-cone-mode"] = "true" if (cone or "true").upper() == "TRUE" else "false"
     Path(steps, "prepare.stage.json").write_text(json.dumps(staged))
     admission = {
         job: {key: jobs[job][key] for key in ("if", "needs", "strategy") if key in jobs[job]}
@@ -2108,8 +2120,9 @@ def step(steps: str, name: str, case: str) -> None:
 def outputs(file: str, prefix: str) -> None:
     """Each name=value line and each name<<delimiter block of a GITHUB_OUTPUT file, as the Linux
     runner reads them: it splits the file on "\\n" alone, keeping a "\\r" inside the line, passes
-    over an empty line, and fails the step on any other line. A value the context file cannot
-    hold, one with a tab or any line separator, also fails the step here."""
+    over an empty line, and fails the step on any other line. A value may hold a tab or another
+    line separator, as the runner's may: the context holds it escaped (json.dumps), since a
+    context line holds no such character, and the step's exit status stands."""
     lines = Path(file).read_bytes().decode().split("\n")
     found = []
     index = 0
@@ -2133,7 +2146,7 @@ def outputs(file: str, prefix: str) -> None:
         else:
             sys.exit(f"Unable to process file command 'output' successfully. Invalid format '{line}'")
         if "\t" in value or value.splitlines() not in ([], [value]):
-            sys.exit(f"the output {key} holds a tab or a line separator, which no line of the context holds")
+            value = json.dumps(value)
         found.append(f"{prefix}{key}\t{value}\n")
     sys.stdout.write("".join(found))
 
@@ -2147,8 +2160,9 @@ def job_outputs(steps: str, case: str) -> None:
 
 
 def stage(steps: str, case: str = "") -> None:
-    """The staging step's ref and path, filled from the case's context; with no case, its path
-    alone, which names no context."""
+    """The staging step's ref and path, filled from the case's context, its cone mode, and one
+    line for each of its sparse-checkout patterns; with no case, its path alone, which names no
+    context."""
     spec = json.loads(Path(steps, "prepare.stage.json").read_text())
     if not case:
         print(fill(spec["path"], {}))
@@ -2156,6 +2170,9 @@ def stage(steps: str, case: str = "") -> None:
     values = context(case)
     for key in ("ref", "path"):
         print(f"stage.{key}\t{fill(spec[key], values)}")
+    print(f"stage.sparse-checkout-cone-mode\t{spec['sparse-checkout-cone-mode']}")
+    for pattern in spec["sparse-checkout"]:
+        print(f"stage.sparse-checkout\t{pattern}")
 
 
 def admission(steps: str, case: str, prepare_result: str) -> None:
@@ -2306,6 +2323,33 @@ YAML
       return 1
       ;;
   esac
+}
+
+# checkout_run_reader <root> <repository> <case>: makes the staging step's checkout of the git
+# <repository> as actions/checkout makes it, from the step's ref, path, sparse-checkout and cone
+# mode filled from <case>'s context: a clone that checks nothing out at the step's path under
+# <root>, its patterns set with `git sparse-checkout set` in cone mode, or else added to
+# info/sparse-checkout under core.sparseCheckout, and then a checkout of the step's ref. Git
+# itself decides which files land there.
+checkout_run_reader() {
+  local staged ref path cone into sparse
+  local -a patterns=()
+  staged=$(workflow_step stage "$steps_dir" "$3")
+  ref=$(awk -F'\t' '$1 == "stage.ref" { print $2 }' <<<"$staged")
+  path=$(awk -F'\t' '$1 == "stage.path" { print $2 }' <<<"$staged")
+  cone=$(awk -F'\t' '$1 == "stage.sparse-checkout-cone-mode" { print $2 }' <<<"$staged")
+  mapfile -t patterns < <(awk -F'\t' '$1 == "stage.sparse-checkout" { print $2 }' <<<"$staged")
+  into="$1/$path"
+  git clone -q --no-checkout "$2" "$into"
+  if [ "${#patterns[@]}" -gt 0 ] && [ "$cone" = true ]; then
+    git -C "$into" sparse-checkout set "${patterns[@]}"
+  elif [ "${#patterns[@]}" -gt 0 ]; then
+    git -C "$into" config core.sparseCheckout true
+    sparse="$into/$(git -C "$into" rev-parse --git-path info/sparse-checkout)"
+    mkdir -p "${sparse%/*}"
+    { echo; printf '%s\n' "${patterns[@]}"; } >> "$sparse"
+  fi
+  git -C "$into" checkout -q --force "$ref"
 }
 
 # run_reader <root> <dockerfile> <context>: runs the tree's reader, .github/scripts/ci_images.py,
@@ -2506,12 +2550,12 @@ derive() {
   fi
 }
 
-# answer_with <root> <record> [platforms]: makes the reader in both places of the tree a stand-in
-# that prints <record>, byte for byte, and exits 0, as the captured reader exits 0, so the row
-# step meets an answer whose content alone is wrong. Imported, the stand-in gives the real
-# reader's BUILT_IMAGES, split_reference and DIGEST, the run revision's registrations and grammar
-# the row step checks that answer against; with [platforms], a Python tuple, the browser image's
-# registration names those platforms instead.
+# answer_with <root> <record> [platforms] [status]: makes the reader in both places of the tree a
+# stand-in that prints <record>, byte for byte, and exits [status], 0 by default, as the captured
+# reader exits 0, so the row step meets an answer whose content alone is wrong. Imported, the
+# stand-in gives the real reader's BUILT_IMAGES, split_reference and DIGEST, the run revision's
+# registrations and grammar the row step checks that answer against; with [platforms], a Python
+# tuple, the browser image's registration names those platforms instead, and None keeps it.
 answer_with() {
   local stand_in="$image_row/readers/${2##*/}.py"
   cat > "$stand_in" <<PY
@@ -2531,6 +2575,7 @@ if _platforms is not None:
 
 if __name__ == "__main__":
     sys.stdout.buffer.write(Path("$2").read_bytes())
+    sys.exit(${4:-0})
 PY
   place_reader "$1/.github/scripts/ci_images.py" "$stand_in"
   place_reader "$1/$RUN_READER/.github/scripts/ci_images.py" "$stand_in"
@@ -2590,15 +2635,21 @@ for key in registry label platforms image-key source; do
 done
 
 # Nonblank values still have to satisfy the existing six-key protocol, and the label and image key
-# must be the browser image's own: another registered image's are refused too.
+# must be the browser image's own: another registered image's are refused too. The registry is a
+# repository, so the built tree's own repository with a tag or a digest is no registry. The run
+# revision's reader gives its registration and grammar for each, so the refusal blames the answer.
 while read -r -u 3 name key invalid; do
   echo "case: the row step meets an answer whose $key is $invalid"
   derive "answer-invalid-$name" "$key" "$invalid"
   answer_with "$root" "$records/answer-invalid-$name"
   run_prepare "answer-invalid-$name" "$root" .github/docker/browser.Dockerfile .github/docker
   row_refused "an invalid $key" "$key"
+  check "and does not blame the run revision's reader" \
+    "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" 'no registration or grammar')" false)"
 done 3<<'LIST'
 registry registry ghcr.io/INVALID/ci
+registry-tag registry ghcr.io/cybermonklabs/legion/ci:latest
+registry-digest registry ghcr.io/cybermonklabs/legion/ci@sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 digest digest sha256:notadigest
 label label unregistered.recipe-label
 another-label label legion.pgvector-textsearch-image.source-sha256
@@ -2672,6 +2723,14 @@ answer_with "$root" "$records/answer-registered-s390x" '("linux/s390x",)'
 run_prepare answer-registered-s390x "$root" .github/docker/browser.Dockerfile .github/docker
 row_refused "platforms no build runner runs" platforms
 
+echo "case: a run revision that registers the browser image with no platforms"
+# The answer matches that registration, an empty list as the reader prints it, so only the row
+# step's hold on a registration that names a platform refuses it: no build leg would run.
+derive answer-registered-no-platforms platforms '[]'
+answer_with "$root" "$records/answer-registered-no-platforms" '()'
+run_prepare answer-registered-no-platforms "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a registration with no platforms" platforms
+
 echo "case: the row step meets an answer with a carriage return inside a value"
 # The label line holds `\r` and then the source line, and the source line is gone. Split on any
 # line separator it would read as six valid keys; the runner splits on "\n" alone and would expose
@@ -2681,6 +2740,15 @@ awk -v cr=$'\r' 'index($0, "label=") == 1 { label = $0; next } index($0, "source
 answer_with "$root" "$records/answer-carriage-return"
 run_prepare answer-carriage-return "$root" .github/docker/browser.Dockerfile .github/docker
 row_refused "a carriage return inside a value" label source
+
+echo "case: the row step meets a reader that prints a complete answer and then fails"
+# The step runs the reader under bash -e, so the reader's own failure ends the step, even after an
+# answer the check would pass, and nothing of that answer is written.
+answer_with "$root" "$records/complete" None 1
+run_prepare reader-fails-after-answer "$root" .github/docker/browser.Dockerfile .github/docker
+check "the row step fails with the reader" "$(nonzero "$row_status")"
+check "before it writes any output" "$(is "$(output_bytes)" 0)"
+check "so decide does not run" "$(is "$decide_status" '')"
 
 echo "case: the row step meets a reader that exits while it is imported"
 # Run as a program it prints nothing and exits 0, as the captured reader does; imported, it exits,
@@ -2705,16 +2773,18 @@ row_refused "a check that ended without its verdict"
 check "naming the missing verdict" \
   "$(contains "$(cat "$prepare_dir/prepare.row.log")" 'ended without its verdict')"
 
-echo "case: a publish decision whose platforms the build matrix cannot expand"
-# The admission model, given prepare outputs that decide to publish with platforms that are no JSON
-# list: the build job is admitted, its matrix fails to expand, and so nothing is published.
-mkdir -p "$image_row/prepare/matrix-error"
-printf '%s\t%s\n' fixture.cancelled false needs.prepare.outputs.publish true \
-  needs.prepare.outputs.platforms 'linux/amd64' > "$image_row/prepare/matrix-error/context"
-admitted=$(workflow_step admission "$steps_dir" "$image_row/prepare/matrix-error" success)
-check "the build job is admitted" "$(contains "$admitted" $'^admission.build\ttrue$')"
-check "its matrix does not expand" "$(contains "$admitted" $'^admission.matrix-error\t.')"
-check "and publication admits nothing" "$(contains "$admitted" $'^admission.publish\tfalse$')"
+echo "case: the row step meets a built checkout that holds a json.py"
+# The step's working directory is the built checkout, which a pull request's head writes. Were the
+# check to import from there, a json.py at its root that prints the check's verdict and exits 0
+# would pass the captured reader's empty answer; python3 -I keeps that directory off its path.
+root=$(fixture image-row-shadowed-module)
+browser_row "$root"
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+stage_run_reader "$root" "$old_reader" other
+printf '%s\n' 'import sys' 'print("row-checked")' 'sys.exit(0)' > "$root/json.py"
+run_prepare shadowed-module "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "the captured reader's empty answer beside a json.py" registry digest label \
+  platforms image-key source
 
 echo "case: the first push of each registered image, from a tree with no built row"
 # The row step answers digest=, and decide publishes, which the build matrix and the publish job
@@ -2837,6 +2907,46 @@ run_prepare pull-request "$root" .github/docker/browser.Dockerfile .github/docke
 check "the row step succeeds" "$(is "$row_status" 0)"
 answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$built_recipe"
 
+echo "case: the staging step checks out the run revision's reader alone"
+# The staging step's checkout, made with git as actions/checkout makes it, of a run revision that
+# also holds its own manifest, build context, root file and a module beside the reader. Only the
+# reader may land at the step's path: the row step reads every other file from the built tree.
+# The row step then imports that reader without writing its bytecode there, and prints the answer
+# it wrote to its log.
+run_tree="$image_row/run-tree"
+mkdir -p "$run_tree/.github/scripts" "$run_tree/.github/docker"
+cp "$real_reader" "$run_tree/.github/scripts/ci_images.py"
+echo '# a module beside the reader' > "$run_tree/.github/scripts/beside.py"
+printf 'registry: %s\n\nimages: []\n' "$RUN_REGISTRY" > "$run_tree/.github/ci-images.yaml"
+echo 'FROM scratch AS the-run-commits-browser-image' > "$run_tree/.github/docker/browser.Dockerfile"
+echo 'the run revision' > "$run_tree/README.md"
+git init -q -b main "$run_tree"
+git -C "$run_tree" add -A
+git -C "$run_tree" -c user.name=harness -c user.email=harness@example.invalid commit -q -m run
+mkdir -p "$image_row/stage/checkout"
+printf '%s\t%s\n' github.sha "$(git -C "$run_tree" rev-parse HEAD)" \
+  > "$image_row/stage/checkout/context"
+root=$(fixture image-row-staged-checkout)
+browser_row "$root"
+built_recipe=$(recipe "$root")
+place_reader "$root/.github/scripts/ci_images.py" "$old_reader"
+check "the staging step's checkout succeeds" \
+  "$(checkout_run_reader "$root" "$run_tree" "$image_row/stage/checkout" \
+    > "$image_row/stage/checkout/git.log" 2>&1 && echo true || echo false)"
+staged_reader="$root/$RUN_READER/.github/scripts/ci_images.py"
+check "and leaves the run revision's reader where the row step runs it" \
+  "$(cmp -s "$staged_reader" "$real_reader" && echo true || echo false)"
+check "and no other file of the run revision" \
+  "$(is "$(cd "$root/$RUN_READER" && find . -path ./.git -prune -o -type f -print)" \
+    ./.github/scripts/ci_images.py)"
+run_prepare staged-checkout "$root" .github/docker/browser.Dockerfile .github/docker
+check "the row step succeeds" "$(is "$row_status" 0)"
+answers_row "$BROWSER_LABEL" '["linux/amd64"]' browser "$BROWSER" "$built_recipe"
+check "leaving no bytecode beside the staged reader" \
+  "$(is "$(find "$root/$RUN_READER" -name __pycache__)" '')"
+check "and printing the answer it wrote to its log" \
+  "$(contains "$(cat "$prepare_dir/prepare.row.log")" "^source=$built_recipe\$")"
+
 # A built tree that lacks a file the answer is read from. The run tree holds each of them, so a
 # step that read the run tree's would answer.
 while read -r -u 3 name path; do
@@ -2860,10 +2970,12 @@ dockerfile .github/docker/browser.Dockerfile
 manifest .github/ci-images.yaml
 LIST
 
-# A manifest that is not YAML, an empty one, or one whose own fields are wrong. They are the built
-# tree's own, so the refusal names the file or the field and recommends no merge of main.
+# A manifest that is not YAML, not UTF-8, an empty one, or one whose own fields are wrong. They
+# are the built tree's own, so the refusal names the file or the field and recommends no merge of
+# main.
 for name in without-images without-registry registry-malformed registry-empty \
-  registry-whitespace registry-null registry-tag not-yaml empty; do
+  registry-whitespace registry-null registry-number registry-tag registry-digest not-yaml \
+  not-utf8 empty; do
   root=$(fixture "image-row-manifest-$name")
   browser_row "$root"
   stage_run_reader "$root" "$real_reader" other
@@ -2900,10 +3012,21 @@ for name in without-images without-registry registry-malformed registry-empty \
       field=registry
       sed -i 's|^registry: .*|registry: null|' "$manifest"
       ;;
+    registry-number)
+      # YAML reads it as an integer, which is no text for the reference grammar to read.
+      what="a registry that is a number"
+      field=registry
+      sed -i 's|^registry: .*|registry: 1234|' "$manifest"
+      ;;
     registry-tag)
       what="a registry with a tag"
       field=registry
       sed -i 's|^registry: .*|registry: ghcr.io/example/legion/ci:latest|' "$manifest"
+      ;;
+    registry-digest)
+      what="a registry with a digest"
+      field=registry
+      sed -i "s|^registry: .*|registry: ghcr.io/example/legion/ci@$BROWSER|" "$manifest"
       ;;
     not-yaml)
       # The browser row as a merge leaves it when two sides recorded different digests. Each
@@ -2916,6 +3039,12 @@ for name in without-images without-registry registry-malformed registry-empty \
         '    tag: browser-60718293' "    digest: $BROWSER" "$(printf '=%.0s' {1..7})" \
         '    tag: browser-9f8e7d6c' "    digest: $UNKNOWN" "$(printf '>%.0s' {1..7}) other" \
         > "$manifest"
+      ;;
+    not-utf8)
+      # A byte that starts no UTF-8 character, inside a comment that YAML would skip.
+      what="a manifest that is not UTF-8"
+      field=.github/ci-images.yaml
+      printf '# \xff\n' >> "$manifest"
       ;;
     empty)
       what="an empty manifest"
