@@ -1987,11 +1987,15 @@ theorem waitAgent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 /-- info: 'ProgressLine.Workflow.ProgressEntry.putRun_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms putRun_keeps
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.forgetRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.forgetRunningAgent_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms forgetRunningAgent_keeps
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.rememberRunningAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.rememberRunningAgent_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms rememberRunningAgent_keeps
 /-- info: 'ProgressLine.Workflow.ProgressEntry.mootAgentTask_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/

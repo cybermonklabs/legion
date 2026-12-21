@@ -583,7 +583,9 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
 /-- info: 'ProgressLine.Workflow.LackingRules.gate_shut_on_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_shut_on_lacking
 /--
-info: 'ProgressLine.Workflow.LackingRules.inputsDone_holds_no_dependent' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.LackingRules.inputsDone_holds_no_dependent' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms inputsDone_holds_no_dependent
 /-- info: 'ProgressLine.Workflow.LackingRules.merged_outside_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/

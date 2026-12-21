@@ -255,7 +255,11 @@ theorem controls :
     ((step (before PullRequestOpen) (NewReport 200 (planReport ""))).1.tasks.getD 1 default).passedHead = "p1" := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.join_waiting_refused_case' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms join_waiting_refused_case
 /-- info: 'ProgressLine.Workflow.Faults.HeadsUnrecorded.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

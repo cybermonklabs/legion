@@ -739,19 +739,35 @@ end Workflow
 /-- info: 'ProgressLine.Workflow.Progress.JoinedHead.fj_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.fj_moves
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.joinWaitMove_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.joinWaitMove_breaks
 
 /-- info: 'ProgressLine.Workflow.Progress.JoinedHead.runStartedInputs_breaks' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.runStartedInputs_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.attestWaitMove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.attestWaitMove_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.attestWaitMove_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.emptyAttestApprove_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.emptyAttestApprove_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.emptyAttestApprove_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.implementingQuiet_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.implementingQuiet_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.implementingQuiet_breaks
 
 /-- info: 'ProgressLine.Workflow.Progress.JoinedHead.readHead_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -760,13 +776,25 @@ end Workflow
 /-- info: 'ProgressLine.Workflow.Progress.JoinedHead.replan_rerun_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.replan_rerun_kept
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.runStarted_join_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.runStarted_join_kept' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.runStarted_join_kept
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.waitAttestJoin_breaks
 
-/-- info: 'ProgressLine.Workflow.Progress.JoinedHead.vacuousJoin_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.JoinedHead.vacuousJoin_current' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms _root_.ProgressLine.Workflow.Progress.JoinedHead.vacuousJoin_current
 
 end ProgressLine

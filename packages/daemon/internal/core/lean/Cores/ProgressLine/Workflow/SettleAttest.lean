@@ -2935,7 +2935,11 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 
 /-- info: 'ProgressLine.Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_left
-/-- info: 'ProgressLine.Workflow.SettleAttest.before_first_step_not_rejoined' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.SettleAttest.before_first_step_not_rejoined' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms before_first_step_not_rejoined
 /-- info: 'ProgressLine.Workflow.SettleAttest.step_before_first_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_before_first_step
@@ -3354,21 +3358,29 @@ info: 'ProgressLine.Workflow.SettleAttest.passAttested_passedFrom' depends on ax
 /-- info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_tell_emit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.roundsFrame_tell_emit
 /--
-info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_tellInputHead' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_tellInputHead' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms SettleAttest.roundsFrame_tellInputHead
 /-- info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_finishPass' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SettleAttest.roundsFrame_finishPass
 /--
-info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_finishAttested' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms SettleAttest.roundsFrame_finishAttested
 /--
-info: 'ProgressLine.Workflow.SettleAttest.roundsWrite_finishAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.SettleAttest.roundsWrite_finishAttested' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms SettleAttest.roundsWrite_finishAttested
 /--
-info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_mergeAttested' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.SettleAttest.roundsFrame_mergeAttested' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms SettleAttest.roundsFrame_mergeAttested
 /-- info: 'ProgressLine.Workflow.SettleAttest.waitAttestation_setTasks' depends on axioms: [propext, Classical.choice, Quot.sound] -/

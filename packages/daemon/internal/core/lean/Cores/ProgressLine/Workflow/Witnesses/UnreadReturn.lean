@@ -154,31 +154,45 @@ theorem attester_run_is_read :
 /-- info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms no_run_returns
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.run_complete_read_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.run_complete_read_finishes' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms run_complete_read_finishes
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.merged_no_run_stands' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.merged_no_run_stands' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms merged_no_run_stands
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.no_run_input_running_waits' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.no_run_input_running_waits' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms no_run_input_running_waits
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_no_run_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_no_run_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms gate_no_run_returns
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.gate_run_unread_is_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms gate_run_unread_is_read
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_no_run_rejoins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms attester_no_run_rejoins
 /--
-info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_run_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.UnreadReturn.attester_run_is_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms attester_run_is_read
 

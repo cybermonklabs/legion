@@ -353,9 +353,17 @@ theorem eventKeeps_workPoint_of (hR : ReleasesKeep) : EventKeeps step EventWorkP
     exact hK.invAt hid
   · exact h
 
-/-- info: 'ProgressLine.Workflow.ProgressAvailable.eventKeeps_agentAvailable_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressAvailable.eventKeeps_agentAvailable_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_agentAvailable_of
-/-- info: 'ProgressLine.Workflow.ProgressAvailable.eventKeeps_workPoint_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressAvailable.eventKeeps_workPoint_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms eventKeeps_workPoint_of
 
 end Workflow.ProgressAvailable

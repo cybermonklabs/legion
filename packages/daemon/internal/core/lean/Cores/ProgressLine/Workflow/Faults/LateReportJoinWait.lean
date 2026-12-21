@@ -197,11 +197,23 @@ theorem refutes : ¬ JoinWaitingRefused stepToday := by
 #guard_msgs in #print axioms route_today
 /-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route_attests' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.route_attests' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms route_attests
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_open' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms control_open
-/-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_stopped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.control_stopped' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms control_stopped
 /-- info: 'ProgressLine.Workflow.Faults.LateReportJoinWait.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

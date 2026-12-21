@@ -941,7 +941,11 @@ theorem fail_outcome (s : State) (t : Task) (row : Row) (entry : Run) (r : Repor
     · rw [joinInputs_ready_passed tasks u hj id hu] at hr
       cases hr
 
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_refused_records_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_refused_records_nothing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms report_refused_records_nothing
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.fail_outcome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fail_outcome
@@ -1046,7 +1050,11 @@ theorem approve_writes_current (st : Stepping) (t : Task) (row : Row) (hs : Sort
         · exact Or.inr rfl)).1 heq]
     exact hread
 
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.approve_writes_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.approve_writes_current' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms approve_writes_current
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.pass_writes_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pass_writes_current
@@ -1054,7 +1062,11 @@ theorem approve_writes_current (st : Stepping) (t : Task) (row : Row) (hs : Sort
 #guard_msgs in #print axioms afterKeep_frame
 /-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.report_pass_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms report_pass_after
-/-- info: 'ProgressLine.Workflow.StaleEvidenceOnce.onMain_failure_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.StaleEvidenceOnce.onMain_failure_refused' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms onMain_failure_refused
 
 end StaleEvidenceOnce

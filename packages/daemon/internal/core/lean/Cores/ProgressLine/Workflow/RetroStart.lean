@@ -171,7 +171,11 @@ theorem retroStart_out_progressing {reaches : Notice → Prop} {s : State} {r : 
 #guard_msgs in #print axioms retroStart_unread
 /-- info: 'ProgressLine.Workflow.Progress.Retro.retroRestart_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retroRestart_unread
-/-- info: 'ProgressLine.Workflow.Progress.Retro.retroStart_out_progressing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.Retro.retroStart_out_progressing' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms retroStart_out_progressing
 
 end Retro

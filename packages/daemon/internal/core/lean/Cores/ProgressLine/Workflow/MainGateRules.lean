@@ -462,7 +462,11 @@ theorem old_settle_moves_false : ¬ OldSettleMoves := by
 #guard_msgs in #print axioms shutStep_facts
 /-- info: 'ProgressLine.Workflow.MainGate.old_on_main_false' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms old_on_main_false
-/-- info: 'ProgressLine.Workflow.MainGate.b_on_main_attester_cannot_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.MainGate.b_on_main_attester_cannot_fail' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms b_on_main_attester_cannot_fail
 /-- info: 'ProgressLine.Workflow.MainGate.on_main_never_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms on_main_never_waits

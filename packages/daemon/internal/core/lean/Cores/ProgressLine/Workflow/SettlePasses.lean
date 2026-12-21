@@ -288,11 +288,19 @@ info: 'ProgressLine.Workflow.SettlePasses.identity_does_not_settle' depends on a
 #guard_msgs in #print axioms pass_settled
 /-- info: 'ProgressLine.Workflow.SettlePasses.copy_repeated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_repeated
-/-- info: 'ProgressLine.Workflow.SettlePasses.AttestationsRepeated.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.SettlePasses.AttestationsRepeated.kept' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms AttestationsRepeated.kept
 /-- info: 'ProgressLine.Workflow.SettlePasses.AttestationsRepeated.ids' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AttestationsRepeated.ids
-/-- info: 'ProgressLine.Workflow.SettlePasses.AttestationsRepeated.idle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.SettlePasses.AttestationsRepeated.idle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms AttestationsRepeated.idle
 
 /-! ## The copy's release meets the rule -/
@@ -805,7 +813,9 @@ theorem settle_passes_coverage :
 /-- info: 'ProgressLine.Workflow.settle_passes_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_passes_coverage
 /--
-info: 'ProgressLine.Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms heldReleased_releaseHeldRetro
 /-- info: 'ProgressLine.Workflow.SettlePasses.holdRetro_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/

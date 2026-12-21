@@ -314,16 +314,28 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
 #guard_msgs in #print axioms settle_keeps_of
 /-- info: 'ProgressLine.Workflow.ProgressReport.settle_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_preserves
-/-- info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms settleAttestations_keeps_of
-/-- info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_grows_of' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms settleAttestations_grows_of
 /-- info: 'ProgressLine.Workflow.ProgressReport.settlePassDone_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settlePassDone_keeps
 /-- info: 'ProgressLine.Workflow.ProgressReport.settlePassDone_grows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settlePassDone_grows
 
-/-- info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.ProgressReport.settleAttestations_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms settleAttestations_keeps
 
 end Workflow.ProgressReport

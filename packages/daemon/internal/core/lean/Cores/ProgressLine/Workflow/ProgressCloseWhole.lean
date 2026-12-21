@@ -1032,9 +1032,17 @@ theorem closeProgress_of_excluded (h : ∀ (s : State) («at» : Core.Time) (mid
 
 /-- info: 'ProgressLine.Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress
-/-- info: 'ProgressLine.Workflow.Progress.Close.closeProgressExcluded_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.Close.closeProgressExcluded_step' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms closeProgressExcluded_step
-/-- info: 'ProgressLine.Workflow.Progress.Close.closeProgress_of_excluded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Progress.Close.closeProgress_of_excluded' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms closeProgress_of_excluded
 /-- info: 'ProgressLine.Workflow.Progress.Close.closeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeRel

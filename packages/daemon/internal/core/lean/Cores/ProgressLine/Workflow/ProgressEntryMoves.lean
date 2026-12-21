@@ -1014,7 +1014,9 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
 /-- info: 'ProgressLine.Workflow.ProgressEntry.grows_awaitChildren' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_awaitChildren
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.grows_rememberHeldRetroAgent' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms grows_rememberHeldRetroAgent
 /-- info: 'ProgressLine.Workflow.ProgressEntry.grows_holdsStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1072,11 +1074,15 @@ info: 'ProgressLine.Workflow.ProgressEntry.invalidAgentWait_failed' depends on a
 -/
 #guard_msgs in #print axioms invalidAgentWait_failed
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.setAgentWaitFailure_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.setAgentWaitFailure_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms setAgentWaitFailure_keeps
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.grows_setAgentWaitFailure' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.grows_setAgentWaitFailure' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms grows_setAgentWaitFailure
 /-- info: 'ProgressLine.Workflow.ProgressEntry.markAgentWait_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1100,7 +1106,9 @@ info: 'ProgressLine.Workflow.ProgressEntry.grows_setAgentWaitFailure' depends on
 /-- info: 'ProgressLine.Workflow.ProgressEntry.grows_returnAttested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_returnAttested
 /--
-info: 'ProgressLine.Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms returnAttested_true_keeps
 /-- info: 'ProgressLine.Workflow.ProgressEntry.returnAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
