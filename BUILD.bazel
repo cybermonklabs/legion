@@ -12,11 +12,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
-# Every build tag of the repository's own Go files but the platforms', so each tagged file is in
-# the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,leancopy,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
+# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -514,9 +510,11 @@ filegroup(
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
-        "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/design:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
 )
 
 # The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
@@ -708,6 +706,7 @@ filegroup(
         "//packages/daemon/internal/leakguard/leakguardtest:all_files",
         "//packages/daemon/internal/lookpath:all_files",
         "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modelfake:all_files",
         "//packages/daemon/internal/modeltoken:all_files",
         "//packages/daemon/internal/natsauth:all_files",
         "//packages/daemon/internal/notify:all_files",
@@ -833,6 +832,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-readme-guard:all_files",
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
+        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
         "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
@@ -855,6 +855,7 @@ filegroup(
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/chips:all_files",
         "//packages/envoy/going/goingtest:all_files",
+        "//packages/envoy/hosttool:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",
@@ -884,6 +885,7 @@ filegroup(
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
+        "//packages/envoy/internal/bus/holdsseedallocs:all_files",
         "//packages/envoy/internal/bus/kvrecords:all_files",
         "//packages/envoy/internal/bus/signedrecord:all_files",
         "//packages/envoy/internal/census:all_files",
@@ -1091,6 +1093,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/refs:all_files",
         "//packages/envoy/internal/dispatch/refs/blocktexttest:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
+        "//packages/envoy/internal/dispatch/rerank:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/reviewer:all_files",
         "//packages/envoy/internal/dispatch/routefile:all_files",
@@ -1356,9 +1359,11 @@ filegroup(
         "//tests/models:all_files",
         "//tools:all_files",
         "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/ciruns:all_files",
         "//tools/bazelci/cmd/bazel-cache:all_files",
         "//tools/bazelci/cmd/bazel-capture:all_files",
         "//tools/bazelci/cmd/ci-executed:all_files",
+        "//tools/bazelci/cmd/ci-size:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
         "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/cmd/tagged-tests:all_files",
@@ -1367,6 +1372,7 @@ filegroup(
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/internal/actionlintexpr:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
