@@ -2656,7 +2656,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 // person-scope handlers that decode a body actor: an ask's answer and decline (recordAnswer,
 // recordDecline), its reword (rewordAsk), document reviews (recordArtifactReview,
 // createArtifactReviewV2), the issue state (putUserState), an issue mark's write (planMarkWrite),
-// the follower routes (askFollowerActor) and the subscriber removals (subscriptionRemover). A
+// the follower routes (askFollowerActor), the subscriber removals (subscriptionRemover), and the
+// step write and the commits write of an assignee's acceptance (requireStepWriter). A
 // credential that proved no session of its own - a personal token - names its agent nowhere else
 // on a route whose body is already read, so the body's actor is taken for it, exactly as
 // `?session=` is taken on every other route (actingPerson). A credential that did prove one - a

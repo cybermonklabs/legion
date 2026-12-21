@@ -18,7 +18,7 @@ import {
   githubActionsIdentity,
 } from "./github-actions-identity";
 import { MACHINE_AUDIENCE_VAR } from "./machine-audience";
-import { metadataIdentity } from "./metadata-identity";
+import { METADATA_HOST_VAR, metadataIdentity } from "./metadata-identity";
 import { personIdentity } from "./person-identity";
 import { poolIdentity } from "./pool-identity";
 import { projectedToken } from "./projected-token";
@@ -94,8 +94,9 @@ export const IDENTITY_GITHUB_ACTIONS = "github-actions";
 export const IDENTITY_DEVICE_LOGIN = "device-login";
 
 /**
- * The variables this package reads, by name: this module's, `github-actions-identity.ts`'s
- * `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `device-login.ts`'s
+ * The variables this package reads, by name: this module's, `metadata-identity.ts`'s
+ * `GCE_METADATA_HOST`, `github-actions-identity.ts`'s `ACTIONS_ID_TOKEN_REQUEST_URL` and
+ * `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `device-login.ts`'s
  * `AGENT_SECRETS_DEVICE_LOGIN_FILE`, and those `signins.ts` reads to find a person's sign-in on
  * this machine and the client that renews it, whose names that module
  * holds (`SIGNIN_DIR_VAR`, `PERSON_VAR`, `SIGNIN_ISSUER_VAR`, `SIGNIN_CLIENT_ID_VAR` and
@@ -103,7 +104,8 @@ export const IDENTITY_DEVICE_LOGIN = "device-login";
  * process whose own credentials are a service's, and `XDG_STATE_HOME` and `HOME`, which its
  * directory is read from when `SIGNIN_DIR_VAR` names none. A caller that keeps what this package
  * made by the environment that made it reads the names here, so a variable added to the package
- * reaches its key.
+ * reaches its key. The metadata identity reads `GCE_METADATA_HOST` from the process's own
+ * environment, as Go's reader does, never from the environment a caller passes.
  */
 export const BROKER_VARIABLES = [
   BROKER_URL_VAR,
@@ -111,6 +113,8 @@ export const BROKER_VARIABLES = [
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
+  // metadata-identity.ts reads it from the process's own environment to pick the metadata server.
+  METADATA_HOST_VAR,
   SESSION_VAR,
   PROJECTS_VAR,
   POOL_AUDIENCE_VAR,
@@ -134,7 +138,8 @@ type BrokerVariables = {
 };
 
 /** An environment this module reads those variables out of, over whatever else it holds: a
- *  process's own, or a caller's record of one. */
+ *  process's own, or a caller's record of one. `GCE_METADATA_HOST` alone is read from the
+ *  process's own environment whatever the caller passes ({@link BROKER_VARIABLES}). */
 export type BrokerEnvironment = BrokerVariables & Readonly<Record<string, string | undefined>>;
 
 /** `name`'s value with its whitespace trimmed, or "" when it is unset or blank. */

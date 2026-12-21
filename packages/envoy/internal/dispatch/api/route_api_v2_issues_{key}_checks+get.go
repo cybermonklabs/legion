@@ -104,8 +104,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the name: then only the runs of that workflow count for the name, at every head and whatever their " +
 			"event. A skipped run counts for nothing, so it never replaces a run of its name. A run of ci-ok's " +
 			"(named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText + ", or carries no " +
-			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: from " +
-			"then a pull request's run of ci.yaml runs no test job. Within one suite, a " +
+			"started_at, counts for nothing, and a check with no earlier run of ci-ok's reads case absent: a " +
+			"check names the job or the test target that proves it, and ci-ok, which judges every job of its " +
+			"run, names neither. Within one suite, a " +
 			"run whose start, end and conclusion equal those of a run of its name with a lower id (GitHub's copy " +
 			"of a job that a partial re-run did not run) counts for nothing, where the suite's recorded attempts " +
 			"allow it: c such runs, the first in attempt s, are one job's run and its copies only where no other " +

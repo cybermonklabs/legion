@@ -466,13 +466,14 @@ export const CHECK_CI_CASES_ENDED = [
 
 /** The cases of such a check whose job has not ended at the head, whose end could not be read, or
  *  whose runs ended and give no one outcome: its run has not concluded, no run of its name that can
- *  prove the check is on the head (a run of ci-ok's that started at or after 2026-12-19T02:00:00Z,
- *  from when a pull request's run tests nothing, counts as none), no head is held to read at,
- *  GitHub did not answer, a result of the job named no repository that could be resolved, the
- *  read had not started when its batch's bound ended, or the runs of its name at the head ended and
- *  give no one outcome (ambiguous): runs of two or more workflow files, runs one suite's recorded
- *  attempts cannot tell apart, or two suites of one workflow file that give two outcomes, so no
- *  rule of Dispatch's selection decides. Generated into Go as `contracts.CheckCICasesNotEnded`. */
+ *  prove the check is on the head (a run of ci-ok's that started at or after 2026-12-19T02:00:00Z
+ *  counts as none, since a check names the job or the test target that proves it, and ci-ok, which
+ *  judges every job of its run, names neither), no head is held to read at, GitHub did not answer,
+ *  a result of the job named no repository that could be resolved, the read had not started when
+ *  its batch's bound ended, or the runs of its name at the head ended and give no one outcome
+ *  (ambiguous): runs of two or more workflow files, runs one suite's recorded attempts cannot tell
+ *  apart, or two suites of one workflow file that give two outcomes, so no rule of Dispatch's
+ *  selection decides. Generated into Go as `contracts.CheckCICasesNotEnded`. */
 export const CHECK_CI_CASES_NOT_ENDED = [
   "not_completed",
   "absent",
@@ -486,8 +487,9 @@ export const CHECK_CI_CASES_NOT_ENDED = [
 /** `check.state_changed`: the state of one `before_merge` check at one head, appended on the
  *  **check's** issue by the system actor `dispatch-check-states` each time that state changes. The
  *  head is open, or one an open pull request has left (a former head, which keeps its states while
- *  that pull request is open, since its tester may have tested it); `pull_requests` names the open
- *  pull requests at the head, or that were at it.
+ *  that pull request is open, since its tester may have tested it); `head` is its full commit id
+ *  as GitHub names it, 40 lowercase hex digits in a SHA-1 repository and 64 in a SHA-256 one, and
+ *  `pull_requests` names the open pull requests at the head, or that were at it.
  *  `checks` is the head's whole set of checks. In the set form `check`, `check_version` and
  *  `state` are null: it tells a head's set of checks where no check's own event tells it (a head
  *  with no check, a check removed). `check_artifact_id` is null where the issue has no
@@ -508,7 +510,7 @@ export const CheckStateChangedEventPayloadSchema = z
     issue: z.string(),
     check_artifact_id: z.string().nullable(),
     repo: z.string(),
-    head: z.string(),
+    head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
     pull_requests: z.array(z.number().int()),
     checks: z.array(z.string()),
     check: z.string().nullable(),

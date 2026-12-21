@@ -360,7 +360,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	h.bare = filepath.Join(serverRoot, owner, name+".git")
-	if err := os.Symlink(filepath.Join(serverRoot, "o", "r.git"), h.bare); err != nil {
+	if err := os.Symlink(h.origin.Repository(), h.bare); err != nil {
 		t.Fatal(err)
 	}
 	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}

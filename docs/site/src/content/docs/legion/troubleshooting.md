@@ -1633,7 +1633,10 @@ The merge ends the merger's work, and the issue then stands in `verifying`, whic
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
-When that report has stood past `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and how long they have stood, and sends the worker nothing, because a background job can hang.
+When the session has reported that work running for longer than `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and since when it has reported the work running, and sends the worker nothing, because a background job can hang.
+The daemon counts from the first report of the stretch: every report since has said work runs.
+A session reports at the end of every turn and whenever what it reads changes, so its newest report is often minutes old while one job runs for hours; those reports do not start the count again.
+A report that nothing runs ends the stretch, and the next report of running work starts a new one, with a notice of its own once it too has run past the bound.
 The architect reads what the session says it is waiting on and decides.
 The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
@@ -1764,7 +1767,8 @@ The daemon does not send a phase task while another non-architect claim of the s
 A prompt on its way to any other claim of that issue there also holds adoption.
 An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
 An architect's send in flight and any background work that the architect reports still hold adoption.
-A claim's agent works in the copy of the last phase task whose prompt it took, and its turns and jobs stay there after that task ends.
+A claim's agent works in the copy of the last phase task whose prompt it took, and its turns stay there after that task ends.
+Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
 Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
 So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
 
@@ -1776,7 +1780,7 @@ The daemon queues no further turn-hold notice for that delivery while the task r
 The notice does not release the hold.
 After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
 
-The daemon holds adoption while a live claim of the issue that may work in that copy, and that still works the issue's current run, reports background work running, and while the waiting claim itself reports it, in any copy.
+The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
 The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
 A worker whose step has ended, or that works no step of the issue's current run, holds no adoption with its background work, whatever its session reports.
 A worker in its retro, beside the merge or after it, holds no adoption with its background work; its turns still hold.
@@ -1784,14 +1788,22 @@ A worker that handed off while a subagent or job of its own still writes in the 
 The adoption runs under it, so what it writes after the adoption lands in the next role's commit, under that role's App, and the next role starts on a tree that still changes.
 A job such as a watcher can run for as long as its session lives, and its report would otherwise hold every later phase task of the issue with no end.
 Its turns still hold adoption, and the end of each of them lets the held task go.
+The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
+When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
+From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
+The daemon keeps these copies in memory, for the claim's process.
+The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
+A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
 A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
 After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
 
-When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
-It uses the stored report time, including after a daemon restart.
+When the holding claim's session has reported background work running for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
+The daemon counts from the first report of the stretch: every report since has said work runs, so a session that reports at the end of every turn does not start the count again.
+A report that nothing runs ends the stretch, and so does a new launch of the claim.
+The daemon stores the start of the stretch with the report, so a daemon restart keeps the count.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.
 
@@ -2162,6 +2174,15 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   An end names no `delivery=` though its start named one when an answer took the task back during
   the turn (a busy answer, a refusal, or a prompt that ran no turn): the turn was another input's,
   and the task is sent again at its end.
+  When Oh My Pi begins a new run while the daemon still holds the earlier turn open (no
+  `agent_end` for it reached the daemon: a background job's wake or a queued follow-up started the
+  next run), the daemon writes an end with `endRead=false` for the earlier turn and a start with
+  `inOpenTurn=true` for the new run. The claim stays `working` and nothing else changes; the new
+  run's own end closes the pair. Neither line names a `delivery=`: the new run confirmed no task.
+  A start that names a delivery is the shim's replay of the running turn's start, answering a
+  send of its task again, and writes neither line.
+  A claim a daemon restart restored in a turn writes neither line for its first start, which may
+  be the start of the turn the earlier daemon recorded.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
   prompt of the task made moot while the send was still starting, marking or adopting the working
@@ -3080,6 +3101,8 @@ tells nothing: that completion decides the issue.
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.
   An ordinary fact that wrote records the pass reads, the release of a boot catch-up hold, and a task confirmation (`intake.TaskConfirmed`, whatever it wrote), owe a pass and run none.
+  A fact whose settle writes a phase worker's start that waits for a slot of an issue holding none, such as the start of a parent back from its children, owes a pass too, even where it ran its own: that pass judged the line before the start was written.
+  A fact owes one pass however many of these reasons it has.
   The daemon then applies one owed pass as a fact of its own, which writes this line with `fact` `intake.OwedPass` and `owed` true, once the rest since the last pass of any kind ended has passed: twice the summed `duration` of every pass that began since the last rest ran out, owed or not, and never less than two seconds.
   So an issue that a fact made ready is admitted within one rest and one pass of the fact.
   A fact that keeps its own pass, such as the controller tick, the boot or a rank read, writes the line with its own type (`intake.ControllerTick`, `intake.DaemonBooted`, `intake.RankDecisionRead`) and `owed` false.
