@@ -23,7 +23,7 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
 - **Your task.** The daemon assigns it. The lines outside the fence of backticks are the daemon's. The text inside the fence is the owner's task text. When you start it, read its decisions: `dispatch api --path /api/v1/issues/<issue>/comments` lists the comments on your task's `plan_task` block (`anchor.quote`, with their replies) and those that mention your role (`mentions[].target`). Follow those of the issue's architect. Where one differs from the task's text, the later one applies.
 - **Your session outlives your step.** A completed step ends the assignment, not the session, and later work on the issue returns to it.
 - **Wakes, not polls.** Legion wakes you for each event, such as CI that settles on your head. Do not poll or sleep. A skipped check ran nothing. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure; the run that the hold's end starts replaces it. A `ci-ok` from a draft's run tested nothing either.
-- **Checks that hold only the merge.** `merge-window`, `merge-bot`, and `Dispatch verification` are merge-only checks, not CI evidence.
+- **Checks that hold only the merge.** These Dispatch check runs are merge-only checks, not CI evidence: `merge-window` (also named `Legion merge order`), `merge-bot`, and `Dispatch verification` (also named `Legion verification`).
   Do not wait for them before a handoff, verdict, or acceptance, even when GitHub requires them.
   A missing, queued, running, or failed merge-only check is not a defect in the change.
   No role reruns it, fixes code for it, or sends work back because of it.

@@ -174,6 +174,9 @@ The architect verifies that the base contains every child merge that check needs
 A child's own pass is not parent evidence.
 The architect's parent-evidence procedure sends insufficient evidence to a preceding tester, else a preceding reviewer.
 With neither preceding role, implementation only integrates the required base, and the architect independently decides the checks afterward.
+In acceptance, each named pull request uses the checks that name its head branch in `branches`.
+If no check names that branch, it uses the checks without `branches`.
+The architect reads the selected `before_merge` results at that pull request's recorded head.
 The scratch evidence merge creates no general trigger to merge the base onto the issue branch.
 If the parent already merged, no backward move is needed merely for its last round.
 Independent evidence must still satisfy each check's current placement rules.
@@ -844,9 +847,9 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
 bypasses none of them and waits for a review only a person can give.
-`merge-window`, `merge-bot`, and `Dispatch verification` hold only the merge.
+The Dispatch check runs `merge-window` (also named `Legion merge order`), `merge-bot`, and `Dispatch verification` (also named `Legion verification`) hold only the merge.
 They are not CI evidence and do not hold an implementation handoff, a test or review verdict, or acceptance.
-Before a native merge or enqueue, the merger reads the newest run of each required `merge-window` or `Dispatch verification` check.
+Before a native merge or enqueue, the merger reads the newest run of each required merge-only check under the exact name the base requires.
 It reads each run from the App the base names for that check, or from any App if the base names none.
 If the merger cannot read a pass, it waits to merge or enqueue. An advisory verdict or cap adds no gate.
 The hold does not stop the merger from resolving a confirmed conflict or acting on a failed required CI check.
