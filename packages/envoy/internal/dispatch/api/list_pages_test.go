@@ -63,7 +63,7 @@ var (
 	// listPagesTemplate is the corpus of every test here but the agents rows'.
 	listPagesTemplate = &seededTemplate{key: "the list pages' corpus (listseed.TestSizes)", sizes: listseed.TestSizes}
 	// rosterTemplate is the corpus of the roster's rows here and of the kept values' tests
-	// (agents_projection_test.go, unread_counter_test.go, comment_anchor_column_test.go): a roster
+	// (agents_projection_test.go, unread_counter_test.go, comment_anchor_artifacts_test.go): a roster
 	// small enough that each row's stand-in listener answers it whole.
 	rosterTemplate = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
 )
