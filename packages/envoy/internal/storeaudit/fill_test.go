@@ -143,7 +143,8 @@ func (c *cluster) apply(t *testing.T, acc *runAccount, named []string) ([]reconc
 // runMakers starts each of runs, makers with the switch unset, on acc under a calloutd of their
 // own in that account, waits for each to reach its serving point (or to exit, where it has
 // none), and stops them and their calloutd: the run's own calloutd then starts with none of their
-// connections in its read (Decision 7).
+// connections in its read (Decision 7). It answers what each did, with each line of its output
+// that names a store (the session listener's own line among them).
 func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount, runs []run) []string {
 	t.Helper()
 	tokens := filepath.Join(t.TempDir(), "tokens")
@@ -189,8 +190,12 @@ func (c *cluster) runMakers(t *testing.T, list storesites.List, acc *runAccount,
 			t.Errorf("the maker %s reached no serving point on %s:\n%s", l.name, acc.name, s.Output.String())
 		}
 	}
-	for _, s := range starts {
+	stores := storeNames(list)
+	for i, s := range starts {
 		s.stop(t)
+		for _, line := range namingLines(s.Output.String(), stores) {
+			did = append(did, launches[i].name+": "+line)
+		}
 	}
 	return did
 }
