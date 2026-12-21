@@ -2334,8 +2334,8 @@ check "the ordinary run's environment holds the commit, for the test that inheri
 check "the leg resolved the release once in all, in prepare" \
   "$(is "$(grep '^dispatch-build-prepare.sh' <<<"$script_calls")" "dispatch-build-prepare.sh resolve previous")"
 
-new_case "a second prepare in one runner temporary directory leaves the second's line alone in the record"
-select_leg test-x86_64 1 "[\"$newest_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
+new_case "a second prepare in one runner temporary directory leaves the second's lines alone in the records"
+select_leg test-x86_64 1 "[\"$newest_test\", \"$smoke_test\"]" '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
 export STUB_INHERITS=$inherits_all STUB_NEWEST_RELEASE=$newest_sha
 leg prepare test-x86_64 1
 check "the first prepare exits 0" "$(is "$status" 0)"
@@ -2345,6 +2345,8 @@ leg prepare test-x86_64 1
 check "the second prepare exits 0" "$(is "$status" 0)"
 check "the record holds the second prepare's line and no line of the first" \
   "$(is "$(cat "$temp/leg/newest-release")" "DISPATCH_NEWEST_RELEASE_COMMIT=$second_sha $newest_test")"
+check "the image record holds the second prepare's line and no line of the first" \
+  "$(is "$(cat "$temp/leg/images")" "ENVOY_SMOKE_IMAGE=$smoke_tag $smoke_test")"
 
 new_case "a part with no test that inherits DISPATCH_NEWEST_RELEASE_COMMIT resolves no release and writes no repository variable"
 select_leg test-x86_64 1 '["//:pass_test"]' '[]' '.legs["test-x86_64"]["1"].bun_checkout = true'
