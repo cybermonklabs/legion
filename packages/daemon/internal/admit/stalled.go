@@ -866,10 +866,11 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. An entry that waits on another issue or
-//     needs a row while the ceiling is full cannot move through this term, and neither can a new
-//     run that no decision ranks while a fresh rank read is due, nor one of a line Dispatch
-//     serves no delivery-rank route for, since the promotion starts none (promotable). A new
-//     run the last decision ranks can, current or not, and so can a run that continues.
+//     on its worker's declared wait, or a new run that needs a row while the ceiling is full,
+//     cannot move through this term, and neither can a new run that no decision ranks while a
+//     fresh rank read is due, nor one of a line Dispatch serves no delivery-rank route for, since
+//     the promotion starts none (promotable). A new run the last decision ranks can, current or
+//     not, and so can a run that continues.
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already

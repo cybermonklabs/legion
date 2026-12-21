@@ -965,14 +965,15 @@ func (a *operation) oweWritten(ctx context.Context) {
 
 // passForEndedWait is the pass rule (Apply) for a fact that owes its pass for a record it wrote
 // (oweWritten, factRun.wrote), asked once every handler of the fact has written: whether one of
-// the issues the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored) ends a
-// recorded run's wait, which record.Store.WaitsEndedBy states and finds by key, with no read of
+// the issues the fact wrote or mirrored (record.IssuesWritten, record.IssuesMirrored), or whose
+// record a wait fact named (record.IssueRecordsSince), ends a recorded run's wait, which
+// record.Store.WaitsEndedBy states and finds by key, with no read of
 // the project's live records, under the phases where the pass's own rule keeps a slot
 // (workflow.Engine.SlotRule). Where one does, Apply runs the pass in the fact's own transaction
 // and owes none, since nothing else in that fact gives the run its row back: the pass resumes an
 // answered root on its permit (promoteHolds), gives a run its row back (restoreContinuations),
 // takes a parent back from awaiting_children (childrenWaits) and releases the closed issue's own
-// row (releaseSlots). A fact that wrote or mirrored no issue makes no read.
+// row (releaseSlots). A fact that names no such issue makes no read.
 func (a *operation) passForEndedWait(ctx context.Context, tx pgx.Tx, fact intake.Fact) (bool, error) {
 	keys := append(record.IssuesWritten(ctx), record.IssuesMirrored(ctx)...)
 	switch fact.(type) {

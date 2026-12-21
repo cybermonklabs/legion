@@ -330,8 +330,9 @@ func (s *server) replayForceStartDecision(w http.ResponseWriter, r *http.Request
 // forceStartPublisher is the writer of a Force start decision PUT and the decision its body
 // carries, once that writer is held to the route's one rule: the broker-proven Legion daemon of the
 // issue's own project (ownProjectDaemon). It answers the refusal itself, and false, for a caller
-// that does not resolve or names a session it may not act as, an issue no one has, and any other
-// writer, 403 ROLE_HOLDER_FORBIDDEN. It is the one check of the rule ahead of the write's
+// that does not resolve or names a session it may not act as; for an issue no one has, or one of a
+// private project, 404 ISSUE_NOT_FOUND, so a writer it refuses cannot tell the two apart; and for
+// any other writer, 403 ROLE_HOLDER_FORBIDDEN. It is the one check of the rule ahead of the write's
 // transaction: gateForceStartPublisher makes it for a keyed request before the keyed layer reads
 // the key, and putForceStartDecision for every request, an unkeyed one among them.
 // storeForceStartDecision holds the writer to ownProjectDaemon again under the issue's owner lock,
@@ -361,7 +362,6 @@ func (s *server) forceStartPublisher(w http.ResponseWriter, r *http.Request) (is
 	if project != "" && ownProjectDaemon(writer, project) {
 		return writer, input, true
 	}
-	// The decision route must not reveal a private issue to a caller who cannot publish for it.
 	if project == "" || private {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return issueWriter{}, input, false

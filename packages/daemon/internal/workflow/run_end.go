@@ -139,8 +139,8 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 }
 
 // StartTargetFact isolates a tentative start from the surrounding fact. The caller runs it under
-// a store savepoint, so a refusal discards both the writes and the isolated bookkeeping. A root's
-// re-admission may return members of its own tree; a write outside that tree is an error.
+// a savepoint (pg.Savepoint), so a refusal discards both the writes and the isolated bookkeeping.
+// A root's re-admission may return members of its own tree; a write outside that tree is an error.
 // The workflow core materializes the handed starts and ends over runs before verify proves the
 // start, but no general settlement releases held parents or hands agents to other work.
 func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, start, verify func(context.Context, pgx.Tx) error) error {
