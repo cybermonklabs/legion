@@ -13,14 +13,15 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// The listener must support this wire value. Spell it on the test side so the
-// unmounted listener can compile and return its own missing-kind diagnostic.
+// Spell the wire value independently of the server's constant.
 const readTypeSocketKind = "read_type"
 
 func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
@@ -168,6 +169,67 @@ func TestAgentSocketReadTypeGrantsNothing(t *testing.T) {
 		}
 	}
 	assertBoundaries()
+}
+
+// Check the issue's underlying access rule on either side of the schema call,
+// independently of the leased route tested by TestAgentSocketReadTypeGrantsNothing.
+func TestAgentSocketReadTypeLeavesPrivateIssueAuthorityUnchanged(t *testing.T) {
+	t.Parallel()
+	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	const title = "X2 private issue authority control"
+	const text = "X2 private document authority control"
+	issue := createInteractionIssue(t, mux, "VAULT", title, text)
+	seedMember(t, db, deps, "bob", "full", "")
+	seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	client := readTypeSocketClient(t, served)
+	bob := readTypeSocketClaim(t, client, mux, "bob")
+	assertVisible := func(phase, login string, want bool) {
+		t.Helper()
+		viewer, err := access.Resolve(t.Context(), db.Pool, model.BrowserActor(login))
+		if err != nil {
+			t.Fatalf("%s: resolve %s: %v", phase, login, err)
+		}
+		var visible bool
+		err = db.Pool.QueryRow(t.Context(), `select `+access.IssueProjectClause("$1::text", "$2"),
+			issue.Key, access.VisibilityArgument(viewer)).Scan(&visible)
+		if err != nil || visible != want {
+			t.Fatalf("%s: %s sees private issue = %t, %v; want %t", phase, login, visible, err, want)
+		}
+	}
+	assertBoundaries := func(phase string, call int) {
+		t.Helper()
+		assertVisible(phase, "alice", true)
+		assertVisible(phase, "bob", false)
+		readTypeSocketRefusal(t, client, agentwire.CallRequest{Run: bob.ID, LeaseToken: bob.LeaseToken,
+			Kind: agentwire.KindRoute, Tool: "dispatch_issue_update", Step: 1, Call: call, Row: &agentwire.PlanRow{Plan: 1, Row: 0},
+			Arguments: readTypeSocketArgs(t, map[string]string{"issue": issue.Key, "title": "must not land"})}, agentwire.CodeWriteNotApproved)
+		var storedTitle string
+		if err := db.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue.Key).Scan(&storedTitle); err != nil || storedTitle != title {
+			t.Fatalf("%s: private issue title = %q, %v; want %q", phase, storedTitle, err, title)
+		}
+	}
+	assertBoundaries("before read_type", 1)
+	for _, kind := range []string{"issue", "document"} {
+		schema, body := readTypeOverSocket(t, client, bob, kind)
+		if schema.Type != kind || len(schema.Fields) == 0 {
+			t.Fatalf("schema call did not return the installed %s schema: %+v", kind, schema)
+		}
+		for _, marker := range []string{title, text, issue.Key, issue.PrimaryArtifactID} {
+			if bytes.Contains(body, []byte(marker)) {
+				t.Errorf("%s schema contained private instance marker %q", kind, marker)
+			}
+		}
+	}
+	_, unknown := readTypeOverSocket(t, client, bob, "not_an_installed_type_x2")
+	_, privateKey := readTypeOverSocket(t, client, bob, issue.Key)
+	if !bytes.Equal(privateKey, unknown) {
+		t.Errorf("unknown-type reply distinguished the private issue key from a nonexistent type: %s", privateKey)
+	}
+	assertBoundaries("after read_type", 2)
+	seedExec(t, db, "give Bob real access to VAULT", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('VAULT', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	assertVisible("after an explicit grant", "bob", true)
 }
 
 func TestAgentSocketReadTypeRefusesInvalidAuthority(t *testing.T) {
