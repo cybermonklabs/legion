@@ -3,13 +3,15 @@ body: |-
   The workspace read that a pod update round and the idle release make counts a side head the
   clone made as work: a visible head that no working copy and no bookmark reaches, such as a role's
   change left behind by `jj new <base>`, with its unpushed ancestors. It also counts a commit held
-  only by a local tag: a local tag is not evidence that origin holds its target. A failed read of
-  origin's known tag targets fails the workspace read rather than answering clean. A commit that
-  an origin fetch left visible after a branch was rewritten or deleted still counts for nothing
-  in the ordinary read: origin's refs reached it at the jj operation that brought it in. A
-  successful reader affirms that it counted side heads. When an older reader answers clean
-  without that affirmation, the daemon asks the same pod's launcher for its all-head read. If it
-  cannot make that read, the read fails; the existing release and replacement rules decide whether
+  only by a local tag: a local tag is not evidence that origin holds its target. Issue pods do not
+  fetch origin tags by default. A tag fetched into the clone with Git can keep the pod if the
+  daemon cannot confirm the commit within its live check of origin, which shares a 100-head limit
+  with the supplied merged heads. A failed query of jj's known origin tags fails the workspace
+  read. A commit that an origin fetch left visible after a branch was rewritten or deleted still
+  counts for nothing in the ordinary read if origin's refs reached it at the jj operation that
+  brought it in. A successful reader affirms that it counted side heads. When an older reader
+  answers clean without that affirmation, the daemon asks the same pod's launcher for its all-head
+  read. If it cannot make that read, the read fails; the existing release and replacement rules decide whether
   the pod stays. The fallback can keep commits a fetch left visible. The wake task of a release
   says what may go with the pod in the same words as the plugin's notice.
 time: 2026-12-20T21:05:07Z

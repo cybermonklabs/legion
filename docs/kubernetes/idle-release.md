@@ -351,7 +351,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 So a Kubernetes step that keeps failing after the commit, such as the delete of a role Secret or of the Sandbox, stops the issue.
 Fix the cluster first.
-When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue after its workspace read found no unpushed work; its roles resume in the same sessions at the next wake`, and every row the release held runs.
+When the runtime's step succeeds, the next attempt of the teardown finishes the release, the daemon logs `outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake`, and every row the release held runs.
 A record of the release that the database keeps refusing stops the issue until the teardown's first attempt at or past 15 minutes after the mark, with no step by hand: that attempt gives up on the record, finishes, and then logs the ERROR line that the steps of a release above name.
 
 If the step cannot succeed, end the release by hand.
@@ -396,8 +396,7 @@ Such a release arms no backstop, and it leaves the issue's wake marks and the op
 
 What the read counts is every commit under a working copy, a local bookmark, a local tag or a side head the clone made that no branch or tag on origin reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
 A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
-A commit with no change and no description counts for nothing, and so does a commit that a branch or tag on origin reaches:
-it is on GitHub, and the next pod's workspace fetch brings it back.
+A commit with no change and no description counts for nothing, and so does a commit that an origin branch or a tag known to be on origin reaches.
 So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
 An otherwise-unreferenced commit that an origin fetch left visible after origin rewrote or deleted its branch does not count: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
 An older pod's reader can answer the ordinary read without counting side heads.
@@ -406,7 +405,9 @@ That read also counts commits a fetch left visible, so it can keep a pod for tho
 If the launcher cannot affirm the all-head read, the read fails. A release that would delete the disk keeps the pod, while a release that retains its volume follows the retained-volume rule described above.
 jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
 A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
-So where jj lists work, the read also asks Git, which reads each commit's parents from the commit itself, and leaves out each listed commit that an origin branch, an origin tag or a merged head reaches in Git (`lessGitReaches`, `internal/workspace/work.go`). The read asks jj for the origin tag targets and fails if that query fails; a local tag alone does not prove that origin holds its target.
+Where jj lists work, Git reads each commit's actual parents and leaves out work reached by origin branches, origin tag targets recorded by jj or merged heads (`lessGitReaches`, `internal/workspace/work.go`).
+If the jj query for origin tag targets fails, the read fails.
+Issue pods do not fetch origin tags by default, so a tag a role fetches into the clone with Git can still count as local work until the daemon's [bounded live check of origin](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) confirms it.
 Where the clone has a `.git/shallow` and work is still listed, the read checks that Git holds the whole history `origin`'s refs reach; where Git lacks part of it, the read fails, naming `git fetch --unshallow origin` in the clone, and the release declines as for any read that failed (`historyWhole`).
 The wake task of a release and the plugin's recreated-workspace notice say so in the same words (`internal/workflow/workspace-after-release.txt`).
 The daemon sends the read the final head of each of the issue's merged pull requests that the issue's record names (`store.Store.MergedHeads`): the merge snapshot's head, the head a start of a next change was written with, in a queued start or in a claim's pending task, and the head of each task's pull request that merged.

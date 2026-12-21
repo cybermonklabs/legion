@@ -22,14 +22,10 @@ import (
 // legion/<workIssue>, which the pod's clone tracks.
 const workIssue = "INFRA-945"
 
-// The read answers whether the issue workspace holds work that no branch or tag on origin holds,
-// read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
-// clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
-// that clone. Each subtest makes one state of the workspace with the command a role runs and
-// checks that the shim counts work: a commit under a working copy, a local bookmark or a side head
-// a role left that origin does not hold, or a change in the working copy, where a commit with no
-// change and no description is no work, and a commit a fetch left visible is not counted. The read
-// is the shim's own: Oh My Pi reads nothing of it.
+// The real shim reads an issue workspace with real jj. Legion's clone keeps unreachable commits,
+// so the read must distinguish locally made side heads from heads that a fetch left visible.
+// A local tag alone does not prove that origin holds its target: the pod can import a fetched
+// Git tag without jj recording the remote that supplied it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	useCommandBudget(t)
 	for _, fixture := range []struct {
@@ -136,7 +132,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			}
 			return []string{head}
 		}},
-		{name: "14 a side head held by an origin tag is no work", make: func(f *workFixture) []string {
+		{name: "14 a side head held by a tag jj fetched from origin is no work", make: func(f *workFixture) []string {
 			head := f.sideHead()
 			f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
 			f.jj(f.clone, "git", "fetch", "-R", f.clone)
@@ -155,6 +151,23 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.requireVisibleHead(head, "the commit the local tag left")
 			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
 				f.t.Fatalf("origin already reaches the local-only commit %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "16 a Git tag fetched under the pod's no-tag policy is still work to the shim", make: func(f *workFixture) []string {
+			f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "remotes.origin.fetch-tags", "~*")
+			f.git(f.clone, "config", "remote.origin.tagOpt", "--no-tags")
+			tree := f.git(f.remote, "rev-parse", "main^{tree}")
+			head := f.git(f.remote, "commit-tree", tree, "-p", "main", "-m", "archived work")
+			const tag = "refs/tags/archive/fetched-with-git"
+			f.git(f.remote, "update-ref", tag, head)
+			f.git(f.clone, "fetch", "--quiet", "origin", tag+":"+tag)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the fetched tag does not reach %s: %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("jj unexpectedly recorded the Git-fetched tag as origin's: %q", got)
 			}
 			return []string{head}
 		}},

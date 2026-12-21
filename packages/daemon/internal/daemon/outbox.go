@@ -6302,7 +6302,7 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		case wrote:
 			// A release that stops live roles reaches teardown only after its workspace check
 			// found no work (store.IssueRelease).
-			r.log.Info("outbox: released the idle pod of an issue after its workspace read found no unpushed work; its roles resume in the same sessions at the next wake",
+			r.log.Info("outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
 				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation)
 		}
 	}
