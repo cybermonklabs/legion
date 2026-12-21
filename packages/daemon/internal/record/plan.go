@@ -84,6 +84,13 @@ func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || sta
 // StepsPassed says that the task finished its own steps, whether or not it is attested.
 func (state TaskState) StepsPassed() bool { return state == TaskPassed || state == TaskDone }
 
+// CanChangeSteps says whether a later version of the plan may change the steps of a task in state:
+// not while it runs or is held, once its own steps passed, or once it left the plan. A version
+// carries such a task's steps as registered.
+func (state TaskState) CanChangeSteps() bool {
+	return !state.RunningOrHeld() && !state.StepsPassed() && state != TaskLeft
+}
+
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
@@ -597,6 +604,20 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 		return sinks[0], true
 	}
 	return "", false
+}
+
+// CarriesMergingTask says whether p holds task as the task that merges (MergingTask) with steps no
+// later version may change (TaskState.CanChangeSteps). A nil plan carries none.
+func (p *StoredPlan) CarriesMergingTask(task string) bool {
+	if p == nil {
+		return false
+	}
+	merging, ok := p.MergingTask()
+	if !ok || merging != task {
+		return false
+	}
+	held, _ := p.TaskOf(merging)
+	return !held.State.CanChangeSteps()
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,

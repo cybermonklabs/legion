@@ -205,8 +205,13 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
 	// and the answer holds task IDs. The check gives the reasons in order, capped per kind.
-	// A task with only a final-acceptance refusal needs the workflow's locked task-state read.
-	refusals, finalAcceptance := plan.RegistrationRefusals(given, s.deployment)
+	// A plan whose one reason is a missing final acceptance goes to the workflow's locked read of
+	// the plan in force. A plan refused for another reason names that reason only for a task the
+	// plan in force, read here, does not carry; a race with that read changes only the reasons.
+	refusals, finalAcceptance := plan.RegistrationRefusals(given, s.deployment, func(task string) bool {
+		stored, err := s.planInForce(r.Context(), req.Issue, generation)
+		return err == nil && stored.CarriesMergingTask(task)
+	})
 	if len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
@@ -265,16 +270,22 @@ func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, ge
 // of the highest version there (record.Store.Plan), read in one short read-only transaction
 // (store.ReadOnly); nil where the generation holds no plan.
 func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, error) {
+	stored, err := s.planInForce(ctx, issue, generation)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	return &stored.Version, nil
+}
+
+// planInForce is the plan in force of issue at generation (record.Store.Plan), read in one short
+// read-only transaction (store.ReadOnly); nil where the generation holds no plan.
+func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
 	if s.pool == nil || s.records == nil {
 		return nil, errors.New("record dependencies are unavailable")
 	}
 	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
-		func(ctx context.Context, tx pgx.Tx) (*record.PlanVersion, error) {
-			stored, err := s.records.Plan(ctx, tx, issue, generation)
-			if err != nil || stored == nil {
-				return nil, err
-			}
-			return &stored.Version, nil
+		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+			return s.records.Plan(ctx, tx, issue, generation)
 		})
 }
 

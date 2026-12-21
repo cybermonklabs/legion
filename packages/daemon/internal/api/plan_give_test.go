@@ -671,12 +671,16 @@ func TestAWaitingMergeTaskInAStoredPlanStartsWithoutFinalAcceptance(t *testing.T
 func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
 	const legacy = "implementer reviewer"
 	const compliant = "implementer reviewer acceptance:owner"
+	acceptance := PlanReason{Task: "a", Reason: "task a merges, so its last step must be acceptance:owner."}
+	// taken is a role block whose name Legion defines, a second refusal that changes no task.
+	taken := dispatch.DocumentBlock{ID: "reviewer", Type: plan.RoleBlockType, Attributes: map[string]string{"type": "testing"}, Text: "Check."}
 	for _, tc := range []struct {
-		name     string
-		state    record.TaskState
-		version  int
-		steps    string
-		wantCode int
+		name      string
+		state     record.TaskState
+		version   int
+		steps     string
+		roleTaken bool
+		wantCode  int
 	}{
 		{name: "first give", version: 1, steps: legacy, wantCode: http.StatusConflict},
 		{name: "same version in force", state: record.TaskWaiting, version: 1, steps: legacy, wantCode: http.StatusOK},
@@ -684,6 +688,9 @@ func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
 		{name: "waiting task gains acceptance", state: record.TaskWaiting, version: 2, steps: compliant, wantCode: http.StatusOK},
 		{name: "carry the running task", state: record.TaskRunning, version: 2, steps: legacy, wantCode: http.StatusOK},
 		{name: "carry the done task", state: record.TaskDone, version: 2, steps: legacy, wantCode: http.StatusOK},
+		{name: "waiting task beside another refusal", state: record.TaskWaiting, version: 2, steps: legacy, roleTaken: true, wantCode: http.StatusConflict},
+		{name: "carried running task beside another refusal", state: record.TaskRunning, version: 2, steps: legacy, roleTaken: true, wantCode: http.StatusConflict},
+		{name: "carried done task beside another refusal", state: record.TaskDone, version: 2, steps: legacy, roleTaken: true, wantCode: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
@@ -691,7 +698,11 @@ func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
 				w.seedMergeWithoutAcceptance(t, tc.state)
 			}
 			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", legacy))
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
+			if tc.roleTaken {
+				w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps), taken)
+			} else {
+				w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
+			}
 			before := testdb.TableRows(t, w.h.store.Pool())
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, tc.version)
 			if answer.Code != tc.wantCode {
@@ -699,7 +710,17 @@ func TestRegisterPlanChecksFinalAcceptanceWhenTheTaskCanChange(t *testing.T) {
 			}
 			changed := testdb.ChangedTables(before, testdb.TableRows(t, w.h.store.Pool()))
 			if tc.wantCode == http.StatusConflict {
-				assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "task a merges, so its last step must be acceptance:owner."})
+				if tc.roleTaken {
+					var refusal PlanRefusal
+					decodeInto(t, answer, &refusal)
+					named := slices.Contains(refusal.Reasons, acceptance)
+					other := slices.ContainsFunc(refusal.Reasons, func(r PlanReason) bool { return r.Task == "" })
+					if refusal.Code != "PLAN_REFUSED" || !other || named != (tc.state == record.TaskWaiting) {
+						t.Fatalf("register_plan version 2 of a %s task = %+v, want the role's refusal and the acceptance reason only where the version can change a", tc.state, refusal)
+					}
+				} else {
+					assertPlanRefused(t, answer, acceptance)
+				}
 				if len(changed) != 0 {
 					t.Fatalf("refused give changed the rows of %q", changed)
 				}

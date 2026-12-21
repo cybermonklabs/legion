@@ -410,7 +410,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
-		if canChangePlanTaskSteps(state) {
+		if state.CanChangeSteps() {
 			given.changed = append(given.changed, id)
 			continue
 		}
@@ -441,24 +441,14 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 }
 
 // finalAcceptanceRefusal is fact's refusal of its merging task for the task's final step
-// (plan.RegistrationRefusals), or nil where stored holds that task as the task that merges and
-// its steps can no longer change (canChangePlanTaskSteps): a plan registered before the rule runs
-// to its end as registered, while a version that can change the task must give it the step.
+// (plan.RegistrationRefusals), or nil where stored carries that task
+// (record.StoredPlan.CarriesMergingTask): a plan registered before the rule runs to its end as
+// registered, while a version that can change the task must give it the step.
 func finalAcceptanceRefusal(fact intake.PlanGiven, stored *record.StoredPlan) *plan.Refusal {
-	missing := fact.FinalAcceptanceRefusal
-	if missing == nil || stored == nil {
+	if missing := fact.FinalAcceptanceRefusal; missing != nil && !stored.CarriesMergingTask(missing.Task) {
 		return missing
 	}
-	if merging, ok := stored.MergingTask(); ok && merging == missing.Task {
-		if task, _ := stored.TaskOf(merging); !canChangePlanTaskSteps(task.State) {
-			return nil
-		}
-	}
-	return missing
-}
-
-func canChangePlanTaskSteps(state record.TaskState) bool {
-	return !state.RunningOrHeld() && !state.StepsPassed() && state != record.TaskLeft
+	return nil
 }
 
 // mergeMovedFromRunning is the refusal of next where it moves the merge away from the task of
@@ -1040,7 +1030,7 @@ func versionAttestationRefusals(tasks []plan.Task, effectiveStepRows []record.Pl
 				}
 				held.Done[task.Task] = true
 			}
-			if !canChangePlanTaskSteps(task.State) {
+			if !task.State.CanChangeSteps() {
 				if held.Unchangeable == nil {
 					held.Unchangeable = map[string]bool{}
 				}

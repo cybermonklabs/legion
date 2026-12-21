@@ -26,18 +26,30 @@ func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
 
-// RegistrationRefusals is Refusals for register_plan, except that a plan whose one reason is its
-// merging task's missing final acceptance:owner gets that reason back as finalAcceptance instead:
-// the workflow judges it against the plan in force, which can hold that task with steps that no
-// later version may change.
-func RegistrationRefusals(p Plan, d Deployment) (immediate []Refusal, finalAcceptance *Refusal) {
-	var supported reasons
-	supportReasons(p, d, &supported)
+// RegistrationRefusals is register_plan's check, Refusals but for the reason that the merging
+// task's last step is not acceptance:owner. Where that is the plan's one reason, it comes back as
+// finalAcceptance alone, for the workflow to judge against the plan in force under the fact lock.
+// Where another reason refuses the plan, immediate holds every reason in its place but that one for
+// a task that carried says the plan in force holds with steps no later version may change.
+func RegistrationRefusals(p Plan, d Deployment, carried func(task string) bool) (immediate []Refusal, finalAcceptance *Refusal) {
+	var others reasons
+	missing := ""
+	supportReasons(p, d, &others, func(task string) bool {
+		if missing == "" {
+			missing = task
+		}
+		return false
+	})
 	invalid := Validate(p, d)
-	if len(invalid) == 0 && len(supported.named) == 1 && supported.named[0].kind == mergingAcceptance {
-		return nil, &supported.named[0].Refusal
+	if missing != "" && len(others.named) == 0 && len(invalid) == 0 {
+		return nil, &Refusal{Task: missing, Reason: mergingAcceptanceReason(missing)}
 	}
-	return append(supported.refusals(), invalid...), nil
+	if missing == "" {
+		return append(others.refusals(), invalid...), nil
+	}
+	var found reasons
+	supportReasons(p, d, &found, func(task string) bool { return !carried(task) })
+	return append(found.refusals(), invalid...), nil
 }
 
 // MostReasons is the most causes of one kind that one refusal of a plan names; one more reason
@@ -862,11 +874,13 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Each kind of refusal is bounded by reasons.
 func Supported(p Plan, d Deployment) []Refusal {
 	var found reasons
-	supportReasons(p, d, &found)
+	supportReasons(p, d, &found, func(string) bool { return true })
 	return found.refusals()
 }
 
-func supportReasons(p Plan, d Deployment, found *reasons) {
+// supportReasons adds Supported's causes in p to found, the reason that a merging task's last step
+// is not acceptance:owner only for a task where judged holds.
+func supportReasons(p Plan, d Deployment, found *reasons, judged func(task string) bool) {
 	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
 		found.yet(manySinks, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
@@ -884,12 +898,14 @@ func supportReasons(p Plan, d Deployment, found *reasons) {
 		if !task.NamesSteps() || endsInOwnerAcceptance(task.Steps) {
 			continue
 		}
-		if _, merges := slices.BinarySearch(merging, task.ID); merges {
-			found.add(mergingAcceptance, task.ID, func() string {
-				return fmt.Sprintf("task %s merges, so its last step must be acceptance:owner.", task.ID)
-			})
+		if _, merges := slices.BinarySearch(merging, task.ID); merges && judged(task.ID) {
+			found.add(mergingAcceptance, task.ID, func() string { return mergingAcceptanceReason(task.ID) })
 		}
 	}
+}
+
+func mergingAcceptanceReason(task string) string {
+	return fmt.Sprintf("task %s merges, so its last step must be acceptance:owner.", task)
 }
 
 func endsInOwnerAcceptance(steps []Step) bool {
