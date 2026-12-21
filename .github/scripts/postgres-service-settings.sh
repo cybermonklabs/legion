@@ -72,10 +72,13 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1055. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
-#     superuser reserve of 3 (1052 + 3 = 1055 at this writing), which
-#     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job. That
-#     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
+#   max_connections = 1255, a ceiling with room above what the Dispatch lanes need:
+#     testlimits.FullSizeServerConnections plus the superuser reserve of 3, which
+#     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job and which
+#     names both numbers once the need crosses the ceiling. The room lets a change that adds a pool
+#     leave this number and each copy of it alone: the need moved from 1000 to 1055 in eight edits
+#     between 2026-11-26 and 2026-12-18, each of which edited every copy. That need bounds what
+#     eight Dispatch processes may open; they open far fewer: cmd/dispatch with
 #     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
 #     The rest is room for a job whose `go test -p` runs several package binaries against one
 #     service at once, each with pools of its own; the largest peaks the samplers read in the merge
@@ -152,7 +155,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
