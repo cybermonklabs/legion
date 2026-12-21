@@ -2571,17 +2571,8 @@ func TestAReplacementAtTheWorkFloorClearsItsRefreshMarkOnReady(t *testing.T) {
 	}
 }
 
-// The same mark over a claim that runs no process at all. A claim the charged path walked to
-// failed carries the mark of the relaunch that put its process on this daemon's plugin, and the
-// workflow's retry relaunches it from there (retry, revive). A retry the lifecycle check refuses
-// starts nothing and leaves the claim failed, and the mark of the relaunch that did run is no
-// more the refusal's to clear than it is over a claim that records a process: the next stale
-// registration after the retry does go through must still be read as the second in a row
-// (staleRegistration).
-//
-// The negative control is a clear of the mark added to the refusal every launch shares
-// (relaunchRefused's first branch): the failed claim is then left marked for nothing, which
-// this test reads at the mark.
+// A refused retry must not erase the history of the replacement that did
+// run. Its old mark is not proof that the refused retry started a process.
 func TestARefusedRetryOfAProcesslessClaimKeepsItsPluginMark(t *testing.T) {
 	t.Parallel()
 	h := pacedHarness(t, wakeRate)
@@ -3093,22 +3084,8 @@ func TestAStalePluginRelaunchThatRunsMarksTheClaim(t *testing.T) {
 	}
 }
 
-// A stale-plugin relaunch a held suspension ends in a suspension marks nothing, whether or not
-// the write of that suspension lands. The relaunch replaces no process there: replaceProcess
-// stops it and suspends the claim instead (endHeld, suspendedFor), and the resume that follows
-// is a launch of its own, raised from the top where the operator or the rule asks for it
-// (revive). So the claim comes back from the suspension unmarked, and a resumed process that
-// still speaks another contract is relaunched once more for free before the mark that charges it
-// is there — one relaunch, since that one marks the claim where it starts its process.
-//
-// The suspension's own write is the case this test drives failing: the claim is suspended in
-// memory whether or not it lands (suspended's letGo and persist), so the mark must read the same
-// either way, and here it does — none was written to put back or to leave standing.
-//
-// The negative control is the mark written where the relaunch is decided
-// (markPluginRelaunch setting `m.claim.PluginRelaunchFor = m.deps.PluginContract`): the
-// suspended claim then carries the mark of a relaunch that replaced nothing, which this test
-// reads at the mark.
+// A marked refresh yields to a held suspension without marking a new
+// attempt, even if the store refuses the suspension's write.
 func TestAStalePluginRelaunchAHeldSuspensionEndsMarksNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

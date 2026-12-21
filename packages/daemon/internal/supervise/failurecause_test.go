@@ -122,34 +122,23 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			detail:  "launch failures ran out",
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
-			name: "a relaunch onto the daemon's own plugin contract that runs out",
+			name: "an attempt registering below the contract its work requires",
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
-				h.launch()
-				h.m.deps.PluginRelaunchable = true
-				register := func() {
-					t.Helper()
-					err := h.handle(RequestRegister{
-						Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-						CapabilityHash: []byte("capability"), PluginContract: 1,
-					})
-					var refusal claim.Refusal
-					if !errors.As(err, &refusal) || refusal != claim.StalePluginRegistration(1, h.deps.PluginContract) {
-						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
-					}
-				}
-				// The first relaunch is free and marks the claim; every one after it, still
-				// finding a plugin behind this daemon, is charged (staleRegistration).
-				for range limit {
-					register()
-				}
+				floor := h.deps.PluginContract
+				refusal := claim.PluginWorkContract(1, floor)
+				h.must(RequestSpawn{Claim: h.token, Start: StartWork{MinPluginContract: floor}})
+				h.connect()
 				at := h.clock.Now()
-				register()
+				if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
+					SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: 1}); !errors.Is(err, refusal) {
+					t.Fatalf("marked registration = %v, want %v", err, refusal)
+				}
+				h.wantCalls("Resume", 0)
 				return h, at
 			},
 			cause:   CauseStalePlugin,
-			detail:  "launch failures ran out",
-			budgets: Budgets{LaunchFailures: limit},
+			detail: "plugin registered contract 1; the pending work requires contract 24",
 		}, {
 			name: "prompt retirements that run out",
 			drive: func(t *testing.T) (*harness, time.Time) {

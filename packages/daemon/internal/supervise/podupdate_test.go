@@ -940,7 +940,7 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 			h.m.deps.PluginContract = PodUpdateContract + 1
 			h.m.deps.PluginRelaunchable = true
 
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", MinPluginContract: PodUpdateContract + 1})
 
 			h.wantState(StateLaunching)
 			h.wantCalls("Resume", 1)
@@ -953,10 +953,9 @@ func TestPodUpdateRelaunchesAStalePluginAtItsNextTask(t *testing.T) {
 	}
 }
 
-// A stale registration keeps today's immediate relaunch whatever the claim's contract: the agent
-// that registered is refused and its process ends on that refusal, so a round there would wait for
-// a signal no running turn could send.
-func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
+// The pod update contract is not a work requirement. A repeated registration
+// opens no round, restarts no process and does not charge a launch.
+func TestPodUpdateLeavesAnAdoptedProcessOnItsRegisteredContract(t *testing.T) {
 	t.Parallel()
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -972,15 +971,14 @@ func TestPodUpdateRelaunchesAStaleRegistrationAtOnce(t *testing.T) {
 		PluginContract: PodUpdateContract,
 	})
 
-	if err == nil {
-		t.Fatal("the stale registration was accepted, want the refusal that names both contracts")
+	if err != nil {
+		t.Fatalf("re-registration without marked work = %v, want acceptance", err)
 	}
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
+	h.wantState(StateReady)
+	h.wantCalls("Resume", 0)
 	h.wantPrompts(0)
-	c := h.wantRound("")
-	if c.PluginRelaunchFor != PodUpdateContract+1 {
-		t.Errorf("PluginRelaunchFor = %d, want %d", c.PluginRelaunchFor, PodUpdateContract+1)
+	if c := h.wantRound(""); c.PluginRelaunchFor != 0 || c.PluginContract != PodUpdateContract {
+		t.Fatalf("re-registration changed the adopted process's contract or refresh mark: %+v", c)
 	}
 }
 
