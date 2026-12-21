@@ -157,6 +157,20 @@ _WALK_CHECKS = {
         },
         "src": "check-action-pins.sh",
     },
+    # "Check every build tag a Go file needs is declared for its package": every Go file, whose
+    # //go:build line it reads, and every BUILD file, whose build_tags and exclude directives it
+    # reads (check-go-build-tags.sh, its os.walk).
+    "check_go_build_tags": {
+        "data": [],
+        "files": {
+            "name_suffixes": [".go"],
+            "names": [
+                "BUILD",
+                "BUILD.bazel",
+            ],
+        },
+        "src": "check-go-build-tags.sh",
+    },
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -280,6 +294,16 @@ def tree_checks_targets():
             "test-lib.sh",
             "//packages/dispatch:reads_github_scripts",
             "//packages/proof-editor:reads_github_scripts",
+        ],
+    )
+
+    # Job test-arm64: the build tag check. Each case runs the check over a scratch tree of its own.
+    harness_test(
+        name = "check_go_build_tags_test",
+        src = "check-go-build-tags.test.sh",
+        data = [
+            "check-go-build-tags.sh",
+            "test-lib.sh",
         ],
     )
 
@@ -446,12 +470,17 @@ def tree_checks_targets():
     # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
     # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
+    # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
+    # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        tags = [
+            "no-sandbox",
+            "resources:memory:3500",
+        ],
     )
 
     # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
@@ -558,6 +587,11 @@ def tree_checks_targets():
     # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
     # most one running one-CPU action and starts no other until it ends. Four at once over the
     # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
+    # resources:memory: that whole-tree peak, the worst case (a change to .gitattributes, to
+    # shellcheck-changed.sh or to its image pin checks the whole tree), with a tenth more
+    # (INFRA-6469). Run 50601219288's test-arm64 (9) held less, 1,737 MB: its two ShellCheck
+    # containers' 976 and 761 MB at once (its leg's `ci-leg: machine` line at 08:41:40Z; they run
+    # in Docker, so they carry no TEST_TARGET).
     harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -576,6 +610,7 @@ def tree_checks_targets():
             "cpu:4",
             "no-sandbox",
             "requires-network",
+            "resources:memory:3100",
         ],
     )
 
@@ -586,6 +621,8 @@ def tree_checks_targets():
     # DISPATCH_MODULES_BASE once it has checked that the checkout holds the commit, whatever the
     # event; with the no-base fact CI_COMPARISON_KIND=none it chooses check. Its data are the files
     # the check reads, so a change to any of them reaches it.
+    # resources:memory: its processes held 1,118 MB at once (run 50592398535's test-arm64 (5), its
+    # leg's `ci-leg: machine` line at 06:51:24Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
@@ -626,5 +663,6 @@ def tree_checks_targets():
         tags = [
             "no-sandbox",
             "requires-network",
+            "resources:memory:1300",
         ],
     )
