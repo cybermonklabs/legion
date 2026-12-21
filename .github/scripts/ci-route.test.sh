@@ -698,7 +698,7 @@ class QualityReport(unittest.TestCase):
 
     def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
         # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
-        # quality-report-post.yaml, finding none, posts no check.
+        # quality-report-post.yaml starts no posting job (QualityReportPost below).
         document = load(CI_TEXT)
         for name in ("pull request", "draft pull request"):
             case = next(case for case in CASES if case.name == name)
@@ -854,12 +854,12 @@ class QualityReportPost(unittest.TestCase):
         path = REPO / ".github/workflows/quality-report-post.yaml"
         return load(path.read_text())["jobs"]["post"]
 
-    def test_only_non_cancelled_non_skipped_same_repository_pull_request_runs_post(self):
+    def test_only_non_skipped_same_repository_pull_request_runs_post(self):
         job = self.job()
-        for conclusion in ("success", "failure", "timed_out", "action_required"):
+        for conclusion in ("success", "failure", "timed_out", "action_required", "cancelled"):
             with self.subTest(conclusion=conclusion):
                 self.assertTrue(runs(job, Evaluator(self.context(conclusion=conclusion)), "post"))
-        for context in (self.context(conclusion="cancelled"), self.context(conclusion="skipped"),
+        for context in (self.context(conclusion="skipped"),
                         self.context(event="push"), self.context(repository="other/legion")):
             with self.subTest(context=context):
                 self.assertFalse(runs(job, Evaluator(context), "post"))
