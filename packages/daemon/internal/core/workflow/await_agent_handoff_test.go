@@ -209,6 +209,11 @@ func awaitAgentSequences() []sequence {
 	staleClaim := reviewerStart()
 	staleClaim.Claim = "LEG-7/reviewer-2"
 
+	// attesting and verifying are atReview with task a waiting at its place for its attestation, or for
+	// the verifying that holds it in place of that wait.
+	attesting := with(atReview, func(s *State) { s.Tasks[0].Wait = WaitAttestation })
+	verifying := with(atReview, func(s *State) { s.Tasks[0].Wait = WaitVerifying })
+
 	return []sequence{
 		{
 			name:    "a busy hand-off of a start opens its one start obligation, and its task waits for the agent",
@@ -283,6 +288,18 @@ func awaitAgentSequences() []sequence {
 			control: "a stale hand-off opens a wait the next agent_available withdraws as superseded",
 			start:   busyReviewer(""),
 			steps:   []step{unchangedBy(NewAwaitAgent(200, reviewerStart()), busyReviewer(""))},
+		},
+		{
+			name:    "a hand-off of a start no longer reaches a task that waits for its attestation",
+			control: "the hand-off of a start at the place where its task waits for its attestation makes it wait for its agent instead",
+			start:   attesting,
+			steps:   []step{unchangedBy(NewAwaitAgent(200, reviewerStart()), attesting)},
+		},
+		{
+			name:    "a hand-off of a start no longer reaches a task that waits for a verifying",
+			control: "the hand-off of a start at the place where its task waits for a verifying makes it wait for its agent, losing the verifying's hold",
+			start:   verifying,
+			steps:   []step{unchangedBy(NewAwaitAgent(200, reviewerStart()), verifying)},
 		},
 		{
 			name:    "a hand-off of a start on a claim that no longer works its step changes nothing",
