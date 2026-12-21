@@ -883,8 +883,9 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 // A pod whose cache is a git cache (stockgit.IsGitServer) reads no repository cache, so none is
 // made or waited for: its Secret holds the token, which the git cache checks with GitHub, and the
 // git cache's CA (gitCacheCA) under the key the repository cache's CA takes, and no bearer. A git
-// cache CA that cannot be read fails the launch before anything is written, so no such pod starts
-// trusting no CA or the system's.
+// cache CA that cannot be read fails the launch before it writes the pod's provisioning Secret or
+// starts its pod, so no such pod starts trusting no CA or the system's; the issue's suspended
+// Sandbox may already exist (ensureSandbox).
 //
 // The repository the token is minted for is the one the launch names, and the token source is what
 // reads a configured rename off it (ProvisionTokens): every address below — the cache, its Service

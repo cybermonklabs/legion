@@ -40,8 +40,9 @@ body: |-
   and waits for no repository cache: its provisioning Secret holds the lease and, under
   `LEGION_REPOSITORY_CACHE_CA`, `ca.crt` of the `git-cache-client` ConfigMap in the runtime's
   namespace, which the git cache's deploy writes, and no repository cache bearer. The launch reads
-  that ConfigMap and fails, before it writes anything and naming the ConfigMap, where the
-  ConfigMap is missing or its `ca.crt` is not one PEM CA certificate; the minute refresh copies it
+  that ConfigMap and fails, naming the ConfigMap, before it writes the pod's provisioning Secret or
+  starts its pod, where the ConfigMap is missing or its `ca.crt` is not one PEM CA certificate; it
+  may already have made the issue's Sandbox, suspended. The minute refresh copies it
   again, from a read made after each Secret read it writes over, so a change of the ConfigMap
   reaches each such pod and a launch's newer CA is never put back, and a ConfigMap it cannot read
   leaves the CA the Secret holds. The daemon's Role needs `get` on that ConfigMap. Every pod's
