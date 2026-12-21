@@ -14,7 +14,7 @@ theorem implementation_pass_records_commit (st : Stepping) (i : Nat)
       (stepAt (st.s.tasks.getD i default) (st.s.tasks.getD i default).«at»).1.role).commit ≠ "") :
     (SettleFrame.passRecorded st i).1.passedHead = (rowAt st.s.rows (st.s.tasks.getD i default).id
       (st.s.tasks.getD i default).«at» (stepAt (st.s.tasks.getD i default) (st.s.tasks.getD i default).«at»).1.role).commit := by
-  simp only [SettleFrame.passRecorded, Id.run, pure, bind]
+  simp only [SettleFrame.passRecorded, Id.run, pure]
   have mayRecord := bne_iff_ne.mpr fresh
   have notReview := beq_eq_false_iff_ne.mpr phase
   have notEmpty := beq_eq_false_iff_ne.mpr head

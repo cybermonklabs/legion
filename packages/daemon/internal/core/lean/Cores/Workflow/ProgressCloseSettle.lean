@@ -40,6 +40,12 @@ The proof reads each open attesting task `t`:
 * waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
   due, or the last pass returns or rejoins it, or its gate is open on `Z`, which the settle's next pass would read
   (`fix_rule`).
+
+`RejoinRel.no_staleGateAttester` reads the close's result against the stepping the settle's rejoin of the stale
+finished attesters reads (`CloseRel.rejoin`): where no task of the result verifies, a gate off main that lacks the
+evidence of a done attester that implements nothing and is not on main, on an input that passed or is done, does not
+merge and has a stored head, is not left by the close: the rejoin read the same failed check and moved the attester to a
+fresh join, and the close moves no task to done.
 -/
 
 namespace Workflow
@@ -56,7 +62,20 @@ def CloseMoved (x y : Task) : Prop :=
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
       (y.state = TaskVerifying ∧ merges y = true)))
 
-/-- The close's result `S` read against the state `A` its settle's last pass read. -/
+/-- The close's result `S` read against the stepping `X` the settle's rejoin of its stale finished attesters reads
+(`rejoinStaleFinishedAttesters`; at the real close the last pass's result, `returnLacking (settleInput s «at»)`,
+`closeRel`): each task of `S` is `X`'s or moved from it, and the rejoin's or moved from it (`CloseMoved`), the evidence,
+the plan's attests and the tree's lingers kept. -/
+structure RejoinRel (X : Stepping) (S : State) : Prop where
+  length : S.tasks.length = X.s.tasks.length
+  moved : ∀ j, CloseMoved (X.s.tasks.getD j default) (S.tasks.getD j default)
+  rejoined : ∀ j, CloseMoved ((rejoinStaleFinishedAttesters X).s.tasks.getD j default) (S.tasks.getD j default)
+  evidence : S.evidence = X.s.evidence
+  attests : S.attests = X.s.attests
+  lingers : S.lingers = X.s.lingers
+
+/-- The close's result `S` read against the state `A` its settle's last pass read, and against the stepping its rejoin
+of the stale finished attesters reads (`rejoin`). -/
 structure CloseRel (A S : State) : Prop where
   length : S.tasks.length = A.tasks.length
   moved : ∀ j, CloseMoved (A.tasks.getD j default) (S.tasks.getD j default)
@@ -69,6 +88,7 @@ structure CloseRel (A S : State) : Prop where
   lingers : S.lingers = A.lingers
   outOfWorkflow : S.outOfWorkflow = A.outOfWorkflow
   runs : ∀ id p, (latestRunAt A.runs id p).2 = true → (latestRunAt S.runs id p).2 = true
+  rejoin : ∃ X, RejoinRel X S
 
 theorem CloseMoved.view {x y : Task} (h : CloseMoved x y) : SameView x y := by
   rcases h with rfl | ⟨h, -⟩
@@ -653,10 +673,148 @@ theorem staleGate_rejoins_off_main {st : Stepping} {t b : Task} {i j : Nat}
     (eligible : finishedRejoinAllowed (st.s.tasks.getD i default) = true)
     (miss : GateMissingAt st.s t (st.s.tasks.getD i default) j b.id)
     (first : (stepAt (st.s.tasks.getD i default) (firstAttesting (st.s.tasks.getD i default))).2 = true) :
-    (rejoinStaleFinishedAttesters st).s.tasks.getD i default = Rejoined (st.s.tasks.getD i default) := by
+    (rejoinStaleFinishedAttesters st).s.tasks.getD i default = SettleAttest.Rejoined (st.s.tasks.getD i default) := by
   have exactStale := staleGateOrdinal_at_missing hN ht hb hg hoff hPassed hMerge hHead miss
   have selected := GateRepair.rejoin_selected hi (List.mem_range.mp miss.1) ha hl unfinal eligible exactStale
   exact GateRepair.selected_rejoins selected eligible first
+
+/-- No task of `S` verifies where each verifying task merges, beside a gate: the one merge (`OneMerge`) is the gate's
+task, which runs. `Inv` does not say that each verifying task merges; it is the datum `RejoinRel.no_staleGateAttester`
+reads (`unfinal`) in this form. -/
+theorem unfinal_of_verifying_merges {S : State} (hI : Inv S) {t : Task} (ht : t ∈ S.tasks) (hg : AtMergeGate t)
+    (hvm : ∀ x ∈ S.tasks, x.state = TaskVerifying → merges x = true) : ∀ x ∈ S.tasks, x.state ≠ TaskVerifying := by
+  intro x hx hv
+  have hxt : x = t :=
+    C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hx ht (hI.1.2.2.2.2.1.1 x hx t ht (hvm x hx hv) hg.2.2.1)
+  rw [hxt, hg.1] at hv
+  exact absurd hv (by decide)
+
+/-- **An off-main gate's stale report on a done attester does not survive the close.** `X` is the stepping the settle's
+rejoin of the stale finished attesters reads (`RejoinRel`; at the real close the last pass's result, `CloseRel.rejoin`).
+Where no task of `S` verifies (`unfinal`), a gate of `S` off main (`AtMergeGate`) that lacks the evidence of the
+attester `a` (`GateMissingAt`) on the input `b`, passed or done, not merging, with a stored head, does not find `a` done,
+implementing nothing and off main (`finishedRejoinAllowed`): the close keeps the gate, `a` and `b` as `X` had them (an
+attesting task, a done task, and a passed task that does not merge stand: `closeMoved_attesting`, `closeMoved_done`,
+`closeMoved_passed`), and the evidence, the reads and the plan's attests, so the rejoin reads the same failed check on
+`X`, selects `a` and moves it to a fresh join (`staleGate_rejoins_off_main`); no task of `X` verifies, since the close
+keeps a verifying task (`closeMoved_verifying`); and the close moves no task to done (`closeMoved_done`). -/
+theorem RejoinRel.no_staleGateAttester {X : Stepping} {S : State} (hI : Inv S) (hR : RejoinRel X S)
+    (unfinal : ∀ x ∈ S.tasks, x.state ≠ TaskVerifying)
+    {t a b : Task} {i : Nat} (ht : t ∈ S.tasks) (hg : AtMergeGate t) (hoff : onMain t = false)
+    (ha : a ∈ S.tasks) (eligible : finishedRejoinAllowed a = true)
+    (hb : b ∈ S.tasks) (hPassed : b.state = TaskPassed ∨ b.state = TaskDone) (hMerge : merges b = false)
+    (hHead : b.passedHead ≠ "") (miss : GateMissingAt S t a i b.id) : False := by
+  have hN := nodup_of_inv hI
+  have hV : ViewsAgree X.s.tasks S.tasks := ⟨hR.length, fun j => (hR.moved j).view⟩
+  have hNX : (X.s.tasks.map (·.id)).Nodup := by rw [← hV.ids]; exact hN
+  -- a task of `S` the close cannot have moved is `X`'s at its index
+  have back : ∀ u ∈ S.tasks, (∀ x, CloseMoved x u → u = x) →
+      ∃ k, k < X.s.tasks.length ∧ X.s.tasks.getD k default = u ∧ S.tasks.getD k default = u := by
+    intro u hu hstay
+    obtain ⟨k, hk, hku⟩ := List.getElem_of_mem hu
+    have hSk : S.tasks.getD k default = u := by simp [List.getD_eq_getElem?_getD, hk, hku]
+    have hmv := hR.moved k
+    rw [hSk] at hmv
+    exact ⟨k, by rw [← hR.length]; exact hk, (hstay _ hmv).symm, hSk⟩
+  have hdone : a.state = TaskDone := by
+    have e := eligible
+    simp only [finishedRejoinAllowed, Bool.and_eq_true, Bool.not_eq_true'] at e
+    exact beq_iff_eq.mp e.1.1
+  obtain ⟨kt, hkt, hXt, -⟩ := back t ht fun _ h => closeMoved_attesting h (Or.inr ⟨hg.1, hg.2.1⟩)
+  obtain ⟨ka, hka, hXa, hSa⟩ := back a ha fun _ h => closeMoved_done h hdone
+  obtain ⟨kb, hkb, hXb, -⟩ := back b hb fun _ h => by
+    rcases closeMoved_passed h (by rcases hPassed with p | p <;> simp [stepsPassed, p]) with e | m
+    · exact e
+    · rw [hMerge] at m; exact absurd m (by decide)
+  have htX : t ∈ X.s.tasks := by rw [← hXt]; exact Rows.getD_mem hkt
+  have hbX : b ∈ X.s.tasks := by rw [← hXb]; exact Rows.getD_mem hkb
+  -- the same failed check, read on `X`
+  obtain ⟨hir, hp, hid, hreads, hcov⟩ := miss
+  have hreadsX : reads X.s.tasks t.id b.id = true := (reads_agree hV t.id b.id).symm.trans hreads
+  have hidX : b.id ∈ attestedInputs X.s a (Int64.ofNat (i + 1)) := by
+    rw [← attestedInputs_agree hV hR.attests]; exact hid
+  have hcovX : gateInputCovered X.s t a (Int64.ofNat (i + 1)) b.id = false := by
+    have e : gateInputCovered X.s t a (Int64.ofNat (i + 1)) b.id =
+        gateInputCovered S t a (Int64.ofNat (i + 1)) b.id := by
+      unfold gateInputCovered
+      rw [reads_agree hV, taskOf_mem hN hb, taskOf_mem hNX hbX, hR.evidence]
+    rw [e]; exact hcov
+  -- no task of `X` verifies: the close keeps a verifying task
+  have unfinalX : X.s.tasks.any (·.state == TaskVerifying) = false := by
+    cases h : X.s.tasks.any (·.state == TaskVerifying)
+    · rfl
+    · exfalso
+      obtain ⟨x, hx, hv⟩ := List.any_eq_true.mp h
+      obtain ⟨k, hk, hkx⟩ := List.getElem_of_mem hx
+      have hXk : X.s.tasks.getD k default = x := by simp [List.getD_eq_getElem?_getD, hk, hkx]
+      have hvx : x.state = TaskVerifying := beq_iff_eq.mp hv
+      have hSk := closeMoved_verifying (hR.moved k) (by rw [hXk]; exact hvx)
+      have hkS : k < S.tasks.length := by rw [hR.length]; exact hk
+      exact unfinal _ (Rows.getD_mem hkS) (by rw [hSk, hXk]; exact hvx)
+  -- the rejoin selects `a` and moves it to a fresh join
+  have hrej := staleGate_rejoins_off_main (st := X) (i := ka) (j := i) hNX htX hbX hka
+    (hR.attests.symm.trans (attests_of_attesting hI ht (Or.inr ⟨hg.1, hg.2.1⟩)))
+    (hR.lingers.symm.trans hI.2.1.1) unfinalX hg hoff hPassed hMerge hHead
+    (by rw [hXa]; exact eligible) (by rw [hXa]; exact ⟨hir, hp, hidX, hreadsX, hcovX⟩)
+    (by rw [hXa]; exact firstAttesting_ok a (by have := List.mem_range.mp hir; omega) (hI.1.1.2.2 a ha))
+  -- which the close never moves back to done
+  have hc := hR.rejoined ka
+  rw [hrej, hXa, hSa] at hc
+  have hs : a.state = TaskRunning := (congrArg Task.state (closeMoved_done hc hdone)).trans rfl
+  exact absurd (hdone.symm.trans hs) (by decide)
+
+/-- **What a finished attester an off-main gate of the close's result blames can be**, read against the state its
+settle's last pass read (`CloseRel`), where the gate reads only finished tasks but itself (`ready`): a task of the result
+verifies (`Inv` does not say each verifying task merges, `unfinal_of_verifying_merges`), the attester implements (its
+own evidence: the gap `SelfCovered`), its work is on main (the auxiliary start, whose wire into `State` is pending:
+`AuxiliaryAttestation`), or the input has no stored head (a loaded legacy input,
+`GateInputHeads.loaded_empty_head_not_covered`). The rest, a done attester that implements nothing and is not on main,
+on an input with a stored head, which then passed or is done and does not merge, the close does not leave
+(`RejoinRel.no_staleGateAttester`). -/
+theorem CloseRel.finishedGateAttester_cases {A S : State} (hI : Inv S) (hR : CloseRel A S)
+    {t u : Task} {i : Nat} {id : String} (ht : t ∈ S.tasks) (hg : AtMergeGate t) (hoff : onMain t = false)
+    (hu : u ∈ S.tasks) (ended : Finished u = true)
+    (ready : ∀ v ∈ S.tasks, v.id ≠ t.id → reads S.tasks t.id v.id = true → Finished v = true)
+    (miss : GateMissingAt S t u i id) :
+    (∃ x ∈ S.tasks, x.state = TaskVerifying) ∨ implements u = true ∨ onMain u = true ∨
+      ∃ b ∈ S.tasks, b.id = id ∧ b.passedHead = "" := by
+  by_cases hv : ∃ x ∈ S.tasks, x.state = TaskVerifying
+  · exact Or.inl hv
+  have unfinal : ∀ x ∈ S.tasks, x.state ≠ TaskVerifying := fun x hx h => hv ⟨x, hx, h⟩
+  by_cases himp : implements u = true
+  · exact Or.inr (Or.inl himp)
+  by_cases hon : onMain u = true
+  · exact Or.inr (Or.inr (Or.inl hon))
+  refine Or.inr (Or.inr (Or.inr ?_))
+  have himp' : implements u = false := by simpa using himp
+  have hon' : onMain u = false := by simpa using hon
+  -- the attester is done: it does not stand as on main, and no task verifies
+  have hdone : u.state = TaskDone := by
+    unfold Finished inputDone isDone standsOnMain at ended
+    simp only [hon', Bool.and_false, Bool.or_false, Bool.or_eq_true, beq_iff_eq] at ended
+    exact ended.resolve_left (unfinal u hu)
+  have eligible : finishedRejoinAllowed u = true := by simp [finishedRejoinAllowed, hdone, himp', hon']
+  -- the input: an implementation input of the attester, which the gate reads, so finished
+  obtain ⟨hir, hp, hid, hreads, hcov⟩ := miss
+  have hii : id ∈ implementationInputs S.tasks u := by simpa [attesterInputs, himp'] using attestedInputs_sub hid
+  obtain ⟨b, hb, rfl, -⟩ := implInput_task hI hii
+  have hMerge : merges b = false := input_not_merges hI hu hb (List.mem_append_right _ hii)
+  have hbt : b.id ≠ t.id := fun he => by
+    rw [C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hb ht he, hg.2.2.1] at hMerge
+    exact absurd hMerge (by decide)
+  have hPassed : b.state = TaskPassed ∨ b.state = TaskDone := by
+    have hsp := stepsPassed_of_finished (ready b hb hbt hreads)
+    unfold stepsPassed at hsp
+    simp only [Bool.or_eq_true, beq_iff_eq] at hsp
+    rcases hsp with (h | h) | h
+    · exact Or.inl h
+    · exact absurd h (unfinal b hb)
+    · exact Or.inr h
+  by_cases hHead : b.passedHead = ""
+  · exact ⟨b, hb, rfl, hHead⟩
+  · obtain ⟨X, hX⟩ := hR.rejoin
+    exact (hX.no_staleGateAttester hI unfinal ht hg hoff hu eligible hb hPassed hMerge hHead
+      ⟨hir, hp, hid, hreads, hcov⟩).elim
 
 /-- An attester `Z` holds uncovered is uncovered on `S`, at its index. -/
 theorem covered_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {j : Nat} (hj : j < S.tasks.length)

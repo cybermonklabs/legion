@@ -21,11 +21,16 @@ theorem abstractCarrier_offMainMove (admit : AuxAdmit) (c : AuxCarrier) (i : Nat
   simp only [rejoinFinishedAt, allowed, ↓reduceIte]
   have hImpl : implements (c.st.s.tasks.getD i default) = false := by
     simp only [finishedRejoinAllowed, Bool.and_eq_true, Bool.not_eq_true'] at allowed
+    exact allowed.1.2
   have exactTask := (LackingRules.rejoinAttester_spec c.st i hi hImpl).2.2.1.1 first
-  refine ⟨rfl, exactTask, ?_⟩
+  refine ⟨trivial, exactTask, ?_⟩
   rw [rejoin_full c.st i hImpl first]
-  refine ⟨_, ?_, rfl, rfl, rfl, rfl⟩
-  exact List.mem_append_right _ (List.mem_singleton_self _)
+  simp only [rejoinedFrom]
+  refine ⟨_, ?_, ?_⟩
+  · first
+    | exact List.mem_append_right _ (List.mem_append_right _ (List.mem_singleton_self _))
+    | exact List.mem_append_right _ (List.mem_singleton_self _)
+  · exact ⟨rfl, rfl, rfl, rfl⟩
 
 #print axioms abstractCarrier_offMainMove
 

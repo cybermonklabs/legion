@@ -550,7 +550,8 @@ theorem settleOutput_midKeeps (s : State) («at» : Core.Time) (mid post : List 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks: the last pass writes the rows of the tasks it returns, the rejoin of the stale finished
 attesters (`rejoinStale_midKeeps`), the engine's acts and the release of the agents those of tasks that run and do not
-attest (`MidKeeps`, over the rejoin, then from the state the settle leaves, `settleOutput_midKeeps`). -/
+attest (`MidKeeps`, over the rejoin, then from the state the settle leaves, `settleOutput_midKeeps`). The stepping the
+rejoin reads is the last pass's result, `returnLacking (settleInput s «at»)` (`CloseRel.rejoin`, `RejoinRel`). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -577,10 +578,14 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
   have hOut : ((settleOutput s «at»).tasks.map (·.id)).Nodup →
       MidKeeps (settleOutput s «at») (closeFact step s «at» mid post) := fun hN =>
     settleOutput_midKeeps s «at» mid post hN hS hM
+  -- the stepping the rejoin of the stale finished attesters reads, the last pass's result, kept through the
+  -- generalizations below (`CloseRel.rejoin`)
+  have hX : ∃ X : Stepping, X.s = (returnLacking (settleInput s «at»)).s ∧
+      (rejoinStaleFinishedAttesters X).s = settleOutput s «at» := ⟨returnLacking (settleInput s «at»), rfl, rfl⟩
   generalize closeFact step s «at» mid post = S at hS hOut ⊢
-  generalize settleOutput s «at» = A7 at hLast hOut
-  generalize (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hLast
-  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hLast
+  generalize settleOutput s «at» = A7 at hLast hOut hX
+  generalize (settleInput s «at») = A5 at hc5 hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hLast hX
+  generalize (returnLacking A5).s = A6 at hlen6 hall6 hrows6 hev6 hat6 hli6 hrun6 hoo6 hLast hX
   -- what the last pass leaves of each task
   have hlp : ∀ j, LastPassMoved (A5.s.tasks.getD j default) (A6.tasks.getD j default) ∧
       (Attesting (A6.tasks.getD j default) → returnsLacking A5.s (A5.s.tasks.getD j default) = false ∧
@@ -618,13 +623,18 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       · rw [h]
       · exact h.1
   -- the rejoin, the engine's acts, the release and the acts after it, as one `MidKeeps` from the last pass's result
-  have hM6 := hLast.trans (hOut (by rw [hLast.ids, hids6]; exact hc5.1))
+  have hOut7 := hOut (by rw [hLast.ids, hids6]; exact hc5.1)
+  have hM6 := hLast.trans hOut7
   have hXS : ∀ j, CloseMoved (A6.tasks.getD j default) (S.tasks.getD j default) := hM6.moved
   have hNS : (S.tasks.map (·.id)).Nodup := by rw [hM6.ids, hids6]; exact hc5.1
+  have hRJ : ∃ X, RejoinRel X S := by
+    obtain ⟨X, hXs, hXr⟩ := hX
+    subst hXs hXr
+    exact ⟨X, hM6.length, hM6.moved, hOut7.moved, hM6.evidence, hM6.attests, hM6.lingers⟩
   refine ⟨⟨hM6.length.trans hlen6, fun j => (closeMoved_of_lastPass (hlp j).1).trans (hXS j),
     fun j ha => ?_, hM6.evidence.trans hev6, hM6.attests.trans hat6,
     hM6.lingers.trans hli6, hM6.outOfWorkflow.trans hoo6,
-    fun id p h => hM6.runs id p (hrun6 id p h)⟩, fun j ha p r => ?_⟩
+    fun id p h => hM6.runs id p (hrun6 id p h), hRJ⟩, fun j ha p r => ?_⟩
   · have he := closeMoved_attesting (hXS j) ha
     rw [he] at ha
     exact (hlp j).2 ha
@@ -646,6 +656,22 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
     have hj5 : j < A5.s.tasks.length := by rw [← hlen6, ← hM6.length]; exact hjS
     have h3 := hrows6 j hj5 ((hlp j).2 haA6).1 ((hlp j).2 haA6).2 p r
     rw [h1, show (S.tasks.getD j default).id = (A5.s.tasks.getD j default).id by rw [hSA6, hA65], h3]
+
+/-- **At the real close, an off-main gate's stale report on a done attester does not survive**
+(`RejoinRel.no_staleGateAttester`, read through `CloseRel.rejoin` of `closeRel`): where no task of the close's result
+verifies, a gate of the result off main that lacks the evidence of a done attester implementing nothing and off main
+(`finishedRejoinAllowed`), on an input that passed or is done, does not merge and has a stored head, is not left by the
+close. -/
+theorem close_no_staleGateAttester (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
+    (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s)
+    (unfinal : ∀ x ∈ (closeFact step s «at» mid post).tasks, x.state ≠ TaskVerifying)
+    {t a b : Task} {i : Nat} (ht : t ∈ (closeFact step s «at» mid post).tasks) (hg : AtMergeGate t)
+    (hoff : onMain t = false) (ha : a ∈ (closeFact step s «at» mid post).tasks)
+    (eligible : finishedRejoinAllowed a = true) (hb : b ∈ (closeFact step s «at» mid post).tasks)
+    (hPassed : b.state = TaskPassed ∨ b.state = TaskDone) (hMerge : merges b = false) (hHead : b.passedHead ≠ "")
+    (miss : GateMissingAt (closeFact step s «at» mid post) t a i b.id) : False := by
+  obtain ⟨X, hX⟩ := (closeRel s «at» mid post hs hS hM).1.rejoin
+  exact hX.no_staleGateAttester hS unfinal ht hg hoff ha eligible hb hPassed hMerge hHead miss
 
 /-- The carried joins' task at each index, as `joinedTask` writes it. -/
 theorem getD_map_joined (l : List Task) (j : Nat) :

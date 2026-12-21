@@ -27,7 +27,8 @@ theorem reached_gate_owes_fresh_read :
 def repairedReport : Report :=
   { (default : Report) with
     task := "b", role := Tester, claim := "q", entry := 4, commit := "hb", verdict := VerdictPass,
-    read := { task := "b", position := 1, entry := 4, head := "hb", inputs := [{ key := "a", head := "h1" }] } }
+    read := { task := "b", position := 1, entry := 4, attempt := 1, head := "hb",
+              inputs := [{ key := "a", head := "h1" }] } }
 
 /-- Completing exactly that entry supplies the old missing coverage. M may request its own
 updated ancestry read; it does not advance based on the stale report. -/
