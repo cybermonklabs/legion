@@ -1320,6 +1320,12 @@ const (
 	ClaimContended = "CLAIM_CONTENDED"
 )
 
+// AcceptanceUndoSuperseded reports that Dispatch kept a person's later close of an ancestor.
+func AcceptanceUndoSuperseded(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == "ACCEPTANCE_UNDO_SUPERSEDED"
+}
+
 // IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it
 // does not know. It is the one refusal a design-gates publish ends on, which is why the daemon
 // names the code rather than the status: a Dispatch whose release has no design-gates route at

@@ -1,4 +1,4 @@
-// status_change_test.go holds the tests of POST /api/v1/issues/{key}/status-change: the three
+// status_change_test.go holds the tests of POST /api/v1/issues/{key}/status-change: the two
 // options and the dry run, who may close the issues under an issue with it, the order of its
 // writes, its answer, its refusals, and its sequence fence (R20).
 package api
@@ -53,7 +53,7 @@ type statusChangeRig struct {
 
 func newStatusChangeRig(t *testing.T, on bool) statusChangeRig {
 	t.Helper()
-	return newStatusChangeRigWith(t, testServerOptions{parentStatusRule: on})
+	return newStatusChangeRigWith(t, testServerOptions{parentStatusRuleProjects: listedForTest(on, ruleProject)})
 }
 
 // newStatusChangeRigWith is newStatusChangeRig on a server built with options, which set the rule,
@@ -636,7 +636,7 @@ var statusChangeSession = map[string]any{"kind": "session", "id": "ses_status_ch
 func tokenCallersServer(t *testing.T, on bool) statusChangeServer {
 	t.Helper()
 	issuer := newServiceTokenIssuer(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: on, oidc: issuer.verifier(t)})
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: listedForTest(on, brokerTestProject), oidc: issuer.verifier(t)})
 	agent := newBrokerCaller(t)
 	const sessionToken, personToken = "a-token-acting-as-its-session", "a-token-scoped-to-its-person"
 	rig.broker.Says(sessionToken, liveNamedToken(agent.jkt))
@@ -679,7 +679,7 @@ func cookieServer(t *testing.T, on bool) statusChangeServer {
 	database := storetest.Open(t)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	handler, _, _ := newTestServer(t, testServerOptions{
-		store: database, parentStatusRule: on, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		store: database, parentStatusRuleProjects: listedForTest(on, ruleProject), identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
 	const login = "alice@d.example"
 	generation, err := sessions.EnsureSession(context.Background(), login)
@@ -715,7 +715,7 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 	database := storetest.Open(t)
 	judged := clocktest.New(time.Now())
 	iap := newIAPSocketKeys(t, database, judged)
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRule: on, identity: iap.identity})
+	handler, _, _ := newTestServer(t, testServerOptions{store: database, parentStatusRuleProjects: listedForTest(on, ruleProject), identity: iap.identity})
 	server := statusChangeServer{
 		name: "the IAP server", project: ruleProject, database: database,
 		beside: func(t *testing.T, method, path string, body map[string]any, authorization string) *httptest.ResponseRecorder {
@@ -1305,7 +1305,7 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 // PATCH's answer does not carry, under a Content-Length that counts it. Nothing is written.
 func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRule: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}})
 	agent := newBrokerCaller(t)
 	const readOnly, serviceOnly = "a-read-only-token-that-changes-a-status", "a-token-naming-no-person-that-changes-a-status"
 	rig.broker.Says(readOnly, readOnlyToken(agent.jkt))
@@ -1940,7 +1940,7 @@ func newRepeatRig(t *testing.T) repeatRig {
 	t.Helper()
 	fake := clocktest.New(time.Now())
 	rig := newStatusChangeRigWith(t, testServerOptions{
-		parentStatusRule: true, clock: fake, bodyDrainClock: clocktest.New(time.Now().Add(pastTheRun)),
+		parentStatusRuleProjects: []string{ruleProject}, clock: fake, bodyDrainClock: clocktest.New(time.Now().Add(pastTheRun)),
 	})
 	rig.served.requestKeyRenewal = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}

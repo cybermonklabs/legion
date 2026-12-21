@@ -43,10 +43,10 @@ import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 
-// The inventory of every control of the page that writes an issue's status (INFRA-4731's plan,
-// "Lists named before code"). Only a close can be refused (a closed issue has no open issue below
-// it), so each control that closes an issue with an open child sends the rule's dry run before any
-// write, and each control that writes another status sends its write with no dry run. A writer
+// The inventory of every control of the page that writes an issue's status. Only a close can be
+// refused (a closed issue has no open issue below it), so each control that closes an issue with an
+// open child sends the rule's dry run before any write. Each control that writes another status
+// sends its write with no dry run. A writer
 // added to the page joins one of these lists. Every request is held, so what each case reads is
 // the first request its move sent.
 

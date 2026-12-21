@@ -30,8 +30,8 @@ const parentStatusRepairRoute = "parent-status-repair"
 // With the rule off it reads and writes nothing. Else every start runs the pass, with no lease:
 // two processes that start together may both run it, and that is safe, because each reopen checks
 // again under the issue's owner lock that the issue is still closed with an open issue below it
-// (parentStatusRepair.call's leavesUnder), and the reopen's owner locks on every issue above it
-// (lockPatchOwnersAndChain) put two passes' reopens of one chain one after the other: the second
+// (parentStatusRepair.call's leaves hook). The reopen's owner locks on every ancestor put two
+// passes' reopens of one chain one after the other: the second
 // finds the issue the first reopened open and writes nothing for it.
 //
 // The pass reads each closed issue of a project the rule holds in that has an open issue below it,
@@ -70,9 +70,9 @@ func readParentStatusRepairs(ctx context.Context, q queryer, rule ParentStatusRu
 		select distinct on (i.key) i.key, up.open_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
-		where i.status = 'done' and ($2 or i.project_key = any($3))
+		where i.status = 'done' and i.project_key = any($2)
 		order by i.key, up.distance, o.project_key, o.number
-	`, refs.IssueDepthCap, rule.every, rule.projects)
+	`, refs.IssueDepthCap, rule.projects)
 	if err != nil {
 		return nil, fmt.Errorf("read the closed issues above open ones: %w", err)
 	}
@@ -139,7 +139,7 @@ func (repair parentStatusRepair) call(ctx context.Context) issueWriteCall {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
 				before.Status, issueBelowForComment(before.Project, open), statusChangeRuleSentence)
 		}},
-		step: &issueWriteCallStep{leavesUnder: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
+		step: &issueWriteCallStep{leaves: func(ctx context.Context, tx pgx.Tx, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {
 				return true, nil
 			}

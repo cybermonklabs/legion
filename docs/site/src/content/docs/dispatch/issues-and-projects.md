@@ -75,6 +75,7 @@ it, at any depth and in any project. The deployment lists those projects
   belongs to a listed project. Reopen the parent first, choose an open parent, or leave the issue
   without a parent.
 - A person or the child's project controller can request new work by reopening a closed child in or below a listed project.
+  The controller's broker credential must prove its registered session; it does not need `controller_p0` for this write.
   Reopening it also moves each closed ancestor in a listed project to In progress.
   If Legion rolls back its own acceptance close, Dispatch lets that project's daemon restore only the status it closed from.
 
@@ -85,9 +86,11 @@ The managing architect can move an unstarted, unpaused child from Triage to Todo
 Repeating Todo on a child already in Todo does not start another run.
 Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
 Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
-The daemon still records its own lifecycle and completion.
+The controller can do this without permission to set priority P0.
+The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Removing the `legion` label from any issue also needs a person or the project's controller.
 To see why a Todo child has not started, read `start_wait` in `GET /api/v2/issues/{key}?include=legion`.
+When the daemon reports a hold, `start_hold_reason` gives its reason, such as `design_gate` for a hold on approval.
 
 Before the page closes an issue with an open child, it asks Dispatch what the close would do,
 even in a project that does not enforce the rule. If the close needs no confirmation, the page
@@ -236,7 +239,7 @@ These writes can make work P0:
 - Create a child with no priority of its own under a P0 parent.
 
 The controller can make all four writes in its own project with a broker credential that proves its registered session.
-Its Legion daemon registers that session in Dispatch only where the deployment's `legion.yaml` sets `controller_p0: true`.
+The daemon grants that exception only when `legion.yaml` sets `controller_p0: true`.
 A shared token does not prove the session.
 The parent's architect can also create a child with no priority of its own under a P0 parent under the existing architect rule.
 If no exception applies and the credential lacks `p0`, Dispatch returns `403 OAUTH_SCOPE_REQUIRED` and makes no change.

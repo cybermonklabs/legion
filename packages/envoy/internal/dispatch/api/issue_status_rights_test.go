@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,9 +26,9 @@ const childStatusController = "ses-child-project-controller"
 
 func childStatusRig(t *testing.T) *legionStatusRig {
 	t.Helper()
-	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRule: true, settle: time.Hour})
-	requireTaken(t, "bind the controller", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
-		controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusController, "revision": 1}), http.StatusOK)
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, settle: time.Hour})
+	requireTaken(t, "bind the status controller without granting P0", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
 	requireTaken(t, "require proven sessions", rig.asPerson(t, http.MethodPut,
 		"/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 	return rig
@@ -98,6 +100,9 @@ func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder
 	refusal := decodeBody[refusalAnswer](t, response)
 	if response.Code != http.StatusForbidden || refusal.Code != code || !strings.Contains(strings.ToLower(refusal.Error), reason) {
 		t.Errorf("status=%d body=%s; want 403 %s naming %q", response.Code, response.Body.String(), code, reason)
+	}
+	if challenge := response.Header().Get("WWW-Authenticate"); challenge != "" {
+		t.Errorf("%s is not a scope refusal; got WWW-Authenticate: %s", code, challenge)
 	}
 }
 
@@ -240,6 +245,47 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		}
 	})
 
+	t.Run("controller attribution and the protected root backlog marker", func(t *testing.T) {
+		target := rig.issue(t, []string{"legion"}, "", "in_progress")
+		controller := rig.provenSession(t, childStatusController)
+		expectEvent := func(key, status, role, rights string) {
+			t.Helper()
+			var gotStatus, gotRole, gotRights string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status',
+				coalesce(payload->>'status_role', ''), coalesce((payload->'status_rights')::text, '')
+				from events where issue_key = $1 and type in ('issue.updated', 'issue.closed')
+				order by seq desc limit 1`, key).Scan(&gotStatus, &gotRole, &gotRights); err != nil {
+				t.Fatalf("read %s's status event: %v", key, err)
+			}
+			if gotStatus != status || gotRole != role || gotRights != rights {
+				t.Errorf("%s status, role, rights = %q, %q, %q; want %q, %q, %q", key, gotStatus, gotRole, gotRights, status, role, rights)
+			}
+		}
+		for _, move := range []struct{ status, rights string }{
+			{"backlog", "true"}, {"todo", ""}, {"icebox", ""},
+		} {
+			requireTaken(t, "controller sets root to "+move.status, patch.write(t, rig, controller, target, move.status, false), http.StatusOK)
+			expectEvent(target, move.status, "controller", move.rights)
+		}
+
+		child := rig.issue(t, nil, target, "triage")
+		requireTaken(t, "controller sets child to todo", childStatusRoutes[1].write(t, rig, controller, child, "todo", false), http.StatusOK)
+		expectEvent(child, "todo", "controller", "true")
+
+		person := legionCredential{send: rig.bearer(personalTokenHolding(t, rig.database, model.ScopePerson),
+			map[string]any{"kind": "session", "id": childStatusController})}
+		requireTaken(t, "person names the controller session without taking its role", patch.write(t, rig, person, target, "todo", false), http.StatusOK)
+		expectEvent(target, "todo", "", "")
+		requireTaken(t, "publish priority authority without status authority", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+			controllerAPIPath(brokerTestProject), map[string]any{"session": childStatusArchitect, "status_session": nil, "revision": 2}), http.StatusOK)
+		before := childStatusSnapshotOf(t, rig, target)
+		requireChildStatusRefusal(t, patch.write(t, rig, architect, target, "backlog", false), "STATUS_WRITE_NOT_PERMITTED", "backlog")
+		requireChildStatusUnchanged(t, rig, before, target)
+		requireTaken(t, "ordinary session writes a root status outside the rule", architect.send(t, http.MethodPatch,
+			"/api/v1/issues/"+target, map[string]any{"status": "icebox", "status_role": "controller", "status_rights": true}), http.StatusOK)
+		expectEvent(target, "icebox", "", "")
+	})
+
 	t.Run("the daemon's completion is not a pause", func(t *testing.T) {
 		child := rig.issue(t, nil, root, "in_progress")
 		daemon := rig.credential(t, legionDaemonToken)
@@ -248,36 +294,102 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		requireChildStatusUnchanged(t, rig, before, root, child)
 		requireTaken(t, "daemon completion", patch.write(t, rig, daemon, child, "done", false), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+		for _, status := range []string{"backlog", "icebox", "triage"} {
+			waiting := rig.issue(t, nil, root, status)
+			before := childStatusSnapshotOf(t, rig, root, waiting)
+			requireChildStatusRefusal(t, patch.write(t, rig, daemon, waiting, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "architect")
+			requireChildStatusUnchanged(t, rig, before, root, waiting)
+		}
 	})
 
 	t.Run("the issue read explains why the child has no start record", func(t *testing.T) {
 		child := rig.issue(t, nil, root, "triage")
 		requireTaken(t, "set todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
-		expectStartWait := func(want string) {
+		expectStartWait := func(want, reason string) {
 			t.Helper()
 			response := rig.asPerson(t, http.MethodGet, "/api/v2/issues/"+child+"?include=legion", nil)
 			requireTaken(t, "read the issue", response, http.StatusOK)
 			got := decodeBody[struct {
-				Status    string `json:"status"`
-				StartWait string `json:"start_wait"`
+				Status          string `json:"status"`
+				StartWait       string `json:"start_wait"`
+				StartHoldReason string `json:"start_hold_reason"`
 			}](t, response)
-			if got.Status != "todo" || got.StartWait != want {
-				t.Errorf("read of %s: status=%s start_wait=%q, want todo and %q; %s", child, got.Status, got.StartWait, want, response.Body.String())
+			if got.Status != "todo" || got.StartWait != want || got.StartHoldReason != reason {
+				t.Errorf("read of %s: %s, want todo with start_wait %q and start_hold_reason %q", child, response.Body, want, reason)
 			}
 		}
-		expectStartWait("daemon_not_configured")
+		expectStartWait("daemon_not_configured", "")
 		nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
-		expectStartWait("awaiting_daemon")
+		expectStartWait("awaiting_daemon", "")
 		now := time.Now()
 		seedLegionObservation(t, rig.database, brokerTestProject, legion.AdmissionKey, legion.FieldAdmission,
 			fmt.Sprintf(`{"cap":1,"active":[%q],"waiting":[%q]}`, root, child), now)
-		expectStartWait("capacity")
+		expectStartWait("capacity", "")
 		seedLegionObservation(t, rig.database, brokerTestProject, legion.AdmissionKey, legion.FieldAdmission,
 			fmt.Sprintf(`{"blocked":[{"issue":%q,"blockedBy":[%q]}]}`, child, other), now.Add(time.Second))
-		expectStartWait("dependency")
-		seedLegionObservation(t, rig.database, brokerTestProject, child, legion.FieldPhase, `"planning"`, now)
-		expectStartWait("")
+		expectStartWait("dependency", "")
+		recordAdmission := func(value string, at time.Time) {
+			t.Helper()
+			var state legion.State
+			if err := json.Unmarshal([]byte(`{"admission":`+value+`}`), &state); err != nil {
+				t.Fatal(err)
+			}
+			for _, observed := range state.Observations() {
+				if observed.Field == legion.FieldAdmission {
+					seedLegionObservation(t, rig.database, brokerTestProject, observed.IssueKey, observed.Field, string(observed.Value), at)
+					return
+				}
+			}
+			t.Fatal("the daemon's admission block made no observation")
+		}
+		recordAdmission(fmt.Sprintf(`{"held":[{"issue":%q,"reason":"design_gate","heldBy":[%q]}]}`, child, root), now.Add(2*time.Second))
+		expectStartWait("approval", "design_gate")
+		seedLegionObservation(t, rig.database, brokerTestProject, child, legion.FieldPhase, `"held"`, now)
+		expectStartWait("approval", "design_gate")
+		recordAdmission(fmt.Sprintf(`{"held":[{"issue":%q,"reason":"tree_parked"}]}`, child), now.Add(3*time.Second))
+		expectStartWait("held", "tree_parked")
+		seedLegionObservation(t, rig.database, brokerTestProject, child, legion.FieldPhase, `"planning"`, now.Add(time.Second))
+		expectStartWait("", "")
 	})
+}
+
+func TestXidWindowControllerClosesALegionChild(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process.
+	tracer := xidwindowtest.NewXidTracer()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, tracer: tracer})
+	requireTaken(t, "bind the status controller with P0 off", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": childStatusController, "revision": 1}), http.StatusOK)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.personIssue(t, map[string]any{"parent": root,
+		"spec": "Context\n\n:::ask{#controller-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n"})
+	awaitQuietDatabase(t, rig.database, true)
+	caller := newBrokerCaller(t)
+	token := liveNamedToken(caller.jkt)
+	token.Session = childStatusController
+	rig.broker.Says("closing-controller", token)
+	request := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child.Key, "closing-controller", map[string]any{"status": "done"})
+	response := httptest.NewRecorder()
+	report := tracer.Measure(t, rig.database.Pool, func() {
+		rig.handler.ServeHTTP(response, request.WithContext(xidwindowtest.MarkXid(request.Context())))
+	})
+	requireTaken(t, "controller closes the measured child", response, http.StatusOK)
+	if err := report.Err(); err != nil {
+		t.Error(err)
+	}
+	refuseAdvisoryReadsInXidWindow(t, report)
+	var lockedAndClosed bool
+	for _, window := range report.Windows {
+		var locked, closed bool
+		for _, statement := range window.Statements {
+			sql := strings.ToLower(statement.SQL)
+			locked = locked || (strings.Contains(sql, "project_controllers") && strings.Contains(sql, "status_session") && strings.Contains(sql, "for share"))
+			closed = closed || strings.Contains(sql, "update issues set")
+		}
+		lockedAndClosed = lockedAndClosed || (locked && closed)
+	}
+	if !lockedAndClosed {
+		t.Fatal("no measured close window contained both the controller row lock and the issue update")
+	}
 }
 
 func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {

@@ -415,8 +415,6 @@ type testServerOptions struct {
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
-	// parentStatusRule enables the rule in every project; parentStatusRuleProjects lists particular projects.
-	parentStatusRule bool
 	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
 	// status rule holds in.
 	parentStatusRuleProjects []string
@@ -698,7 +696,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		IssueCreateScope:         options.issueCreateScope,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{every: options.parentStatusRule, projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
@@ -3017,4 +3015,11 @@ func quietServersOn(name string) []*quietServer {
 	quietServers.Lock()
 	defer quietServers.Unlock()
 	return slices.Clone(quietServers.byDatabase[name])
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

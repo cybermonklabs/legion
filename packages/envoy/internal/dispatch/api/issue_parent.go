@@ -390,65 +390,25 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 	return err
 }
 
-// lockPatchOwnersAndParent is lockPatchOwners for a PATCH that appends an event to the issue's
-// current parent (a status change, a reparent), which it locks in the same lock order. The parent
-// can only be read before the lock, and a concurrent reparent of the issue, which holds the
-// issue's lock, can change it in between, so the lock reads it again. A parent that moved releases
-// every lock the attempt took (a savepoint, whose rollback gives back the advisory locks taken
-// under it) and the attempt starts over with the parent that stands, so no lock is ever taken out
-// of order. A parent that moves at every attempt is 409 PARENT_CONTENDED, with nothing applied.
-//
-// It does not use resolveThenLock, whose resolve half runs with nothing held and whose write half
-// owns its own transaction: both halves here run inside the PATCH's transaction, after its
-// advisory locks, so the locks they take commit with the PATCH's writes.
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named ...string) error {
-	rows := make([]string, 0, len(named)+1)
-	for range parentLockAttempts {
-		var parent *string
-		if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
-			return err
-		}
-		rows = append(rows[:0], named...)
-		if parent != nil {
-			rows = append(rows, *parent)
-		}
-		attempt, err := tx.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		locked, err := lockIssueOwners(ctx, attempt, key, rows...)
-		if err != nil {
-			_ = attempt.Rollback(ctx)
-			return err
-		}
-		if stringPointersEqual(parent, locked) {
-			return attempt.Commit(ctx)
-		}
-		if err := attempt.Rollback(ctx); err != nil {
-			return err
-		}
-	}
-	return errorf(apicode.ParentContended,
-		"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
-}
-
-// Every writer of parent_key and of a status holds the issue's own owner lock, so under these
-// locks the chain stands until the write commits, and so does the status of each issue of it: a
-// close of one of them waits for this write, and then reads the reopened issue below it. The
-// issue's closed_at and its chain can only be read before the locks, and a write can change
-// either in between, so the attempt reads them again under the locks: one that changed releases
-// every lock the attempt took (a savepoint) and the attempt starts over with what stands, as
-// lockPatchOwnersAndParent does with the parent. Each attempt changing is 409 PARENT_CONTENDED,
-// with nothing applied.
-func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, wholeChain bool, named ...string) ([]string, error) {
+// Lock the current parent when this write can append its child event. Lock the whole chain
+// when it determines status authority or when reopening can also change an ancestor.
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, chainOnReopen, wholeChain bool, named ...string) ([]string, error) {
+	checkChain := chainOnReopen || wholeChain
 	rows := make([]string, 0, len(named)+2)
 	for range parentLockAttempts {
-		parent, closed, chain, err := readLockChain(ctx, tx, key, wholeChain)
+		var parent *string
+		var closed bool
+		var chain []string
+		var err error
+		if checkChain {
+			parent, closed, chain, err = readLockChain(ctx, tx, key, wholeChain)
+		} else {
+			err = tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent)
+		}
 		if err != nil {
 			return nil, err
 		}
-		rows = append(rows[:0], key)
-		rows = append(rows, named...)
+		rows = append(rows[:0], named...)
 		lockedWholeChain := wholeChain || closed
 		switch {
 		case lockedWholeChain:
@@ -460,11 +420,16 @@ func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, wholeCh
 		if err != nil {
 			return nil, err
 		}
-		if err := lockIssueWriteOwners(ctx, attempt, rows); err != nil {
-			_ = attempt.Rollback(ctx)
-			return nil, err
+		var lockedParent *string
+		var lockedClosed bool
+		var lockedChain []string
+		if checkChain {
+			if err = lockIssueWriteOwners(ctx, attempt, append(rows, key)); err == nil {
+				lockedParent, lockedClosed, lockedChain, err = readLockChain(ctx, attempt, key, wholeChain)
+			}
+		} else {
+			lockedParent, err = lockIssueOwners(ctx, attempt, key, rows...)
 		}
-		lockedParent, lockedClosed, lockedChain, err := readLockChain(ctx, attempt, key, wholeChain)
 		if err != nil {
 			_ = attempt.Rollback(ctx)
 			return nil, err
@@ -474,9 +439,14 @@ func lockPatchOwnersAndChain(ctx context.Context, tx pgx.Tx, key string, wholeCh
 		if stringPointersEqual(parent, lockedParent) && chainHeld {
 			return lockedChain, attempt.Commit(ctx)
 		}
+		// Give back the obsolete lock set before retrying, so the next attempt takes its locks in order.
 		if err := attempt.Rollback(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if !checkChain {
+		return nil, errorf(apicode.ParentContended,
+			"%s's parent changed at each of %d attempts while this request waited to lock it, so nothing was applied: read the issue and retry", key, parentLockAttempts)
 	}
 	return nil, errorf(apicode.ParentContended,
 		"%s's parent or the issues above it changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
@@ -665,9 +635,6 @@ func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, cal
 // sees each child. The children are read already, so the write is refused whatever this leaves,
 // and the list can be empty.
 func seenForeignChildren(children []foreignChildOpen, caller string) []foreignChildOpen {
-	if caller == "" {
-		return children
-	}
 	return seenBy(caller, children, func(child foreignChildOpen) (string, bool) { return child.Project, child.private })
 }
 

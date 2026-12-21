@@ -236,8 +236,10 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
-  /** Dispatch authorized the status change of this child in its Legion tree. */
+  /** Dispatch authorized a child status change or a controller's protected root backlog move. */
   status_rights: z.literal(true).optional(),
+  /** A real status transition was written using the project's proven status-controller binding. */
+  status_role: z.literal("controller").optional(),
   /** Present only on the `issue.updated` or `issue.closed` of a marked status write
    *  (`POST /api/v2/issues/{key}/status-writes`): the UUID its caller sent, which names the one
    *  write that made the event. No other event of that write carries it, and no event of any
@@ -288,6 +290,7 @@ export const IssueEventPayloadSchema = z.object({
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,
   status_rights: issueEventChangesFields.status_rights.catch(undefined),
+  status_role: issueEventChangesFields.status_role.catch(undefined),
   forced: z.object({ past: z.array(z.string()) }).optional(),
 });
 

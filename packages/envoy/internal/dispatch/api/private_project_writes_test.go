@@ -821,7 +821,7 @@ func privateRow(written string) string {
 // rule off.
 func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject}})
 	type family struct{ parent, child, title string }
 	// family files a parent of the token's own project and an open private child under it.
 	newFamily := func(title string) family {

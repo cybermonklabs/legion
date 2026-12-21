@@ -65,8 +65,8 @@ type legionIssueResponse struct {
 	// something new raises it, while a write sent again, which stores nothing, leaves it, and that
 	// rise is how an open page learns of a run, since a run's write appends no event. It is in the
 	// GET body as well as the live one, so the two are one body.
-	RunsRevision int64 `json:"runs_revision"`
-	startWait    string
+	RunsRevision               int64 `json:"runs_revision"`
+	startWait, startHoldReason string
 }
 
 // legionIssueState is the state of an issue the daemon records, each value read through the one
@@ -204,14 +204,15 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		answer.State = legionIssueStateOf(key, current)
 	}
 	if detail != nil && detail.Status == "todo" && detail.Parent != nil && s.deps.ParentStatusRule.holds(answer.Project) &&
-		(!current.Recorded || (current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
+		(!current.Recorded || current.State.Phase == legion.PhaseUnrecorded || current.State.Phase == legion.PhaseHeld ||
+			(current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
 		var managed bool
 		err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
 		if managed {
-			answer.startWait = childStartWait(&answer, current.Admission)
+			answer.startWait, answer.startHoldReason = childStartWait(&answer, current.Admission)
 		}
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
@@ -226,14 +227,15 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 const childStartWaitText = " For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
 	"alongside the issue's status. It names what keeps the child from starting, " +
 	"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +
-	"capacity (in the daemon's waiting line), or awaiting_daemon (no start or wait reported yet)."
+	"capacity (in the daemon's waiting line), approval (the design gate is closed), held, or awaiting_daemon " +
+	"(no start or wait reported yet). start_hold_reason gives the daemon's reason when it reported a hold."
 
-func childStartWait(answer *legionIssueResponse, admission *legion.Admission) string {
+func childStartWait(answer *legionIssueResponse, admission *legion.Admission) (wait, holdReason string) {
 	switch {
 	case !answer.Configured:
-		return "daemon_not_configured"
+		return "daemon_not_configured", ""
 	case answer.Read != nil && !answer.Read.OK:
-		return "daemon_unreachable"
+		return "daemon_unreachable", ""
 	}
 	var blocked, queued bool
 	if answer.State != nil {
@@ -245,11 +247,18 @@ func childStartWait(answer *legionIssueResponse, admission *legion.Admission) st
 	}
 	switch {
 	case blocked:
-		return "dependency"
+		return "dependency", ""
 	case queued:
-		return "capacity"
+		return "capacity", ""
+	}
+	reason := admission.HoldReasonOf(answer.Issue)
+	switch {
+	case reason == legion.HoldDesignGate:
+		return "approval", reason
+	case reason != "" || (answer.State != nil && answer.State.Phase == legion.PhaseHeld):
+		return "held", reason
 	default:
-		return "awaiting_daemon"
+		return "awaiting_daemon", ""
 	}
 }
 

@@ -303,7 +303,9 @@ type issueReadV2 struct {
 	Legion *legionIssueResponse `json:"legion,omitempty"`
 	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
 	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
-	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,awaiting_daemon"`
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -845,6 +847,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.Legion = &state
 		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -883,9 +886,7 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	// include_parent, an option a release removed, is a member the body type does not declare, so
-	// the decoder ignored it: a body that sends it is taken as the same body without it
-	// (TestIncludeParentIsAcceptedAndIgnored).
+	// Older clients still send include_parent. The decoder treats the body as if it were absent.
 	body := v2Body[patchIssueV2Input](r)
 	if body.isStatusChange() {
 		input, err := body.statusChangeInput()
