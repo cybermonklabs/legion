@@ -445,7 +445,7 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
         · simp at h
         · simpa only [attestationTargets, himp, ↓reduceIte] using h
       · rename_i himp
-        simpa only [attestationTargets, himp, ↓reduceIte] using h
+        simpa only [attestationTargets, himp, Bool.false_eq_true, ↓reduceIte] using h
 
 /-- The gate of the settle gives a pass from every attester that reads the task, at the task's passed head and read at
 a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered` refuses an evidence row
