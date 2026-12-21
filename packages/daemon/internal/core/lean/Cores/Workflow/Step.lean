@@ -840,7 +840,7 @@ def resetBy : OwnEvent → Option (String × Bool)
   | .change old new work =>
     if work && new.head != old.head &&
         !(old.approval.yes && old.approval.head != "" && new.head == old.approval.head) then
-      some ("the head changed without a forward merge of main", true, true)
+      some ("the head changed without a forward merge of main", true)
     else none
 
 /-- The task's own pull request as the implementing gate's own event leaves it (INFRA-3570 spec v117, R13; the owner's
