@@ -18,7 +18,7 @@ import (
 
 // identifierRefusalBuildClassCommit is the tested main whose code the route classes below cite,
 // the commit the route event census was taken at.
-const identifierRefusalBuildClassCommit = "e510ed744f7863d9071ee15a1a0fb583b58e7cac"
+const identifierRefusalBuildClassCommit = "58d974a3ef759d75df928c40f9246ed6df607211"
 
 // identifierRefusalBuildKinds is, by route, the events one accepted refusal-build request of the
 // route appends at B, in id order, each kind cited to the code under
