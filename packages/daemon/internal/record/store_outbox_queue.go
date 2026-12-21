@@ -152,13 +152,6 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	if row.Kind == OutboxKindTaskBranch {
-		if err := tx.QueryRow(ctx, `select case when p.branch_allocation > 0
-				then jsonb_set($2::jsonb, '{allocation}', to_jsonb(p.branch_allocation)) else $2::jsonb end
-			from (select $2::jsonb as payload) q left join plan_tasks p on p.issue = $1
-				and p.generation = (q.payload->>'generation')::bigint and p.task = q.payload->>'task'`,
-			row.Issue, []byte(row.Payload)).Scan(&row.Payload); err != nil {
-			return 0, fmt.Errorf("bind the task branch row of %s to its allocation: %w", row.Issue, err)
-		}
 		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
 			return 0, err
 		}
@@ -177,8 +170,8 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 }
 
 // supersedeTaskBranchHeads takes the kept heads (TaskBranch.Heads) off every task_branch row
-// already queued for the issue, task and generation of row, a task_branch row about to be
-// inserted. The new row joins the needs as they stand when it runs and applies what that join
+// already queued for the same issue, task, generation and allocation as row, a task_branch row
+// about to be inserted. The new row joins the needs as they stand when it runs and applies what that join
 // found (intake.TaskJoined), so an older row that runs after it must join them as they stand too:
 // heads it read before the new row was queued would write a stale join's conflicts over the new
 // one's. Each such row is updated whether it keeps heads or not, so tx holds every one's row lock
@@ -186,7 +179,8 @@ func (s *Postgres) enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow, create
 // waits for the lock, then reads row and keeps nothing.
 func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
+		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'
+			and coalesce(payload->>'allocation', '0') = coalesce($3::jsonb->>'allocation', '0')`,
 		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
 		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
 	}

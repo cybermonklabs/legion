@@ -80,6 +80,8 @@ func TestTaskOperationsBeforeTheFirstRun(t *testing.T) {
 		t.Fatalf("the stored tasks of %s start with the runs %v, want none", root.Key, before)
 	}
 
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+		Branch: "legion/LEGION-208.x", HeadSHA: "head", Failing: []string{}})
 	firstStep(t, pool, engine, root.Key)
 
 	if got, want := runs(), map[string]string{xAt: "1 open of 1 runs"}; !maps.Equal(got, want) {

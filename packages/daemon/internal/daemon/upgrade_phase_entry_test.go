@@ -286,7 +286,8 @@ type upgradeShape struct {
 //
 // The last seven of those statements are the re-arm, and what they leave is read as the
 // roll-forward reads it: none of the six entry columns standing, and no row of this migration's
-// version in schema_version, every other version row where it was.
+// version in schema_version. The other ways back each remove their own version row too, including
+// the fixed task branch migration, which restores plan_branches.one_task for the step-run replay.
 //
 // The third half is that roll-forward. A role whose task the older daemon lost while it ran — a
 // start finished without acting, which leaves no row behind and a claim that was never given the

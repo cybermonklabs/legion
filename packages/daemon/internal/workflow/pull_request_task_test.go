@@ -39,7 +39,7 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	records := record.NewStore()
 	given := time.Date(2026, 10, 16, 11, 0, 0, 0, time.UTC)
 	// LEGION-209's plan holds tasks a and b, each started on a branch of its own; LEGION-210's holds
-	// default, which waits with no branch and takes the issue's branch at its first start;
+	// default, which waits with no branch and cannot receive a pull request until assigned;
 	// LEGION-211 has no plan rows.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		for key, ids := range map[string][]string{"LEGION-209": {"a", "b"}, "LEGION-210": {"default"}} {
@@ -71,6 +71,11 @@ func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	at := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	open("a-opened", 41, "legion/LEGION-209.a", at, false)
 	open("b-opened", 42, "legion/LEGION-209.b", at.Add(time.Minute), false)
+	open("unassigned-default", 46, "legion/LEGION-210", at, false)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, "LEGION-210", 1, "default"))
+		return err
+	})
 	open("default-opened", 43, "legion/LEGION-210", at, false)
 	open("alone-opened", 44, "legion/LEGION-211", at, false)
 	open("wip-opened", 45, "legion/LEGION-210.wip", at.Add(time.Minute), false)

@@ -31,7 +31,7 @@ func startsOfTask(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role,
 
 // seedRolesAToE writes the plan a to e of one step each, of three roles: a, `implementer:a`, and
 // b, `tester:b`, need nothing; c, `reviewer:c`, needs b; d, `tester:d`, needs a and c; and e,
-// `implementer:e`, needs d, so e is the task that merges.
+// `implementer:e`, needs d, so e is the task that merges. Pull request #42 is already open for a.
 func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -41,6 +41,8 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: 42,
+		Branch: "legion/LEGION-208.a", HeadSHA: "head", Failing: []string{}})
 }
 
 // stoppedC runs the plan seedRolesAToE writes to where c is stopped by its owner: the first step

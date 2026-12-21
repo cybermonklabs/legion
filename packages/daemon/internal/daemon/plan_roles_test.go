@@ -252,9 +252,7 @@ func TestARoleOfAPlanInForceKeepsItsDefinitionWhenTheDeploymentTakesItsName(t *t
 		kept, other)
 	// A restarted daemon knows no model until the agent answers again (supervise.StreamAnswered).
 	implementer.ownTurn()
-	// The implementer's completion is the first moment GitHub lists the issue's pull request
-	// (ownerStepsRig.runStep).
-	r.github.open("legion/"+r.key, r.number)
+	r.openImplementerPullRequest(implementer.token)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Step)
 	if err := r.proberLaunched(planProberModel, planProberPrompt, "legion-review[bot]", true); err != nil {
 		t.Fatalf("%s, whose plan in force defines prober: %v", kept, err)

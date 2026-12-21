@@ -73,7 +73,7 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 // tells anything); and the start reading the task of the implementer's row now, a's, in b's place
 // (its control: the read the start makes of each task that handed off with no task named,
 // `startRead{issue: handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go,
-// under which the start lists a's branch legion/CAPTURE-1 and tells nothing).
+// under which the start lists a's branch legion/CAPTURE-1.a and tells nothing).
 func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -88,7 +88,7 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 		{"the start read", func(w *workflowRuntime) error {
 			w.readIssuesAtStart(context.Background())
 			return nil
-		}, []string{"acme:legion/CAPTURE-1", "acme:legion/CAPTURE-1.b"}},
+		}, []string{"acme:legion/CAPTURE-1.a", "acme:legion/CAPTURE-1.b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

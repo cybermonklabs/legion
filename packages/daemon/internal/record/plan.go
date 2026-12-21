@@ -657,6 +657,14 @@ func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	return p.taskOfBranch(issue, branch, false)
 }
 
+// PullRequestTask resolves only an assigned branch in the issue's repository.
+func (p StoredPlan) PullRequestTask(issue Issue, repo, branch string) (string, bool) {
+	if !inIssueRepository(issue, repo) {
+		return "", false
+	}
+	return p.AssignedTaskOfBranch(issue.Key, branch)
+}
+
 func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bool) {
 	if branch == "" {
 		return "", false
@@ -695,14 +703,14 @@ func (p StoredPlan) taskOfBranch(issue, branch string, predict bool) (string, bo
 
 // HoldsBranch says whether a pull request of repo on branch is one of issue, whose plan at its
 // generation p is (nil for an issue with no plan rows there): a task of the plan holds branch in
-// repo (TaskOfBranch), or, where there is no plan, branch is the issue's own branch in the issue's
+// repo (PullRequestTask), or, where there is no plan, branch is the issue's own branch in the issue's
 // repository. A pull request of another repository than the issue's (inIssueRepository, compared
 // without case) is none of the issue's by its branch, whatever the branch's name.
 func (p *StoredPlan) HoldsBranch(issue Issue, repo, branch string) bool {
 	if p == nil {
 		return branch == claim.IssueBranch(issue.Key) && inIssueRepository(issue, repo)
 	}
-	_, ok := p.TaskOfBranch(issue, repo, branch)
+	_, ok := p.PullRequestTask(issue, repo, branch)
 	return ok
 }
 

@@ -17,13 +17,20 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
+	continued, err := ReadmittedTaskBranch(ctx, tx, task.issue, task.generation, task.id)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", describe, err)
+	}
 	rows, err := tx.Query(ctx, `select task, branch, state, running_kind, position from plan_tasks
 		where issue = $1 and generation = $2 order by task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	var selected PlanTask
-	branch := plan.TaskBranch(task.issue, task.id)
+	branch := continued
+	if branch == "" {
+		branch = plan.TaskBranch(task.issue, task.id)
+	}
 	own := claim.IssueBranch(task.issue)
 	var holder, ownHolder, legacy string
 	var legacyCount int
@@ -59,11 +66,14 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if holder != "" {
 		return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, holder)
 	}
+	// The issue_branch row writes legion/<KEY> at each generation's start, so only a give of it in
+	// this generation makes a reuse.
 	if _, err := tx.Exec(ctx, `update plan_tasks set branch = $4, branch_allocation = case
-		when not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4 and generation <= $2)
+		when not $5::boolean and exists (select from plan_branches where issue = $1 and branch = $4
+			and (generation = $2 or generation < $2 and $4 <> $6))
 		then nextval('task_branch_allocation') else 0 end
 		where issue = $1 and generation = $2 and task = $3`,
-		task.issue, int64(task.generation), task.id, branch, legacyOwn); err != nil {
+		task.issue, int64(task.generation), task.id, branch, legacyOwn || continued != "", own); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch) values ($1, $2, $3)
@@ -74,32 +84,71 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
+// ReadmittedTaskBranch returns the ref the same task held in the preceding run, if it can continue
+// there. A legacy task holds legion/<KEY> with no branch written, as the one started task of its run
+// without one.
+func ReadmittedTaskBranch(ctx context.Context, tx pgx.Tx, issue string, generation uint64, id string) (string, error) {
+	var branch string
+	err := tx.QueryRow(ctx, `select coalesce(nullif(prior.branch, ''), 'legion/' || prior.issue)
+		from plan_tasks prior join issues i on i.key = prior.issue
+		where prior.issue = $1 and i.generation = $2 and i.readmitted_generation = $2 and prior.task = $3
+			and prior.generation = (select max(p.generation) from issue_plans p where p.issue = $1 and p.generation < $2)
+			and (prior.branch <> '' or `+legacyStarted("prior")+` and not exists (select from plan_tasks other
+				where other.issue = $1 and other.generation = prior.generation and other.task <> prior.task
+					and (other.branch = 'legion/' || $1 or other.branch = '' and `+legacyStarted("other")+`)))
+			and not exists (select from plan_branches b where b.issue = $1 and b.generation = $2
+				and b.branch = coalesce(nullif(prior.branch, ''), 'legion/' || prior.issue))`,
+		issue, int64(generation), id).Scan(&branch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return branch, err
+}
+
+// legacyStarted is PlanTask.unstarted negated, in SQL over the plan_tasks row named row.
+func legacyStarted(row string) string {
+	return row + `.state <> 'waiting' and (` + row + `.state <> 'stopped' or ` + row + `.running_kind <> '')`
+}
+
 func TaskBranchPreparing(ctx context.Context, tx pgx.Tx, task PlanTask) (bool, error) {
 	if task.BranchAllocation == 0 || task.StepWait != StepWaitJoin {
 		return false, nil
 	}
-	_, prepared, err := TaskRefStart(ctx, tx, task.BranchAllocation, task.Branch)
-	return !prepared, err
+	cp, err := TaskRefStart(ctx, tx, task.BranchAllocation, task.Branch)
+	return !cp.Written, err
 }
 
 // The checkpoint belongs to one allocation, even if the task joins again.
-func TaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) (head string, written bool, err error) {
-	err = tx.QueryRow(ctx, `select head, written from task_ref_starts where allocation = $1 and branch = $2`,
-		allocation, branch).Scan(&head, &written)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return head, written, err
+type TaskRefCheckpoint struct {
+	Head    string
+	Checked bool
+	Written bool
 }
 
-func KeepTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch, head string) (string, bool, error) {
-	var written bool
+func TaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) (TaskRefCheckpoint, error) {
+	var cp TaskRefCheckpoint
+	err := tx.QueryRow(ctx, `select head, checked, written from task_ref_starts where allocation = $1 and branch = $2`,
+		allocation, branch).Scan(&cp.Head, &cp.Checked, &cp.Written)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return TaskRefCheckpoint{}, nil
+	}
+	return cp, err
+}
+
+func KeepTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch, head string) (TaskRefCheckpoint, error) {
+	var cp TaskRefCheckpoint
 	err := tx.QueryRow(ctx, `insert into task_ref_starts (allocation, branch, head) values ($1, $2, $3)
-		on conflict do nothing returning head, written`, allocation, branch, head).Scan(&head, &written)
+		on conflict do nothing returning head, checked, written`, allocation, branch, head).Scan(&cp.Head, &cp.Checked, &cp.Written)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TaskRefStart(ctx, tx, allocation, branch)
 	}
-	return head, written, err
+	return cp, err
+}
+
+// CheckTaskRefStart records that preparation reached the ref write with no old pull request open.
+func CheckTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) error {
+	_, err := tx.Exec(ctx, `update task_ref_starts set checked = true where allocation = $1 and branch = $2 and not checked`, allocation, branch)
+	return err
 }
 
 func FinishTaskRefStart(ctx context.Context, tx pgx.Tx, allocation int64, branch string) error {

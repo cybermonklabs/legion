@@ -111,7 +111,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 				// else the task that merges, as every read of a pull request's task reads it
 				// (pullRequestScopeIn). A run with no plan rows has no sibling task.
 				if stored != nil {
-					task, held := stored.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+					task, held := stored.PullRequestTask(*issue, pr.Repo, pr.Branch)
 					if !held {
 						task, _ = stored.MergingTask()
 					}
@@ -380,28 +380,21 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if recorded != nil && classify.LateLifecycle(fact.UpdatedAt, recorded.HeadUpdatedAt) {
 		return intake.Result{}, nil
 	}
-	if recorded == nil {
-		cleared, err := ghrepo.Under(e.cfg.RepositoryRenames, fact.Repo, func(name string) (record.PullRequestClear, error) {
-			return e.store.PullRequestClear(ctx, tx, name, fact.Number)
-		})
-		if err != nil {
-			return intake.Result{}, err
-		}
-		if cleared.RetiredTask || !fact.UpdatedAt.IsZero() && !cleared.Clock.IsZero() && !fact.UpdatedAt.After(cleared.Clock) {
-			e.logOnCommit(ctx, "workflow: an opened event of a cleared pull request records nothing",
-				"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared.Clock)
-			return intake.Result{}, nil
-		}
-		if !linked && s.walk.Branch == fact.Branch {
-			task, _ := s.plan.TaskOf(s.walk.Task)
-			preparing, err := record.TaskBranchPreparing(ctx, tx, task)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			if preparing {
-				return intake.Result{Unspent: true}, nil
-			}
-		}
+	var otherRepo string
+	if partner, paired := e.cfg.RepositoryRenames.Partner(fact.Repo); paired {
+		otherRepo = partner.String()
+	}
+	cleared, preparing, err := e.store.PullRequestOpening(ctx, tx, fact.Repo, otherRepo, fact.Number, issue.Key, fact.Branch)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if cleared.RetiredTask || recorded == nil && !fact.UpdatedAt.IsZero() && !cleared.Clock.IsZero() && !fact.UpdatedAt.After(cleared.Clock) {
+		e.logOnCommit(ctx, "workflow: an opened event of a cleared pull request records nothing",
+			"issue", issue.Key, "repo", fact.Repo, "pull_request", fact.Number, "updated_at", fact.UpdatedAt, "cleared_clock", cleared.Clock)
+		return intake.Result{}, nil
+	}
+	if !linked && preparing {
+		return intake.Result{Unspent: true}, nil
 	}
 	reopened := false
 	if recorded != nil {
@@ -432,7 +425,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	}
 	if s.plan != nil {
 		// Queued reads need the same branch-derived task that the store's scanner assigns.
-		pr.Task, _ = s.plan.TaskOfBranch(*issue, pr.Repo, pr.Branch)
+		pr.Task, _ = s.plan.PullRequestTask(*issue, pr.Repo, pr.Branch)
 	}
 	if recorded != nil {
 		e.holdPrior(ctx, *recorded)

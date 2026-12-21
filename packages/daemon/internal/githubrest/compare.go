@@ -25,6 +25,45 @@ func (c Client) Compare(ctx context.Context, base, head string) (Comparison, err
 	return comparison, err
 }
 
+type ComparedCommit struct {
+	SHA     string `json:"sha"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
+	Commit struct {
+		Message string `json:"message"`
+	} `json:"commit"`
+}
+
+// CompareCommits reports whether the commit list is complete. GitHub caps an unpaginated comparison at 250 commits.
+func (c Client) CompareCommits(ctx context.Context, base, head string) ([]ComparedCommit, bool, error) {
+	var compared struct {
+		Comparison
+		Total   int              `json:"total_commits"`
+		Commits []ComparedCommit `json:"commits"`
+	}
+	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head), &compared)
+	if err != nil {
+		return nil, false, err
+	}
+	switch compared.Status {
+	case "ahead", "diverged":
+		if compared.AheadBy <= 0 {
+			return nil, false, nil
+		}
+	case "behind", "identical":
+		if compared.AheadBy != 0 {
+			return nil, false, nil
+		}
+	default:
+		return nil, false, nil
+	}
+	if compared.Total != compared.AheadBy || len(compared.Commits) != compared.AheadBy {
+		return nil, false, nil
+	}
+	return compared.Commits, true, nil
+}
+
 // RefPath is branch as a path under any route of GitHub's REST API that takes a branch name with
 // its slashes kept - /git/ref/heads/, /rules/branches/, /branches/, and each side of a compare's
 // /compare/{base}...{head}, which takes a commit as well: every character a URL path would read

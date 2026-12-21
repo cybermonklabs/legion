@@ -34,11 +34,22 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 // order: the facts StoredPlan.TaskOfBranch and StoredPlan.MergingTask read from. An issue with no
 // plan rows there reads tasks null, which json_agg gives for no row, so a read tells no plan from
 // a plan by its presence and never by its count of tasks (scanPullRequest).
+// A retired number and a ref being prepared for new work cannot belong to a current task.
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task)
-	from plan_tasks t where t.issue = i.key and t.generation = i.generation))
+	from plan_tasks t where t.issue = i.key and t.generation = i.generation),
+	'unowned', ` + pullRequestRetired + ` or ` + pullRequestRefPreparing + `)
 	from issues i where i.key = pull_requests.issue)`
+
+const pullRequestRetired = `exists (select from cleared_pull_requests p where lower(p.repo) = lower(pull_requests.repo)
+	and p.number = pull_requests.number and p.retired_task)`
+
+const taskRefPreparing = `t.branch_allocation <> 0
+	and not exists (select from task_ref_starts s where s.allocation = t.branch_allocation and s.branch = t.branch and s.written)`
+
+const pullRequestRefPreparing = `exists (select from plan_tasks t where t.issue = i.key and t.generation = i.generation
+	and t.branch = pull_requests.branch and ` + taskRefPreparing + `)`
 
 // pullRequestLinked is whether a pull_requests row's issue links it, a link the daemon took
 // (PullRequest.Linked): one lookup of pull_request_links_lower_repo_number.
@@ -53,10 +64,10 @@ const pullRequestLinked = `exists (select 1 from pull_request_links l where lowe
 // branch on main), and the issue's merging task (mergeTask, hasMerge).
 type pullRequestRow struct {
 	PullRequest
-	held, ownRepo, noPlan bool
-	taskBase              string
-	mergeTask             string
-	hasMerge              bool
+	held, ownRepo, noPlan, unowned bool
+	taskBase                       string
+	mergeTask                      string
+	hasMerge                       bool
 }
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
@@ -68,10 +79,11 @@ type pullRequestRow struct {
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
 	row.Task, row.mergeTask, row.hasMerge = "", "", true
 	if plan != nil {
-		row.Task, _ = plan.TaskOfBranch(issue, row.Repo, row.Branch)
+		row.Task, row.held = plan.PullRequestTask(issue, row.Repo, row.Branch)
 		row.mergeTask, row.hasMerge = plan.MergingTask()
+	} else {
+		row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	}
-	row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
 	row.ownRepo = inIssueRepository(issue, row.Repo)
 	row.noPlan = plan == nil
 	row.taskBase = issue.DefaultBranch
@@ -107,7 +119,9 @@ func ownPullRequest(rows []pullRequestRow, task string) int {
 	if at := pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.held }); at >= 0 {
 		return at
 	}
-	return pickOwnRow(rows, func(row pullRequestRow) bool { return row.Task == task && row.noPlan && row.ownRepo && !row.Linked })
+	return pickOwnRow(rows, func(row pullRequestRow) bool {
+		return row.Task == task && row.noPlan && row.ownRepo && !row.Linked && !row.unowned
+	})
 }
 
 // pickOwnRow picks one row from the rows that match by the ranking of a task's own pull request
@@ -274,7 +288,7 @@ func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy
 	if err != nil {
 		return nil, err
 	}
-	at := pickOwnRow(scanned, func(row pullRequestRow) bool { return row.ownRepo })
+	at := pickOwnRow(scanned, func(row pullRequestRow) bool { return row.ownRepo && !row.unowned })
 	if at < 0 {
 		return nil, nil
 	}
@@ -575,20 +589,26 @@ func queryPullRequestRow(ctx context.Context, tx pgx.Tx, readBy, query string, a
 	return &row.PullRequest, nil
 }
 
+// PullRequestClear is what a clear of a pull request left (cleared_pull_requests): the latest head
+// clock it kept, and whether a plan version retired the number from its task.
 type PullRequestClear struct {
 	Clock       time.Time
 	RetiredTask bool
 }
 
-func (s *Postgres) PullRequestClear(ctx context.Context, tx pgx.Tx, repo string, number int) (PullRequestClear, error) {
+func (s *Postgres) PullRequestOpening(ctx context.Context, tx pgx.Tx, repo, otherRepo string, number int, issue, branch string) (PullRequestClear, bool, error) {
 	var clock *time.Time
-	var retired bool
-	err := tx.QueryRow(ctx, `select max(head_updated_at), coalesce(bool_or(retired_task), false)
-		from cleared_pull_requests where lower(repo) = lower($1) and number = $2`, repo, number).Scan(&clock, &retired)
+	var retired, preparing bool
+	err := tx.QueryRow(ctx, `select coalesce(max(head_updated_at) filter (where lower(repo) = lower($1)), max(head_updated_at)),
+		coalesce(bool_or(retired_task), false),
+		exists (select from issues i join plan_tasks t on t.issue = i.key and t.generation = i.generation
+			where i.key = $4 and t.branch = $5 and `+taskRefPreparing+`)
+		from cleared_pull_requests where lower(repo) in (lower($1), lower($2)) and number = $3`,
+		repo, otherRepo, number, issue, branch).Scan(&clock, &retired, &preparing)
 	if err != nil {
-		return PullRequestClear{}, fmt.Errorf("read the clear of pull request %s#%d: %w", repo, number, err)
+		return PullRequestClear{}, false, fmt.Errorf("read the clear and ref preparation of pull request %s#%d: %w", repo, number, err)
 	}
-	return PullRequestClear{Clock: utcOrZero(clock), RetiredTask: retired}, nil
+	return PullRequestClear{Clock: utcOrZero(clock), RetiredTask: retired}, preparing, nil
 }
 
 // PullRequestRecorded says whether a pull request of repo is recorded by number, as
@@ -1034,6 +1054,7 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		GitHubRepo    string `json:"githubRepo"`
 		Repo          string `json:"repo"`
 		DefaultBranch string `json:"defaultBranch"`
+		Unowned       bool   `json:"unowned"`
 		Tasks         *[]struct {
 			Task   string    `json:"task"`
 			Branch string    `json:"branch"`
@@ -1058,6 +1079,10 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		stored = &StoredPlan{Tasks: tasks}
 	}
 	scanned.classify(Issue{Key: pr.Issue, Repo: of.Repo, GitHubRepo: of.GitHubRepo, DefaultBranch: of.DefaultBranch}, stored)
+	scanned.unowned = of.Unowned
+	if of.Unowned {
+		scanned.Task, scanned.held = "", false
+	}
 	if err := json.Unmarshal(failing, &pr.Failing); err != nil {
 		return nil, fmt.Errorf("decode failing checks: %w", err)
 	}

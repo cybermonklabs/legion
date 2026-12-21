@@ -189,7 +189,7 @@ var experimentTitles = [...]string{
 // ownersPlan is the plan the owner of each issue of a subtest gives: one task whose steps are
 // an implementer's and then a reviewer's, so a run that takes it starts at implementing, where the
 // project's default steps start at planning.
-const ownersPlan = ":::plan_task{#a steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
+const ownersPlan = ":::plan_task{#default steps=\"implementer reviewer\"}\nBuild the widget.\n:::\n"
 
 // drawnIssue is what one issue of a subtest came to.
 type drawnIssue struct {

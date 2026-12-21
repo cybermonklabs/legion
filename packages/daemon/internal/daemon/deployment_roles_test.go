@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -84,8 +85,14 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
 	r := newDeploymentRolesRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), roles,
-		[]string{"Default walk lands its change", "Checker verifies widget output", "Reviewer precedes tester ordering",
-			"Prober answers without model", "Deleted rows bring planner", "Refusal names absent role"})
+		[]deploymentRoleIssue{
+			{"Default walk lands its change", "default"},
+			{"Checker verifies widget output", "a"},
+			{"Reviewer precedes tester ordering", "a"},
+			{"Prober answers without model", "a"},
+			{"Deleted rows bring planner", "default"},
+			{"Refusal names absent role", "default"},
+		})
 	byDefault, checked, reordered, unmodelled, rowsDeleted, refused := r.issues[0].key, r.issues[1].key, r.issues[2].key,
 		r.issues[3].key, r.issues[4].key, r.issues[5].key
 
@@ -451,13 +458,13 @@ type deploymentRolesRig struct {
 // spec; seeds the daemon's store of proof with each issue at admitted with no design gate, on an
 // open pull request of its own GitHub reports clean (seedAdmitted); boots the daemon at Dispatch;
 // and registers each tree's architect. The walk's steps act on the first issue until on moves them.
-func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, titles []string) *deploymentRolesRig {
+func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, roles []config.Role, issues []deploymentRoleIssue) *deploymentRolesRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "DR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.AdmissionCap = len(titles) + 2
+	proof.cfg.AdmissionCap = len(issues) + 2
 	proof.cfg.Roles = roles
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
@@ -475,14 +482,14 @@ func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispa
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Deployment roles"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	for place, title := range titles {
+	for place, issue := range issues {
 		var created struct {
 			Key               string `json:"key"`
 			Rank              string `json:"rank"`
 			LastSeq           int64  `json:"last_seq"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": issue.title,
 			"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
 		if created.PrimaryArtifactID == "" {
 			t.Fatalf("Dispatch created %s with no primary document", created.Key)
@@ -492,8 +499,9 @@ func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispa
 		r.specs[created.Key] = spec
 		r.issues = append(r.issues, walkIssue{key: created.Key, number: int(number) + 1 + place})
 		r.on(created.Key)
-		r.github.open("legion/"+r.key, r.number)
-		r.seedAdmitted(title, created.Rank, created.LastSeq)
+		branch := planmodel.TaskBranch(r.key, issue.task)
+		r.github.open(branch, r.number)
+		r.seedAdmitted(issue.title, created.Rank, created.LastSeq, branch)
 	}
 	r.boot()
 	for _, issue := range r.issues {
@@ -504,11 +512,15 @@ func newDeploymentRolesRig(t *testing.T, proof liveProof, dispatch *scratchDispa
 	return r
 }
 
+type deploymentRoleIssue struct {
+	title, task string
+}
+
 // seedAdmitted records the walk's issue as the daemon holds a root its architect has just begun:
 // handed to Legion at admitted, its lifecycle under the workflow, no design gate registered, its
 // pull request recorded open at stepRecordsHead, which GitHub reports clean, and its architect's
 // claim a launch a previous daemon began and never recorded, which the boot relaunches.
-func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
+func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64, branch string) {
 	t := r.t
 	t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -520,7 +532,7 @@ func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: "legion/" + r.key,
+			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: branch,
 			HeadSHA: stepRecordsHead, MergeState: record.MergeStateClean, Failing: []string{},
 		})
 	}); err != nil {

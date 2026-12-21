@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -143,24 +144,98 @@ func TestTaskStartsQueueTheirOwnBranchRows(t *testing.T) {
 
 func TestPlanRefusesDefaultWhileALegacyTaskHoldsTheIssuesBranch(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Testing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
-	result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"tester:a"}),
-		keyed(t, "default", "", []string{"implementer:default"}),
-		keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
-	if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
-		result.Refusal.Reasons[0].Task != "default" || !strings.Contains(result.Refusal.Reasons[0].Reason, "legion/LEGION-208") ||
-		!strings.Contains(result.Refusal.Reasons[0].Reason, "task a") {
-		t.Errorf("registration returned %+v, want a refusal naming default, the branch and its holder a", result.Refusal)
+	for _, tc := range []struct{ name, branch string }{
+		{name: "assigned", branch: "legion/LEGION-208"},
+		{name: "implicit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Testing)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a"}, state: record.TaskWaiting})
+			if tc.branch != "" {
+				seedTaskBranch(t, pool, root.Key, "a", tc.branch)
+			}
+			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "default", "", []string{"implementer:default"}),
+				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
+			if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" || len(result.Refusal.Reasons) != 1 ||
+				result.Refusal.Reasons[0].Task != "default" || !strings.Contains(result.Refusal.Reasons[0].Reason, "legion/LEGION-208") ||
+				!strings.Contains(result.Refusal.Reasons[0].Reason, "task a") {
+				t.Errorf("registration returned %+v, want a refusal naming default, the branch and its holder a", result.Refusal)
+			}
+			tasks := tasksOf(t, pool, engine, root.Key)
+			if _, added := tasks["default"]; added || tasks["a"].Branch != tc.branch {
+				t.Errorf("the refused version left tasks %+v, want a unchanged and default absent", tasks)
+			}
+		})
 	}
-	tasks := tasksOf(t, pool, engine, root.Key)
-	if _, added := tasks["default"]; added || tasks["a"].Branch != claim.IssueBranch(root.Key) {
-		t.Errorf("the refused version left tasks %+v, want a unchanged and default absent", tasks)
+}
+
+func TestPlanRefusesDefaultWhenReadmittedTaskWillKeepTheIssuesBranch(t *testing.T) {
+	t.Parallel()
+	const bare = "legion/LEGION-208"
+	for _, tc := range []struct {
+		name         string
+		readmitted   bool
+		defaultFirst bool
+		// unwritten leaves a's row with no branch, as a release before written task branches did.
+		unwritten bool
+	}{
+		{name: "legacy first", readmitted: true},
+		{name: "default first", readmitted: true, defaultFirst: true},
+		{name: "unwritten legacy branch", readmitted: true, unwritten: true},
+		{name: "not readmitted", defaultFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
+			legacy := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
+			seedTasks(t, pool, root.Key, 1, legacy)
+			if !tc.unwritten {
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					branch, err := records.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, records, root.Key, 1, "a"))
+					if err == nil && branch != bare {
+						t.Fatalf("the earlier task took branch %q, want %q", branch, bare)
+					}
+					return err
+				})
+			}
+			legacy.state, legacy.place = record.TaskWaiting, record.TaskPlace{}
+			seedTasks(t, pool, root.Key, root.Generation, legacy)
+			if tc.readmitted {
+				execSQL(t, pool, `update issues set readmitted_generation = 2, readmitted_seq = 10 where key = $1`, root.Key)
+			}
+			tasks := []plan.Task{
+				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "default", "", []string{"implementer:default"}),
+				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default"),
+			}
+			if tc.defaultFirst {
+				tasks[0], tasks[1] = tasks[1], tasks[0]
+			}
+			result := applyFactsRaw(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, tasks...))
+			stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
+			if !tc.readmitted {
+				mustTake(t, "version 2 outside re-admission", result)
+				if _, added := stored.TaskOf("default"); !added || stored.Version.Version != 2 {
+					t.Errorf("the accepted version left plan %+v, want default in version 2", stored)
+				}
+				return
+			}
+			if refusal := result.Refusal; refusal == nil || refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
+				refusal.Reasons[0].Task != "default" || !strings.Contains(refusal.Reasons[0].Reason, bare) ||
+				!strings.Contains(refusal.Reasons[0].Reason, "task a") {
+				t.Fatalf("registration returned %+v, want a refusal naming default, %s and its holder a", result.Refusal, bare)
+			}
+			if stored == nil || stored.Version.Version != 1 || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "a" || stored.Tasks[0].Branch != "" {
+				t.Errorf("the refused version left plan %+v, want only the unassigned task a in version 1", stored)
+			}
+		})
 	}
 }

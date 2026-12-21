@@ -7,9 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -45,12 +48,16 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // starts at the default branch the issue's record names; one that needs some starts at the head of
 // its first need's branch as the row first read it (needHeads), in the order of its needs. A task
 // with several needs joins them on its join branch (<branch>.join), which keeps the task's own work
-// out of the join, and its branch starts at that join branch's head. Each need is then merged at
-// that head into the branch the join is made on in that order (ghbranch.Merge), whether the row
-// created the branch or GitHub had it: a branch GitHub has keeps its head, so the row joins each
-// need whose head the branch does not hold, and GitHub answers a need the branch holds with nothing
-// to merge, which moves no ref, so a row that runs again changes nothing. A merge GitHub refuses as
-// a conflict is no refusal: the branch stands on the needs that joined. Each start of the task
+// out of the join, and its branch starts at that join branch's head. A reused join branch starts
+// over at the first need on its first preparation in a new allocation, if the extra commits are
+// Legion's join merges or work held by an old or current need. Later joins in that allocation
+// create the join branch only if GitHub does not have it. A reused task branch moves only if the
+// start or a recorded merged head holds its old tip, or the extra commits pass the same check.
+// Each need is then merged at that head into the branch the join is made on in that order
+// (ghbranch.Merge), so the row joins each need whose head the branch does not hold, and GitHub
+// answers a need the branch holds with nothing to merge, which moves no ref, so a row that runs
+// again changes nothing. A merge GitHub refuses as a conflict is no refusal: the branch stands on
+// the needs that joined. Each start of the task
 // queues the row (workflow's Engine.start), the first and a start again, so a need a later version
 // gave a stopped task is joined into its branch when it starts again. A task none of whose steps
 // implements then gets its pull request from Legion, where its branch holds work its base lacks
@@ -96,9 +103,14 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		return fmt.Errorf("read the plan of %s for the branch of its task %s: %w", issue.Key, payload.Task, err)
 	}
 	task, ok := stored.TaskOf(payload.Task)
-	if !ok || task.BranchAllocation != payload.Allocation {
+	if !ok {
 		r.log.Info("outbox task branch of a task the plan no longer holds; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "generation", payload.Generation)
+		return nil
+	}
+	if task.BranchAllocation != payload.Allocation {
+		r.log.Info("outbox task branch of an earlier allocation; finished without acting", "row", row.ID, "issue", issue.Key,
+			"task", payload.Task, "allocation", task.BranchAllocation, "row_allocation", payload.Allocation)
 		return nil
 	}
 	if payload.ReadAttestations {
@@ -153,6 +165,10 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
+	}
+	var held *taskRefHeld
+	if errors.As(err, &held) {
+		return r.taskRefCannotStart(ctx, row, issue, task, held)
 	}
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
@@ -258,8 +274,10 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 
 // joinBranchAt joins needs onto branch, or onto a join branch (<branch><JoinBranchSuffix>) when two
 // or more needs are joined, and incorporates that join branch into branch. The branch it joins
-// onto is made at the default branch where there is no need, else at the first need's head, and
-// each need is merged at its head (needHeads), so a run of row again makes and merges what its first
+// onto is made at the default branch where there is no need, else at the first need's head. A
+// reused join branch that holds only replaceable work starts over at the first need on its first
+// preparation in a new allocation; later joins in that allocation create it only if it is missing.
+// Each need is merged at its head (needHeads), so a run of row again makes and merges what its first
 // run did; kept is the heads row kept (record.TaskBranch.Heads). immutable says each need's
 // BranchOf names that need's recorded head, a commit, rather than a branch (taskBranch under task
 // attestations). A need's merge conflict is returned by task ID. unmerged says GitHub refused as a
@@ -281,6 +299,13 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, payload
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
+	var needHeads []string
+	if payload.Allocation != 0 && len(needs) != 0 {
+		needHeads = make([]string, 0, len(needs))
+		for _, need := range needs {
+			needHeads = append(needHeads, heads[need.BranchOf(issue.Key)])
+		}
+	}
 	onto := branch
 	if len(needs) > 1 {
 		onto += claim.JoinBranchSuffix
@@ -289,7 +314,7 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, payload
 		err = r.startTaskRef(ctx, github, repo, &issue, payload.Allocation, onto, taskRefSource{branch: issue.DefaultBranch})
 	} else {
 		first := needs[0].BranchOf(issue.Key)
-		err = r.startTaskRef(ctx, github, repo, &issue, payload.Allocation, onto, taskRefSource{head: heads[first]})
+		err = r.startTaskRef(ctx, github, repo, &issue, payload.Allocation, onto, taskRefSource{head: heads[first], needHeads: needHeads})
 		if githubAnswered(err, http.StatusNotFound) {
 			err = &needBranchMissing{need: needs[0].Task, branch: first, err: err}
 		}
@@ -298,7 +323,7 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, payload
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	for _, need := range needs {
-		message := fmt.Sprintf("%s: join the work of task %s", issue.Key, need.Task)
+		message := issue.Key + joinNeedMessage + need.Task
 		needBranch := need.BranchOf(issue.Key)
 		joined, err := ghbranch.Merge(ctx, github, repo, onto, heads[needBranch], message, r.privateNameRules)
 		if err != nil {
@@ -314,39 +339,49 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, payload
 	if onto == branch {
 		return conflicts, false, github, repo, nil
 	}
-	if err := r.startTaskRef(ctx, github, repo, &issue, payload.Allocation, branch, taskRefSource{branch: onto}); err != nil {
+	if err := r.startTaskRef(ctx, github, repo, &issue, payload.Allocation, branch, taskRefSource{branch: onto, needHeads: needHeads}); err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
-	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, fmt.Sprintf("%s: merge the joined needs", issue.Key), r.privateNameRules)
+	result, err := ghbranch.Merge(ctx, github, repo, branch, onto, issue.Key+mergeJoinedNeedsMessage, r.privateNameRules)
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	return conflicts, result == ghbranch.MergeConflict, github, repo, nil
 }
 
+const (
+	joinNeedMessage         = ": join the work of task "
+	mergeJoinedNeedsMessage = ": merge the joined needs"
+)
+
 type taskRefSource struct {
-	branch string
-	head   string
+	branch    string
+	head      string
+	needHeads []string
+}
+
+func (r *outbox) createTaskRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string, source taskRefSource) error {
+	if source.head != "" {
+		return ghbranch.CreateAt(ctx, github, repo, branch, source.head, r.privateNameRules)
+	}
+	return ghbranch.Create(ctx, github, repo, branch, source.branch, r.privateNameRules)
 }
 
 func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue *record.Issue, allocation int64, branch string, source taskRefSource) error {
-	head := source.head
 	if allocation == 0 {
-		if head != "" {
-			return ghbranch.CreateAt(ctx, github, repo, branch, head, r.privateNameRules)
-		}
-		return ghbranch.Create(ctx, github, repo, branch, source.branch, r.privateNameRules)
+		return r.createTaskRef(ctx, github, repo, branch, source)
 	}
-	var kept string
-	var written bool
+	head := source.head
+	join := strings.HasSuffix(branch, claim.JoinBranchSuffix)
+	var cp record.TaskRefCheckpoint
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		kept, written, err = record.TaskRefStart(ctx, tx, allocation, branch)
+		cp, err = record.TaskRefStart(ctx, tx, allocation, branch)
 		return err
 	}); err != nil {
 		return err
 	}
-	if kept == "" {
+	if cp.Head == "" {
 		if head == "" {
 			var err error
 			head, err = taskRefBaseHead(ctx, github, repo, issue, branch, source.branch)
@@ -356,37 +391,63 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		}
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			kept, written, err = record.KeepTaskRefStart(ctx, tx, allocation, branch, head)
+			cp, err = record.KeepTaskRefStart(ctx, tx, allocation, branch, head)
 			return err
 		}); err != nil {
 			return err
 		}
 	}
-	if written {
-		return ghbranch.CreateAt(ctx, github, repo, branch, kept, r.privateNameRules)
+	if cp.Written {
+		if join {
+			return r.createTaskRef(ctx, github, repo, branch, source)
+		}
+		return ghbranch.CreateAt(ctx, github, repo, branch, cp.Head, r.privateNameRules)
 	}
-	previous, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
+	start := ghbranch.RefStart{Head: cp.Head, CanDiscard: func(ctx context.Context, tip string) (bool, error) {
+		return taskJoinCanDiscard(ctx, github, issue.Key, cp.Head, tip, source.needHeads)
+	}}
+	if join {
+		if err := r.moveTaskRefToStart(ctx, github, repo, branch, start); err != nil {
+			return err
+		}
+		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.FinishTaskRefStart(ctx, tx, allocation, branch)
+		})
+	}
+	atStart := false
+	if cp.Checked {
+		tip, err := ghbranch.Head(ctx, github, repo, branch)
+		if err != nil && !ghbranch.NoBranch(err) {
+			return err
+		}
+		atStart = tip == cp.Head
+	}
+	var retired []int
+	if !atStart {
+		var err error
+		retired, err = r.prepareRetiredTaskRef(ctx, github, repo, issue, allocation, branch, start)
+		if err != nil {
+			return err
+		}
+	}
+	// A pull request opened during the ref move belongs to the earlier work:
+	// the replacement's step still waits for the preparation checkpoint.
+	after, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
 	if err != nil {
 		return err
 	}
-	var retired []int
-	for _, pr := range previous {
+	for _, pr := range after {
 		switch pr.State {
 		case "open":
-			return wait.Errorf("cannot reuse %s while pull request #%d is open on it", branch, pr.Number)
+			if _, err := ghbranch.ClosePullRequest(ctx, github, repo, pr.Number,
+				"This branch was assigned to new work while the pull request opened.", r.privateNameRules); err != nil {
+				return err
+			}
 		case "closed":
-			retired = append(retired, pr.Number)
 		default:
 			return fmt.Errorf("read the pull requests on %s: pull request #%d has unknown state %q", branch, pr.Number, pr.State)
 		}
-	}
-	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
-	result, err := ghbranch.StartAt(ctx, github, graphql, repo, branch, kept, r.privateNameRules)
-	if err != nil {
-		return err
-	}
-	if result.Outcome == ghbranch.Left {
-		return wait.Errorf("cannot reuse %s at %s: the proposed start %s does not hold that head or the ref moved during the update", branch, result.Tip, kept)
+		retired = append(retired, pr.Number)
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if len(retired) != 0 {
@@ -396,6 +457,141 @@ func (r *outbox) startTaskRef(ctx context.Context, github githubrest.Client, rep
 		}
 		return record.FinishTaskRefStart(ctx, tx, allocation, branch)
 	})
+}
+
+func (r *outbox) prepareRetiredTaskRef(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue *record.Issue, allocation int64, branch string, start ghbranch.RefStart) ([]int, error) {
+	previous, err := github.PullRequestsOn(ctx, repo.Owner(), branch)
+	if err != nil {
+		return nil, err
+	}
+	var retired []int
+	if head := issue.NextChangeStart.Head; head != "" {
+		start.MergedHeads = append(start.MergedHeads, head)
+	}
+	for _, pr := range previous {
+		switch pr.State {
+		case "open":
+			return nil, &taskRefHeld{
+				reason: fmt.Sprintf("cannot reuse %s at %s while pull request #%d is open on it", branch, pr.Head.SHA, pr.Number),
+				remedy: "Finish the earlier pull request, or stop the new task with stop_task.",
+			}
+		case "closed":
+			retired = append(retired, pr.Number)
+			if pr.IsMerged() && pr.Base.Ref == issue.DefaultBranch && pr.Head.SHA != "" {
+				start.MergedHeads = append(start.MergedHeads, pr.Head.SHA)
+			}
+		default:
+			return nil, fmt.Errorf("read the pull requests on %s: pull request #%d has unknown state %q", branch, pr.Number, pr.State)
+		}
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.CheckTaskRefStart(ctx, tx, allocation, branch)
+	}); err != nil {
+		return nil, err
+	}
+	if err := r.moveTaskRefToStart(ctx, github, repo, branch, start); err != nil {
+		return nil, err
+	}
+	return retired, nil
+}
+
+func (r *outbox) moveTaskRefToStart(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string, start ghbranch.RefStart) error {
+	graphql := githubrest.Client{Token: github.Token, API: githubrest.GraphQLEndpoint(r.githubAPI)}
+	result, err := ghbranch.StartAt(ctx, github, graphql, repo, branch, start, r.privateNameRules)
+	if err != nil {
+		return err
+	}
+	if result.Outcome == ghbranch.Left {
+		if strings.HasSuffix(branch, claim.JoinBranchSuffix) {
+			return &taskRefHeld{
+				reason: fmt.Sprintf("cannot rebuild %s at %s: GitHub did not confirm that its extra commits came only from joined needs", branch, result.Tip),
+				remedy: "Save any independent commits on another branch before restoring the join ref, or stop the new task with stop_task.",
+			}
+		}
+		return &taskRefHeld{
+			reason: fmt.Sprintf("cannot reuse %s at %s: GitHub did not confirm that the old work will be kept, was merged, or came only from joined needs", branch, result.Tip),
+			remedy: "Keep the earlier work and wait for it to be merged or transferred, or stop the new task with stop_task.",
+		}
+	}
+	return nil
+}
+
+// taskJoinCanDiscard does not count a join's first parent as a need: it can hold the task's own work.
+func taskJoinCanDiscard(ctx context.Context, github githubrest.Client, issue, start, tip string, needs []string) (bool, error) {
+	extras, complete, err := github.CompareCommits(ctx, start, tip)
+	if err != nil {
+		return false, fmt.Errorf("read commits at %s not kept by %s: %w", tip, start, err)
+	}
+	if !complete || len(extras) == 0 {
+		return false, nil
+	}
+	pending := make(map[string]bool, len(extras))
+	var oldNeeds []string
+	needPrefix, joinedMessage := issue+joinNeedMessage, issue+mergeJoinedNeedsMessage
+	for _, commit := range extras {
+		if !record.IsCommitID(commit.SHA) {
+			return false, nil
+		}
+		if len(commit.Parents) >= 2 {
+			if commit.Commit.Message == joinedMessage {
+				// This merge's second parent is a join ref, not evidence that its work came from a need.
+				continue
+			}
+			if id, ok := strings.CutPrefix(commit.Commit.Message, needPrefix); ok && steprecord.TaskIDHolds(id) {
+				for _, parent := range commit.Parents[1:] {
+					if !record.IsCommitID(parent.SHA) {
+						return false, nil
+					}
+					oldNeeds = append(oldNeeds, parent.SHA)
+				}
+				continue
+			}
+		}
+		pending[commit.SHA] = false
+	}
+	if len(pending) == 0 {
+		return true, nil
+	}
+	seen := make(map[string]struct{}, len(needs)+len(oldNeeds)+1)
+	seen[start] = struct{}{}
+	for _, heads := range [][]string{needs, oldNeeds} {
+		for _, head := range heads {
+			if _, ok := seen[head]; ok {
+				continue
+			}
+			if head == tip {
+				return true, nil
+			}
+			seen[head] = struct{}{}
+			ahead, complete, err := github.CompareCommits(ctx, head, tip)
+			if err != nil {
+				return false, fmt.Errorf("read commits at %s not held by need %s: %w", tip, head, err)
+			}
+			if !complete {
+				return false, nil
+			}
+			// A commit in tip but not in head...tip is already held by head.
+			for _, commit := range ahead {
+				if !record.IsCommitID(commit.SHA) {
+					return false, nil
+				}
+				if _, ok := pending[commit.SHA]; ok {
+					pending[commit.SHA] = true
+				}
+			}
+			for sha, notHeld := range pending {
+				if notHeld {
+					pending[sha] = false
+				} else {
+					delete(pending, sha)
+				}
+			}
+			if len(pending) == 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func taskRefBaseHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, issue *record.Issue, branch, base string) (string, error) {
@@ -408,6 +604,31 @@ func taskRefBaseHead(ctx context.Context, github githubrest.Client, repo ghrepo.
 		}
 	}
 	return ghbranch.Head(ctx, github, repo, base)
+}
+
+type taskRefHeld struct{ reason, remedy string }
+
+func (e *taskRefHeld) Error() string { return e.reason }
+
+func (r *outbox) taskRefCannotStart(ctx context.Context, row record.OutboxRow, issue record.Issue, task record.PlanTask, held *taskRefHeld) error {
+	reason := fmt.Sprintf("task %s of %s waits: %s", task.Task, issue.Key, held.reason)
+	notice := record.Notice{Kind: record.TaskJoinFailedNotice, Role: claim.RoleArchitect, Reason: reason + ". " + held.remedy}
+	due := r.now().UTC()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, "task-ref-held", strconv.FormatInt(row.ID, 10))
+		if err != nil || !fresh {
+			return err
+		}
+		queued, err := record.NewOutboxRow(issue.Key, notice, due)
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, queued)
+	}); err != nil {
+		return fmt.Errorf("queue a notice for the held branch of task %s of %s: %w", task.Task, issue.Key, err)
+	}
+	r.wake(issue.Key, notice.OutboxKind())
+	return wait.New(reason)
 }
 
 // needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so

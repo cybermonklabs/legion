@@ -41,7 +41,7 @@ func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent
 // otherRoleIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose
 // plan holds task b, `implementer tester`, running at the step of at, and task a, `reviewer`, which
 // needs b and waits, so a is the task that merges and b is not, and no role of b's steps is a's. a
-// took the issue's own branch, whose pull request is #42 at ownTaskHeadA, and b
+// took legion/LEGION-208.a, whose pull request is #42 at ownTaskHeadA, and b
 // legion/LEGION-208.b, whose pull request is #45 at ownTaskHeadB: each is open and its head
 // confirmed conflicting with main. Where ask is given, the record of each holds it, made of its own
 // head; where it is nil, the record of each holds the notice of its conflict (otherRoleNotice). The
@@ -72,7 +72,7 @@ func otherRoleIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask *recor
 	for _, row := range []struct {
 		number       int
 		branch, head string
-	}{{42, claim.IssueBranch(root.Key), ownTaskHeadA}, {45, "legion/LEGION-208.b", ownTaskHeadB}} {
+	}{{42, claim.IssueBranch(root.Key) + ".a", ownTaskHeadA}, {45, "legion/LEGION-208.b", ownTaskHeadB}} {
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: row.number, Branch: row.branch,
 			Base: "main", HeadSHA: row.head, ConflictingHead: row.head, Failing: []string{}}
 		if ask != nil {
@@ -176,10 +176,10 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //   - the executor's fence of b's queued notice answers b's #45 (ConflictNoticeAt);
 //   - the end of that notice's delivery at launch 2 records it on b's #45 (ConflictNoticeEnded).
 //
-// The fault it catches is a reader of the issue's pull request, which is the pull request of the
-// task that merges (its controls: each of the eight readers reading the pull request on the
-// issue's own branch, so each row withdraws, holds, asks, names, drops, tells, fences or ends on
-// a's #42, or on nothing, and a's record changes where a row writes it).
+// The fault it catches is a reader of the pull request of the task that merges (its controls:
+// each of the eight readers reading the pull request on legion/LEGION-208.a, so each row
+// withdraws, holds, asks, names, drops, tells, fences or ends on a's #42, or on nothing, and a's
+// record changes where a row writes it).
 func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	askedInImplementing, askedInTesting := ownTaskAsk(phase.Implementing), ownTaskAsk(phase.Testing)

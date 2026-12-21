@@ -41,10 +41,10 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 // started, with no branch. Version 2 removes a, b and w: one row removes b's working copy, and
 // none names a's or w's. a held the issue's own branch, whose working copy is the issue's own and
 // goes only with the issue's removal; w never started, so it has none. Version 3 adds b back: b
-// starts on a second branch of its own, and its start queues no removal.
+// starts on its own branch again, and its start queues no removal.
 //
 // The fault it catches is the working copy of a removed task left on the daemon's host for ever
-// (its control: writeVersion without removeTaskCopies, so the count of rows fails), and the
+// (its control: writeVersion without queueTaskCopyRemovals, so the count of rows fails), and the
 // removal of the issue's own working copy (its control: the row queued for a task on the issue's
 // branch too, which the row's own check refuses, record.TaskCopyRemove, so the version fails).
 func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {

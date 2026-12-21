@@ -73,9 +73,17 @@ func TestReviewHistoryFollowsTheAgentWithinItsTask(t *testing.T) {
 					givenTask(t, fmt.Sprintf("Build and review revision %d.", version), steps...))
 				given.Plan.Tasks[0].ID = task
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: typ, Prompt: "Review the change."}}
+				if version == 1 || task == "b" {
+					number := 42
+					if task == "b" {
+						number = 44
+					}
+					seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo, Number: number,
+						Branch: plan.TaskBranch(root.Key, task), HeadSHA: "head", Failing: []string{}})
+				}
 				mustTake(t, "the updated critic plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
 				if version == 1 {
-					move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+					firstStep(t, pool, engine, root.Key)
 				}
 				reportsAtEntry(t, pool, engine, fmt.Sprintf("implement-%d", version), root.Key, root.Generation,
 					claim.RoleImplementer, "", commit, 0)
