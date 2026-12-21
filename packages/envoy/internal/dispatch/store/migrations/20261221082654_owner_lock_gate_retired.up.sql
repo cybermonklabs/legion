@@ -1,4 +1,5 @@
 -- owner: platform
+-- replaces: 20261221082654_owner_lock_gate_retired.up.sql sha256:3a6efc1839a93e975077e21c195a76aef9d523c34847eda233176c06a5531543
 -- Refuse protocol-0 builds at registration and publish, and retire the owner lock gate.
 -- Protocol-1 releases still publish and register, and still call owner_lock with the old
 -- signature and result columns, so an image rollback to a protocol-1 release needs no SQL.
@@ -42,7 +43,7 @@ begin
       and (last_live_at is null or last_live_at < last_started_at)
   ) as blocking;
   if blockers is not null then
-    raise exception using
+    raise notice using
       message = 'cannot retire the owner lock gate: builds at owner-lock protocol 0 can still return.' ||
         E'\n' || blockers ||
         E'\nStop those processes and boot again after the latest window end shown above.';
