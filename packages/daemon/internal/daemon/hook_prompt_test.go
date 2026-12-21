@@ -355,6 +355,10 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	token := mustClaimToken(t, issue, role)
 	live := liveClaim(1, token, sup.deps.PluginContract-1)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
+	live.Pending = &supervise.Delivery{
+		ID: "outbox:marked-work", Task: "continue the plan", Generation: live.Generation,
+		QueuedAt: time.Now(), MinPluginContract: sup.deps.PluginContract,
+	}
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)

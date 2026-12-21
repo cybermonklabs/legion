@@ -1539,7 +1539,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	current := h.registered(boot, session)
 	recorded := DaemonAPIVersion() - 1
 	h.makeStaleReplacement(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
@@ -1614,10 +1614,9 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.harness(t)
-			relaunchable := tc.name != "a daemon that can relaunch nothing"
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 			session := "ses_implementer"
-			current := h.registerContract(boot, session, DaemonAPIVersion(), relaunchable)
+			current := h.registered(boot, session)
 			h.makeStale(t, token, session, current.Secret, recorded)
 			if tc.seed != nil {
 				tc.seed(t, h, token)

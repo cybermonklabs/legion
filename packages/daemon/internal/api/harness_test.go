@@ -603,42 +603,8 @@ func (h *harness) ready(token claim.Token, session string, generation uint64) {
 	}
 }
 
-// registerContract registers session on the launch bootToken names, declaring contract as the
-// plugin's. A current contract (DaemonAPIVersion) is accepted, returning what the agent learned,
-// exactly as registered does. A contract that differs is recorded too — register writes
-// PluginContract before supervise.staleRegistration decides anything — but a harness whose
-// supervise deps can relaunch it (relaunchable true) relaunches that claim onto the current
-// contract at once and refuses the registration itself with the 409 pi-legion exits on, so the
-// caller gets no secret for it; a harness built with no relaunch (newHarnessUnrelaunchable)
-// records the stale contract and answers 200 instead, since nothing here relaunches it.
-func (h *harness) registerContract(bootToken, session string, contract int, relaunchable bool) claim.RegisterResponse {
-	h.t.Helper()
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: contract,
-	}, nil)
-	want := http.StatusOK
-	if contract != DaemonAPIVersion() && relaunchable {
-		want = http.StatusConflict
-	}
-	if recorder.Code != want {
-		h.t.Fatalf("register %s at contract %d = %d, want %d; body %s", session, contract, recorder.Code, want, recorder.Body)
-	}
-	if want != http.StatusOK {
-		return claim.RegisterResponse{}
-	}
-	var response claim.RegisterResponse
-	decodeInto(h.t, recorder, &response)
-	return response
-}
-
-// makeStale seeds token's claim as the API's stale-caller rule reads it: recorded at contract
-// rather than the daemon's own, live and holding a capability — exactly the window between the
-// daemon finding a process stale (at boot, or at the registration that recorded the mismatch) and
-// its relaunch taking effect (supervise.refreshPlugin, supervise.staleRegistration), before
-// Machine.persist clears the capability a relaunched claim never keeps (supervise.HoldsCapability). The
-// claim is written to the store directly and the machine rebuilt from it (testSupervisor.restart),
-// as a daemon restart re-adopting a claim recorded this way would.
+// makeStale adopts a built-in worker that registered on an old plugin. It
+// preserves its capability and leaves its launch unmarked.
 func (h *harness) makeStale(t *testing.T, token claim.Token, session, secret string, contract int) {
 	h.seedStaleClaim(t, token, session, secret, contract, 0)
 }

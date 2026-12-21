@@ -317,6 +317,11 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		if _, err := st.AdmitClaim(ctx, c); err != nil {
 			t.Fatalf("put %s: %v", token, err)
 		}
+		if c.Pending != nil {
+			if err := st.PutDelivery(ctx, token, *c.Pending); err != nil {
+				t.Fatalf("record %s's pending task: %v", token, err)
+			}
+		}
 		writePrompt(t, cfg, token)
 		tokens = append(tokens, token)
 	}

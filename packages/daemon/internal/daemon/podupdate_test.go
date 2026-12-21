@@ -355,10 +355,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
-		// says it can: a registration's relaunch and its refusal are decided by this field alone
-		// (staleRegistration), and a rig that left it false would accept every stale registration
-		// whatever the rest of the rule says.
+		// Marked work can replace a below-floor worker where its launch installs
+		// a qualifying plugin. That installation is not a registration exemption.
 		PluginRelaunchable: true,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, s.cfg, s.backends, c)
@@ -2337,8 +2335,8 @@ func TestPodUpdateReadsAReleasedPodAsNoPodRatherThanAPodThatWent(t *testing.T) {
 // takes every claim it covers. A claim in a round is left to it whatever contract it records:
 // each is asked on its role's own topic, and the round ends at its bound whether or not the role
 // answers, so neither needs a relaunch and a relaunch would cut a turn the round is waiting on.
-// Neither the pass nor a task relaunches one: the task goes to the process the claim runs
-// (supervise.RelaunchReplacesStalePlugin holds for no claim in a round).
+// A task that needs a newer plugin remains owed to the below-floor worker.
+// The worker already at or above the floor can take the task during its round.
 func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -2350,22 +2348,32 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 			contract: api.DaemonAPIVersion() + 1, round: podUpdateRound, reasons: podUpdateDrift},
 	)
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read the claims for the sweep: %v", err)
-	}
-
-	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: "work the phase"})
+		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: "work the phase",
+			MinPluginContract: api.DaemonAPIVersion()})
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.machineOf(role).Wait()
 	}
+	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
+	if err != nil {
+		t.Fatalf("read the claims for the sweep: %v", err)
+	}
+	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
+	rig.settleAll()
+
+	if c := rig.claimOf(claim.RoleImplementer); c.Pending == nil || c.Pending.Task != "work the phase" ||
+		c.Pending.MinPluginContract != api.DaemonAPIVersion() || !c.Pending.DeliveredAt.IsZero() ||
+		len(rig.workers[claim.RoleImplementer].Prompts()) != 0 {
+		t.Fatalf("the round must leave the below-floor worker's task owed and unsent: %+v", c.Pending)
+	}
+	if prompts := rig.workers[claim.RoleTester].Prompts(); len(prompts) != 1 || prompts[0].Message != "work the phase" {
+		t.Fatalf("the compatible worker got %+v, want the one task", prompts)
+	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		if c := rig.claimOf(role); c.State == supervise.StateLaunching || c.UpdateRound != podUpdateRound {
-			t.Errorf("%s is %s in round %q, want the claim left to its round %q with its task sent to its process", role, c.State, c.UpdateRound, podUpdateRound)
+			t.Errorf("%s is %s in round %q, want the claim left to its round %q", role, c.State, c.UpdateRound, podUpdateRound)
 		}
 	}
 	if resumes := rig.rt.CallsOf("Resume"); len(resumes) != 0 {
@@ -2596,28 +2604,18 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 	}
 }
 
-// Outside a round the stale-plugin lane divides the claims below the contract by what their
-// launch installs. Under Kubernetes a Claude Code role's plugin is its pod image's own
-// claude-envoy: the relaunch installs nothing and keeps the pod, so the process comes back on
-// the same contract, its registration is charged, and the claim walks to failed. Its task is sent
-// to the process it runs, and the round over its pod is what carries it. A claim whose launch does
-// install one is relaunched by its next task (supervise's StaleTask): that is what puts it on a
-// plugin with the op, with its pod and its disk kept.
-//
-// Under tmux the same Claude Code role is exempt from nothing. No tmux launch installs a plugin
-// for any backend: a pane resumes on the plugin the daemon's host holds, a Claude Code pane on
-// the claude-envoy at LEGION_CLAUDE_PLUGIN_DIR, which its launch reads again. So the relaunch
-// does there what it does for an Oh My Pi pane, and each worker's task relaunches it.
+// On Kubernetes the Claude Code worker gets its plugin from the pod image, so
+// marked work stays owed and does not launch or reach the older process. The Oh
+// My Pi worker can be relaunched for the same work. Under tmux the launcher can
+// pick up the host's plugin for either backend, so both replace their processes.
 func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderTmux(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		runtimeName string
-		// relaunched is every role whose task relaunched it, and left is the role whose task went
-		// to the process it had, which is still running.
 		relaunched []claim.Role
-		left       []claim.Role
+		owed       []claim.Role
 	}{
-		{runtimeName: "kubernetes", relaunched: []claim.Role{claim.RoleTester}, left: []claim.Role{claim.RoleImplementer}},
+		{runtimeName: "kubernetes", relaunched: []claim.Role{claim.RoleTester}, owed: []claim.Role{claim.RoleImplementer}},
 		{runtimeName: "tmux", relaunched: []claim.Role{claim.RoleImplementer, claim.RoleTester}},
 	} {
 		t.Run(tc.runtimeName, func(t *testing.T) {
@@ -2630,22 +2628,36 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}
 
+			floor := api.DaemonAPIVersion()
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-				rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: "work the phase"})
+				err := rig.machineOf(role).Handle(rig.ctx, supervise.RequestDeliver{
+					Claim: rig.tokens[role], Task: "work the phase", MinPluginContract: floor,
+				})
+				if slices.Contains(tc.owed, role) {
+					var unavailable *supervise.PluginContractUnavailable
+					if !errors.As(err, &unavailable) || unavailable.Registered != supervise.PodUpdateContract-1 || unavailable.Required != floor {
+						t.Fatalf("%s's marked task answered %v, want its unavailable plugin contract", role, err)
+					}
+				} else if err != nil {
+					t.Fatalf("%s's marked task: %v", role, err)
+				}
 			}
 
 			for _, role := range tc.relaunched {
-				rig.awaitClaim(role, "the worker a relaunch can carry past the contract to be relaunched", func(c supervise.Claim) bool {
-					return c.State == supervise.StateLaunching
+				rig.awaitClaim(role, "the replacement for its marked task", func(c supervise.Claim) bool {
+					return c.State == supervise.StateLaunching && len(rig.launchesOf(role)) == 1
 				})
 			}
-			for _, role := range tc.left {
-				if c := rig.claimOf(role); c.State != supervise.StateReady {
-					t.Errorf("the Claude Code worker is %s, want it left running for the round over its pod", c.State)
+			for _, role := range tc.owed {
+				c := rig.claimOf(role)
+				if c.State != supervise.StateReady || c.Generation != 1 || c.Pending == nil ||
+					c.Pending.Task != "work the phase" || c.Pending.MinPluginContract != floor ||
+					!c.Pending.DeliveredAt.IsZero() || len(rig.workers[role].Prompts()) != 0 {
+					t.Errorf("%s = %+v, want the original ready process and its marked task still owed", role, c)
 				}
 			}
 			if resumes := rig.rt.CallsOf("Resume"); len(resumes) != len(tc.relaunched) {
-				t.Errorf("the sweep started %d processes under %s, want %d: %v",
+				t.Errorf("the marked tasks started %d processes under %s, want %d: %v",
 					len(resumes), tc.runtimeName, len(tc.relaunched), tc.relaunched)
 			}
 		})
@@ -2861,9 +2873,8 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 		t.Fatalf("the stale registration started %d processes, want none", len(resumes))
 	}
 
-	// Its next task goes to the process it runs: a task relaunches a claim on another contract
-	// only where a relaunch can move it (supervise.RelaunchReplacesStalePlugin). The turn the
-	// task starts ends with its result, which leaves the claim holding nothing for the round below.
+	// Ordinary work goes to the process it runs. End the task's turn so the
+	// claim holds nothing for the round below.
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: before.Token, Task: "work the phase"})
 	m.Wait()
 	prompts := rig.workers[claim.RoleImplementer].Prompts()

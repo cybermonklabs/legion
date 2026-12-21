@@ -271,11 +271,9 @@ func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 // The lane's relaunches and the roots' own launches draw on one limiter, and no 60-second window
 // of the run holds more paced wakes than the rate plus the burst, counted from the
 // `supervise: wake ran` lines the daemon writes and recorded as the number of lines read. The
-// wave is three rates' worth of stale claims beside four roots. Each stale claim is in a turn
-// that began before the boot, so the boot's pass holds its relaunch for that turn's end
-// (supervise's holdStaleRelaunch), and the test ends every turn at once (waveTurn): that is the
-// lane's wave at a release, since an idle stale claim is relaunched only by its next task. The
-// rate-0 half of a relaunch wave, every process replaced in one tick, is
+// wave is three rates' worth of claims with marked work queued behind turns beside four roots.
+// The boot's pass holds each refresh for the turn's end, and the test ends every turn at once.
+// The rate-0 half of a relaunch wave, every process replaced in one tick, is
 // TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick.
 //
 // The drive takes whatever the pacing holds, of whatever lane, and advances to its turns until
@@ -295,6 +293,10 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
 		c.LastTurnStart = time.Now().Add(-time.Hour)
 		c.BootTokenHash = supervise.HashBootToken(bootToken(token))
+		c.Pending = &supervise.Delivery{
+			ID: fmt.Sprintf("outbox:%d", i), Task: "implement the plan", Generation: c.Generation,
+			QueuedAt: c.LastTurnStart, MinPluginContract: api.DaemonAPIVersion(),
+		}
 		return c
 	})
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
@@ -311,6 +313,7 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	address := waveStreamAddress(t, logged)
 	turns := make([]*waveTurn, 0, len(stale))
 	for _, token := range stale {
+		awaitHeldForTurn(t, logged, token)
 		turns = append(turns, dialWaveTurn(t, address, bootToken(token), token))
 	}
 	wave := append(append([]claim.Token{}, stale...), roots...)
@@ -360,6 +363,18 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 	}
 	if done := launched(); done != len(wave) {
 		t.Fatalf("%d of the wave's %d claims were launched, want every one: the windows below read the whole wave or nothing", done, len(wave))
+	}
+
+	refreshes := map[claim.Token]int{}
+	for _, line := range wakeLines(t, logged.String()) {
+		if line["kind"] == string(supervise.WakePluginRefresh) {
+			refreshes[claim.Token(fmt.Sprint(line["claim"]))]++
+		}
+	}
+	for _, token := range stale {
+		if refreshes[token] != 1 {
+			t.Fatalf("%s ran %d plugin-refresh wakes, want exactly one", token, refreshes[token])
+		}
 	}
 
 	moments, unpaced := wakeMomentsOfRun(t, logged, rt)

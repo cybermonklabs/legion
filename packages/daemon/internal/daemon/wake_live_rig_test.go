@@ -842,12 +842,16 @@ type staleTurn struct {
 	turn      *waveTurn
 }
 
-// staleInATurn seeds n's implementer as a root of its own at priority, on a plugin contract older
-// than the daemon's (stale), working in a turn that began a minute before the boot.
+// staleInATurn seeds an implementer with marked work waiting behind an older
+// plugin's turn, which the test will end after boot.
 func (r *pacingLive) staleInATurn(n int, priority liveDispatchPriority, name string) *staleTurn {
 	r.t.Helper()
 	c := r.stale(n, r.key(n))
 	c.State, c.LastTurnStart = supervise.StateWorking, r.origin.Add(-time.Minute)
+	c.Pending = &supervise.Delivery{
+		ID: "outbox:" + strconv.Itoa(n), Task: "implement the plan", Generation: c.Generation,
+		QueuedAt: c.LastTurnStart, MinPluginContract: api.DaemonAPIVersion(),
+	}
 	held := &staleTurn{name: name, claim: c, bootToken: "the-turn-of-" + string(c.Token)}
 	held.claim.BootTokenHash = supervise.HashBootToken(held.bootToken)
 	r.root(n, priority, held.claim)

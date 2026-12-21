@@ -22,12 +22,9 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	seedHistory(t, pool, true)
-	// The claim's agent registers on contract 24, below the daemon's own: a claim the plugin
-	// refresh relaunches (staleForTheLane). The machine's registration path is told it can
-	// relaunch onto no plugin, so that registration stands where it lands rather than relaunching
-	// the claim at once (staleRegistration), and the StalePlugin the sweep's refresh posts is what
-	// relaunches it (refreshPlugin).
-	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
+	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+	logs := &syncBuffer{}
+	sup.deps.Log = jsonLogger(logs)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
 	token := claim.ControllerToken("legion")
@@ -70,7 +67,11 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: generation, Session: retired.Session}); err != nil {
 		t.Fatalf("ready: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:controller-task", Task: "read the work queue"}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+		t.Fatalf("start a turn on the retried process: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:controller-task", Task: "read the work queue",
+		MinPluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("queue the work the refresh would serve: %v", err)
 	}
 	machine.Wait()
@@ -88,8 +89,20 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	if got := len(resumesOf(rt, token)); got != resumed {
 		t.Errorf("a refresh handed the live claims alone relaunched the retried claim (%d resumes, want %d): this case proves nothing", got, resumed)
 	}
+	if held := loggedOf(t, logs, staleHoldMessage, token); len(held) != 0 {
+		t.Fatalf("the live-only snapshot posted a refresh for its missing claim: %+v", held)
+	}
 	s.refreshStalePlugins(ctx, claims, "sweep")
 	decided("the claim's machine to decide what the sweep's refresh posted it")
+	if holds := loggedOf(t, logs, staleHoldMessage, token); len(holds) != 1 || holds[0]["trigger"] != "sweep" {
+		t.Fatalf("the restored claim's refresh holds = %+v, want one for this sweep", holds)
+	}
+	if got := len(resumesOf(rt, token)); got != resumed {
+		t.Fatalf("the refresh interrupted the current turn (%d resumes, want %d)", got, resumed)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+		t.Fatalf("end the retried process's turn: %v", err)
+	}
 	testwait.Eventually(t, "the sweep's refresh to relaunch the claim retried during its reconciliation", func() bool {
 		return len(resumesOf(rt, token)) == resumed+1
 	})

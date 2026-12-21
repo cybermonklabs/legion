@@ -193,7 +193,7 @@ func TestAnAnswerWithNoBodyStatesTheDaemonsContract(t *testing.T) {
 	h := newHarness(t)
 	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	registered := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	registered := h.registered(boot, session)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: registered.ClaimToken, SessionID: session, Secret: registered.Secret, Generation: registered.Generation,

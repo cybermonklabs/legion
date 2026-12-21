@@ -97,7 +97,7 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 		t.Run(string(tc.role), func(t *testing.T) {
 			token, boot := h.launch(tc.issue, tc.role)
 			session := "ses_" + string(tc.role)
-			current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+			current := h.registered(boot, session)
 			if tc.served {
 				h.makeStale(t, token, session, current.Secret, stale)
 			} else {
@@ -140,7 +140,7 @@ func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
+	current := h.registered(boot, session)
 	stale := DaemonAPIVersion() - 1
 	h.makeStaleReplacement(t, token, session, current.Secret, stale)
 	sentence := claim.PluginWorkContract(stale, DaemonAPIVersion()).Message
@@ -506,7 +506,7 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 
 	staleToken, staleBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	staleSession := "ses_stale"
-	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
+	staleCurrent := h.registered(staleBoot, staleSession)
 	stale := DaemonAPIVersion() - 1
 	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/grants", body(staleSession, staleCurrent.Secret), nil)
@@ -514,7 +514,7 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 
 	_, currentBoot := h.launch("LEGION-209", claim.RoleImplementer)
 	currentSession := "ses_current"
-	currentRegistered := h.registerContract(currentBoot, currentSession, DaemonAPIVersion(), true)
+	currentRegistered := h.registered(currentBoot, currentSession)
 	currentBody := fmt.Sprintf(`{"sessionId":%q,"secret":%q,"tree":"LEGION-209","issue":"LEGION-209","push":true}`, currentSession, currentRegistered.Secret)
 	currentRecorder := h.request(http.MethodPost, "/legion/v1/grants", currentBody, nil)
 	if currentRecorder.Code != http.StatusBadRequest {
@@ -544,7 +544,7 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 
 	staleToken, staleBoot := h.launch("LEGION-208", claim.RoleImplementer)
 	staleSession := "ses_stale_ready"
-	staleCurrent := h.registerContract(staleBoot, staleSession, DaemonAPIVersion(), true)
+	staleCurrent := h.registered(staleBoot, staleSession)
 	stale := DaemonAPIVersion() - 1
 	h.makeStaleReplacement(t, staleToken, staleSession, staleCurrent.Secret, stale)
 	staleRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(staleToken, staleSession, staleCurrent.Secret), nil)
@@ -552,7 +552,7 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 
 	currentToken, currentBoot := h.launch("LEGION-209", claim.RoleImplementer)
 	currentSession := "ses_current_ready"
-	currentRegistered := h.registerContract(currentBoot, currentSession, DaemonAPIVersion(), true)
+	currentRegistered := h.registered(currentBoot, currentSession)
 	currentRecorder := h.request(http.MethodPost, "/legion/v1/claims/ready", withClaim(currentToken, currentSession, currentRegistered.Secret), nil)
 	if currentRecorder.Code != http.StatusBadRequest {
 		t.Fatalf("a current claim's unknown-field ready body = %d, want 400; body %s", currentRecorder.Code, currentRecorder.Body)
@@ -667,7 +667,7 @@ func TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop(t *testing.T) {
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
+	current := h.registered(boot, "ses_implementer")
 	h.makeStaleReplacement(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
 	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
 		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
@@ -683,16 +683,13 @@ func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	}
 }
 
-// A daemon that can relaunch nothing (PluginRelaunchable false, LEGION-164's degraded Kubernetes
-// mode) refuses no call on account of a claim's stale contract: the same stale seed that gets a
-// relaunchable daemon's ready refused (TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn)
-// succeeds here, since nothing relaunches the process and refusing it would stall an agent that
-// works today.
+// A daemon without an installer serves a registered older plugin that has no
+// launch floor. Its ready does not need plugin installation.
 func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
-	current := h.registerContract(boot, session, DaemonAPIVersion(), false)
+	current := h.registered(boot, session)
 	h.makeStale(t, token, session, current.Secret, DaemonAPIVersion()-1)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
@@ -767,10 +764,16 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 func TestWrongSecretStillRefusedBeforeAnyStaleCheck(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
+	current := h.registered(boot, "ses_implementer")
+	old := DaemonAPIVersion() - 1
+	h.makeStaleReplacement(t, token, "ses_implementer", current.Secret, old)
+
+	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: token, SessionID: "ses_implementer", Secret: current.Secret, Generation: current.Generation,
+	}, nil), http.StatusConflict, claim.PluginWorkContract(old, DaemonAPIVersion()).Message)
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: "ses_implementer", Secret: "the wrong secret", Generation: 1,
+		ClaimToken: token, SessionID: "ses_implementer", Secret: "the wrong secret", Generation: current.Generation,
 	}, nil)
 
 	wantRefusal(t, recorder, http.StatusForbidden, "Invalid session secret")

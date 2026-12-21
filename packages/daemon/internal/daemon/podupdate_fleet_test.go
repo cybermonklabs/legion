@@ -763,14 +763,9 @@ func TestPodUpdateReplacesEachIssuesPodOnlyAfterItsOwnWorkersAnswer(t *testing.T
 	rig.assertNoRootLeftTheWorkflow(fleetIssueA, fleetIssueB)
 }
 
-// The round serves a worker on the plugin contract it registered with, whatever this daemon's own
-// is: the whole point of the round is that the process pushes its work before it is replaced, and
-// it cannot push without the daemon it already speaks to (api's staleClaim). The worker here has
-// registered on the contract before this daemon's and not yet said it is ready, the one live state
-// in which a stale claim is refused with no round open: one that is ready, idle or in a turn is
-// served until its next task relaunches it. So with no round open its completion is refused the
-// stale-caller 409 — the negative control — and the round is what turns that refusal into the 200
-// a completion needs.
+// A pod round still serves an adopted worker that had already registered on an
+// older plugin before boot. Accept its completion through the real HTTP route
+// and advance the issue without replacing its process.
 func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	t.Parallel()
 	rig := newFleetRig(t,
@@ -791,14 +786,6 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 			c.State, c.PluginContract, api.DaemonAPIVersion()-1)
 	}
 
-	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned")
-	if status != http.StatusConflict || !strings.Contains(body, "STALE_PLUGIN_CONTRACT") {
-		t.Fatalf("the completion of a claim on the previous contract with no round open = %d %s, want 409 STALE_PLUGIN_CONTRACT", status, body)
-	}
-	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Planning {
-		t.Fatalf("%s moved to %s on a refused completion, want nothing recorded by it", fleetIssueB, got.Phase)
-	}
-
 	rig.drifts(fleetIssueB, fleetDrift)
 	rig.tick()
 	rig.awaitRound(fleetIssueB, claim.RoleArchitect)
@@ -806,9 +793,13 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 		return rig.claimOf(fleetIssueB, claim.RolePlanner).UpdateRound == rig.round(fleetIssueB)
 	})
 
-	status, body = rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
+	status, body := rig.complete(fleetIssueB, claim.RolePlanner, "planned; pushed for the round")
 	if status != http.StatusOK {
-		t.Fatalf("the same completion while the round is open = %d %s, want 200: the round serves the claim on its previous contract", status, body)
+		t.Fatalf("completion with an older plugin during the round = %d %s, want 200", status, body)
+	}
+	if c := rig.claimOf(fleetIssueB, claim.RolePlanner); c.Generation != registered.Generation ||
+		c.Locator == nil || registered.Locator == nil || c.Locator.Incarnation != registered.Locator.Incarnation {
+		t.Fatalf("the round replaced the process that completed: before %+v, after %+v", registered, c)
 	}
 	if got := readIssue(t, rig.pool, fleetIssueB); got.Phase != phase.Implementing {
 		t.Fatalf("%s after the completion the round let through = %s, want its phase moved on to implementing", fleetIssueB, got.Phase)
