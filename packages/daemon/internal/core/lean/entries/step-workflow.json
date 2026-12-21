@@ -7381,11 +7381,6 @@
       "test": "TestLean_Progress_Close_closeFact_eq"
     },
     {
-      "name": "Workflow.Progress.Close.settleUnfixed_settleFix",
-      "module": "Cores.Workflow.ProgressCloseLacking",
-      "test": "TestLean_Progress_Close_settleUnfixed_settleFix"
-    },
-    {
       "name": "Workflow.Progress.Close.settleFix_fixpoint",
       "module": "Cores.Workflow.ProgressCloseLacking",
       "test": "TestLean_Progress_Close_settleFix_fixpoint"

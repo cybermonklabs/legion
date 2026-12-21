@@ -213,8 +213,14 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 
 // A sign-off moves the task it accepts and leaves every other: of two tasks at their acceptance the
 // one it names moves to its tester; of one at its acceptance and one at its implementer the one at
-// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer.
-// An attesting sign-off records acceptance and settles it in the same event, without a notice.
+// the acceptance moves; an acceptance before a reviewer moves the task to its reviewer. On an
+// attesting plan, where the task waits at its acceptance for its attestation on a line with no merge,
+// the sign-off writes the row, and the attestation settle of the same step (each round settles the
+// attestations, then the sign-offs) moves the task to its retro, owing it there, ending the
+// acceptance's run passed and telling no notice; a settle after it changes nothing. Its control: on
+// the default steps' line, which merges, the merge's gate stays held: the sign-off writes the row, the attestation
+// settle asks the ancestry read the gate waits for, and the task stays waiting at its acceptance, with no start owed
+// and no merger started.
 func TestStepSignOffEventMoves(t *testing.T) {
 	t.Parallel()
 	acceptTester := []LineStep{
@@ -252,15 +258,37 @@ func TestStepSignOffEventMoves(t *testing.T) {
 		s.Attests = true
 		s.Tasks[0].Line, s.Tasks[0].Wait = signOffLine()[:4], WaitAttestation
 	})
-	written, effects := Step(attesting, NewSignOff(300, ""))
-	if signed := rowAt(written.Rows, "a", 3, Architect); signed.Completed != 300 || written.Tasks[0].At != 4 ||
-		!slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask && f.Owe.Phase == Retro }) ||
-		slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectNotice }) {
-		t.Fatalf("attesting sign-off: acceptance completed at %d, task at %d, effects %s; want one transition to retro and no sign-off notice",
-			signed.Completed, written.Tasks[0].At, encoded(effects))
+	signed := Row{Task: "a", Place: 3, Role: Architect, Completed: 300}
+	moved := with(attesting, func(s *State) {
+		s.Rows = append(s.Rows, signed)
+		s.Tasks[0].At, s.Tasks[0].Wait = 4, ""
+		s.Runs = append(s.Runs, run(4, Implementer, cImplementer, 1))
+		s.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
+		s.LastEffect = 7
+	})
+	movedEffects := []Effect{
+		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
+			Report: Handoff{Role: Architect}, Accepted: 2}},
+		openStep(6, "LEG-7/a/4/implementer/1", 5),
+		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
 	}
-	settled, effects := Step(written, NewSettle(400))
-	if settled.Tasks[0].At != 4 || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask }) {
-		t.Errorf("settle after sign-off: task at %d, effects %s; want no second start", settled.Tasks[0].At, encoded(effects))
+	written, effects := Step(attesting, NewSignOff(300, ""))
+	if !reflect.DeepEqual(written, moved) || !reflect.DeepEqual(effects, movedEffects) {
+		t.Fatalf("the sign-off on an attesting plan with no merge answered %s and left\n%s\nwant the row written, the task at its retro (4) owed there, "+
+			"the acceptance's run ended passed and no notice:\n%s\n%s", encoded(effects), encoded(written), encoded(movedEffects), encoded(moved))
+	}
+	if settled, effects := Step(written, NewSettle(400)); !reflect.DeepEqual(settled, written) || len(effects) != 0 {
+		t.Errorf("the settle after the attesting sign-off answered %s and left\n%s\nwant nothing changed", encoded(effects), encoded(settled))
+	}
+	held := with(attesting, func(s *State) { s.Tasks[0].Line = signOffLine() })
+	heldSigned := with(held, func(s *State) {
+		s.Rows = append(s.Rows, signed)
+		s.LastEffect = 5
+	})
+	heldEffects := []Effect{{ID: 5, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 3}}}
+	if got, effects := Step(held, NewSignOff(300, "")); !reflect.DeepEqual(got, heldSigned) || !reflect.DeepEqual(effects, heldEffects) {
+		t.Errorf("the sign-off on an attesting plan whose merge's gate is held answered %s and left\n%s\nwant the row written, the gate's "+
+			"ancestry read asked, the task still waiting at its acceptance (3), no start owed and no merger started:\n%s\n%s",
+			encoded(effects), encoded(got), encoded(heldEffects), encoded(heldSigned))
 	}
 }
