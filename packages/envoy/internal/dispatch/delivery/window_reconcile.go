@@ -239,6 +239,7 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 // windowPassCost is what a pass spent, and what it could not read, for its log lines.
 type windowPassCost struct {
 	readinessRules                            map[windowReadinessRuleKey]windowReadinessRuleResult
+	readinessDismissals                       map[string]map[int][]windowReadinessDismissal
 	queryShare                                time.Duration
 	queries, checksUnread, queueEntriesUnread int
 	missingPullAliases                        int
@@ -1064,6 +1065,7 @@ type windowRulesRead struct {
 	checkApps           map[string][]int64
 	mergeQueue          bool
 	reviews             mergewindow.ReviewRules
+	byRuleset           map[int64][]githubapp.BranchRuleEvidence
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
@@ -1095,7 +1097,7 @@ func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch
 		return cached, nil
 	}
 	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
-		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews)}
+		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews), byRuleset: result.ByRuleset}
 	r.rulesMu.Lock()
 	if scope != "" && result.ETag != "" {
 		if r.rulesCache == nil {
@@ -1300,17 +1302,18 @@ type windowStack struct {
 // GitHub's answer where it refused another part of this pull request in the list
 // (acceptWindowErrors): the node is no read of it, and nothing else of it is read.
 type windowGitHubPull struct {
-	Number         int             `json:"number"`
-	State          string          `json:"state"`
-	UpdatedAt      *time.Time      `json:"updatedAt"`
-	Head           string          `json:"headRefOid"`
-	HeadRef        string          `json:"headRefName"`
-	BaseRef        string          `json:"baseRefName"`
-	Cross          *bool           `json:"isCrossRepository"`
-	Draft          bool            `json:"isDraft"`
-	Mergeable      string          `json:"mergeable"`
-	ReviewDecision json.RawMessage `json:"reviewDecision"`
-	ReadinessBase  *struct {
+	dismissedReadinessReviews map[string]bool
+	Number                    int             `json:"number"`
+	State                     string          `json:"state"`
+	UpdatedAt                 *time.Time      `json:"updatedAt"`
+	Head                      string          `json:"headRefOid"`
+	HeadRef                   string          `json:"headRefName"`
+	BaseRef                   string          `json:"baseRefName"`
+	Cross                     *bool           `json:"isCrossRepository"`
+	Draft                     bool            `json:"isDraft"`
+	Mergeable                 string          `json:"mergeable"`
+	ReviewDecision            json.RawMessage `json:"reviewDecision"`
+	ReadinessBase             *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
 	ReadinessHead       json.RawMessage            `json:"readinessHead"`

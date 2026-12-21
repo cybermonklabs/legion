@@ -96,6 +96,7 @@ type windowSource struct {
 	owes            string
 	number          int
 	readinessStatus *windowReadinessStatus
+	readinessPolicy *windowReadinessPolicy
 }
 
 // windowSourceOf is envelope as the window reads it, payload and fields being its decoded payload
@@ -107,8 +108,12 @@ type windowSource struct {
 // and its source names the repository and pull request its subject names, so the park records the
 // gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
-	if payload["kind"] == "readiness_status" {
-		if !strings.HasSuffix(envelope.Topic, ".repository") || (envelope.GithubEvent != "" && envelope.GithubEvent != "status") {
+	if payload["kind"] == "readiness_status" || payload["kind"] == "readiness_check_run" {
+		event := "status"
+		if payload["kind"] == "readiness_check_run" {
+			event = "check_run"
+		}
+		if !strings.HasSuffix(envelope.Topic, ".repository") || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
 			return windowSource{}, nil
 		}
 		repo, _, ok := windowSubjectOf(repos, envelope.Topic)
@@ -116,6 +121,15 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowSource{}, nil
 		}
 		s := windowReadinessStatus{SHA: payload["sha"], Context: payload["context"], State: payload["state"]}
+		if event == "check_run" {
+			s.Run, _ = strconv.ParseInt(payload["run"], 10, 64)
+			s.App, _ = strconv.ParseInt(payload["app"], 10, 64)
+			s.Conclusion = payload["conclusion"]
+			s.Rerequested = payload["action"] == "rerequested"
+			if s.Run <= 0 || s.App <= 0 {
+				return windowSource{repo: repo}, errWindowMalformed
+			}
+		}
 		if s.SHA == "" || s.Context == "" || s.State == "" || !strings.EqualFold(payload["repo"], repo) {
 			return windowSource{repo: repo}, errWindowMalformed
 		}
@@ -159,6 +173,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		return windowSource{repo: repo, owes: windowRepairMarker, number: number}, nil
 	}
 	var p map[string]string
+	var policy *windowReadinessPolicy
 	switch body.Event {
 	case "pull_request":
 		event, err := githubbody.PullRequestOf(body)
@@ -184,10 +199,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			Repository struct {
 				FullName string `json:"full_name"`
 			} `json:"repository"`
-			Ruleset struct {
-				ID     int64  `json:"id"`
-				Target string `json:"target"`
-			} `json:"repository_ruleset"`
+			Ruleset githubapp.BranchRulesetSnapshot `json:"repository_ruleset"`
 		}
 		if err := json.Unmarshal(body.Raw, &event); err != nil || event.Ruleset.ID <= 0 {
 			return malformed(errors.New("a ruleset delivery names no ruleset"))
@@ -196,6 +208,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowSource{}, nil
 		}
 		p = map[string]string{"kind": "policy", "repo": event.Repository.FullName, "action": event.Action}
+		policy = &windowReadinessPolicy{Action: event.Action, BranchRulesetSnapshot: event.Ruleset}
 	default:
 		return windowPayloadSource(repos, payload, fields), nil
 	}
@@ -203,7 +216,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	if !ok {
 		return windowSource{}, nil
 	}
-	return windowSource{repo: repo, p: p}, nil
+	return windowSource{repo: repo, p: p, readinessPolicy: policy}, nil
 }
 
 // windowPayloadSource is a payload's envelope as the window reads it: none where it carries no
@@ -307,7 +320,8 @@ func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 		"kind": "review", "action": event.Action, "repo": event.Repository.FullName,
 		"number": strconv.FormatInt(event.PullRequest.Number, 10), "author": review.User.Login, "state": review.State,
 		"review_id": strconv.FormatInt(review.ID, 10), "submitted_at": windowTime(review.SubmittedAt),
-		"commit_id": review.CommitID, "head_sha": event.PullRequest.Head.SHA,
+		"review_node_id": review.NodeID,
+		"commit_id":      review.CommitID, "head_sha": event.PullRequest.Head.SHA,
 	}
 }
 

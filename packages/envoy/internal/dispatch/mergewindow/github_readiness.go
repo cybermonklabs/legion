@@ -14,6 +14,7 @@ type GitHubReadiness struct {
 	Conflict    string                 `json:"conflict"`
 	Rules       *GitHubReadinessRules  `json:"rules"`
 	HeadChecks  *GitHubReadinessChecks `json:"head_checks"`
+	MergeCommit string                 `json:"merge_commit,omitempty"`
 	MergeChecks *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt      time.Time              `json:"read_at"`
 }
@@ -26,6 +27,7 @@ type GitHubReadinessRules struct {
 	Checks   BranchRules `json:"checks"`
 	Reviews  ReviewRules `json:"reviews"`
 	ReadAt   time.Time   `json:"read_at,omitzero"`
+	PolicyAt time.Time   `json:"policy_at,omitzero"`
 }
 
 // GitHubReadinessChecks keeps the commit and every observed producer of a required context.

@@ -61,6 +61,7 @@ go_library(
         "window_facts.go",
         "window_github_readiness.go",
         "window_github_readiness_events.go",
+        "window_github_readiness_policy.go",
         "window_github_readiness_repair.go",
         "window_github_readiness_sweep.go",
         "window_mergeable.go",

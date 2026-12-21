@@ -215,6 +215,25 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return publishedLine(key, fmt.Sprintf(" object_id=%q change_key=%q", githubLogBodyField(objectID), githubLogBodyField(changeKey)))
 			})
 		}
+		publishReadinessRun := func() bool {
+			if event != "check_run" || !options.ciCopies || !githubAppWebhook(targetType, targetID, options.statusApp) {
+				return true
+			}
+			input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
+			item, ok := contracts.GithubReadinessEnvelope(input)
+			if !ok {
+				return true
+			}
+			if err := item.Validate(); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return false
+			}
+			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, "")); err != nil {
+				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
+				return false
+			}
+			return true
+		}
 		// A pull request's CI events update durable state, and are published on GitHub's lane only
 		// as their copy, when the copies are on (githubOptions.publishCICopy), after the records,
 		// so a delivery is answered 2xx only once both are done. The summary loop publishes one
@@ -258,6 +277,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			// A copy's own github published line logs it; the outcome stays what the records make
 			// it, as for every CI kind but workflow_job and workflow_run (below).
+			if !publishReadinessRun() {
+				return
+			}
 			if _, ok := publishCopy(); !ok {
 				return
 			}
@@ -288,6 +310,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// A signed delivery from a different webhook must not start a second event source.
 		var items []contracts.Envelope
 		switch event {
+		case "check_run":
+			if !publishReadinessRun() {
+				return
+			}
 		case "status", "repository_ruleset":
 			if githubAppWebhook(targetType, targetID, options.statusApp) && (event != "status" || options.ciCopies) {
 				if item, ok := contracts.GithubReadinessEnvelope(input); ok {
