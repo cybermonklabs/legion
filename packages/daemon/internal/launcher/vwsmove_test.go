@@ -182,3 +182,15 @@ func TestMoveWindowRequiresThresholdAndDaemonSupport(t *testing.T) {
 		})
 	}
 }
+
+func TestMoveNeverRequestsWindowForCheckoutMount(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	owner := &manager{writer: shimwire.NewWriter(&out), movesSupported: true}
+	fake := &moveVWSFake{status: &vwsv1.StatusResult{State: vwsv1.StatusResult_READY, Mounts: []*vwsv1.MountStatus{{WorkspacePath: "/vws/workspaces/o/r/issue-1", UpperEntries: 10000, Mode: vwsv1.Mode_CHECKOUT}}}}
+	mover := &workspaceMover{client: fake, dir: "/vws/workspaces/o/r/issue-1", managers: []*manager{owner}, logf: func(string, ...any) {}}
+	mover.poll(context.Background())
+	if out.Len() != 0 {
+		t.Fatalf("checkout requested a base move: %s", out.String())
+	}
+}

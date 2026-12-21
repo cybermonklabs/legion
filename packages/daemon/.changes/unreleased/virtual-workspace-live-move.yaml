@@ -7,4 +7,4 @@ body: |-
   become idle, stops each generation with its stop grace, snapshots jj, and moves the lower layer
   to the fork point while carrying ignored and untracked paths. The daemon resumes the roles
   after the launcher reports completion. A BUSY refusal names its holder and resumes without
-  moving the base. A prompt acknowledged before its turn starts still holds the move. Unknown move outcomes and failed jj reconciliation refuse role starts.
+  moving the base; CHECKOUT mounts request no move. A prompt acknowledged before its turn starts still holds the move. Unknown move outcomes and failed jj reconciliation refuse role starts.

@@ -145,7 +145,7 @@ A crawl would walk the tree through vwsd's mount, and the `vws` working copy rea
 A virtual pod's launcher polls vwsd's `Status` every 60 seconds.
 When the issue workspace's upper layer holds at least 10,000 entries, it asks the daemon for a `workspace_move_window`.
 Below that threshold, jj follows main by writing changed paths into the existing upper layer.
-A checkout fallback asks for no move.
+A checkout fallback and a vwsd mount in `CHECKOUT` mode ask for no move.
 
 The daemon grants `workspace_move` only when no role of the pod is in a turn, sending a prompt, or waiting for an acknowledged prompt to start its turn.
 It holds every role's next decision until the launcher reports `workspace_moved`.

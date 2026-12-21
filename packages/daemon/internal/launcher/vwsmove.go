@@ -85,7 +85,7 @@ func (m *workspaceMover) poll(ctx context.Context) {
 		return
 	}
 	for _, mount := range status.GetMounts() {
-		if mount.GetWorkspacePath() != m.dir || mount.GetUpperEntries() < workspaceMoveEntries {
+		if mount.GetWorkspacePath() != m.dir || mount.GetMode() == vwsv1.Mode_CHECKOUT || mount.GetUpperEntries() < workspaceMoveEntries {
 			continue
 		}
 		owner := m.managers[0]
