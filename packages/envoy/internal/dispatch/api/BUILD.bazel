@@ -1784,6 +1784,7 @@ go_test(
         "references_test.go",
         "rejection_writes_test.go",
         "related_check_test.go",
+        "related_coordination_test.go",
         "related_cross_project_test.go",
         "related_other_projects_reach_test.go",
         "related_recall_test.go",

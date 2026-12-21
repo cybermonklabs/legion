@@ -127,7 +127,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// search_term_queue, which no long read holds, under ACCESS EXCLUSIVE, and its spec table's
 	// foreign key takes SHARE ROW EXCLUSIVE on issues to add its trigger; its other tables are new.
 	// The document search chunks migration makes new tables and replaces a trigger's function, which
-	// locks no table.
+	// locks no table. The related checks' tie mark adds a column to related_checks, which no long
+	// read holds, under ACCESS EXCLUSIVE.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -236,6 +237,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261221060000_server_process_batched_flush": {},
 		"20261221070000_document_search_chunks":       {},
+		"20261221073000_related_checks_tie_capped": {
+			"related_checks": {"AccessExclusiveLock"},
+		},
+		"20261221131500_related_rows_by_key": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

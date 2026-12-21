@@ -344,6 +344,9 @@ type relatedRecord struct {
 	keywordMS *int
 	meaningMS *int
 	totalMS   int
+	// tieCapped is that the statement that answered marked its answer capped: a kind's tied rows
+	// outran the tie bound (relatedTieBound), so the order within a tie may not be the exact rank's.
+	tieCapped bool
 }
 
 // relatedStage is one search stage's answer and how long it took from the stages' start (stage 1
@@ -668,6 +671,10 @@ func (s *server) runRelatedCheck(
 		suggestions.SearchNote = relatedKeywordsOnlyNote(reason, meaningAllowance)
 		record.reason = reason
 	}
+	if answer.response.TotalCapped {
+		record.tieCapped = true
+		s.log().Info(relatedTieCappedLine, "project", project, "search", suggestions.Search, "terms", len(record.terms))
+	}
 
 	s.fillRelatedItems(bounded, input, answer.response.Results, suggestions)
 	suggestions.Outcome = relatedNone
@@ -808,19 +815,23 @@ func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []di
 }
 
 // relatedKeywordSearch runs the check's keyword statement in a read-only transaction of its own,
-// which it rolls back. Search's builders compose relatedKeywordStatement's text, so the keyed-write
-// guard (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in
-// this transaction instead, and a transaction that is rolled back takes no commit step, so it marks
-// no Idempotency-Key.
+// which it rolls back. Search's builders compose the statement's text, so the keyed-write guard
+// (keyed_write_guard_test.go) cannot read it where it is sent; Postgres refuses any write in this
+// transaction instead, and a transaction that is rolled back takes no commit step, so it marks no
+// Idempotency-Key.
 func (s *server) relatedKeywordSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, excluded []string,
 ) (displaymodel.SearchResponse, error) {
+	statements, err := s.relatedStatementsNow(ctx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, excluded)
+	return s.relatedSearch(ctx, tx, statements.keyword, project, viewer, picked, excluded)
 }
 
 // relatedMeaningSearch runs the check's meaning statement in a read transaction of its own
@@ -833,12 +844,16 @@ func (s *server) relatedKeywordSearch(
 func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, viewer model.Viewer, picked relatedTerms, vector []float32, excluded []string,
 ) (displaymodel.SearchResponse, error) {
+	statements, err := s.relatedStatementsNow(ctx)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
 	var response displaymodel.SearchResponse
-	err := s.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
+	err = s.beginMeaningScan(ctx, func(ctx context.Context, tx pgx.Tx, _ time.Time) error {
 		// The flag is read only where it can change the statement, as search reads it
 		// (runMeaningSearch): a check naming no project runs the unscoped one either way.
 		filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
-		query, args, err := relatedSearchStatement(ctx, relatedMeaningStatementFor(project, filled), project, viewer, picked, excluded,
+		query, args, err := relatedSearchStatement(ctx, relatedMeaningStatementFor(statements, project, filled), project, viewer, picked, excluded,
 			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 		if err != nil {
 			return err
@@ -851,9 +866,53 @@ func (s *server) relatedMeaningSearch(
 	return response, err
 }
 
-// relatedMeaningStatementFor is the meaning statement for a check of project, filled being what
-// embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one, whose
-// arms carry no project predicate, where no project is named; the scoped one, whose meaning
+// relatedStatementsNow is the form of the check's statements this server runs now
+// (relatedPostsIndexed). Where that form reads search_items and no search items worker runs in the
+// process, as in every server a test builds, it drains search_items_queue first
+// (drainSearchItemsBeforeSearch), so the check reads every write committed before it, as a search
+// of the present does.
+func (s *server) relatedStatementsNow(ctx context.Context) (relatedStatements, error) {
+	posts, err := s.relatedPostsIndexed(ctx)
+	if err != nil {
+		return relatedStatements{}, err
+	}
+	if posts {
+		if err := s.drainSearchItemsBeforeSearch(ctx); err != nil {
+			return relatedStatements{}, err
+		}
+	}
+	return relatedStatementsFor(posts), nil
+}
+
+// relatedPostsIndexed is whether the check reads its comment, ask and message arms from
+// search_items (relatedOverPostIndex): once the table's fill has finished (store.SearchItemsFillDone)
+// and its post index is valid (store.SearchItemsPostSearchIndex), which a background task builds
+// after a deploy that adds it. Until then the check reads those arms from the live tables
+// (relatedOverLiveTables), as it does where the fill has no record. A finished fill stays finished
+// and nothing drops the index at run time, so the server reads both only until it reads them so
+// (server.relatedPostsRead).
+func (s *server) relatedPostsIndexed(ctx context.Context) (bool, error) {
+	if s.relatedPostsRead.Load() {
+		return true, nil
+	}
+	filled, err := s.deps.Store.SearchItemsFillDone(ctx)
+	switch {
+	case errors.Is(err, store.ErrSearchItemsFillGone):
+		return false, nil
+	case err != nil || !filled:
+		return false, err
+	}
+	built, err := s.deps.Store.SearchIndexesBuilt(ctx, store.SearchItemsPostSearchIndex)
+	if err != nil || !built {
+		return false, err
+	}
+	s.relatedPostsRead.Store(true)
+	return true, nil
+}
+
+// relatedMeaningStatementFor is the meaning statement of statements for a check of project, filled
+// being what embeddingProjectKeysFilled answered in the check's own transaction: the unscoped one,
+// whose arms carry no project predicate, where no project is named; the scoped one, whose meaning
 // arms read `e.project_key = $2`, where one is named and the fill has labelled the rows stored
 // before that column; and the joined one, whose arms read the owner each of them joins, until
 // it has - which is the only one of the three a row the fill has not reached can answer.
@@ -864,14 +923,14 @@ func (s *server) relatedMeaningSearch(
 // or updated_since has to run the joined statement, whose comment arm applies those three
 // inside its candidate limit, and no check can narrow by them at all - the check's own q binds
 // all three empty (relatedQOpener), which is the same q every statement here opens with.
-func relatedMeaningStatementFor(project string, filled bool) relatedStatement {
+func relatedMeaningStatementFor(statements relatedStatements, project string, filled bool) relatedStatement {
 	switch {
 	case project == "":
-		return relatedMeaningStatement
+		return statements.meaning
 	case filled:
-		return relatedMeaningScopedStatement
+		return statements.meaningScoped
 	default:
-		return relatedMeaningJoinedStatement
+		return statements.meaningJoined
 	}
 }
 
@@ -1190,10 +1249,16 @@ type relatedCheckRecord struct {
 const relatedCheckInsert = `
 	insert into related_checks
 		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
-		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count, tie_capped)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
 	on conflict (id) do nothing
 `
+
+// relatedTieCappedLine is the INFO line a check whose answering statement marked its answer capped
+// writes, with its project, its search mode and how many terms it searched for: a kind's tied rows
+// outran the tie bound (relatedTieBound), so its page may order the rows of a tie otherwise than
+// the exact rank would. Its related_checks row records the same (tie_capped).
+const relatedTieCappedLine = "dispatch: the related-item check's tie step reached its bound; rows tied past it keep their coordination rank alone"
 
 // recordRelatedChecks writes what each check offered and how it went, on a context of its own
 // taken from context.WithoutCancel(ctx) and bounded by relatedRecordTimeout: a check that ran out
@@ -1203,10 +1268,11 @@ const relatedCheckInsert = `
 // An issue or ask source gets its write_suggestions rows, which the outcome sweep resolves
 // (persistSuggestions). Every source with a project and an owner gets one related_checks row: its
 // outcome, search mode, reason, the lexemes it searched for, the stages' and the whole check's
-// times and how many items it listed. A check whose project could not be resolved has no row to
-// write, since the row belongs to a project. The rows go in one transaction of the same few round
-// trips however many there are (insertRelatedChecks), so an edit's ask blocks beyond
-// decisionBlockCheckLimit, however many, cost no more than one.
+// times, how many items it listed and whether its answer's tie step reached its bound. A check
+// whose project could not be resolved has no row to write, since the row belongs to a project.
+// The rows go in one transaction of the same few round trips however many there are
+// (insertRelatedChecks), so an edit's ask blocks beyond decisionBlockCheckLimit, however many,
+// cost no more than one.
 //
 // related_checks rows the first attempt could not write are tried once more in the background
 // (retryRecord). Each row's id is chosen here and the insert does nothing where it exists, since
@@ -1231,7 +1297,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 			uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
 			nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
 			suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
-			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
+			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related), record.tieCapped,
 		})
 	}
 	if len(inserts) == 0 {
