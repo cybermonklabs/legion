@@ -235,6 +235,10 @@ interface Requests {
   readonly every_nth: Readonly<Record<string, { readonly nth: number; readonly ms: number }>>;
   readonly log: readonly {
     readonly route: string;
+    readonly attempt: number;
+    readonly status: number;
+    readonly fault: boolean;
+    readonly aborted: boolean;
     readonly delay_ms: number;
     readonly t0: number;
     readonly t1: number;
@@ -670,5 +674,59 @@ test("a latency profile holds each route its own time and each tenth commit-pull
     }
     const kept = await okJSON<Requests>(origin, "/__fixture/requests");
     expect([kept.delays_ms, kept.every_nth]).toEqual([{ commit_pulls: 200 }, wide.every_nth]);
+  });
+});
+
+test("a fault that never answers holds each request it matches, past the listener's 10 s idle bound, until its caller goes away, counts it unanswered, and counts the caller's next try as its next attempt", async () => {
+  await withFakeGithub(async (origin) => {
+    expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
+    const path = "/repos/acme/widgets/pulls/42";
+    const never = { count: 2, key: "acme/widgets#42", route: "pull", status: "never" };
+    expect((await putFixture(origin, "/__fixture/faults", [never])).status).toBe(200);
+    /** The log once the fake has counted every request it holds: it counts one when its caller
+     *  has gone, a moment after the caller's abort. */
+    const counted = async () => {
+      for (;;) {
+        const requests = await okJSON<Requests>(origin, "/__fixture/requests");
+        if (requests.log.every((entry) => entry.t1 > 0)) return requests;
+        await Bun.sleep(20);
+      }
+    };
+    const unanswered = async (holdMs: number) => {
+      const caller = new AbortController();
+      const asked = Bun.fetch(`${origin}${path}`, { signal: caller.signal }).then(
+        () => "answered",
+        () => "gone"
+      );
+      expect(await Promise.race([asked, Bun.sleep(holdMs).then(() => "held")])).toBe("held");
+      caller.abort();
+      expect(await asked).toBe("gone");
+      await counted();
+    };
+    // The fake is a process of its own whose listener times out an idle request on the real clock
+    // some 10 to 12 s after it arrived, so only a real wait past that shows the hold outlasts it.
+    await unanswered(15_000);
+    await unanswered(200);
+    expect((await okJSON<Pulled>(origin, path)).number).toBe(42);
+    const requests = await counted();
+    expect(
+      requests.log.map((entry) => [
+        entry.route,
+        entry.attempt,
+        entry.status,
+        entry.fault,
+        entry.aborted,
+      ])
+    ).toEqual([
+      ["pull", 1, 0, true, true],
+      ["pull", 2, 0, true, true],
+      ["pull", 3, 200, false, false],
+    ]);
+    expect(requests.routes.pull?.["acme/widgets#42"]).toMatchObject({
+      fetches: 1,
+      most_attempts: 3,
+      requests: 3,
+      statuses: { "0": 2, "200": 1 },
+    });
   });
 });

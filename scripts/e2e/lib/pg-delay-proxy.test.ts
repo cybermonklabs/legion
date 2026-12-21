@@ -76,6 +76,7 @@ function roundTrip(
     length += chunk.length;
     if (length < payload.length) return;
     socket.off("data", take);
+    socket.off("error", back.reject);
     back.resolve({ echoed: Buffer.concat(chunks), ms: performance.now() - started });
   };
   socket.on("data", take);
@@ -120,14 +121,36 @@ test(
 );
 
 test("the hold each way is half of what a production statement cost past this runner's own statement cost", () => {
-  expect(productionStatementMs).toBe(3.5);
   expect(holdForStatementCost(0.86)).toBeCloseTo(1.32, 10);
-  expect(holdForStatementCost(3.5)).toBe(0);
+  expect(holdForStatementCost(productionStatementMs)).toBe(0);
   expect(holdForStatementCost(5)).toBe(0);
   for (const refused of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
     expect(() => holdForStatementCost(refused)).toThrow("a statement's cost must be a positive");
   }
 });
+
+test(
+  "a statement through the proxy, held for what this runner's own cost calls for, costs about what one cost production",
+  async () => {
+    const echo = await echoServer();
+    const statement = Buffer.from("select 1");
+    const meanMs = async (socket: net.Socket) => {
+      // The first trips of a socket pay for its warm-up, which no statement of a pool does.
+      for (let trip = 0; trip < 5; trip++) await roundTrip(socket, statement);
+      let total = 0;
+      for (let trip = 0; trip < 50; trip++) total += (await roundTrip(socket, statement)).ms;
+      return total / 50;
+    };
+    const own = await meanMs(await connectTo(echo));
+    const held = await meanMs(
+      await connectTo((await proxyTo(echo, holdForStatementCost(own))).port)
+    );
+    // A chunk never leaves early, and each way may wait up to a whole millisecond late.
+    expect(held).toBeGreaterThanOrEqual(productionStatementMs - 0.5);
+    expect(held).toBeLessThan(2 * productionStatementMs);
+  },
+  rowBoundMs
+);
 
 test(
   "the proxy refuses a hold or a port it cannot use, and its command proxies as its settings say or exits 2 naming the one it lacks",

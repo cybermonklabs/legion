@@ -639,7 +639,8 @@ export function passLineOf(text: string, id: string): string {
   );
 }
 
-/** How `readFailedWordsProblems` reads one cell's two texts. */
+/** How the words judges (headReadFailedWordsProblems, readFailedWordsProblems) read a cell's
+ *  texts. */
 export interface ReadFailedWordsRule {
   /** The check that must read unknown for `read_failed` with heads. */
   readonly check: string;
@@ -649,35 +650,37 @@ export interface ReadFailedWordsRule {
   readonly answered: readonly string[];
 }
 
-/** What the two clients print, in the text of one `dispatch results` read each, for the answer of
- *  a read whose failed discovery leaves each `before_merge` check's pass not known: `answer` is the
- *  head client's read's, and every `before_merge` check in it that reads `unknown` for
- *  `read_failed` with heads is judged. The head's client names the cause first and counts the
- *  heads Dispatch knows; the released client prints its tally alone, with the same counts, and
- *  none of the head's words; `rule.check` reads `rule.heads` of the `rule.heads` heads; and the
- *  head's text names no repository of `rule.answered` as one whose read did not answer. */
-export function readFailedWordsProblems(
-  answer: JsonValue,
-  headText: string,
-  releasedText: string,
-  rule: ReadFailedWordsRule
-): string[] {
-  const problems: string[] = [];
-  const checks = checksOfAnswer(answer).filter(
+/** The checks the words judges read of `answer`: each `before_merge` check that reads its pass
+ *  `unknown` for `read_failed` and names heads. */
+function readFailedWithHeads(answer: JsonValue): JsonObject[] {
+  return checksOfAnswer(answer).filter(
     (check) =>
       check.when === "before_merge" &&
       passOf(check) === "unknown:read_failed" &&
       subjectsOf(check).length > 0
   );
+}
+
+/** What the head's client prints, in the text of one `dispatch results` read, full or brief, for
+ *  the answer of a read whose failed discovery leaves each `before_merge` check's pass not known:
+ *  `answer` is that read's, and every such check of it that names heads (readFailedWithHeads)
+ *  prints the cause first and counts the heads Dispatch knows, never the bare tally;
+ *  `rule.check` is among them and reads `rule.heads` of the `rule.heads` heads; and the text
+ *  names no repository of `rule.answered` as one whose read did not answer. */
+export function headReadFailedWordsProblems(
+  answer: JsonValue,
+  headText: string,
+  rule: ReadFailedWordsRule
+): string[] {
+  const problems: string[] = [];
+  const checks = readFailedWithHeads(answer);
   if (!checks.some((check) => check.block_id === rule.check)) {
     problems.push(`${rule.check} does not read unknown:read_failed with heads`);
   }
   for (const check of checks) {
     const id = textOf(check.block_id);
     const head = checkBlockOf(headText, id);
-    const released = checkBlockOf(releasedText, id);
     const words = head.match(headReadFailedWords);
-    const tally = released.match(releasedTallyWords);
     if (words === null) {
       problems.push(
         `${id}: the head's client prints "${passLineOf(headText, id)}", want the cause and the heads Dispatch knows`
@@ -692,6 +695,34 @@ export function readFailedWordsProblems(
     }
     if (releasedTallyWords.test(head))
       problems.push(`${id}: the head's client prints the bare tally`);
+  }
+  for (const repo of rule.answered) {
+    const named = `a read Dispatch made of ${repo} did not answer`;
+    if (headText.includes(named)) {
+      problems.push(
+        `the head's client prints "${named}", while every discovery of ${repo} answered`
+      );
+    }
+  }
+  return problems;
+}
+
+/** What the two clients print, in the text of one `dispatch results` read each, for the answer of
+ *  a read whose failed discovery leaves each `before_merge` check's pass not known: the head's
+ *  client as headReadFailedWordsProblems holds it, and the released client its tally alone, with
+ *  the head's counts, and none of the head's words. */
+export function readFailedWordsProblems(
+  answer: JsonValue,
+  headText: string,
+  releasedText: string,
+  rule: ReadFailedWordsRule
+): string[] {
+  const problems = headReadFailedWordsProblems(answer, headText, rule);
+  for (const check of readFailedWithHeads(answer)) {
+    const id = textOf(check.block_id);
+    const words = checkBlockOf(headText, id).match(headReadFailedWords);
+    const released = checkBlockOf(releasedText, id);
+    const tally = released.match(releasedTallyWords);
     if (tally === null) {
       problems.push(
         `${id}: the released client prints "${passLineOf(releasedText, id)}", want its tally`
@@ -703,14 +734,6 @@ export function readFailedWordsProblems(
     if (words !== null && tally !== null && (words[1] !== tally[1] || words[2] !== tally[2])) {
       problems.push(
         `${id}: the head's client counts ${words[1]} of ${words[2]} heads, the released client ${tally[1]} of ${tally[2]}`
-      );
-    }
-  }
-  for (const repo of rule.answered) {
-    const named = `a read Dispatch made of ${repo} did not answer`;
-    if (headText.includes(named)) {
-      problems.push(
-        `the head's client prints "${named}", while every discovery of ${repo} answered`
       );
     }
   }
@@ -826,6 +849,11 @@ export function isRequestLine(line: LogFields): boolean {
 
 // --- diagnostics -------------------------------------------------------------------------------
 
+/** Delivery's line of a history read that met GitHub's rate limit, which names the pull request
+ *  whose history it read and the limit's answer. */
+export const historyRateLimitMessage =
+  "dispatch delivery: a pull request's history read met a rate limit";
+
 /** The server's names the diagnostics judges read a request's causes by, the one place they are
  *  written (docs/results-many-heads.md, "Diagnostics"). A results read's request line and each
  *  cause line it writes (api's resultsCauseMessage) carry the request's id as `log_id`. A cause
@@ -841,7 +869,7 @@ export const diagnosticFields = {
   earlierLogId: "earlier_log_id",
   failedReadMessages: [
     "dispatch delivery: a pull request head is attributed without its commit messages",
-    "dispatch delivery: a pull request's history read met a rate limit",
+    historyRateLimitMessage,
   ],
   logId: "log_id",
   readId: "read_id",
@@ -885,14 +913,16 @@ export function notKnownChecks(answer: JsonValue): string[] {
 
 /** What the diagnostic of a planted read names: its repository (`repo`), the keys that name what
  *  it read there with their values (`commit`, `number`, `branch`, `merge`, or, for a read of the
- *  repository itself, which names no other key, its `dependency`), and the status the planted
- *  fault answered, which the line's error names (`status 502`). */
+ *  repository itself, which names no other key, its `dependency`), the status the planted fault
+ *  answered, which the line's error names (`status 502`), and where one line must say it, that
+ *  line's message (`message`). */
 export interface DiagnosedTarget {
   readonly repo: string;
   readonly names: Readonly<
     Partial<Record<"branch" | "commit" | "dependency" | "merge" | "number", string>>
   >;
   readonly status?: number;
+  readonly message?: string;
 }
 
 /** The lines of the request `logId` that can name a read it failed, each with its error: its
@@ -911,20 +941,22 @@ function diagnosticLinesOf(lines: readonly LogFields[], logId: string): LogField
   );
 }
 
-/** Whether a line names `target`: its repository, each of its keys, and the planted status in the
- *  line's error. */
+/** Whether a line names `target`: its repository, each of its keys, the planted status in the
+ *  line's error, and the target's message where it names one. */
 function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
   return (
     textOf(line.repo) === target.repo &&
     Object.entries(target.names).every(([key, value]) => textOf(line[key]) === value) &&
-    (target.status === undefined || textOf(line.error).includes(`status ${target.status}`))
+    (target.status === undefined || textOf(line.error).includes(`status ${target.status}`)) &&
+    (target.message === undefined || line.msg === target.message)
   );
 }
 
 function targetText(target: DiagnosedTarget): string {
   const names = Object.entries(target.names).map(([key, value]) => `${key}=${value}`);
   const status = target.status === undefined ? "" : ` and status ${target.status}`;
-  return `${target.repo} with ${names.join(", ")}${status}`;
+  const message = target.message === undefined ? "" : ` in a line "${target.message}"`;
+  return `${target.repo} with ${names.join(", ")}${status}${message}`;
 }
 
 /** One read a diagnostics judge holds to its causes: its name in the cell, its request line's
@@ -1036,17 +1068,125 @@ export function diagnosticsProblems(
   return problems;
 }
 
+// --- a GitHub that never answers -------------------------------------------------------------
+
+/** The dependencies a cause line names (api/results_causes.go), of the reads a results read makes
+ *  of GitHub. */
+export const dependencies = {
+  checkRuns: "a head's check runs",
+  commitPulls: "a commit's pull requests",
+  defaultBranch: "the repository's default branch",
+  history: "a pull request's history",
+  holds: "a merge a commit holds",
+  onBranch: "a commit on a branch",
+  pull: "a pull request",
+} as const;
+
+/** The cause of each GitHub call a results read's deadline cut (api's stop, 40 s from the start
+ *  of the read's wait for its results slot). */
+export const githubDeadlineText = "the results read's GitHub deadline passed";
+/** What a call that a bound of its own ended before the read's deadline fails with: the check
+ *  runs' read at ciReadDeadline (10 s), and a read of one try at githubapp.RequestTimeout
+ *  (20 s). */
+export const ownDeadlineText = "deadline exceeded";
+
+/** The longest a results read's request may take (its line's elapsed_ms): 10 s inside the
+ *  client's 60 s. */
+export const answerBoundMs = 50_000;
+
+/** A request line's elapsed_ms held to answerBoundMs. */
+export function answerBoundProblems(elapsedMs: number | null): string[] {
+  if (elapsedMs === null) return ["its request line carries no elapsed_ms"];
+  return elapsedMs > answerBoundMs
+    ? [`its request took ${elapsedMs} ms (elapsed_ms), past ${answerBoundMs}`]
+    : [];
+}
+
+/** Each of `checks` reads not known for read_failed: its pass, one of its results, or its CI
+ *  unread, since the dependency GitHub never answered could change it. */
+export function readFailedProblems(answer: JsonValue, checks: readonly string[]): string[] {
+  return checks.flatMap((id) => {
+    const check = checkOf(answer, id);
+    if (textOf(check.block_id) === "") return [`the answer holds no check ${id}`];
+    const failed =
+      passOf(check) === "unknown:read_failed" ||
+      objectsOf(check.results).some((result) => standsOf(result) === "unknown:read_failed") ||
+      objectOf(check.ci).state === "unread";
+    return failed
+      ? []
+      : [
+          `${id}: a pass stands ${passOf(check) || "nothing"}, and neither a result reads unknown:read_failed nor its CI unread`,
+        ];
+  });
+}
+
+/** A cause line a read of a GitHub that never answers one of its routes must write: the
+ *  dependency, the repository and the other keys of the read GitHub never answered, and the
+ *  texts one of which its error holds (the read's deadline, or a bound of the call's own). */
+export interface HungCause {
+  readonly dependency: string;
+  readonly repo: string;
+  readonly names: Readonly<Partial<Record<"branch" | "commit" | "merge" | "number", string>>>;
+  readonly errors: readonly string[];
+}
+
+function hungCauseText(cause: HungCause): string {
+  const names = Object.entries(cause.names).map(([key, value]) => `, ${key}=${value}`);
+  return `${cause.dependency} of ${cause.repo}${names.join("")}`;
+}
+
+/** The cause lines of the request `logId`, of a read whose GitHub never answered a route: one
+ *  names each of `causes` with an error holding one of its texts, and where the read made such
+ *  calls one after another (`chained`, their dependencies), one of their lines holds
+ *  githubDeadlineText, since the read's deadline cut the chain. */
+export function hungCauseProblems(
+  lines: readonly LogFields[],
+  logId: string,
+  causes: readonly HungCause[],
+  chained: readonly string[]
+): string[] {
+  const mine = causeLinesOf(lines, logId);
+  const problems: string[] = [];
+  for (const cause of causes) {
+    const named = mine.filter(
+      (line) =>
+        textOf(line.dependency) === cause.dependency &&
+        textOf(line.repo) === cause.repo &&
+        Object.entries(cause.names).every(([key, value]) => textOf(line[key]) === value)
+    );
+    if (named.length === 0) {
+      problems.push(`no cause line of its request names ${hungCauseText(cause)}`);
+    } else if (
+      !named.some((line) => cause.errors.some((text) => textOf(line.error).includes(text)))
+    ) {
+      problems.push(
+        `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
+      );
+    }
+  }
+  const cut = mine.some(
+    (line) =>
+      chained.includes(textOf(line.dependency)) && textOf(line.error).includes(githubDeadlineText)
+  );
+  if (chained.length > 0 && !cut) {
+    problems.push(
+      `no cause line of ${chained.join(" or ")} holds "${githubDeadlineText}": the read's deadline cut none of its calls one after another`
+    );
+  }
+  return problems;
+}
+
 // --- the history read --------------------------------------------------------------------------
 
-/** `resultsHistoryTimeout` (api/server_results_state.go): how long a results read's history reads
- *  may run from the request's start. */
+/** `resultsHistoryTimeout` (api/server_results_state.go): how long a results read's GitHub calls
+ *  may run from the start of its wait for a results slot, its history reads among them. */
 const historyDeadlineMs = 40_000;
 /** What a history walk must leave of that deadline: a walk stopped at it is a failing answer, so
  *  the deadline is a guard with measured margin. */
 const historyMarginMs = 10_000;
 /** The line a history read the results history deadline stopped writes (api's
  *  historyStopMessage). */
-const historyStopMessage =
+export const historyStopMessage =
   "dispatch: a results read's history read stopped at the results history deadline";
 /** The line a Delivery read whose attribution needed a history writes (delivery's
  *  historyReadMessage). */
@@ -1060,6 +1200,20 @@ export function historyStopProblems(lines: readonly LogFields[]): string[] {
       (line) =>
         `a history read stopped at the results history deadline: ${textOf(line.repo)}#${textOf(line.number)} after ${textOf(line.calls)} calls with ${textOf(line.pages_left)} pages left`
     );
+}
+
+/** The control of a history the head walks side by side: a build that walks its pages one after
+ *  another must meet the history deadline (a stop line in its log) or the client's bound, so a
+ *  read of it that wrote no stop line and gave its client a whole answer (`answeredMs`, null
+ *  where it gave none) shows nothing the head repairs. */
+export function stopControlProblems(
+  lines: readonly LogFields[],
+  answeredMs: number | null
+): string[] {
+  if (historyStopProblems(lines).length > 0 || answeredMs === null) return [];
+  return [
+    `the build before wrote no line of a history read stopped at the history deadline and answered whole in ${answeredMs} ms`,
+  ];
 }
 
 /** The peak of history compare pages in flight at once, held to `atLeast` and `atMost`. */
@@ -1262,9 +1416,6 @@ export function githubCallsByInstallation(metrics: string, caller: string): Reco
 
 /** `resultsReadCallCap` (api): the most GitHub calls one results computation keeps in flight. */
 export const resultsReadCallCap = 32;
-/** The longest a cold read's request may take (its line's elapsed_ms): 10 s inside the client's
- *  60 s. */
-export const coldReadBoundMs = 50_000;
 /** The least a cold read's statements must cost on average (its line's db_ms over db_calls), so
  *  the read is known to have run at production's database latency. */
 export const coldReadStatementMs = 3.0;
@@ -1289,17 +1440,12 @@ export function statementMsOf(figures: ColdReadFigures): number | null {
   return calls === null || ms === null || calls === 0 ? null : ms / calls;
 }
 
-/** A cold read of this build at production's latency: it ends inside coldReadBoundMs, its
+/** A cold read of this build at production's latency: it ends inside answerBoundMs, its
  *  statements cost coldReadStatementMs or more each, its commit-pulls calls peak between
  *  coldReadCommitPullsPeak and resultsReadCallCap in flight, and its line counts its GitHub
  *  calls. */
 export function coldReadProblems(figures: ColdReadFigures): string[] {
-  const problems: string[] = [];
-  const { elapsed_ms: elapsed } = figures;
-  if (elapsed === null) problems.push("its request line carries no elapsed_ms");
-  else if (elapsed > coldReadBoundMs) {
-    problems.push(`its request took ${elapsed} ms (elapsed_ms), past ${coldReadBoundMs}`);
-  }
+  const problems = answerBoundProblems(figures.elapsed_ms);
   const statement = statementMsOf(figures);
   if (statement === null) problems.push("its request line counts no db_calls or no db_ms");
   else if (statement < coldReadStatementMs) {
@@ -1320,14 +1466,14 @@ export function coldReadProblems(figures: ColdReadFigures): string[] {
 }
 
 /** The prior build's cold read, the control: it shows the cell can fail when it ends past
- *  coldReadBoundMs, by its line's elapsed_ms, or by its client's wall time where the server wrote
+ *  answerBoundMs, by its line's elapsed_ms, or by its client's wall time where the server wrote
  *  no line for it. */
 export function coldReadControlProblems(figures: ColdReadFigures, wallMs: number): string[] {
   const took = figures.elapsed_ms ?? wallMs;
-  return took > coldReadBoundMs
+  return took > answerBoundMs
     ? []
     : [
-        `the prior build's read ended in ${took} ms, inside the ${coldReadBoundMs} ms this build's is held to`,
+        `the prior build's read ended in ${took} ms, inside the ${answerBoundMs} ms this build's is held to`,
       ];
 }
 

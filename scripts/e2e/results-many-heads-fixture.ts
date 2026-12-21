@@ -624,6 +624,10 @@ export interface Manifest {
     readonly ci_head: string;
     /** commit_pulls of the commit whose discovery reveals the second issue's open head. */
     readonly merged_only_revealing: string;
+    /** The number of the own repository's merged pull request whose final head h-selectors
+     *  passes at, which the cells of 9m and 9o read again: one a read that names no commit takes
+     *  as unproven, or one whose time of merge it refreshes. */
+    readonly merged_reread: number;
   };
   readonly cardinality: Cardinality;
   /** What the cold-read cells read of the main issue (docs/results-many-heads.md, "The cold-read
@@ -691,6 +695,7 @@ export function manifestOf(
         .filter((each) => each.state === "closed" && each.history.length > 0)
         .map((each) => `${own}@${each.history[0]}`),
       merged_only_revealing: `${own}@${pullOf(pulls, own, 2010).history[0]}`,
+      merged_reread: pullOf(pulls, own, 1001).number,
       unannounced_commits: `${own}#404`,
       unannounced_head: `${own}@${pullOf(pulls, own, 404).head}`,
     },
@@ -734,7 +739,7 @@ export const historyTitles: Readonly<Record<HistoryRole, string>> = {
   held_newest: "The issue a trailer in the newest commits of long histories names",
   held_oldest: "The issue a trailer in the oldest commits of long histories names",
   merged31: "A merged issue whose result commits 31 open pull requests hold",
-  sized: "An issue whose one result commit a 4,205-commit history holds",
+  sized: "An issue whose one result commit a 6,829-commit history holds",
   w10: "An issue beside a closed pull request whose history passes the commit bound",
   w8: "An issue beside a closed pull request whose history does not add up",
   x5: "The issue the newest commits name, which no older commit contradicts",
@@ -751,13 +756,34 @@ export const historyTitles: Readonly<Record<HistoryRole, string>> = {
  *  fake serves too (fake-github.ts, comparePerPageMost). */
 export const comparePageCommits = 250;
 
-/** The bytes of each compare page of a 4,205-commit history of cybermonklabs/legion (pull request
- *  10241) at 250 commits a page, page 1 first, as GitHub served them: 18,380,957 bytes in all, 11
- *  pages over 1 MiB, and 19 files on page 1. */
-const sizedPageBytes = [
-  1_182_517, 1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839,
-  1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,
+/** The commits of cybermonklabs/legion's pull request 10241 once it merged. */
+const sizedCommits = 6_829;
+
+/** The bytes of compare pages 2 to 17 of pull request 10241's history when it held 4,205
+ *  commits, as GitHub served them at 250 commits a page; the last of them held
+ *  earlierLastPageCommits. */
+const earlierPageBytes = [
+  1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839, 1_267_823,
+  1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,
 ] as const;
+const earlierLastPageCommits = 205;
+
+/** The bytes of each compare page, page 1 first, of pull request 10241's history of sizedCommits
+ *  at 250 commits a page, 28 pages: page 1 as GitHub served it, 1,347,317 bytes; each full page
+ *  after it one of the earlier history's full pages in turn, since only page 1 of the merged
+ *  history was measured; and the last page, its 79 commits, at the bytes a commit of the earlier
+ *  history's last page took. */
+const sizedPageBytes: readonly number[] = (() => {
+  const full = earlierPageBytes.slice(0, -1);
+  const lastBytes = earlierPageBytes.at(-1) ?? 0;
+  const fullPages = Math.floor(sizedCommits / comparePageCommits);
+  const lastCommits = sizedCommits - fullPages * comparePageCommits;
+  return [
+    1_347_317,
+    ...Array.from({ length: fullPages - 1 }, (_, index) => full[index % full.length] ?? 0),
+    Math.round((lastBytes * lastCommits) / earlierLastPageCommits),
+  ];
+})();
 
 /** The bytes of page 1, with its 7 files, of a 2,292-commit history's compare of
  *  cybermonklabs/legion (pull request 10593) at 250 commits a page. */
@@ -883,10 +909,10 @@ export function historyPullOf(pulls: readonly HistoryPull[], name: HistoryPullNa
  *    passes, and four earlier heads its other results are at. Each earlier head's commit-pulls
  *    answer names #13001 and 31 open pull requests of other issues, 30 a page, and page 1 passes
  *    1 MiB. 28 of the 31 name held_branch by their branches; three, #10241, #10593 and #10759,
- *    hold 4,205, 2,292 and 2,309 commits whose oldest trailers held_oldest and newest
+ *    hold 6,829, 2,292 and 2,313 commits whose oldest trailers held_oldest and newest
  *    held_newest. The first earlier head's answer names the sized pull request too.
- *  - The sized pull request #10900, merged, holds 4,205 commits whose compare pages are the
- *    measured ones (sizedPageBytes), and names no issue anywhere; the sized issue's one result is
+ *  - The sized pull request #10900, merged, holds #10241's 6,829 commits, whose compare pages
+ *    are #10241's (sizedPageBytes), and names no issue anywhere; the sized issue's one result is
  *    at its oldest commit, which no other pull request holds.
  *  - #12003, #12004, #12005 and #12007 hold 300 commits, of which GitHub lists the newest 250:
  *    #12003's newest trailers held_newest and its oldest y3; #12004's oldest alone trailers y4;
@@ -987,7 +1013,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
     history: { base_sha: base(10900), files: 19, page_bytes: sizedPageBytes },
     merge_commit: sha("history-10900-merge"),
     merged_at: at(31_100),
-    messages: plain(4205),
+    messages: plain(sizedCommits),
     name: "sized",
     number: 10900,
     state: "merged",
@@ -1004,9 +1030,9 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
   );
   const pulls: HistoryPull[] = [
     merged31,
-    long("long_a", 10241, 4205, { files: 19, page_bytes: sizedPageBytes }),
+    long("long_a", 10241, sizedCommits, { files: 19, page_bytes: sizedPageBytes }),
     long("long_b", 10593, 2292, { files: 7, page_bytes: [secondPageOneBytes] }),
-    long("long_c", 10759, 2309, {}),
+    long("long_c", 10759, 2313, {}),
     ...shared,
     sized,
     cut("a3", 12003, "cell", keys.y3, keys.held_newest),

@@ -46,10 +46,10 @@ import { harnessPorts } from "./harness-ports";
 // Every request outside the fixture routes is also counted by the dependency it reads (its route
 // family, its key, its page and its attempt), which /__fixture/requests answers beside those
 // counts, with the peak of requests in flight. A fixture can hold each request of a route for a
-// delay (/__fixture/delays), answer a key a fault of its choosing a number of times
-// (/__fixture/faults), and gate an installation's requests behind the first answer of a route
-// (/__fixture/gate). None of them is set until a fixture sets it. A seed (PUT /__fixture/repos)
-// and PUT /__fixture/requests clear every count.
+// delay (/__fixture/delays), answer a key a fault of its choosing a number of times, or leave it
+// unanswered until its caller goes away (/__fixture/faults), and gate an installation's requests
+// behind the first answer of a route (/__fixture/gate). None of them is set until a fixture sets
+// it. A seed (PUT /__fixture/repos) and PUT /__fixture/requests clear every count.
 //
 // The check-runs read of a commit answers its runs a page at a time, and names its next page in a
 // `Link` header, as GitHub does (`linkedPageOf`). Some of GitHub's answers the fake gives only
@@ -891,8 +891,9 @@ type GatePhase = "before" | "fired" | "held" | "after_release";
  *  request is the next attempt of the one before it only where that one was answered 502 or 504,
  *  or its caller went away first, the answers Dispatch's GitHub reads retry), the installation
  *  whose token it carried, when it reached the fake and when the fake answered it (milliseconds
- *  since the epoch), the delay it was held for, whether a fault or the gate answered it, its gate
- *  phase, and whether its caller went away before the answer. The token itself is never kept. */
+ *  since the epoch), the delay it was held for, its status (0 for one a `never` fault left
+ *  unanswered), whether a fault or the gate answered it, its gate phase, and whether its caller
+ *  went away before the answer. The token itself is never kept. */
 interface AnsweredRequest {
   readonly seq: number;
   readonly method: string;
@@ -912,8 +913,8 @@ interface AnsweredRequest {
 
 /** The counts of one key of one route: its requests, its fetches (a first page asked for at a
  *  first attempt, so a key read again later is a second fetch, and a retry or a later page is
- *  part of the fetch before it), its answers by status, its requests by page, and the most
- *  attempts any one page took. */
+ *  part of the fetch before it), its answers by status (`0` for the requests left unanswered),
+ *  its requests by page, and the most attempts any one page took. */
 interface KeyCounts {
   requests: number;
   fetches: number;
@@ -925,12 +926,14 @@ interface KeyCounts {
 /** A fault a fixture sets (`PUT /__fixture/faults`): each request of `route` whose key is `key`,
  *  or any key of the repository `repo` (`owner/repo`), or any key of the route when both are
  *  unset, is answered `status` with `body` (GitHub's error body when unset) and `headers`, the
- *  first `count` times for each key, and as the fixture's repositories say after that. */
+ *  first `count` times for each key, and as the fixture's repositories say after that. A status
+ *  of `"never"` answers nothing: each such request is held until its caller goes away, as a
+ *  GitHub that never answers, however long the caller waits. */
 interface FakeFault {
   readonly route: string;
   readonly key?: string;
   readonly repo?: string;
-  readonly status: number;
+  readonly status: number | "never";
   readonly count: number;
   readonly body?: unknown;
   readonly headers?: Record<string, string>;
@@ -1173,9 +1176,10 @@ function bump(counts: Map<string, number>, name: string, by: number): number {
 /** Answers one request of GitHub's API through `answer`, the fake's own answer, and counts it:
  *  the longest delay a fixture set for its route, for a history call or for the route's n-th
  *  request (`everyNth`), first; then the gate's answer for the request that fires it, or a fault
- *  that matches the request; and else, for a request the gate holds, the wait for the release,
- *  then the fake's answer, with the core counter's headers on a core call while a fixture keeps
- *  it on (`chargeCore`). */
+ *  that matches the request, which a `never` fault gives by holding the request unanswered until
+ *  its caller goes away (`untilGone`); and else, for a request the gate holds, the wait for the
+ *  release, then the fake's answer, with the core counter's headers on a core call while a fixture
+ *  keeps it on (`chargeCore`). */
 async function answerCounted(
   request: Request,
   server: { timeout(request: Request, seconds: number): void },
@@ -1242,12 +1246,15 @@ async function answerCounted(
     const open = bump(inFlight, name, 1);
     peakInFlight.set(name, Math.max(peakInFlight.get(name) ?? 0, open));
   }
-  let response: Response;
+  let response: Response | null;
   try {
     if (delay > 0 || phase === "held") server.timeout(request, 0);
     if (delay > 0) await Bun.sleep(delay);
     const faulted = phase === "fired" ? gate?.spec : spendFault(at);
-    if (faulted !== undefined) {
+    if (faulted?.status === "never") {
+      record.fault = true;
+      response = await untilGone(request, server);
+    } else if (faulted !== undefined) {
       record.fault = true;
       response = Response.json(faulted.body ?? { message: "Server Error" }, {
         headers: faulted.headers,
@@ -1270,11 +1277,29 @@ async function answerCounted(
   } finally {
     for (const name of ["*", at.route]) bump(inFlight, name, -1);
   }
-  record.status = response.status;
+  record.status = response?.status ?? 0;
   record.aborted = request.signal.aborted;
   record.t1 = now();
-  counts.statuses[String(response.status)] = (counts.statuses[String(response.status)] ?? 0) + 1;
-  return response;
+  counts.statuses[String(record.status)] = (counts.statuses[String(record.status)] ?? 0) + 1;
+  // A request left unanswered has no caller to read what the listener sends now.
+  return response ?? new Response(null, { status: 499 });
+}
+
+/** Holds `request` unanswered until its caller goes away, and answers null: no answer. Bun.serve
+ *  closes a connection idle for 10 s, so the hold lifts that bound, and the caller's own deadline
+ *  is what ends the wait. */
+async function untilGone(
+  request: Request,
+  server: { timeout(request: Request, seconds: number): void }
+): Promise<null> {
+  server.timeout(request, 0);
+  const { signal } = request;
+  if (!signal.aborted) {
+    const gone = Promise.withResolvers<void>();
+    signal.addEventListener("abort", () => gone.resolve(), { once: true });
+    await gone.promise;
+  }
+  return null;
 }
 
 /** What GET /__fixture/requests answers beside `check_runs`: the counts of every key of every

@@ -6,20 +6,25 @@
 # packages/envoy/internal/dispatch/api/results_comparison.go). scripts/e2e/docs/results-many-heads.md
 # says what each cell proves and how it fails.
 #
-# It builds the real envoy-dispatch three times: from this checkout (the head), from the baseline
-# commit and from the prior commit, each of the two fetched by name from the checkout's origin into
-# a repository of the run's own and built from an archive of its packages/envoy. The baseline is
+# It builds the real envoy-dispatch up to four times: from this checkout (the head), from the
+# baseline commit, from the prior commit and from the commit before this checkout's change, each of
+# the last three fetched by name from the checkout's origin into a repository of the run's own and
+# built from an archive of its packages/envoy. The baseline is
 # f6e969538d9747d457ad3cf40e39593b7e7e07c6, the last main before the results read fetched its
 # historical commits' pull requests eight at a time: it reads them one at a time, so it is the read
 # whose timeout the head repairs and whose undelayed answer is the oracle every head answer is held
 # to. RESULTS_MANY_HEADS_BASELINE names another commit. The prior build is
 # 8e79a10179f1c7ecc5bdb72e02010c3f33810ec3, a main that bounds a commit's pull-request page at 1 MiB
 # and counts a pull request's cut commit list whole, which the history cells' controls run;
-# RESULTS_MANY_HEADS_PRIOR names another commit, and a run whose chosen cells need no prior build
-# builds none. A binary built from a named commit is kept in RESULTS_MANY_HEADS_CACHE_DIR (default
-# $TMPDIR/results-many-heads-cache), keyed by the commit and the Go toolchain, and so is the
-# packed client, keyed by this checkout's commit, its changes outside packages/envoy and
-# scripts/e2e, and bun's version, so a later run rebuilds the head alone.
+# RESULTS_MANY_HEADS_PRIOR names another commit. The build before is
+# 414408504cf30abd606e70c350baac1ca2f548f0, which reads a history's compare pages one at a time and
+# waits out every try of a GitHub read outside a history, the control of the sized cells and of the
+# cells whose GitHub never answers; RESULTS_MANY_HEADS_BEFORE names another commit. A run whose
+# chosen cells need no prior build or no build before builds none. A binary built from a named
+# commit is kept in RESULTS_MANY_HEADS_CACHE_DIR (default $TMPDIR/results-many-heads-cache), keyed
+# by the commit and the Go toolchain, and so is the packed client, keyed by this checkout's commit,
+# its changes outside packages/envoy and scripts/e2e, and bun's version, so a later run rebuilds the
+# head alone.
 #
 # The clients are the packaged `dispatch` command, each run from its own package's bin/dispatch:
 # this checkout packed as the release packs it (scripts/e2e/lib/pack-plugin.sh pi-envoy), and the
@@ -46,8 +51,9 @@
 #
 #   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     [RESULTS_MANY_HEADS_BASELINE=<commit>] [RESULTS_MANY_HEADS_PRIOR=<commit>] \
-#     [RESULTS_MANY_HEADS_CELLS=<id,...>] [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] \
-#     [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] [RESULTS_MANY_HEADS_PG_DELAY=on|off] \
+#     [RESULTS_MANY_HEADS_BEFORE=<commit>] [RESULTS_MANY_HEADS_CELLS=<id,...>] \
+#     [RESULTS_MANY_HEADS_EVIDENCE_DIR=<dir>] [RESULTS_MANY_HEADS_CACHE_DIR=<dir>] \
+#     [RESULTS_MANY_HEADS_PG_DELAY=on|off] \
 #     bash scripts/e2e/results-many-heads.sh
 #
 # DATABASE_URL is required and names a loopback PostgreSQL (127.0.0.1, localhost or ::1, as
@@ -98,6 +104,7 @@ timeout_hook=''
 
 baseline=${RESULTS_MANY_HEADS_BASELINE:-f6e969538d9747d457ad3cf40e39593b7e7e07c6}
 prior=${RESULTS_MANY_HEADS_PRIOR:-8e79a10179f1c7ecc5bdb72e02010c3f33810ec3}
+before=${RESULTS_MANY_HEADS_BEFORE:-414408504cf30abd606e70c350baac1ca2f548f0}
 cache=${RESULTS_MANY_HEADS_CACHE_DIR:-${TMPDIR:-/tmp}/results-many-heads-cache}
 database_url=${DATABASE_URL:-}
 evidence_root=${RESULTS_MANY_HEADS_EVIDENCE_DIR:-}
@@ -184,7 +191,8 @@ cleanup() {
     [ -z "$work" ] || rm -rf "$work"
   elif [ -n "$work" ]; then
     rm -rf "${work:?}/bin" "${work:?}/base-git" "${work:?}/base-src" "${work:?}/prior-git" \
-      "${work:?}/prior-src" "${work:?}/clients" "${work:?}/pack" "${work:?}/downloads"
+      "${work:?}/prior-src" "${work:?}/before-git" "${work:?}/before-src" "${work:?}/clients" \
+      "${work:?}/pack" "${work:?}/downloads"
   fi
   if ! run_passed "$rc"; then
     [ -z "$seed_created" ] || kept+=("$seed_db")
@@ -214,6 +222,7 @@ esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
 [[ "$prior" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_PRIOR=$prior is not a 40-hex commit"
+[[ "$before" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BEFORE=$before is not a 40-hex commit"
 case "$pg_delay" in
   on | off) ;;
   *) fail "RESULTS_MANY_HEADS_PG_DELAY=$pg_delay is neither on nor off" ;;
@@ -230,12 +239,14 @@ cell_list=$(bun "$root/scripts/e2e/results-many-heads.ts" cells) ||
 mapfile -t cells <<<"$cell_list"
 need_prior=''
 need_prior_seed=''
+need_before=''
 # The head's cold read seeds the template of the cold read after expiry and sets the delay proxy's
 # hold, so a run that chooses any delayed cell makes it.
 need_read_seed=''
 for line in "${cells[@]}"; do
   read -r _ server template db <<<"$line"
   [ "$server" != prior ] || need_prior=1
+  [ "$server" != before ] || need_before=1
   [ "$template" != prior ] || need_prior=1 need_prior_seed=1
   if [ "$template" = read ] || [ "$db" = delayed ]; then need_read_seed=1; fi
 done
@@ -275,6 +286,7 @@ changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 prior_bin=$work/bin/envoy-dispatch-prior
+before_bin=$work/bin/envoy-dispatch-before
 go -C "$root/packages/envoy" build -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
@@ -322,6 +334,13 @@ if [ -n "$need_prior" ]; then
   note "prior envoy-dispatch $prior sha256 $prior_sha256"
   servers=$(jq --arg prior "$prior" --arg prior_sha "$prior_sha256" \
     '. + {prior: {commit: $prior, sha256: $prior_sha, source: "fetched by name from the origin"}}' <<<"$servers")
+fi
+if [ -n "$need_before" ]; then
+  build_commit before "$before" "$before_bin"
+  before_sha256=$(sha256sum "$before_bin" | cut -c1-64)
+  note "before envoy-dispatch $before sha256 $before_sha256"
+  servers=$(jq --arg before "$before" --arg before_sha "$before_sha256" \
+    '. + {before: {commit: $before, sha256: $before_sha, source: "fetched by name from the origin"}}' <<<"$servers")
 fi
 timed build "$build_started"
 pass
@@ -653,6 +672,7 @@ for line in "${cells[@]}"; do
     base) bin=$base_bin ;;
     head) bin=$head_bin ;;
     prior) bin=$prior_bin ;;
+    before) bin=$before_bin ;;
     *) fail "the driver names the server '$server' for cell $id" ;;
   esac
   case "$template" in
