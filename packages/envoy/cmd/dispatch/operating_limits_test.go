@@ -54,6 +54,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 			"LargeTableBytes",
 		}},
 		{"internal/dispatch/store", true, []string{"SmallIndexBuildBudget"}},
+		{"internal/dispatch/api", true, []string{"IndexBuildOverdueAfter", "IndexBuildOverdueEvery"}},
 		{"internal/dispatch/delivery", false, []string{"attributionCandidateBound"}},
 		{"internal/dispatch/delivery", true, []string{"intakeHoldTTL", "intakeHoldRenew", "durableBindInterval"}},
 		{"internal/dispatch/processes", true, []string{"HeartbeatInterval", "LiveWindow", "LiveWindow + HeartbeatInterval"}},

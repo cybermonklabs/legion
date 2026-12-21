@@ -11,10 +11,11 @@ import (
 )
 
 // SearchIndexBuildRetry is how long the background build of the search indexes waits before it
-// tries again after a try that another session held off (store.ErrSearchIndexBuildHeld) or that
-// failed. A minute: the session that holds the key is another process building, or the backend
-// of a process that stopped or was killed in mid-build, which finishes that build, minutes at
-// production's volume, before it frees the key. A shorter wait buys nothing while the holder
+// tries again after a try that another session held off (store.ErrSearchIndexBuildHeld), that
+// waited for another session's build of a partial or expression index (store.ErrIndexBuildDeferred)
+// or that failed. A minute: the session that holds the key is another process building, or the
+// backend of a process that stopped or was killed in mid-build, which finishes that build, minutes
+// at production's volume, before it frees the key. A shorter wait buys nothing while the holder
 // builds, and one try a minute costs one statement.
 const SearchIndexBuildRetry = time.Minute
 
@@ -22,8 +23,10 @@ const SearchIndexBuildRetry = time.Minute
 // they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. The
 // boot starts it among the background loops, so the process serves while it builds, where the boot
 // did not build them before serving (cmd/dispatch/startup_search_indexes.go). A try that another
-// session held off is logged at INFO and one that failed at ERROR, and each is tried again retry
-// later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
+// session held off, or that waited for another session's build of a partial or expression index,
+// whose table scan the build's own last wait would wait for (store.ErrIndexBuildDeferred), is
+// logged at INFO and one that failed at ERROR, and each is tried again retry later, a fixed
+// interval, once one read of the catalog says no other process built them meanwhile;
 // a search of the present reads around the ones not built yet (searchIndexesMissing). ctx ending
 // is no failure: it is how the server stops the task, and a build whose statement was sent when it
 // ended runs on in its backend, which finishes the index and then frees the key
@@ -48,6 +51,8 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 			return
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
 			slog.Info(searchIndexBuildHeldLine, "retry", retry.String())
+		case errors.Is(err, store.ErrIndexBuildDeferred):
+			slog.Info(searchIndexBuildDeferredLine, "why", err, "built", built, "retry", retry.String())
 		default:
 			slog.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
 		}
@@ -70,11 +75,13 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 }
 
 // The lines RunSearchIndexBuild writes: the indexes built, a try another session held off, a try
-// that failed, a read of the catalog that failed, and the indexes found built by another process.
+// that failed, a read of the catalog that failed, the indexes found built by another process, and
+// a try that waited for another session's build of a partial or expression index.
 const (
 	searchIndexesBuiltLine          = "dispatch: built the search indexes in the background; a search of the present now reads them"
 	searchIndexBuildHeldLine        = "dispatch: another session holds the search index build's advisory lock (another process building, or the backend of one killed in mid-build); trying again later"
 	searchIndexBuildFailedLine      = "dispatch: the background build of the search indexes failed; trying again later"
 	searchIndexReadyFailedLine      = "dispatch: reading whether the search indexes are built failed; trying the build again"
 	searchIndexesBuiltElsewhereLine = "dispatch: another process built the search indexes; this one builds none"
+	searchIndexBuildDeferredLine    = "dispatch: the background build of the search indexes waits for another session's build of a partial or expression index; trying again later"
 )
