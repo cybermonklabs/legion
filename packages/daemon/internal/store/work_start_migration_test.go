@@ -69,7 +69,10 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 		('notice', 'LEGION-825', '{"kind":"design-report-needed"}', 0, now(), ''),
 		('notice', 'LEGION-825', '{"kind":"phase-finished"}', 0, now(), '')`,
 		`insert into processed_events (source, event_id) values
-		('design-report-needed', 'LEGION-825:1'), ('dispatch', 'LEGION-825:1')`)
+		('design-report-needed', 'LEGION-825:1'),
+		('design-report-needed:LEGION-825', '1:2:ses_root'),
+		('design-report-needed-other', 'LEGION-825:1'),
+		('dispatch', 'LEGION-825:1')`)
 
 	wayBack, err := migrations.WayBack(migration)
 	if err != nil {
@@ -103,7 +106,7 @@ func TestWorkStartUpgradeKeepsStartedIssues(t *testing.T) {
 	if got, want := rowsAsText(t, st, `select payload->>'kind' from outbox where kind = 'notice' and issue = 'LEGION-825' order by id`), []string{"phase-finished"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rollback leaves notices %q, want only %q", got, want)
 	}
-	if got, want := rowsAsText(t, st, `select source from processed_events where event_id = 'LEGION-825:1' order by source`), []string{"dispatch"}; !reflect.DeepEqual(got, want) {
+	if got, want := rowsAsText(t, st, `select source from processed_events where event_id in ('LEGION-825:1', '1:2:ses_root') order by source`), []string{"design-report-needed-other", "dispatch"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("rollback leaves processed event sources %q, want only %q", got, want)
 	}
 	execAll(t, st, `update issues set phase = 'planning' where key = 'LEGION-823'`,

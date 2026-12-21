@@ -560,8 +560,9 @@ wait. An architect's report replaces a receipt that names no claim, such as one 
 during an upgrade. When Legion readmits an unmerged root, it clears the root's receipt but keeps
 its children's receipts.
 
-If an admitted root still needs a report, Legion asks its architect once per run. The root's
-first worker still waits for the report.
+If an admitted root still needs a report, Legion asks its architect once the architect is ready,
+and again if the architect restarts before reporting. The root's first worker still waits for
+the report.
 
 Where the project requires approval, its requirements and Verification must be approved before
 implementation starts. The architect settles open questions first and asks for approval in

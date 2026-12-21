@@ -346,6 +346,9 @@ func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
 			seedSlotted(t, pool, cfRoot, cfRoot)
 			seedSlotted(t, pool, reported, reported)
 			seedWaiting(t, pool, queued, queued)
+			for _, key := range []string{cfRoot, reported, queued} {
+				seedArchitectSession(t, pool, key, "ses-"+key)
+			}
 			completeDesignBeforePass(t, pool, admission, reported)
 
 			tick(t, pool, admission, "first-pass")
@@ -354,8 +357,9 @@ func TestTheRootArchitectIsAskedForItsDesignReportOnce(t *testing.T) {
 			if len(told) != 1 {
 				t.Errorf("the outbox holds %d design-report notices after two passes, want one", len(told))
 			} else {
-				if told[0].Role != claim.RoleArchitect {
-					t.Errorf("the report notice addresses %s, want the root's architect", told[0].Role)
+				if told[0].Role != claim.RoleArchitect || told[0].DesignReportGeneration != 1 ||
+					told[0].DesignReportLaunch != 1 || told[0].DesignReportSession != "ses-"+cfRoot {
+					t.Errorf("the report notice = %+v, want the root architect's first launch and session", told[0])
 				}
 				for _, want := range []string{cfRoot, "first phase", "design report", "handoff_complete", "design_complete: true", "summary", "JSON report"} {
 					if !strings.Contains(told[0].Reason, want) {

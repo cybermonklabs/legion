@@ -1745,6 +1745,10 @@ func rootAwaitsDesignReport(issue Issue) bool {
 	return issue.Phase == phase.Admitted && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.WorkStart == nil
 }
 
+func (issue Issue) AwaitsRootDesignReport() bool {
+	return rootAwaitsDesignReport(issue) && !issue.AwaitingPerson() && !issue.Lingers() && InWorkflow(issue)
+}
+
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the
 // issues rather than the entries. One reader is left: blockers.JudgeLine, which hands them to
 // Judged to learn which Dispatch mirror rows the rebuilt line needs read, and loadMissing reads

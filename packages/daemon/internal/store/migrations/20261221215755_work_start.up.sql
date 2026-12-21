@@ -16,7 +16,7 @@
 -- delete from outbox where kind = 'supervise' and payload ? 'childDesign';
 -- update pending_task_deliveries set task = '' where delivery_id like 'child-design:%' and task <> '';
 -- delete from outbox where kind = 'notice' and payload->>'kind' = 'design-report-needed';
--- delete from processed_events where source = 'design-report-needed';
+-- delete from processed_events where source = 'design-report-needed' or source like 'design-report-needed:%';
 -- alter table issues drop column if exists work_start;
 -- delete from schema_version where version = 20261221215755;
 -- commit;

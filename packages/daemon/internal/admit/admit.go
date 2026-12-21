@@ -4058,18 +4058,41 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 }
 
 func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) error {
+	var roots []*record.Issue
+	var tokens []claim.Token
 	for i := range issues {
 		root := &issues[i]
 		if !root.AwaitsRootDesignReport() || !root.HandedOver || !record.TreeRuns(*root, facts.Lifecycles[root.Key]) {
 			continue
 		}
-		// Keep one request pending across retries. An undelivered finish clears this mark.
-		fresh, err := a.store.MarkProcessed(ctx, tx, string(record.DesignReportNeededNotice), record.DesignReportNoticeKey(root.Key, root.Generation))
+		project, err := claim.ProjectToken(root.Project)
 		if err != nil {
-			return fmt.Errorf("mark %s's architect asked for its design report: %w", root.Key, err)
+			return err
+		}
+		token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		roots, tokens = append(roots, root), append(tokens, token)
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	architects, err := a.store.RoleClaims(ctx, tx, tokens)
+	if err != nil {
+		return fmt.Errorf("read architects that owe a design report: %w", err)
+	}
+	for i, root := range roots {
+		architect := architects[tokens[i]]
+		if architect == nil || architect.Tree != root.Key || !supervise.SaidReady(architect.State) || architect.Session == "" {
+			continue
+		}
+		fresh, err := a.store.MarkDesignReportNotice(ctx, tx, root.Key, root.Generation, architect.Launch, architect.Session)
+		if err != nil {
+			return err
 		}
 		if fresh {
-			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key, root.Generation), a.now()); err != nil {
+			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key, root.Generation, architect.Launch, architect.Session), a.now()); err != nil {
 				return err
 			}
 		}
@@ -5037,8 +5060,8 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 // in the shape both selections answer (phaseWorkersOf and rootArchitectOf), and when
 // the issue was admitted (record.Slot.AdmittedAt), which the gate arm of the stall reading weighs
 // its bound from (architectStalls). A candidate with no slot carries the zero time. That arm reads
-// only a root at admitted with no step of its design gate registered; a root at admitted is
-// released for a wait only once its design gate has opened (blockers.waitsOf).
+// only a root at admitted with no step of its design gate registered; an admitted root
+// still doing its initial design keeps its slot (blockers.waitsOf).
 type slotHolder struct {
 	phaseWorker
 	admittedAt time.Time
