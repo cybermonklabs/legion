@@ -256,15 +256,11 @@ theorem rejoinBlockingAttesters_midKeeps (st : Stepping) (input : String) (ident
   · exact hb
   · rename_i hc
     have hr : (b.s.tasks.getD ti default).state = TaskRunning := by
-      by_cases h : (b.s.tasks.getD ti default).state = TaskRunning
-      · exact h
-      · revert hc
-        simp [h]
+      revert hc
+      simp <;> intros <;> assumption
     have hw : (b.s.tasks.getD ti default).wait = "" := by
-      by_cases h : (b.s.tasks.getD ti default).wait = ""
-      · exact h
-      · revert hc
-        simp [h]
+      revert hc
+      simp <;> intros <;> assumption
     exact hb.trans (rejoinAttester_midKeeps b ti hr hw)
 
 /-- The release of blocking attesters keeps the close's fields and rows of attesting tasks. -/
