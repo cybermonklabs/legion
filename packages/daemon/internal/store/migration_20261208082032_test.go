@@ -55,17 +55,25 @@ func TestRunPermitMigrationAndWayBack(t *testing.T) {
 		('LEGION-17', 'LEGION-16', 'LEGION', 'testing member from the ended tree run', 'testing', 3, 'in_progress', 'Q', 17, null, null),
 		('LEGION-18', 'LEGION-18', 'LEGION', 'earlier daemon already promoted this root', 'admitted', 4, 'in_progress', 'R', 18, null, null),
 		('LEGION-19', 'LEGION-18', 'LEGION', 'testing member of the already promoted tree', 'testing', 3, 'in_progress', 'S', 19, null, null),
+		('LEGION-20', 'LEGION-10', 'LEGION', 'working member of a parked tree', 'implementing', 3, 'in_progress', 'T', 20, null, null),
 		('OTHER-1', 'OTHER-1', 'OTHER', 'another project', 'implementing', 3, 'in_progress', 'A', 1, null, null)`)
 	exec(`update issues set handed_over_from = 'LEGION-OLD' where key = 'LEGION-15'`)
 	// Both re-admissions still carry the durable members-owed mark. The unpromoted root has
 	// no evidence of a start; the other root's slot proves an earlier daemon promoted it.
 	exec(`update issues set members_owed = true, readmitted_generation = generation, readmitted_seq = 20, handed_over = true
 		where key in ('LEGION-16', 'LEGION-18')`)
-	exec(`update issues set parent = tree where key in ('LEGION-17', 'LEGION-19')`)
+	exec(`update issues set parent = tree where key in ('LEGION-17', 'LEGION-19', 'LEGION-20')`)
 	exec(`update issues set phase = 'awaiting_person', awaiting_ask = 'ask-person' where key = 'LEGION-4'`)
 	exec(`update issues set phase = 'awaiting_children', children_wait_start = 'implementing',
 		children_wait_task = 'continue the work', children_wait_reason = 'open child',
 		children_wait_since = '2026-12-01 10:00:00+00' where key = 'LEGION-5'`)
+	// The release before keeps a plan of one task for each run (20261207052831_step_runs), and the
+	// roll forward below names that task the owner of LEGION-5's wait on its children
+	// (20261209072212_children_wait_owner), which refuses a wait with no such task.
+	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-5', 3, 0, 'default', '', '', '2026-12-01 09:00:00+00')`)
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state)
+		values ('LEGION-5', 3, 'default', 0, 'The project''s default steps.', true, 'waiting')`)
 	exec(`insert into slots (issue, index, admitted_at) values
 		('LEGION-1', 0, '2026-12-01 08:00:00+00'),
 		('LEGION-9', 1, '2026-12-01 08:00:00+00'),

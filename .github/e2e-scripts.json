@@ -1133,6 +1133,14 @@
       "needs": "a Legion pod: its own model route for both agent runtimes (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_ID and LEGION_E2E_CLAUDE_MODEL), which every check that has an agent take a model turn needs and unchanged-heartbeats, whose sessions take none, does not, the worker image's Oh My Pi and Claude Code pin, and a loopback PostgreSQL with pgvector (ENVOY_SESSION_STATES_PG_DSN); it starts its own NATS, listeners and Dispatch"
     },
     {
+      "script": "force-start-nats.sh",
+      "needs": "force-start.sh, which runs it in the same build-cluster Job: a nats-server 2.15.3 or later, which it runs with JetStream on 127.0.0.1 alone, and a private state directory; it is that proof's bus fixture, not a proof of its own, and it judges nothing"
+    },
+    {
+      "script": "force-start.sh",
+      "needs": "a build-cluster Job, never an issue pod: an isolated loopback PostgreSQL with pgvector and database creation rights (LEGION_TEST_PG_DSN), an absolute Chromium or Chrome executable (LEGION_E2E_FORCE_START_BROWSER), an absolute directory for non-secret artifacts (LEGION_E2E_FORCE_START_OUT), go, bun, and either an external NATS server (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL) with an executable that restarts it (LEGION_E2E_FORCE_START_NATS_RESTART) or a nats-server 2.15.3 or later (LEGION_E2E_FORCE_START_NATS_SERVER, else the one on PATH); it uses no deployed service"
+    },
+    {
       "script": "forward-count.sh",
       "needs": "A checkout after bun install, a deployed Dispatch, the reader's own credential, and bun, gh, jq and tq on PATH. The script reads Dispatch, GitHub and the transcript store without writing to them. Supply readings to produce summaries. Reader 2 reads only returns that reader 1 does not count against R23."
     },

@@ -1236,37 +1236,35 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	})
 
 	// A pass that brings a parent back judges its line before the fact's settle, where the
-	// workflow core owes the returned start, so that start is not in the line the pass judged; the
-	// return owes exactly one pass, which places it and takes the free slot for it, and the pass
-	// after that owes nothing more.
-	t.Run("a parent a pass brings back owes the pass that gives its returned start a free slot", func(t *testing.T) {
+	// workflow core owes the returned start, so that start is not in the line the pass judged. The
+	// parent keeps its run permit through its wait on its children, and a return from a wait needs
+	// no free slot, so the settle gives the parent its row back in that same fact
+	// (restoreSettledSlots): the return owes no pass, and the pass after it owes nothing either.
+	t.Run("a permitted parent a pass brings back takes its row back in that fact and owes no pass", func(t *testing.T) {
 		pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", implemented, phase.Testing, "the implementer completed implementing")
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		before, _, _ := admission.OwedPasses()
 
 		applyUnsettled(t, pool, "controller", "tick-returns", intake.ControllerTick{}, admission.engine, admission)
-		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || holdsSlot(t, pool, spParent) {
-			t.Fatalf("the parent after the tick = phase %s, held start %+v, holding a slot %t; want testing, holding none yet",
-				back.Phase, back.ChildrenWait, holdsSlot(t, pool, spParent))
-		}
-		if owed, paid, _ := admission.OwedPasses(); owed != before+1 || paid != before {
-			t.Fatalf("after the tick that brought %s back, owed %d and paid %d; want owed %d and paid %d: the tick pays what was owed before it, and its return owes one pass",
-				spParent, owed, paid, before+1, before)
-		}
-
-		settleAdmission(t, pool, admission)
-		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable ||
+		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || !record.Continues(back) ||
 			!holdsSlot(t, pool, spParent) {
-			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by the free slot", spParent, starts, pnSlotted(t, pool))
+			t.Fatalf("the parent after the tick = phase %s, held start %+v, permit %+v, holding a slot %t; want testing, permitted, holding its row",
+				back.Phase, back.ChildrenWait, back.RunPermit, holdsSlot(t, pool, spParent))
+		}
+		if owed, paid, _ := admission.OwedPasses(); owed != before || paid != before {
+			t.Fatalf("after the tick that brought %s back, owed %d and paid %d; want both %d: the tick pays what was owed before it, and its return owes no pass",
+				spParent, owed, paid, before)
+		}
+		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != claim.RoleTester || !starts[0].claimable {
+			t.Fatalf("starts of %s = %+v, slots %v; want the tester's released by the row the return took back", spParent, starts, pnSlotted(t, pool))
 		}
 
-		settled, _, _ := admission.OwedPasses()
 		applyUnsettled(t, pool, "controller", "tick-after", intake.ControllerTick{}, admission.engine, admission)
-		if owed, paid, _ := admission.OwedPasses(); owed != settled || paid != settled {
-			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its slot, and nothing new waits for one", owed, paid, settled)
+		if owed, paid, _ := admission.OwedPasses(); owed != before || paid != before {
+			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its row, and nothing new waits for one", owed, paid, before)
 		}
 		if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || !starts[0].claimable || !holdsSlot(t, pool, spParent) {
-			t.Fatalf("starts of %s after the next tick = %+v, slots %v; want the tester's one start, released, and the slot kept", spParent, starts, pnSlotted(t, pool))
+			t.Fatalf("starts of %s after the next tick = %+v, slots %v; want the tester's one start, released, and the row kept", spParent, starts, pnSlotted(t, pool))
 		}
 	})
 

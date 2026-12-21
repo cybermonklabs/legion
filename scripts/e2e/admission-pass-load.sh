@@ -37,9 +37,10 @@
 #   LOAD_LIVE_ISSUES_SLEEP  Y, the sleep each live records read of each arm's daemon takes after
 #                      its query, for every caller, a Go duration (0s, which sleeps nothing;
 #                      production's per-call time of the statement for a measured check)
-#   LOAD_PASS_READ_SLEEP  X, the sleep each pass's read (admit's readPass) of each arm's daemon
-#                      takes after its reads, a Go duration (0s, which sleeps nothing; a measured
-#                      check runs at the X the calibration chose)
+#   LOAD_PASS_READ_SLEEP  X, the sleep each fresh pass read (admit's passReadOf) of each arm's
+#                      daemon takes after its reads, while a reused read sleeps nothing, a Go
+#                      duration (0s, which sleeps nothing; a measured check runs at the X the
+#                      calibration chose)
 #   LOAD_SLEEP_PATCH   the rig-only patch that adds both sleeps to both arms' trees (`git apply`;
 #                      scripts/e2e/admission-pass-load-read-sleeps.patch of this checkout by
 #                      default); its sha256 is printed on each ARM line, and an arm it does not

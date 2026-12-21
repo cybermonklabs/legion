@@ -121,6 +121,9 @@ func (s *Postgres) clearRunPermits(ctx context.Context, tx pgx.Tx, by clearIssue
 // members and has not been promoted: its phase belongs to the run the re-admission ended.
 // The root's slot, wait-release mark or standing past admitted distinguishes
 // an earlier release's completed promotion, as admit's promotedByEarlierRelease reads it.
+// No issue of a tree whose root is out of the workflow (OutOfWorkflowStatuses) with no linger left
+// to run at at (Lingering), such as a parked tree, qualifies by any of these signs: such a tree runs
+// nothing, and its return needs admission. A tree still in its linger keeps its runs in flight.
 // The grant time is the slot's grant, else the release for the wait, else at. It answers the
 // issues it granted, in key order, and true; with the project's row already written it changes
 // nothing and answers false.
@@ -147,6 +150,8 @@ func (s *Postgres) CutOverRunPermits(ctx context.Context, tx pgx.Tx, project str
 			run_permit_source = 'admission', run_permit_owner = null, run_permit_session = null
 		where i.project = $1 and i.phase <> $3 and not (i.status = any($4))
 			and i.run_permit_generation is distinct from i.generation
+			and not exists (select 1 from issues root where root.key = i.tree and root.status = any($4)
+				and (root.linger_until is null or root.linger_until <= $2))
 			and (exists (select 1 from slots where slots.issue = i.key) or i.released_for_wait_at is not null
 				or (i.handed_over_from = '' and (not (i.phase = any($5))
 					or (i.phase = $6 and i.held_from is not null and not (i.held_from = any($7))))

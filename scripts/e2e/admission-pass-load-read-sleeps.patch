@@ -1,23 +1,23 @@
 diff --git a/packages/daemon/internal/admit/judgement.go b/packages/daemon/internal/admit/judgement.go
-index 835e819..b2b210e 100644
+index 3bd0562..fbc515b 100644
 --- a/packages/daemon/internal/admit/judgement.go
 +++ b/packages/daemon/internal/admit/judgement.go
-@@ -50,6 +50,9 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
+@@ -86,6 +86,9 @@ func (a *Admission) passReadOf(ctx context.Context, tx pgx.Tx, writes int64, cou
  	if err != nil {
  		return passRead{}, err
  	}
 +	if err := sleepPassRead(ctx); err != nil {
 +		return passRead{}, err
 +	}
- 	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+ 	return passRead{tx: tx, writes: writes, counted: counted, named: named, issues: issues, slots: slots, facts: facts}, nil
  }
  
 diff --git a/packages/daemon/internal/admit/pass_read_sleep.go b/packages/daemon/internal/admit/pass_read_sleep.go
 new file mode 100644
-index 0000000..76fc5f1
+index 0000000..63b4e0a
 --- /dev/null
 +++ b/packages/daemon/internal/admit/pass_read_sleep.go
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,41 @@
 +package admit
 +
 +import (
@@ -28,10 +28,11 @@ index 0000000..76fc5f1
 +)
 +
 +// passReadSleep is the admission-pass load rig's model of what the rest of a pass's read costs at
-+// INFRA's size, beyond the live records statement (record's liveIssuesSleep): how long readPass,
-+// the read every pass takes, sleeps after its reads, before it returns and inside the pass's
-+// transaction (sleepPassRead). It is read once from LEGION_RIG_PASS_READ_SLEEP, a Go duration,
-+// where unset or 0 sleeps nothing. Only the rig's builds hold it: the rig applies
++// INFRA's size, beyond the live records statement (record's liveIssuesSleep): how long passReadOf,
++// which builds every fresh pass read, sleeps after its reads, before it returns and inside the
++// pass's transaction (sleepPassRead). A pass that reuses its last read while it stands (readPass)
++// reads nothing and so sleeps nothing. It is read once from LEGION_RIG_PASS_READ_SLEEP, a Go
++// duration, where unset or 0 sleeps nothing. Only the rig's builds hold it: the rig applies
 +// scripts/e2e/admission-pass-load-read-sleeps.patch to each arm's tree, and the daemon's own
 +// sources never do.
 +var passReadSleep = func() time.Duration {
@@ -90,10 +91,10 @@ index 0000000..e1933a6
 +	return sleep
 +}()
 diff --git a/packages/daemon/internal/record/store_issue_readers.go b/packages/daemon/internal/record/store_issue_readers.go
-index 310e951..e3f1cd0 100644
+index b1e2f54..165483a 100644
 --- a/packages/daemon/internal/record/store_issue_readers.go
 +++ b/packages/daemon/internal/record/store_issue_readers.go
-@@ -42,6 +42,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
+@@ -43,6 +43,13 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
  	if err != nil {
  		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
  	}

@@ -697,8 +697,11 @@ func (a *operation) restoreThenRefresh(ctx context.Context, tx pgx.Tx, issues []
 // in the line (record.Waiting, an owed start), and the fact's pass, which ran before the settle,
 // did not see it. Without the owe the issue would wait for whatever pass came next: a parent back
 // from its children, whose start the workflow core owes at the settle of the pass that brought it
-// back, for the next controller tick. The owe is for a record admission reads (owe's wrote), and
-// is the fact's one owe with its apply's (factDebt). A ctx that carries no debt owes nothing here.
+// back, for the next controller tick. A permitted run's start (record.Continues) owes nothing
+// here: it never waits for first admission, and its row comes back without the line
+// (restoreContinuations), at this settle where nothing holds it, or else at the pass of the fact
+// that ends what holds it. The owe is for a record admission reads (owe's wrote), and is the
+// fact's one owe with its apply's (factDebt). A ctx that carries no debt owes nothing here.
 func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	started := workflow.SlotStartsAtSettle(ctx)
 	if len(started) == 0 {
@@ -712,10 +715,18 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, key := range started {
-		if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
-			a.addDebt(ctx, true)
-			return nil
+		if slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
+			continue
 		}
+		issue, err := a.store.Issue(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read %s, whose start the settle wrote: %w", key, err)
+		}
+		if issue != nil && record.Continues(*issue) {
+			continue
+		}
+		a.addDebt(ctx, true)
+		return nil
 	}
 	return nil
 }
@@ -3809,14 +3820,21 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	return admitted, released, nil
 }
 
-// finalRank asks again if settlement left the earlier decision unread or changed the
-// holder or waiter set it describes. Settlement starts no new run.
+// finalRank asks for the next delivery rank read where the fact's settlement wrote the line after
+// its pass (SettleFact), on the judgement of the transaction's final records (finalJudgement),
+// which the readers of the pass's end (endPass) take again without judging again. A current
+// decision asks nothing here: the pass asked for any refresh over the line before its new runs
+// (promoteHolds), and the pass's end asks again where its own new runs left the decision behind
+// (endPass). Otherwise no decision ordered the line the settlement's rows leave, so finalRank
+// marks the rank unread as it asks (needRank). The ask's serial is above that of every ask the pass
+// made before it and above the one a rank read's answer reserved (applyRankRead), so it is the ask
+// that stands once the fact commits (askRank).
 func (a *operation) finalRank(ctx context.Context, tx pgx.Tx) error {
 	judged, err := a.finalJudgement(ctx, tx)
-	if err != nil {
+	if err != nil || judged.judgedFacts.RankCurrent {
 		return err
 	}
-	return a.askRankFor(ctx, tx, judged)
+	return a.needRank(ctx, tx, judged)
 }
 
 // askRankFor marks the rank unread and asks for a read where no current decision orders judged's

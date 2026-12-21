@@ -12,7 +12,7 @@ The project must name its daemon in Dispatch.
 The daemon must use `dispatch_token_broker` with its own `legion-daemon:<PROJECT>` session and `legion-status`.
 Shared-token mode (`dispatch_token_file`) cannot start or publish a new Force start decision.
 Force start bypasses the ceiling and measured signals only.
-Pause, workflow membership, dependencies, the applicable design gate, tree lifecycle and intake holds still apply.
+Pause, workflow membership, dependencies, the applicable design gate, a worker's standing declared wait, tree lifecycle and intake holds still apply.
 The operation changes no board rank, numeric classification or merge preference.
 A root's architect can start to produce its design.
 A member's first phase still waits for its tree's required design gate.

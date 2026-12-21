@@ -69,9 +69,10 @@ The rig models what production's reads cost at INFRA's size, by caller, not what
 - Each arm's `legion` is built from its tree with `scripts/e2e/admission-pass-load-read-sleeps.patch` applied, the same patch the same way on both arms.
   It adds two sleeps, each after its reads and before its call returns, inside the caller's transaction.
   Y is inside `record.Store.LiveIssues`, the call behind `liveIssuesSQL`, for every caller: production's per-call time of that statement, 0.158 s, from 35 calls and 5.516 s of execution in 62.4 s on INFRA's database, 06:12:23Z to 06:13:26Z on 2026-12-10.
-  X is inside admission's pass read alone (`admit`'s `readPass`, the read every pass takes, a tick's and a rank read's included), calibrated at the base (below).
+  X is inside admission's fresh pass read alone, calibrated at the base (below): `admit`'s `passReadOf` sleeps it after it builds each pass read a pass does not reuse, a tick's and a rank read's included.
+  A pass that reuses its last read while that read stands (`readPass`) reads nothing, so it sleeps nothing.
   The daemon reads Y once from `LEGION_RIG_LIVE_ISSUES_SLEEP` and X from `LEGION_RIG_PASS_READ_SLEEP`, each a Go duration, which the driver sets to `LOAD_LIVE_ISSUES_SLEEP` and `LOAD_PASS_READ_SLEEP` for both arms; `0s` sleeps nothing, so one build per arm serves every sleep.
-  The patch is in no default build and in none of the daemon's own sources, and it applies cleanly to the base `b989e76d`, to the measurement commit `e4c19f78` and to `b0d5283a`.
+  The patch is in no default build and in none of the daemon's own sources, and it applies only to a tree that builds its fresh pass reads in `passReadOf`; the driver refuses an arm it does not apply to.
 
 - The controller wakes every 3,600 s on both arms, `controller_wake_interval_seconds`' default, which INFRA's rendered `legion.yaml` leaves unset.
 

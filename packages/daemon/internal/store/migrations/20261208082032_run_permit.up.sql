@@ -8,7 +8,10 @@
 -- Neither does a member's old phase while its re-admitted tree still owes its members and has
 -- not been promoted. A root with a slot, a wait-release mark or standing past admitted was
 -- already promoted by an earlier release. Without that evidence, these carried phases alone
--- receive no permission.
+-- receive no permission. No issue of a tree whose root is out of the workflow (triage, backlog,
+-- icebox or done) with no linger left to run, such as a parked tree, receives permission by any
+-- of these signs: such a tree runs nothing, and its return needs admission. A tree still in its
+-- linger keeps its runs in flight.
 --
 -- run_permit_cutovers holds one row for each project whose admission has taken its runs in
 -- flight into the rule (record.Store.CutOverRunPermits). A project's first admission pass on
@@ -67,6 +70,9 @@ update issues i set run_permit_generation = i.generation,
   run_permit_granted_at = coalesce((select admitted_at from slots where issue = i.key), i.released_for_wait_at, now()),
   run_permit_source = 'admission'
 where i.phase <> 'done' and i.status not in ('done', 'triage', 'backlog', 'icebox')
+  and not exists (select 1 from issues root where root.key = i.tree
+    and root.status in ('done', 'triage', 'backlog', 'icebox')
+    and (root.linger_until is null or root.linger_until <= now()))
   and (exists (select 1 from slots where issue = i.key) or i.released_for_wait_at is not null
     or (i.handed_over_from = '' and (i.phase not in ('admitted', 'held')
       or (i.phase = 'held' and i.held_from is not null and i.held_from not in ('admitted', 'done')))

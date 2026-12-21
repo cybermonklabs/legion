@@ -86,9 +86,10 @@ const (
 	// scripts/e2e/admission-pass-load-read-sleeps.patch), which the driver hands the daemon as
 	// loadLiveIssuesSleepDaemonEnv; 0 sleeps nothing.
 	loadLiveIssuesSleepEnv = "ADMISSION_LOAD_LIVE_ISSUES_SLEEP"
-	// loadPassReadSleepEnv is X, the sleep, a Go duration, that each pass's read (admit's readPass)
-	// takes after its reads (admit.passReadSleep of the same patch), which the driver hands the
-	// daemon as loadPassReadSleepDaemonEnv; 0 sleeps nothing.
+	// loadPassReadSleepEnv is X, the sleep, a Go duration, that each fresh pass read (admit's
+	// passReadOf) takes after its reads, while a pass that reuses its last read sleeps nothing
+	// (admit.passReadSleep of the same patch), which the driver hands the daemon as
+	// loadPassReadSleepDaemonEnv; 0 sleeps nothing.
 	loadPassReadSleepEnv = "ADMISSION_LOAD_PASS_READ_SLEEP"
 	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
 	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
