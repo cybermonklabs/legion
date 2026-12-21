@@ -186,22 +186,19 @@ func (j NativeJob) step(label string) (NativeStep, bool) {
 
 // jobOutcomes is each check ID's outcome in one job of a GitHub run, read from its steps'
 // conclusions; for a test leg whose selection says docker, a canary step that did not run is
-// missing. A leg's verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads
-// it; the comparison reads it and never judges the leg again.
+// missing. A step that the run's own ci.yaml does not have (LoadNative labels the steps by it) was
+// owed by no run of that file, so an entry the table gained after the run reads not owed. A leg's
+// verdict is its own "Judge this leg" step, bazel-cache verdict as ci-leg.sh reads it; the
+// comparison reads it and never judges the leg again.
 func (n NativeEvidence) jobOutcomes(job NativeJob) map[string]Outcome {
 	out := map[string]Outcome{}
-	ran := len(job.Steps) > 0
 	for _, check := range RequiredChecks {
 		if check.Job != job.Job {
 			continue
 		}
 		o := NotOwed
-		if ran {
-			if s, ok := job.step(check.Step); ok {
-				o = conclusionOutcome(s.Conclusion)
-			} else {
-				o = Missing
-			}
+		if s, ok := job.step(check.Step); ok {
+			o = conclusionOutcome(s.Conclusion)
 		}
 		out[check.ID] = worse(out[check.ID], o)
 	}
@@ -234,11 +231,23 @@ func nativeCheckOutcomes(n NativeEvidence) map[string]Outcome {
 	return out
 }
 
-// NativeVerdict reads job steps as well as job conclusions because a passing job is not
-// evidence for an owed check whose step failed or left no result.
+// NativeVerdict reproduces ci-ok's conclusion of a GitHub group run from its evidence, as
+// ci-ok-judge.sh and ci-ok's other steps reach it: each needed job succeeded, or skipped itself
+// while targets succeeded, a failed test job admitted only where the untouched step said pass; on
+// the merge bot's staging push, the run is its first attempt; ci-ok's
+// own steps passed; and ci-ok itself succeeded. A job's result is read from its steps, not from its
+// recorded conclusion alone: a leg whose owed check failed or left no result (the canary of a
+// docker leg, its verdict step, the graph checks) is failed. ci-ok-judge.sh admits only a job whose
+// GitHub result is failure, and the untouched step speaks only of legs whose verdict failed, so a
+// job is admitted only where a leg's own conclusion failed and no leg was cancelled or unfinished;
+// an admitted job's failed checks then fail nothing, and a check that left no result fails it still.
 func NativeVerdict(n NativeEvidence) Verdict {
 	var v Verdict
 	results := map[string]cievidence.Conclusion{}
+	reasons := map[string][]string{}
+	failedOnGitHub := map[string]bool{}
+	unadmitted := map[string]bool{}
+	var jobs []string
 	failsGroup := map[string]bool{}
 	for _, check := range RequiredChecks {
 		if check.FailsGroup && check.Runner != nil {
@@ -246,13 +255,19 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		}
 	}
 	for _, job := range n.Jobs {
+		if !slices.Contains(jobs, job.Job) {
+			jobs = append(jobs, job.Job)
+		}
 		result := cievidence.Conclusion(job.Conclusion)
 		switch {
 		case result.Class() == cievidence.ClassPass, result.RanNothing():
 		case result == "":
 			result = cievidence.ConclusionFailure
-			v.Reasons = append(v.Reasons, fmt.Sprintf("%s did not finish", job.name()))
+			unadmitted[job.Job] = true
+			reasons[job.Job] = append(reasons[job.Job], fmt.Sprintf("%s did not finish", job.name()))
 		default:
+			unadmitted[job.Job] = unadmitted[job.Job] || result.Class() == cievidence.ClassCancelled
+			failedOnGitHub[job.Job] = failedOnGitHub[job.Job] || result.Class() == cievidence.ClassFail
 			result = cievidence.ConclusionFailure
 		}
 		if job.Job != "ci-ok" {
@@ -260,7 +275,8 @@ func NativeVerdict(n NativeEvidence) Verdict {
 			for _, id := range slices.Sorted(maps.Keys(outcomes)) {
 				if o := outcomes[id]; failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
 					result = cievidence.ConclusionFailure
-					v.Reasons = append(v.Reasons, fmt.Sprintf("%s: check %s %s", job.name(), id, o))
+					unadmitted[job.Job] = unadmitted[job.Job] || o == Missing
+					reasons[job.Job] = append(reasons[job.Job], fmt.Sprintf("%s: check %s %s", job.name(), id, o))
 				}
 			}
 		}
@@ -282,13 +298,20 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		if !ok {
 			result = cievidence.ConclusionSkipped
 		}
-		if result.Class() == cievidence.ClassPass || result.RanNothing() && targets.Class() == cievidence.ClassPass || result.Class() == cievidence.ClassFail && admitted[job] {
+		if result.Class() == cievidence.ClassPass || result.RanNothing() && targets.Class() == cievidence.ClassPass ||
+			result.Class() == cievidence.ClassFail && admitted[job] && failedOnGitHub[job] && !unadmitted[job] {
 			continue
 		}
+		v.Reasons = append(v.Reasons, reasons[job]...)
 		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: %s ended %s", job, result))
 	}
-	if n.Attempt != 1 {
-		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a group run", n.Attempt))
+	for _, job := range jobs {
+		if !slices.Contains(n.CiOkNeeds, job) {
+			v.Reasons = append(v.Reasons, reasons[job]...)
+		}
+	}
+	if n.Event == "push" && n.Attempt != 1 {
+		v.Reasons = append(v.Reasons, fmt.Sprintf("ci-ok: attempt %d of a merge-bot staging run", n.Attempt))
 	}
 	all := nativeCheckOutcomes(n)
 	if o := all["browser-rows"]; o == Failed || o == Missing {
