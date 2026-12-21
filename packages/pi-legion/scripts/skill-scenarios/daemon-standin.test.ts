@@ -6,7 +6,14 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LegionErrorResponse } from "@legion/contracts/legion-api";
+import {
+  LegionErrorResponse,
+  LegionIssueRecordResponse,
+  LegionOwedResponse,
+  LegionStateResponse,
+} from "@legion/contracts/legion-api";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   grant,
@@ -18,12 +25,16 @@ import {
   refused,
   register,
   registerController,
+  SESSION,
+  type Standin,
   withStandin,
 } from "./daemon-standin-harness";
 import { worldIssueKey } from "./rig-world";
 
-// Each row starts a Bun process.
+// Each row starts a Bun process; the phase worker also uses Go to read its role's phase.
 setDefaultTimeout(60_000);
+const GO_BOUND = 600_000;
+const skipGo = skipWithout("go");
 
 const freshDir = temporaryDirectories("daemon-standin");
 
@@ -112,6 +123,61 @@ test("a controller's read-back answers the notice its launch published under the
   });
 });
 
+// Catches: a record or a state that holds the issue `--generation` names at generation 1 where the
+// command line names another: an owner's catch-up states the generation the owner's issue stands
+// at, the owner's read_record would answer it otherwise, and a sub-owner's stand-in, whose claim is
+// of another issue, holds the owner's issue at it (`--generation <n> <owner>`); any other issue
+// moved off generation 1, where the label's world records it (rig_world_test.go
+// generationOfSubject); or the registration's generation, the launch's, which the catch-up states
+// as its launch 1, moved with it.
+test("the record and the state hold the issue --generation names, the claim's without a key, at that generation, and every other issue at 1", async () => {
+  const dir = freshDir();
+  const issuesFile = path.join(dir, "issues.json");
+  writeFileSync(
+    issuesFile,
+    JSON.stringify([
+      { key: worldIssueKey(1), tree: worldIssueKey(1), phase: "implementing", status: "todo" },
+      { key: worldIssueKey(2), tree: worldIssueKey(1), phase: "planning", status: "in_progress" },
+    ])
+  );
+  const held = async (standin: Standin) => {
+    const recorded = async (key: string) => {
+      const answered = await fetch(`${standin.url}/legion/v1/issues/${key}/record`);
+      return LegionIssueRecordResponse.parse(await answered.json()).generation;
+    };
+    const state = LegionStateResponse.parse(
+      await (await fetch(`${standin.url}/legion/v1/state`)).json()
+    );
+    return {
+      registration: (await register(standin)).generation,
+      record: [await recorded(worldIssueKey(2)), await recorded(worldIssueKey(1))],
+      state: [
+        state.issues[worldIssueKey(2)]?.generation,
+        state.issues[worldIssueKey(1)]?.generation,
+      ],
+    };
+  };
+  const claim = [
+    PROJECT,
+    worldIssueKey(2),
+    "architect",
+    ...REPO,
+    "planning",
+    "--tree",
+    worldIssueKey(1),
+    "--issues",
+    issuesFile,
+  ];
+  // The claim's issue, number 2, without a key; then the tree root, number 1, which a sub-owner's
+  // stand-in names where its claim is of another issue.
+  await withStandin(dir, [...claim, "--generation", "3"], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [3, 1], state: [3, 1] });
+  });
+  await withStandin(dir, [...claim, "--generation", "3", worldIssueKey(1)], async (standin) => {
+    expect(await held(standin)).toEqual({ registration: 1, record: [1, 3], state: [1, 3] });
+  });
+});
+
 // Catches: a `--generation` whose key names an issue the stand-in records nothing of, served as a
 // stand-in that states that generation nowhere: the rig would read the owner's issue at 1 and see
 // no refusal.
@@ -154,6 +220,12 @@ const UNREADABLE: readonly {
   readonly text?: string;
   readonly args: (file: string) => string[];
 }[] = [
+  {
+    what: "a --roles file of malformed JSON",
+    option: "--roles",
+    text: "[{",
+    args: (file) => ["--roles", file],
+  },
   {
     what: "a missing --dispatch token file",
     option: "--dispatch",
@@ -219,3 +291,47 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
     }
   );
 });
+
+// Catches: what the claim owes answered 404, or answered from anything but the phase the record
+// holds its issue in. The phase reminder (pi-shared/src/phase-reminder.ts) asks `claims/owed`
+// after each turn, and the stall watch asks it for its notice's owner: unanswered, the reminder
+// names no work and the notice goes to the tree's architect, so the rig's workers would be told
+// what no deployment's worker is. The control is a tester whose issue the record holds in
+// reviewing, a phase its role does not work, which owes nothing.
+test.skipIf(skipGo)(
+  "claims/owed answers that a worker owes its phase while the record holds its issue there",
+  async () => {
+    const owedOf = async (standin: Standin) => {
+      const claim = await register(standin);
+      const ask = { claimToken: claim.claimToken, sessionId: SESSION, secret: claim.secret };
+      const answered = await post(standin, "/legion/v1/claims/owed", ask);
+      expect(answered.status).toBe(200);
+      const foreign = { ...ask, secret: fixtureSecret("other") };
+      expect((await post(standin, "/legion/v1/claims/owed", foreign)).status).toBe(403);
+      return LegionOwedResponse.parse(await answered.json());
+    };
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(4), "tester", ...REPO],
+      async (standin) => {
+        expect(await owedOf(standin)).toEqual({
+          owes: true,
+          work: `the testing phase of ${worldIssueKey(4)}`,
+          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
+        });
+      }
+    );
+    await withStandin(
+      freshDir(),
+      [PROJECT, worldIssueKey(4), "tester", ...REPO, "reviewing"],
+      async (standin) => {
+        expect(await owedOf(standin)).toEqual({
+          owes: false,
+          work: "",
+          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
+        });
+      }
+    );
+  },
+  GO_BOUND
+);

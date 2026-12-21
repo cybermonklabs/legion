@@ -168,20 +168,19 @@ mkdir -p "$runfiles/_main/packages/pi-legion/scripts"
 cp "$check_py" "$runfiles/_main/packages/pi-legion/scripts/"
 : > "$runfiles/bun"
 standin='cp "$REPORT" "${1#--reporter-outfile=}"; echo "stand-in ran"; exit "${COMMAND_STATUS:-0}"'
-# run_runner <name> <report> <command status> <runner option>...: the runner as the bun_test
-# target's args give it, with a test environment of its own.
+# run_runner <name> <command status>: run the dispatch check over the skipped-row report.
 run_runner() {
-  local name=$1 fixture=$2 command_status=$3
-  shift 3
+  local name=$1 command_status=$2
   mkdir -p "$work/$name.tmp"
   rm -f "$work/$name.test.xml"
   run "$name" true env TEST_SRCDIR="$runfiles" TEST_TMPDIR="$work/$name.tmp" \
-    XML_OUTPUT_FILE="$work/$name.test.xml" REPORT="$fixture" COMMAND_STATUS="$command_status" \
-    bash "$runner" bun - . "$@" -- bash -c "$standin"
+    XML_OUTPUT_FILE="$work/$name.test.xml" REPORT="$work/skip.xml" COMMAND_STATUS="$command_status" \
+    bash "$runner" bun - . --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py \
+    -- bash -c "$standin"
 }
 
 echo "case: runner skipped"
-run_runner runner-skip "$work/skip.xml" 0 --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
+run_runner runner-skip 0
 check "the test fails with the check's status, 1" "$(is "$status" 1)"
 check "the command ran" "$(contains "$(cat "$work/runner-skip.stdout")" "stand-in ran")"
 check "the runner names the check that failed" \
@@ -189,7 +188,7 @@ check "the runner names the check that failed" \
 check "the check names the skipped row" "$(contains "$out" "skipped, so it did not run: ${rows[1]}")"
 
 echo "case: runner fails"
-run_runner runner-fails "$work/skip.xml" 3 --junit --check _main/packages/pi-legion/scripts/dispatch-stack-rows-check.py
+run_runner runner-fails 3
 check "the test fails with the command's status, 3" "$(is "$status" 3)"
 check "the check never ran" "$(is "$(count "$out" "dispatch-stack-rows-check")" 0)"
 
