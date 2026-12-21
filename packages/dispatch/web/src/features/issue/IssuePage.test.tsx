@@ -516,6 +516,40 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
+/** Give the target a box below the viewport. happy-dom otherwise lays out no scroll target. */
+function watchWindowScrollTo(selector: string) {
+  const root = document.documentElement;
+  const oldHeight = Object.getOwnPropertyDescriptor(root, "clientHeight");
+  Object.defineProperty(root, "clientHeight", { configurable: true, value: 200 });
+  const box = new DOMRect(0, 300, 120, 40);
+  const boxes = Object.assign([box], { item: (index: number) => (index === 0 ? box : null) });
+  const rect = HTMLElement.prototype.getBoundingClientRect;
+  const rects = HTMLElement.prototype.getClientRects;
+  const bounds = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      return this.matches(selector) ? box : rect.call(this);
+    }
+  );
+  const visible = spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    return this.matches(selector) && this.closest("[hidden]") === null
+      ? (boxes as DOMRectList)
+      : rects.call(this);
+  });
+  const scroll = spyOn(window, "scrollBy").mockImplementation(() => {});
+  return {
+    restore() {
+      scroll.mockRestore();
+      visible.mockRestore();
+      bounds.mockRestore();
+      if (oldHeight === undefined) Reflect.deleteProperty(root, "clientHeight");
+      else Object.defineProperty(root, "clientHeight", oldHeight);
+    },
+    scroll,
+  };
+}
+
 test("IssuePage opens the sidebar and scrolls to Code when +N more is pressed", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
@@ -541,16 +575,13 @@ test("IssuePage opens the sidebar and scrolls to Code when +N more is pressed", 
     if (code === null) throw new Error("the Code group was not mounted");
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(code).not.toBeVisible();
-    const seen: boolean[] = [];
-    const scroll = spyOn(code, "scrollIntoView").mockImplementation(() => {
-      seen.push(code.closest("[hidden]") === null);
-    });
+    const { scroll, restore: restoreScroll } = watchWindowScrollTo("#issue-sidebar-code");
     try {
       await user.click(more);
       await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
-      await waitFor(() => expect(seen).toEqual([true]));
+      await waitFor(() => expect(scroll.mock.calls).toEqual([[0, 140]]));
     } finally {
-      scroll.mockRestore();
+      restoreScroll();
     }
   } finally {
     view.unmount();
@@ -712,10 +743,7 @@ test("IssuePage opens the folded sidebar to the row whose write Dispatch refused
     expect(details).not.toBeVisible();
 
     const row = sidebarRow(details, "Repository");
-    const visibleAtScroll: boolean[] = [];
-    const scroll = spyOn(row, "scrollIntoView").mockImplementation(() => {
-      visibleAtScroll.push(row.closest("[hidden]") === null);
-    });
+    const { scroll, restore: restoreScroll } = watchWindowScrollTo('[data-sidebar-row="Repository"]');
     // Let a frame be due before React's next commit, to check that scrolling waits for the
     // fold's DOM to open rather than depending on the timing of a frame callback.
     const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -730,10 +758,10 @@ test("IssuePage opens the folded sidebar to the row whose write Dispatch refused
       );
       await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
       expect(details).toBeVisible();
-      expect(visibleAtScroll).toEqual([true]);
+      expect(scroll.mock.calls).toEqual([[0, 140]]);
     } finally {
       frame.mockRestore();
-      scroll.mockRestore();
+      restoreScroll();
     }
     expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
     expect(patchIssue).toHaveBeenCalledTimes(1);
@@ -3746,15 +3774,11 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
   };
   const restore = stubIssuePage({ ...issue, open_asks: [clarifying] });
   api.listIssueAsks = async () => [clarifying];
-  const scrolled: Element[] = [];
-  const scrollIntoView = Element.prototype.scrollIntoView;
   // The Dashboard the press opens reads the checks' results for its tiles.
   const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
   // And the targets of the references its list draws, which this row does not read.
   const targets = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  Element.prototype.scrollIntoView = function (this: Element) {
-    scrolled.push(this);
-  };
+  const { scroll, restore: restoreScroll } = watchWindowScrollTo('section[aria-label="Waiting on you"]');
   const view = renderIssuePage("/issues/CORE-1");
 
   try {
@@ -3766,9 +3790,9 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
     );
     const list = await screen.findByRole("region", { name: "Waiting on you" });
     expect(await within(list).findByTestId("dashboard-waiting-count")).toHaveTextContent("1");
-    await waitFor(() => expect(scrolled).toContain(list));
+    await waitFor(() => expect(scroll.mock.calls).toEqual([[0, 300]]));
   } finally {
-    Element.prototype.scrollIntoView = scrollIntoView;
+    restoreScroll();
     results.mockRestore();
     targets.mockRestore();
     view.unmount();

@@ -6,8 +6,7 @@
  *  today's Details showed, reached where it stands now; the design audits on the head and the
  *  sidebar; Blocked by and Blocks with each issue's title; the Review group's Approve and Request
  *  changes in each approval state; and the head's "Waiting on you · N", which opens the
- *  Dashboard at the list it counts. One row for each pointer, each plan row a step, so the
- *  pull-request lane pays one row for each (its budget, `e2e/__tests__/pull-request-lane.test.ts`).
+ *  Dashboard at the list it counts. There is one test for each pointer.
  *  Each runs against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed layer");
  *  re-record after a change to the seed or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-sidebar.stub`. The rows that write stand in
@@ -22,6 +21,7 @@ import {
   seedHeaderSidebar,
 } from "./header-sidebar-seed";
 import { issueSidebar, issueSidebarFold, openIssueDetails } from "./issue-details";
+import { settledState } from "./settled";
 import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedHeaderSidebar);
@@ -98,13 +98,12 @@ async function expectLongTitle(page: Page, scene: HeaderSidebarScene): Promise<v
     ["Pin", head(page).getByRole("button", { name: "Pin issue" })],
     ["the menu", head(page).getByRole("button", { name: "More" })],
   ] as const) {
-    const box = await control.boundingBox();
-    expect.soft(box, `${name} is drawn beside a long title`).not.toBeNull();
-    if (box !== null) {
-      expect
-        .soft(box.x >= 0 && box.x + box.width <= 1024, `${name} stands inside the window`)
-        .toBe(true);
-    }
+    await expect(control, `${name} is drawn beside a long title`).toBeVisible();
+    const inside = await control.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return box.x >= 0 && box.right <= 1024;
+    });
+    expect.soft(inside, `${name} stands inside the window`).toBe(true);
   }
 }
 
@@ -133,17 +132,14 @@ async function expectParentPath(page: Page, scene: HeaderSidebarScene): Promise<
 
 /** Shows or hides today's page's review margin, whichever it is not yet. */
 async function setMargin(page: Page, state: "open" | "shut"): Promise<void> {
-  const toggle = page.getByRole("button", {
-    exact: true,
-    name: state === "open" ? "Show margin" : "Hide margin",
-  });
-  if (await toggle.isVisible()) await toggle.click();
-  await expect(
-    page.getByRole("button", {
-      exact: true,
-      name: state === "open" ? "Hide margin" : "Show margin",
-    })
-  ).toBeVisible();
+  const show = page.getByRole("button", { exact: true, name: "Show margin" });
+  const hide = page.getByRole("button", { exact: true, name: "Hide margin" });
+  const current = await settledState("review margin", [
+    ["open", hide],
+    ["shut", show],
+  ]);
+  if (current !== state) await (state === "open" ? show : hide).click();
+  await expect(state === "open" ? hide : show).toBeVisible();
 }
 
 // Row 4: from 1280 px, with the review margin collapsed to its rail, the sidebar stands beside the
@@ -248,9 +244,8 @@ const CENSUS_PLACES: Readonly<Record<string, string>> = {
   subscribers: "the head's menu",
 };
 
-// Row 5: every property today's Details showed (`e2e/fixtures/header-details-census.json`, read
-// at the merge base by `e2e/tools/details-census.ts`) is reached where it stands now, with a
-// control wherever Details drew one. Control: drop the Repository row.
+// Row 5: every property Details showed at 5fd36169 (`e2e/fixtures/header-details-census.json`)
+// still has a place and a control wherever Details drew one. Control: drop the Repository row.
 async function expectCensusReached(page: Page, scene: HeaderSidebarScene): Promise<void> {
   await openAt(page, `/issues/${scene.issue}`, 1440);
   const sidebar = await openIssueDetails(page);
@@ -385,7 +380,7 @@ async function expectWaitingPress(
   await expect(list, `the list at ${width} px is in view after the press`).toBeInViewport();
 }
 
-test("today's head and sidebar draw, place, keep and audit every property at 1440 and 1024 px, and Waiting on you opens the list it counts @pr", async ({
+test("today's head and sidebar draw, place, keep and audit every property at 1440 and 1024 px, and Waiting on you opens the list it counts", async ({
   page,
   scene,
 }) => {
@@ -416,7 +411,7 @@ test("today's head and sidebar draw, place, keep and audit every property at 144
     expectWaitingPress(page, scene, 1440));
 });
 
-test("today's head and sidebar draw, place and audit every property with a finger at 390 px, and Waiting on you opens the list in view @phone @phone-only @pr", async ({
+test("today's head and sidebar draw, place and audit every property with a finger at 390 px, and Waiting on you opens the list in view @phone @phone-only", async ({
   page,
   scene,
 }) => {

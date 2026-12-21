@@ -1,7 +1,6 @@
 /**
- * The seeded page of INFRA-6758 t-header-sidebar's rows (`e2e/issue-header-sidebar.stub.e2e.ts`)
- * and of the Details census they read (`e2e/tools/details-census.ts`): one issue with a value in
- * every property today's page drew, under a parent whose title runs long, blocked by two issues
+ * The seed for `e2e/issue-header-sidebar.stub.e2e.ts`: one issue with a value in every
+ * property the old Details panel drew, under a parent whose title runs long, blocked by two issues
  * and blocking one, with a pull request; an issue whose title is 1,000 characters long; on the
  * first, what waits on the reader (plan PR 5 row 12): an open question an agent asked her and an
  * unread reply in her thread, so the Dashboard's list counts 2 where the open questions that

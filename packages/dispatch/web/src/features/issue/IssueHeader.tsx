@@ -60,6 +60,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { WAITING_IN_VIEW } from "../dashboard/waiting-in-view";
+import { placeInView } from "../doc/readers-place";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { useCachedAgentText } from "../refs/AgentName";
@@ -194,10 +195,10 @@ export function IssueHeader({
   // The slot is kept mounted while hidden. Scroll only after React commits the fold open.
   useLayoutEffect(() => {
     if (sidebarFolded || sidebarScroll.current === null) return;
-    const target = sidebar?.querySelector(sidebarScroll.current);
+    const target = sidebar?.querySelector<HTMLElement>(sidebarScroll.current);
     if (target === undefined || target === null) return;
     sidebarScroll.current = null;
-    target.scrollIntoView({ block: "nearest" });
+    placeInView(target, { block: "nearest" });
   }, [sidebar, sidebarFolded]);
   const revealCode =
     !sidebarFolded || onRevealSidebar === undefined

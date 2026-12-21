@@ -19,16 +19,16 @@ registering with it.
 ## 1. Hand the issue over
 
 The issue has a title that states the outcome and a spec with acceptance criteria. You add the
-`legion` label from the issue header and set the status to `todo`.
+`legion` label in the properties sidebar and set the status to `todo` in the header.
 
-![An issue handed to Legion: the label picker open on its header with legion selected, and the status Todo.](/legion/media/legion/handover.png)
+![An issue handed to Legion: the sidebar's label picker has legion selected, and the header shows Todo.](/legion/media/legion/handover.png)
 
 ## 2. Admission and the architect's claim
 
 With a slot free, the daemon admits the issue: the status becomes `in_progress`, and moments later
-the architect claims it, so the issue shows it as claimed by Legion's session.
+the architect claims it. The sidebar names the architect under **Claimed by**, and the **Activity** tab records the claim.
 
-![The issue after admission: status In progress, claimed by the issue's architect, with the claim in its Conversation.](/legion/media/legion/admitted.png)
+![The issue after admission: In progress, with the architect named in the sidebar and the claim recorded in Activity.](/legion/media/legion/admitted.png)
 
 ## 3. Decisions and the spec approval
 

@@ -12,6 +12,7 @@ import {
 } from "../../api/queries";
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
+import { placeInView } from "../doc/readers-place";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
@@ -95,7 +96,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       return;
     }
     scrolledFor.current = location.key;
-    waitingList.current?.scrollIntoView({ block: "start" });
+    if (waitingList.current !== null) placeInView(waitingList.current, { block: "start" });
   }, [loaded, location.key, location.state]);
   const shownThreads = items
     .slice(0, drawn)

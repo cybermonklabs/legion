@@ -9,6 +9,7 @@ import { expect } from "../harness";
 import {
   accept,
   admit,
+  claimOf,
   DELIVERY_DATE,
   decisionAnswered,
   file,
@@ -122,7 +123,9 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 0.4);
         await pointTo(page, labels);
         await labels.click();
-        await expect(header(page).getByText("legion", { exact: true })).toBeVisible();
+        await expect(
+          page.getByTestId("issue-labels").getByText("legion", { exact: true })
+        ).toBeVisible();
         const status = statusOf(page);
         await pointTo(page, status);
         await status.click();
@@ -135,7 +138,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         // The daemon admits it, and its architect claims it: the open page hears both.
         await admit(seeded.next);
         await expect(status).toHaveAttribute("data-issue-status", "in_progress");
-        const claim = header(page).getByText(`${seeded.next.key} architect`);
+        const claim = claimOf(page).getByText(`${seeded.next.key} architect`, { exact: true });
         await expect(claim).toBeVisible();
         cue("admitted");
         await ring(page, claim);

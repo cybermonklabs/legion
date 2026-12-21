@@ -35,7 +35,7 @@ function row(page: Page, label: string) {
 // px, where the sidebar stands beside the body, and at 1024 px, where it folds under the head.
 // Controls: break the labels save (row 6); keep the fold closed on a refusal (row 7); drop the
 // menu's Set the parent (row 8); draw no editor control in Blocked by (row 32).
-test("today's head and sidebar write each control, a refusal opens the fold to its row, and the menu sets the parent and copies the reference @pr", async ({
+test("today's head and sidebar write each control, a refusal opens the fold to its row, and the menu sets the parent and copies the reference", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -87,7 +87,9 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     await expect.poll(async () => (await getIssue(issue.key)).labels).toEqual(["frontend"]);
 
     const due = row(page, "Due date").getByLabel(`Due date of ${issue.key}`, { exact: true });
-    if (!(await due.isVisible())) await row(page, "Due date").getByRole("button").first().click();
+    await row(page, "Due date")
+      .getByRole("button", { name: `None, Due date of ${issue.key}` })
+      .click();
     await due.fill("2026-12-31");
     await due.press("Enter");
     await expect.poll(async () => (await getIssue(issue.key)).due_date).toBe("2026-12-31");
@@ -196,10 +198,8 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
       .getByRole("button", { name: /^Copy reference/ })
       .click();
     await expect.poll(copied).toContain(`dispatch://${issue.key}`);
-    // Copy reference keeps the menu open (its button says it copied); a press of "⋯" then would
-    // close it, so the menu is opened only where it is closed.
+    // Copy keeps the menu open for the next action.
     const menu = page.locator("[data-issue-more-menu]");
-    if (!(await menu.isVisible())) await head.getByRole("button", { name: "More" }).click();
     await menu.getByRole("button", { name: "Set the parent" }).click();
     const parentBox = page.locator("#issue-parent");
     await expect(parentBox).toBeFocused();
