@@ -130,6 +130,39 @@ func TestWorkingCopyMakesATaskCopyAndAgainChangesNothing(t *testing.T) {
 	}
 }
 
+// Every role of a task runs the task's `legion working-copy --branch legion/<KEY>.<part>` in its
+// own turn, and each is given the one working copy of the task, a workspace of the issue's shared
+// clone: the tester and the reviewer reuse the copy the implementer made, and an edit the
+// implementer left in it, unpushed and not yet recorded by any jj command, is there for them after
+// their runs, as it was written.
+func TestEveryRoleOfATaskReusesItsOneWorkingCopy(t *testing.T) {
+	t.Parallel()
+	v, _, branch, task, _ := taskVolume(t)
+	const edit, written = "implemented.txt", "the implementer's edit\n"
+
+	for _, role := range []string{"implementer", "tester", "reviewer"} {
+		code, stdout, stderr := v.workingCopy("--branch", branch)
+		if code != 0 || stdout != task+"\n" || stderr != "" {
+			t.Fatalf("the %s's legion working-copy = exit %d, stdout %q, stderr %q; want exit 0 and the task's one working copy %s", role, code, stdout, stderr, task)
+		}
+		if role == "implementer" {
+			if err := os.WriteFile(filepath.Join(task, edit), []byte(written), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if body, err := os.ReadFile(filepath.Join(task, edit)); err != nil || string(body) != written {
+			t.Fatalf("after the %s's run the implementer's edit reads %q, %v; want it as the implementer left it", role, body, err)
+		}
+	}
+	if common, want := v.git(t, "-C", task, "rev-parse", "--path-format=absolute", "--git-common-dir"), filepath.Join(v.clone(), ".git"); common != want {
+		t.Fatalf("the task's working copy %s keeps its objects in %s, want the shared clone's %s", task, common, want)
+	}
+	if body, err := os.ReadFile(filepath.Join(task, "task.txt")); err != nil || string(body) != "the task\n" {
+		t.Fatalf("the task's working copy holds task.txt as %q, %v; want the task branch's file", body, err)
+	}
+}
+
 // In an issue pod the role's shim builds its workspace's CodeGraph index and says so in the
 // agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv); there the command
 // starts the same build of the task's working copy it makes, detached (`legion worker-shim host
