@@ -1122,7 +1122,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 	}
 	s.issue, s.plan = written, stored
 	if judgeChange {
-		finished := moveReason != nil || s.walk.State == record.TaskDone
+		finished := moveReason != nil || s.walk.State.StepsPassed()
 		if err := e.judgeOpenChange(ctx, tx, written, nil, finished); err != nil {
 			return record.Issue{}, err
 		}

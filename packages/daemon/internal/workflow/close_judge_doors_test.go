@@ -305,7 +305,7 @@ var closeDoorSites = map[string]string{
 	"closeOnChecks: closeLingeringMember":                       "a: publish the checked close in a lingering tree",
 	`closeOnChecks: leave("done")`:                              "a: publish the checked close in a running tree",
 	"closeLingeringMember: TriggerChecksPassed":                 "a: select the verifying-to-done row for a lingering tree member",
-	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: apply that row to the member's tasks",
+	"closeLingeringMember: endTasks(row.To, record.DoneStatus)": "a: end the member's tasks with that row's close",
 	"TableOf: TriggerChecksPassed":                              "a: the only row out of verifying",
 	"arrive: moveTask(to, state)":                               "a: apply a checked close or finish a step of a line with no merge",
 	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
@@ -333,7 +333,7 @@ var closeDoorSites = map[string]string{
 	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
 	"endTasks: moveTask(to, leaveState(s.walk, status))": "b: move to done on leave or verifying when a change ends",
 	"endTasks: OwnState = s.issue.OwnState":              "b: take the state computed by moveTask",
-	"endTasks: OwnState = record.IssueStateNone":         "b: clear the own state so that moveTask derives it again",
+	"endTasks: OwnState = record.IssueStateNone":         "b: clear each task scope's own state before its move recomputes it",
 	`closeRoot: leave("done")`:                           "b: a root close is refused after the merge",
 	// (n) No write of done for an issue in verifying.
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
@@ -649,24 +649,62 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 
 func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, "")
+	t.Run("without task attestations", func(t *testing.T) {
+		t.Parallel()
+		lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t, false)
+	})
+	t.Run("with task attestations", func(t *testing.T) {
+		t.Parallel()
+		lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t, true)
+	})
+}
+
+func lastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T, attests bool) {
+	pool := migratedPool
+	if attests {
+		pool = attestationPool
+	}
+	rig := newWaitRigOn(t, pool(t), "")
 	mergedRoot(t, rig)
 	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	testPlace := stepPlace(2)
+	if attests {
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
+		})
+		assertAttestationRun(t, rig.pool, waitRoot, changeGeneration)
+	}
 	seedTasks(t, rig.pool, waitRoot, changeGeneration,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"},
 			needs: []string{"b"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
 			state: record.TaskRunning, place: testPlace})
+	if attests {
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().SetPassedHead(t.Context(), tx, waitRoot, changeGeneration, "b", waitRootMerge)
+		})
+	}
 	tester := wakeTokenOf(t, waitRoot, claim.RoleTester)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleTester, Claim: tester, StepTask: "b", StepPlace: testPlace.Position})
 	seedRunAt(t, rig.pool, waitRoot, changeGeneration, testPlace.StepPlace("b"),
 		tester, record.RunEntry{Entry: 1, Task: "Test b."}, rig.now, true)
 
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
-	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
-	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
+	if notices := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(notices) != 1 {
+		t.Fatalf("before the last task finished, next-change notices = %+v; want only the notice opening the change", notices)
+	}
+	wantState := record.TaskDone
+	if attests {
+		mustTake(t, "b's final test report", rig.fact(intake.HandoffComplete{
+			Issue: waitRoot, Generation: changeGeneration, Task: "b", Role: claim.RoleTester, Claim: tester, Entry: 1,
+			Verdict: "pass", Commit: waitRootMerge, Summary: "Tests passed.", HandoffRecord: "b-tested", HandoffVersion: 1,
+		}))
+		wantState = record.TaskPassed
+	} else {
+		taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
+	}
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", wantState, testPlace)
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
 		t.Errorf("after the last task, the issue stands in %s with change %d open, want testing with change %d open while its check fails",
 			got.Phase, got.NextChange, changeGeneration)
@@ -675,8 +713,8 @@ func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
 		t.Errorf("after the last task, the issue still lists running steps: %+v", got.Running)
 	}
 	notices := noticesOfKind(t, rig.pool, waitRoot, "next-change")
-	if len(notices) != 2 || notices[1].Role != claim.RoleArchitect || !strings.Contains(notices[1].Reason, "finished") {
-		t.Errorf("next-change notices = %+v; want a second notice to the architect after the work finished", notices)
+	if len(notices) != 2 || notices[1].Role != claim.RoleArchitect || !strings.Contains(notices[1].Reason, "finished without opening a pull request") {
+		t.Errorf("next-change notices = %+v; want one finished-work notice to the architect after the notice opening the change", notices)
 	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
