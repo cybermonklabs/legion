@@ -49,9 +49,23 @@ namespace Progress
 agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
 (`ProgressEntry.waitAgent_keeps`). Its part `RerunPlaces` (every place a task still has to run again is a step that is
 no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; `Progress.lean`'s
-`RerunPlaces` cites the Go and its test); every core event keeps it. -/
+`RerunPlaces` cites the Go and its test); every core event keeps it. Three more loader premises stand beside it, each
+named, and every core event keeps each part they load (`Progress.lean` cites the Go that keeps it):
+- 'loaded owes are fresh' (`OwesFresh`): every start owed is owed at an entry not below that of any run of its task,
+  place and role of an entry above 0. S3's Go loads the owes from the obligation table and the runs from the run rows
+  that the core's own owe and run write together (`enterReady`, Go `core/workflow/step.go:463, 472-477` at S3's head
+  c4ff4dda). LEGION's yes 2026-12-21 01:41Z; Go test by CoreDeletions-2 (S3's Go).
+- 'one held start per task loads' (`WaitsOnePerTask`): no two held starts of the issue's generation are of one task. S3's
+  Go loads the held starts from the waits its own `waitAgent` writes, each after the task's earlier waits are withdrawn
+  (`core/workflow/agent_wait.go:126-139` at c4ff4dda). LEGION's yes 2026-12-21 01:41Z; Go test by CoreDeletions-2 (S3's
+  Go).
+- 'loaded reruns stand at the merge' (`RerunsAtMerge`): a task with a stale step still to run again stands at its merge.
+  S3's Go loads a task's reruns and its standing from the same plan row (`corerun/workflowcore/load.go:297-299` at
+  c4ff4dda), and the core joins reruns only to a task standing at its merge (`core/workflow/approval.go:311, 395`).
+  LEGION's yes 2026-12-21 02:06Z; Go test by CoreDeletions-2. -/
 def ContractL (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ (OneMerge s ∧ RerunPlaces s) ∧
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
+    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 

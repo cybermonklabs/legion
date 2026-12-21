@@ -89,11 +89,25 @@ def MergeRerunHeld (s : State) (t : Task) (p : Int64) (i : Nat) : Prop :=
 instance (s : State) (t : Task) (p : Int64) (i : Nat) : Decidable (MergeRerunHeld s t p i) := by
   unfold MergeRerunHeld; infer_instance
 
+/-- Something starts or runs the stale step of `t` at `p` in the issue's generation: a start owed there, a start held
+there for its agent in the generation, an open run there of the generation, or a run raised there (Go `rerunStarted`,
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5). -/
+def RerunStarted (s : State) (t : Task) (p : Int64) : Prop :=
+  (∃ o ∈ s.owed, o.task = t.id ∧ o.place = p) ∨
+    (∃ w ∈ s.agentWaiters, w.generation = s.generation ∧ w.task = t.id ∧ w.place = p) ∨
+    (∃ r ∈ s.openRuns, r.generation = s.generation ∧ r.task = t.id ∧ r.place = p) ∨
+    ∃ r ∈ s.runs, r.task = t.id ∧ r.place = p
+
+instance (s : State) (t : Task) (p : Int64) : Decidable (RerunStarted s t p) := by unfold RerunStarted; infer_instance
+
 /-- What a task carries at its merge while its first stale step runs again at `p`: that step's start owed, its run
-open, or its held start. -/
+open, its held start, or nothing that starts it, so the next settle starts it (`oweCarriedReruns`: Go
+`core/workflow/settle.go` at CoreDeletions-2's 2938dfa5 owes, in place, the first stale step of each task standing at
+its merge that nothing starts; a re-admission carries the reruns into a new generation, `record/plan.go:1592-1616` at
+ee7c1f79, whose settle then starts them). -/
 def MergeRerunCarried (s : State) (t : Task) (p : Int64) : Prop :=
   MergeRerunOwed s t p ∨ (∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = p ∧ r.generation = s.generation) ∨
-    ∃ i, MergeRerunHeld s t p i
+    (∃ i, MergeRerunHeld s t p i) ∨ ¬ RerunStarted s t p
 
 /-- R7 and INFRA-6532 R7's `step` row: the core owes the start of the task's step at its place (`owe`,
 `Stepping.lean:343-350`); the owe stays in `owed` until its delivery, the report of its run, or its withdrawal. -/
@@ -388,8 +402,13 @@ waits for nothing). The engine's review moves follow Go's `transition`, which ha
 fact (`startWith`, `workflow/effects_starts.go:34-114` at 1f57adef), as `engineMove` leaves its start owed. -/
 def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter fun p => p ∉ idleSteps s
 
-/-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
-def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
+/-- Every effect a step mints has an id above 0 (the store's `check (id > 0)` on the effects the runner keeps), and
+every task's start it owes (`owe_task`) is owed at an entry above 0. Each is the wrap of an `Int64`: of the effect
+counter, and of a minted entry, which the core raises one above its role's highest (`enterReady`; Go
+`core/workflow/step.go:472, 477` at S3's head c4ff4dda), so it leaves 0 behind only past Int64's largest. Both are
+unreachable in practice, each 2^63 mints away, and Main's yes of 2026-12-21 names the entry's wrap the same exception
+as the counter's: the progress proof refutes both at an event's end from this premise (`ProgressEntry.Keeps.invAt`). -/
+def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id ∧ (f.kind = EffectOweTask → 0 < f.owe.entry)
 
 /-- The task a ready task's start leaves waiting for the join of its needs: at its first step (place 1), running, its
 step waiting for its join at its next attempt, whose `task_branch` row the start queued (`EngineWrite.readyJoin`). -/

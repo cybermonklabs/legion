@@ -460,10 +460,15 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     have ha : Attesting u := by
       rw [← hXk, hu']
       exact hid _ (Rows.getD_mem hkY) (by rw [← hu', hXk]; exact he)
-    rintro ⟨hrun, hw⟩
-    rcases ha with hp | ⟨-, hw'⟩
-    · rw [hp] at hrun; exact absurd hrun passed_ne_running
-    · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    refine ⟨fun ⟨hrun, hw⟩ => ?_, fun _ hra => ?_⟩
+    · rcases ha with hp | ⟨-, hw'⟩
+      · rw [hp] at hrun; exact absurd hrun passed_ne_running
+      · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    · -- an attesting task is never idle
+      obtain ⟨⟨hrun, hw⟩, -⟩ := hra
+      rcases ha with hp | ⟨-, hw'⟩
+      · rw [hp] at hrun; exact absurd hrun passed_ne_running
+      · rw [hw] at hw'; exact absurd hw' (by decide)
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks: the last pass writes the rows of the tasks it returns, the engine's acts and the release of

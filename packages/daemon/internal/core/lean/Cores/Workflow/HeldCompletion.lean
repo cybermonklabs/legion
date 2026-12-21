@@ -914,7 +914,10 @@ theorem kept_resetApproval {Y : Stepping} {why : String} {stale : List Int64} {n
   unfold resetApproval
   split
   · exact h
-  · exact kept_rerunAgain hM (kept_upd h rfl rfl)
+  · dsimp only
+    split
+    · exact kept_rerunAgain hM (kept_upd h rfl rfl)
+    · exact kept_upd h rfl rfl
 
 theorem kept_resetOn {Y : Stepping} {x : OwnEvent} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
     Kept rows ti T (resetOn Y ti x) := by
@@ -1036,9 +1039,9 @@ path instead (`reviewOn`, then `roundAfter`). At implementing `T` stands in no r
 `reviewOn` only records the review, or resets the approval, and `roundAfter` settles nothing; what follows is the
 round's wait on GitHub. After the event the task at `T`'s index stands where `T` stood (`«at»`, `state` and `wait`),
 differs from `T` at most in its reruns and its round, and its implementer's row, the held completion
-(`PullRequestRules.implementerRow`), is unchanged. The reruns and the round are not claimed kept: a person's request
-for changes while the approval reads yes resets the approval and joins the stale steps to the reruns
-(`resetApproval`), and the wait on GitHub may end the round obligation (`endRound`). -/
+(`PullRequestRules.implementerRow`), is unchanged. The reruns and the round are not claimed kept, though a person's
+request for changes while the approval reads yes resets the approval and, since Go 095e77b9, joins no stale steps to
+the reruns of a task off its merge (`resetApproval`); the wait on GitHub may end the round obligation (`endRound`). -/
 theorem review_at_implementing_keeps (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
     (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
     (hI : standing (s.tasks.getD ti default) = Implementing) :

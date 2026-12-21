@@ -151,7 +151,7 @@ theorem taskOf_mem {tasks : List Task} (hN : (tasks.map (·.id)).Nodup) {u : Tas
 /-- A need of a task of the state, and an implementation input, does not merge. -/
 theorem input_not_merges {s : State} (hI : Inv s) {t u : Task} (ht : t ∈ s.tasks) (hu : u ∈ s.tasks)
     (h : u.id ∈ t.needs ++ implementationInputs s.tasks t) : merges u = false := by
-  have hM := hI.1.2.2.2.2.1
+  have hM := hI.1.2.2.2.2.1.1
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
   cases hmu : merges u
   · rfl
@@ -422,7 +422,7 @@ theorem FixRel.oneMerge {Z : Stepping} {S : State} (hI : Inv S) (h : FixRel Z S)
   rw [hZk] at hvk
   have hSj : S.tasks.getD j default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hj)
   have hSk : S.tasks.getD k default ∈ S.tasks := Rows.getD_mem (by rw [h.length]; exact hk)
-  have := hI.1.2.2.2.2.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
+  have := hI.1.2.2.2.2.1.1.1 _ hSj _ hSk (by rw [merges_of_view hvj]; exact hmt) (by rw [merges_of_view hvk]; exact hmu)
   rw [hvj.1, hvk.1] at this
   exact this
 
@@ -650,7 +650,7 @@ theorem allDone_back {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {
   have hdone := hAll _ hSu hne'
   rcases closeMoved_passed hmvj (stepsPassed_of_finished hdone) with h | h
   · rw [← h]; exact hdone
-  · exact absurd (hI.1.2.2.2.2.1.1 t ht _ hSu hm h).symm hne'
+  · exact absurd (hI.1.2.2.2.2.1.1.1 t ht _ hSu hm h).symm hne'
 
 /-- **Outside the stalls, an open attesting task whose own attestation does not cover, and whose join is ready, reads
 an input of another task that has not passed.** Else an input that passed at a recorded head fails the check on the

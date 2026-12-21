@@ -1015,14 +1015,19 @@ def rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (n
   tellMerger st ti
 
 /-- The approval of the task at `ti` resets to no, `why` (INFRA-3570 spec v117, R13: "An event that resets the approval
-sets it to no when the event happens"), and the steps of `stale` run again (`rerunAgain`; `newCommit` is `resetBy`'s
-testing flag, a new commit that is no merge of main). A reset moves no work back (R13: "That step runs again at the new
-head while the task stays at its merge"). An approval that reads no is left as it is. -/
+sets it to no when the event happens"), wherever the task stands. Where the task stands at its merge, the steps of
+`stale` run again (`rerunAgain`; `newCommit` is `resetBy`'s testing flag, a new commit that is no merge of main); a task
+anywhere else gets no reruns (Go `core/workflow/approval.go:306-314` at S3's c4ff4dda, from 095e77b9: CHECK's ruling of
+2026-12-20 17:21Z on its S3OnMain finding `joining_gains_reruns`, `Faults/ResetJoinsWaiting.lean`). As `resetOn`'s
+branch for an approval that already reads no requires: a task that left its merge to wait for its join runs its steps
+again from its first attesting place, so reruns joined there would run the same steps a second time once it is back at
+its merge. A reset moves no work back (R13: "That step runs again at the new head while the task stays at its merge").
+An approval that reads no is left as it is. -/
 def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) : Stepping :=
   if !st.s.pullRequest.approval.yes then st
   else
-    let st := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
-    rerunAgain st ti why stale newCommit
+    let reset := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
+    if standing (st.s.tasks.getD ti default) == Merging then rerunAgain reset ti why stale newCommit else reset
 
 /-- The approval of the task at `ti` resets where the event `x` of its own pull request is a reset event (`resetBy`),
 with the stale steps that event names (`resetApproval`). Where the approval already reads no, a new commit that is no

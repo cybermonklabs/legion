@@ -1226,13 +1226,17 @@ theorem Stays.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List 
     · exact hX
   exact Stays.tellMerger (key _ _ (hput _ rfl _ rfl))
 
-/-- A reset of the approval runs the stale steps again (`Stays.rerunAgain`); the approval it writes is no task. -/
+/-- A reset of the approval runs the stale steps again where the task stands at its merge (`Stays.rerunAgain`; Go
+095e77b9); the approval it writes is no task. -/
 theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (hA : AllAt id x.s.tasks) : Stays id (resetApproval x ti why stale newCommit) := by
   unfold Workflow.resetApproval
   split
   · exact AllAt.stays hA
-  · exact Stays.rerunAgain hA
+  · dsimp only
+    split
+    · exact Stays.rerunAgain hA
+    · exact AllAt.stays hA
 
 theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
     Stays id (resetOn x ti o) := by

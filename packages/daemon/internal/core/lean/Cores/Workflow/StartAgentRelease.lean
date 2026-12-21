@@ -771,14 +771,17 @@ theorem rerunAgain_keeps (st : Stepping) (ti : Nat) (why : String) (stale : List
   exact keeps_alikeAll (X := st.s) rfl rfl rfl hsub
     (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
 
-/-- A reset of the approval keeps the invariant: the approval reads no, and the stale steps run again
-(`rerunAgain_keeps`). -/
+/-- A reset of the approval keeps the invariant: the approval reads no, and where the task stands at its merge the
+stale steps run again (`rerunAgain_keeps`; Go 095e77b9). -/
 theorem resetApproval_keeps (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
     (h : AgentInv st.s) : AgentInv (resetApproval st ti why stale newCommit).s := by
   unfold resetApproval
   split
   · exact h
-  · exact rerunAgain_keeps _ _ _ _ _ h
+  · dsimp only
+    split
+    · exact rerunAgain_keeps _ _ _ _ _ h
+    · exact h
 
 /-- A reset event keeps the invariant: it resets the approval (`resetApproval_keeps`), runs the stale steps again at a
 new commit where it reads no (`rerunAgain_keeps`), or changes nothing. -/
