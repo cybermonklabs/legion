@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// processedEventsSourceAgeVersion is 20261219112706_processed_events_source_age.up.sql.
-const processedEventsSourceAgeVersion = 20261219112706
+// processedEventsSourceAgeVersion is 20261221025943_processed_events_source_age.up.sql.
+const processedEventsSourceAgeVersion = 20261221025943
 
-// processedEventsSourceAgeIndex is the index 20261219112706 adds, as schemaShape reads it, up to its
+// processedEventsSourceAgeIndex is the index 20261221025943 adds, as schemaShape reads it, up to its
 // definition's schema-qualified table name.
 const processedEventsSourceAgeIndex = "index processed_events_source_age CREATE INDEX processed_events_source_age ON "
 
-// 20261219112706 indexes processed_events by source and processed_at, which the prune of the
+// 20261221025943 indexes processed_events by source and processed_at, which the prune of the
 // published notice keys (KeepPublishedNoticeKey) reads as a range. On a database migrated to just
 // below it, with processed events of two sources, the migration adds that index alone; its way back
 // and the migration again leave the schema, the versions recorded, the triggers and every row as
@@ -38,7 +38,7 @@ func TestTheProcessedEventsSourceAgeIndexGoesUpBackAndUpAgain(t *testing.T) {
 		added, removed := shapeDiff(schemaShape(t, store), before)
 		if len(added) != 2 || !slices.ContainsFunc(added, func(line string) bool {
 			return strings.HasPrefix(line, processedEventsSourceAgeIndex) && strings.HasSuffix(line, ".processed_events USING btree (source, processed_at)")
-		}) || !slices.Contains(added, "version 20261219112706") || len(removed) != 0 {
+		}) || !slices.Contains(added, "version 20261221025943") || len(removed) != 0 {
 			t.Fatalf("the migration added %q and removed %q, want the index on processed_events (source, processed_at) and its version alone", added, removed)
 		}
 		if len(backExtra)+len(backMissing) != 0 {

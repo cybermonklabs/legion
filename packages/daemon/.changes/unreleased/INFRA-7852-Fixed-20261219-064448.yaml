@@ -19,7 +19,7 @@ body: |-
   flight across the upgrade, which goes out under each form once. The marks the daemon keeps of its
   own publishes stay under `legion-outbox:<id>`. An alert's key, `outbox/<row id>`, is now
   `outbox/<row id>/<created_at>`, for the same reason. One migration,
-  `20261219112706_processed_events_source_age`, indexes `processed_events` by source and
+  `20261221025943_processed_events_source_age`, indexes `processed_events` by source and
   `processed_at`, so the prune of the kept keys before each attempt is a range delete over it. Its
   build blocks writes to `processed_events` while it runs, which takes longer the more facts the store
   has applied; an operator may build it beforehand with `create index concurrently` and the same

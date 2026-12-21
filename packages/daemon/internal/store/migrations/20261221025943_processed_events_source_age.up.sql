@@ -1,4 +1,4 @@
--- 20261219112706_processed_events_source_age.up.sql — the index the prune of the published notice
+-- 20261221025943_processed_events_source_age.up.sql — the index the prune of the published notice
 -- keys reads.
 --
 -- Before each publish attempt of an architect's notice the outbox deletes the keys of the source
@@ -22,6 +22,6 @@
 --
 -- begin;
 -- drop index if exists processed_events_source_age;
--- delete from schema_version where version = 20261219112706;
+-- delete from schema_version where version = 20261221025943;
 -- commit;
 create index if not exists processed_events_source_age on processed_events (source, processed_at);
