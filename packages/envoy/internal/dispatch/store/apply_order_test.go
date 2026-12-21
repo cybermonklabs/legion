@@ -811,7 +811,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
+		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
+	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
+	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
