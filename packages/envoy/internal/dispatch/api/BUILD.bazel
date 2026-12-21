@@ -2202,6 +2202,7 @@ go_test(
     # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     services = ["postgres"],  # keep
     tags = [
+        "merge-group-excluded",
         "resources:memory:7500",
     ],  # keep
     # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
