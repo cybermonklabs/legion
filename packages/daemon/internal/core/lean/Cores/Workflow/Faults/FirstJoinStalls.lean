@@ -20,7 +20,7 @@ namespace Workflow.Faults.FirstJoinStalls
 
 open Workflow Workflow.SettleAttest Workflow.FirstJoinRules
 
-/-- `Step.lean`'s `settleAttestations` without the `RejoinsUnjoined` clause, its comments dropped: a task waiting for
+/-- `Step.lean`'s `settlePass` without the `RejoinsUnjoined` clause, its comments dropped: a task waiting for
 attestation whose work does not stand is skipped, whatever its joined head. -/
 def passBefore (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
@@ -61,8 +61,8 @@ def passBefore (st : Stepping) : Stepping := Id.run do
 plant leaves it as it was, waiting for its attestation. -/
 theorem control :
     RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).wait = WaitJoin ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).wait = WaitJoin ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
     (passBefore fjCase).s.tasks.getD 1 default = fjCase.s.tasks.getD 1 default ∧
     ((passBefore fjCase).s.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel

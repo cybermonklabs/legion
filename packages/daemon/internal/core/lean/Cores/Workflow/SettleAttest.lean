@@ -4,13 +4,11 @@ import Cores.Workflow.Proofs
 /-!
 # The settle of the attestations, read from doc.go: `settle_moves`
 
-doc.go lines 651-660: where Attests and the tree does not linger, each task whose attestation is complete is made done
-(`AttestationComplete`, the gate's words of lines 565-569); then each task whose join is ready is settled: one that
-implements nothing goes back to its first attesting place (`Rejoins`: `RejoinsIdle`, `RejoinsWaiting`, and
-`RejoinsUnjoined`, a wait for attestation before a first join, LEGION 2026-12-19 11:30:16Z; `Rejoined`, `AsksJoin`),
-and any other that waits for attestation at a step whose work stands moves on (`MovesOn`, `EndsStep`). `AttestRule`
-states the three for one task. `settle_moves_frame` of ProofsSettle.lean is the frame, what the settle may move;
-`settle_moves` here is the rule, that frame and `AttestRule` for each task.
+In one pass of doc.go's "To settle the attestations", where the plan attests and the tree does not linger, each
+task whose attestation is complete is made done (`AttestationComplete`). Then each task whose join is ready is
+settled: one that implements nothing goes back to its first attesting place (`Rejoins`: `RejoinsIdle`,
+`RejoinsWaiting`, and `RejoinsUnjoined`, which carries the join); another awaiting attestation moves on where its
+work stands (`MovesOn`, `EndsStep`). `settle_moves` gives the frame and `AttestRule` for each task.
 
 The copy's loop reads each task's join in the task list `finishAttested` left, and its row in the rows the moves
 before it left. Both read what the input holds: the join readers read only ids, needs, lines, heads and whether steps
@@ -1349,10 +1347,10 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
 
 /-! ## The stepping at a task's move -/
 
-theorem settleAttestations_eq (st : Stepping) :
-    settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
+theorem settlePass_eq (st : Stepping) :
+    settlePass st = if (!st.s.attests || st.s.lingers) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)) := by
-  unfold settleAttestations
+  unfold settlePass
   rfl
 
 theorem settleBody_yield (settled : State) (t : Task) (st : Stepping) :
@@ -1641,11 +1639,9 @@ def MovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ HeldMove X k Y)
 
-/-- doc.go lines 651-660, one task's settle, the task at index `k` of the settle's input `st`, from the stepping `X`
-the settle reached it with to `Y`: a task that implements nothing and goes back by the rule (`Rejoins`) rejoins
-(`rejoinedFrom`, nothing where its line has no attesting place to go back to), its join carried where it waited
-before its first join (`RejoinsUnjoined`); a task that moves on by the rule moves (`MovedStep`); any other is left,
-`Y` is `X`. -/
+/-- One task's pass of doc.go's "To settle the attestations", at index `k` of the input `st`, from stepping `X`
+to `Y`. A task that goes back by `Rejoins` rejoins (`rejoinedFrom`), carried for `RejoinsUnjoined`, or stays if
+it has no attesting place. A task that moves on does so by `MovedStep`. All other tasks are left unchanged. -/
 def SettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   (Rejoins st.s T →
@@ -2048,7 +2044,7 @@ theorem twin {T y : Task} (h : DoneOrSame T y) (l : List Effect) :
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
 
 theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settleAttestations st) := by
+    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settlePass st) := by
   have hW := whole_finishAttested st
   obtain ⟨hRows, hView⟩ := finishAttested_rows_view st
   have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
@@ -2058,10 +2054,10 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
       fun k hk => absurd hk (Nat.not_lt_zero _), DoneInv.start st⟩
     obtain ⟨⟨ha', hm, hid, l, hl⟩, hd⟩ := hW
     refine ⟨⟨ha', hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩
-    rcases hd j with h | ⟨-, h⟩
+    rcases hd j with h | ⟨hp, h⟩
     · exact Or.inl h
-    · exact Or.inr (Or.inl h)
-  rw [settleAttestations_eq]
+    · exact Or.inr (Or.inl ⟨hp, h⟩)
+  rw [settlePass_eq]
   simp only [ha, hlin, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   refine forIn_pos (P := LoopQ st) _ _ _ h0 ?_
   intro n hn x hQ
@@ -2503,19 +2499,17 @@ theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
     (hlin : st.s.lingers = false) :
     ∀ j, j < st.s.tasks.length → (st.s.tasks.getD j default).state = TaskPassed →
       ReadDue st.s (st.s.tasks.getD j default) →
-      AsksRead st.s (st.s.tasks.getD j default) (settleAttestations st).effects := by
+      AsksRead st.s (st.s.tasks.getD j default) (settlePass st).effects := by
   intro j hj hp hd
   have hL := settle_loop st hN ha hlin
   rw [hL.2.2.2.2.1]
   exact (finishPass_reads st j hj hp hd).grow ((grows_finish st).trans (grows_settleAt st _))
 
-/-- doc.go lines 651-660 for the task `T` at index `j` of the settle's input `st`, left as `outT` with `m` the effects
-added: made done where it passed and its attestation is complete; back at its first attesting place, running, its
-Pass and JoinAttempt raised and its join asked, where it implements nothing and its join is no longer current, passed
-or idle, or waiting at a step whose work stands that failed, requested changes or no longer joins current, or waiting
-for attestation before its first join, its join ready (`RejoinsUnjoined`, LEGION's ruling of 2026-12-19 11:30:16Z,
-option (a)); and where it waits at a step whose work stands and neither of those sends it back, its pass read at the
-merge's gate.
+/-- In one pass of doc.go's "To settle the attestations", task `T` at index `j` of the input `st` becomes `outT`
+and the pass adds effects `m`. A passed task whose attestation is complete becomes done. An attester that
+implements nothing is rejoined at its first attesting place, running, with Pass and JoinAttempt raised, under
+`RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined`. Otherwise a waiting task whose work stands can move on,
+subject to the merge gate.
 
 doc.go lines 562-569 read the gate on the issue at `T`'s move, after the moves the settle made before it: the stepping
 `settleAt st j`. Where the gate is not read (`GateRead`), or is read and opens there (`GateOpensAt`), `T` moves on
@@ -2545,18 +2539,19 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m)) ∧
   (outT.state = TaskDone → T.state ≠ TaskDone → DoneOrigin st j)
 
-/-- The settle of the attestations from `st` to `A` as a chain of steppings: it starts from the input after the rounds
-of doc.go lines 651-652, whole (`RoundsWrite`: the tasks they leave, their tells and reads, nothing else; so the rest
-kept but for told messages and effect ids, `Keeps3` and `AttestFrame`); each task of that list, in order, is settled
-by its step (`SettleStep`); and it ends at `A`. Each part is whole, so the chain fixes `A` (`chain_determines`). -/
+/-- One pass of the settle of the attestations from `st` to `A` as a chain of steppings: it starts from the input after
+the rounds of doc.go lines 651-652, whole (`RoundsWrite`: the tasks they leave, their tells and reads, nothing else; so
+the rest kept but for told messages and effect ids, `Keeps3` and `AttestFrame`); each task of that list, in order, is
+settled by its step (`SettleStep`); and it ends at `A`. Each part is whole, so the chain fixes `A`
+(`chain_determines`). -/
 def SettleChain (st A : Stepping) : Prop :=
   ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ AttestFrame st (X 0) ∧ (X 0).s.tasks = finishedTasks st.s ∧
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) ∧ RoundsWrite st (X 0)
 
-/-- The copy's settle of the attestations is such a chain. -/
+/-- The copy's pass of the settle of the attestations (`settlePass`) is such a chain. -/
 theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : SettleChain st (settleAttestations st) := by
+    (hlin : st.s.lingers = false) : SettleChain st (settlePass st) := by
   have hL := settle_loop st hN ha hlin
   rw [finishAttested_tasks] at hL
   refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2.1,
@@ -2730,10 +2725,10 @@ theorem chain_determines {st A A' : Stepping} (h : SettleChain st A) (h' : Settl
       exact settleStep_unique h1 (hs' k (by omega))
   rw [← hend, ← hend', key _ (Nat.le_refl _)]
 
-/-- Where the tasks' ids are distinct, a chain from an attesting input whose tree does not linger is the copy's
-settle. -/
+/-- Where the tasks' ids are distinct, a chain from an attesting input whose tree does not linger is the copy's pass
+of the settle (`settlePass`). -/
 theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settleAttestations st :=
+    (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settlePass st :=
   chain_determines h (settle_chain st hN ha hlin)
 
 /-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -2751,8 +2746,8 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
-    ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
-      AttestRule st j ((settleAttestations st).s.tasks.getD j default) m := by
+    ∃ m, (settlePass st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
+      AttestRule st j ((settlePass st).s.tasks.getD j default) m := by
   have hL := settle_loop st hN ha hlin
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
@@ -2915,24 +2910,20 @@ end SettleAttest
 open SettleFrame SettleAttest
 
 /--
-doc.go lines 651-660, the settle of the attestations. On a plan that does not attest, or a tree that lingers, it is
-nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task as it was,
-made done, or, only where it waited for its attestation or implements nothing, waiting for its attestation, or ended
-or asked to rejoin by an effect of `m` (`settle_moves_frame`); and each task does what its rule says (`AttestRule`):
-a passed task whose attestation is complete is made done; a task that implements nothing goes back to its first
-attesting place and its join is asked where its join is no longer current and it is passed or idle, or where it waits
-at a step whose work stands and that work failed or requested changes or its join is no longer current, or where it
-waits for attestation before its first join, its join ready (`RejoinsUnjoined`, LEGION 2026-12-19 11:30:16Z); any other
-task waiting at a step whose work stands moves on where the merge's gate, read on the stepping at its move, is not
-read or opens: its step ends with its row's claim and record and it leaves its place as a move does (`MovedOn`);
-where that gate is read and shut, it still waits for attestation. The chain of the pass's steps (`SettleChain`) states
-each step whole, so this relation fixes its output (`SettleDetermined.settle_moves_determines`): it holds of the copy's
-settle and of nothing else (`SettleDetermined.settle_moves_is_the_copy`).
+One pass of doc.go's "To settle the attestations" (`settlePass`). It does nothing on a plan that does not attest
+or a tree that lingers. Otherwise it keeps the keys, `movedAt` and task ids, and only adds effects `m`.
+`pass_moves_frame` bounds which tasks it can change, and `AttestRule` says what happens to each:
+a passed task whose attestation is complete becomes done; an attester goes back to its first attesting place
+under `RejoinsIdle`, `RejoinsWaiting` or `RejoinsUnjoined`; another waiting task whose work stands moves on
+unless its merge gate is shut at its move, in which case it keeps waiting.
+
+`SettleChain` fixes the pass's output (`SettleDetermined.settle_moves_determines`). The full settle repeats this
+pass until a pass changes nothing (`SettleFixpoint.settle_repeats`).
 
 `hN` is the input's distinct-task-ids contract, as `settle_moves_frame` takes it.
 -/
 theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    let out := settleAttestations st
+    let out := settlePass st
     ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
@@ -2946,7 +2937,7 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
   intro out
-  obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := settle_moves_frame st hN
+  obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := pass_moves_frame st hN
   refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
   obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
   rw [hm] at hm'
@@ -2961,21 +2952,21 @@ the gate is read on the stepping at the move and opens, and the task moves on to
 read and shut, the task still waits for attestation and its step does not end. -/
 theorem settle_moves_rule_coverage :
     AttestationComplete completeCase.s (completeCase.s.tasks.getD 0 default) ∧
-    ((settleAttestations completeCase).s.tasks.getD 0 default).state = TaskDone ∧
+    ((settlePass completeCase).s.tasks.getD 0 default).state = TaskDone ∧
     RejoinsIdle rejoinCase.s (rejoinCase.s.tasks.getD 1 default) ∧
-    (settleAttestations rejoinCase).s.tasks.getD 1 default = Rejoined (rejoinCase.s.tasks.getD 1 default) ∧
-    (settleAttestations rejoinCase).effects.any (fun f => f.kind == EffectJoin && f.join.task == "a") = true ∧
+    (settlePass rejoinCase).s.tasks.getD 1 default = Rejoined (rejoinCase.s.tasks.getD 1 default) ∧
+    (settlePass rejoinCase).effects.any (fun f => f.kind == EffectJoin && f.join.task == "a") = true ∧
     SettleAttest.MovesOn soloCase.s (soloCase.s.tasks.getD 0 default) ∧ ¬ GateRead (soloCase.s.tasks.getD 0 default) ∧
-    (settleAttestations soloCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "x") = true ∧
-    ((settleAttestations soloCase).s.tasks.getD 0 default).wait = "" ∧
+    (settlePass soloCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "x") = true ∧
+    ((settlePass soloCase).s.tasks.getD 0 default).wait = "" ∧
     SettleAttest.MovesOn gateOpenCase.s (gateOpenCase.s.tasks.getD 0 default) ∧
     GateRead (gateOpenCase.s.tasks.getD 0 default) ∧ GateOpensAt (settleAt gateOpenCase 0) 0 ∧
-    (settleAttestations gateOpenCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "m") = true ∧
-    ((settleAttestations gateOpenCase).s.tasks.getD 0 default).«at» = 2 ∧
+    (settlePass gateOpenCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "m") = true ∧
+    ((settlePass gateOpenCase).s.tasks.getD 0 default).«at» = 2 ∧
     SettleAttest.MovesOn gateCase.s (gateCase.s.tasks.getD 0 default) ∧ GateRead (gateCase.s.tasks.getD 0 default) ∧
     ¬ GateOpensAt (settleAt gateCase 0) 0 ∧
-    ((settleAttestations gateCase).s.tasks.getD 0 default).wait = WaitAttestation ∧
-    (settleAttestations gateCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "m") = false := by
+    ((settlePass gateCase).s.tasks.getD 0 default).wait = WaitAttestation ∧
+    (settlePass gateCase).effects.any (fun f => f.kind == EffectEndStep && f.step.task == "m") = false := by
   decide +kernel
 
 namespace Acceptance.Settle

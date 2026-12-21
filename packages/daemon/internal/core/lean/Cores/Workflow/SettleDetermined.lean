@@ -3,15 +3,17 @@ import Cores.Workflow.SettlePasses
 /-!
 # The settle rule fixes the settle (INFRA-6532)
 
-`Workflow.settle_moves` states a relation between the settle's input `st` and its output: `MovesBody st out`
+`Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which `settleAttestations`
+repeats until a pass changes nothing) and its input `st`: `MovesBody st out`
 (`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy` checks it is the
-statement word for word). `settle_passes` reads its first pass as `AttestationsSettled st out`, which is
+statement word for word). `settle_passes` reads each pass of its first pass as `AttestationsSettled st out`, which is
 `SettleKeeps.Kept st out ∧ MovesBody st out`.
 
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
-Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settleAttestations` meets both, so
-each holds of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`,
-`settle_moves_iff`). Where the plan does not attest or the tree lingers, the relation names its output, the input.
+Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
+of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
+These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
+or the tree lingers, the relation names its output, the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
@@ -77,14 +79,14 @@ theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' 
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
     exact chain_determines (hr ha hl).2 (hr' ha hl).2
 
-/-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's settle. -/
+/-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's pass (`settlePass`). -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
-    A = settleAttestations st :=
+    A = settlePass st :=
   settle_moves_determines hA (settle_moves st hN)
 
-/-- Where the tasks' ids are distinct, `settle_moves`' relation holds of the copy's settle and of nothing else. -/
+/-- Where the tasks' ids are distinct, `settle_moves`' relation holds of the copy's pass and of nothing else. -/
 theorem settle_moves_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
-    MovesBody st A ↔ A = settleAttestations st := by
+    MovesBody st A ↔ A = settlePass st := by
   refine ⟨settle_moves_is_the_copy hN, fun h => ?_⟩
   subst h
   exact settle_moves st hN
@@ -94,19 +96,19 @@ theorem settled_determines {st A A' : Stepping} (hA : AttestationsSettled st A) 
     A = A' :=
   settle_moves_determines (moves_of_settled hA) (moves_of_settled hA')
 
-/-- Where the tasks' ids are distinct, an output in `AttestationsSettled` is the copy's settle. -/
+/-- Where the tasks' ids are distinct, an output in `AttestationsSettled` is the copy's pass (`settlePass`). -/
 theorem settled_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : AttestationsSettled st A) :
-    A = settleAttestations st :=
+    A = settlePass st :=
   settled_determines hA (copy_settled st hN)
 
 /-- Where the tasks' ids are distinct, the relation refuses an output that differs from the copy's in any part `f`. -/
 theorem refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (f : Stepping → α)
-    (h : f (settleAttestations st) ≠ f A) : ¬ MovesBody st A :=
+    (h : f (settlePass st) ≠ f A) : ¬ MovesBody st A :=
   fun hA => h (congrArg f (settle_moves_is_the_copy hN hA).symm)
 
 /-- So does `AttestationsSettled`. -/
 theorem settled_refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (f : Stepping → α)
-    (h : f (settleAttestations st) ≠ f A) : ¬ AttestationsSettled st A :=
+    (h : f (settlePass st) ≠ f A) : ¬ AttestationsSettled st A :=
   fun hA => refused hN f h (moves_of_settled hA)
 
 /-! ## The relation before the restatement -/
@@ -454,8 +456,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
 /-- The task of `soloCase`. -/
 abbrev soloTask : Task := soloCase.s.tasks.getD 0 default
 
-/-- The copy's settle of `soloCase`. -/
-def soloOut : Stepping := settleAttestations soloCase
+/-- The copy's pass of the settle of `soloCase`. -/
+def soloOut : Stepping := settlePass soloCase
 
 /-- What the copy writes: `x` past its one place, passed, its wait left; its phase-finished notice and the end of its
 run, numbered 1 and 2; every other field as the input has it. -/
@@ -894,13 +896,14 @@ def retroCase : Stepping :=
 /-- The task of `retroCase`. -/
 abbrev retroTask : Task := retroCase.s.tasks.getD 0 default
 
-/-- The copy's settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task owed. -/
-def retroOut : Stepping := settleAttestations retroCase
+/-- The copy's pass of the settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task
+owed. -/
+def retroOut : Stepping := settlePass retroCase
 
-/-- The copy's settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run kept and
-nothing owed. The old relation fixed the output's Beneath to that of the stepping the move starts from, and
+/-- The copy's pass of the settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run
+kept and nothing owed. The old relation fixed the output's Beneath to that of the stepping the move starts from, and
 `AttestFrame` left that stepping's Beneath free, so it admitted this output for `retroCase`. -/
-def holdOut : Stepping := settleAttestations { retroCase with s.beneath := ["c"] }
+def holdOut : Stepping := settlePass { retroCase with s.beneath := ["c"] }
 
 /-- `x` held for its children at its retro, its retro-held code told. -/
 def holdTask : Task :=

@@ -2629,9 +2629,8 @@ theorem tail_eq (st : Stepping) :
   unfold readStep rateStep rated readMerge
   split <;> split <;> refine ⟨⟨_, rfl⟩, ?_, rfl⟩ <;> simp [emit_eq, unId]
 
-theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st := by
-  unfold settleAttestations
-  simp [h]
+theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st :=
+  SettleFrame.settle_idle st (Or.inl h)
 
 theorem settleStep_off {st : Stepping} (h : st.s.attests = false) : report.settleStep st = (st.s, st.effects) := by
   simp only [report.settleStep, settle_off h]
@@ -5457,12 +5456,35 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
     · exact keeps_end hg _
     · exact hk rfl
 
-/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
-waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
-theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
-    SoFar i st (settleAttestations st) := by
+theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
+  obtain ⟨m, hm, -⟩ := h
+  exact ⟨m, hm⟩
+
+/-- One pass of the settle of the attestations only appends effects. -/
+theorem pass_grows (st : Stepping) : Grows st (settlePass st) := by
+  unfold settlePass
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+
+/-- The settle of the attestations only appends effects. -/
+theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) :=
+  SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl (fun _ _ _ => Grows.trans)
+    (fun x _ => pass_grows x) st trivial
+
+/-- One pass of the settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle")
+keeps a task waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
+theorem pass_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settlePass st) := by
   have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
-  unfold settleAttestations
+  unfold settlePass
   dsimp only [Id.run, pure, bind]
   split
   · exact h00
@@ -5473,6 +5495,21 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i def
       | exact ⟨_, rfl, hx⟩
       | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
       | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+
+/-- The settle, its pass repeated until a pass changes nothing, keeps a task waiting for its attestation, or makes it
+done, unless it emits: a pass that emitted nothing kept it so, and the next pass starts from it so. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) := by
+  refine SettleRepeat.settle_inv (SoFar i st) (fun x hx => ?_) st ⟨[], by simp, Or.inr hK⟩
+  obtain ⟨m1, e1, h1⟩ := hx
+  rcases h1 with h1 | h1
+  · obtain ⟨m2, e2⟩ := pass_grows x
+    exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], Or.inl (by simp [h1])⟩
+  · obtain ⟨m2, e2, h2⟩ := pass_soFar i x h1
+    refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+    rcases h2 with h2 | h2
+    · exact Or.inl (by simp [h2])
+    · exact Or.inr h2
 
 
 
@@ -6199,9 +6236,12 @@ theorem Al.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' al_step
 
-theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+theorem Al.settlePass {st : Stepping} (h : Al L st) : Al L (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' al_step
+
+theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
+  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
 
@@ -6610,24 +6650,6 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
     refine ⟨fun h => absurd h hd, fun _ => ?_⟩
     rw [hm]
     exact he
-
-theorem KeepsAt.grows {i : Nat} {a b : Stepping} (h : KeepsAt i a b) : Grows a b := by
-  obtain ⟨m, hm, -⟩ := h
-  exact ⟨m, hm⟩
-
-/-- The settle of the attestations only appends effects. -/
-theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
-  unfold settleAttestations
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact Grows.refl _
-  · refine forIn_yields (Grows st) _ ?_ _ _ (keeps_finishAttested 0 st).grows
-    intro _ x hx
-    repeat' split
-    all_goals first
-      | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
-      | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he

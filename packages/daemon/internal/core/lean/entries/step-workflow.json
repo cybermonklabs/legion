@@ -6753,6 +6753,11 @@
       "test": "TestLean_Progress_Close_closeFact_eq"
     },
     {
+      "name": "Workflow.Progress.Close.settleFix_fixpoint",
+      "module": "Cores.Workflow.ProgressCloseLacking",
+      "test": "TestLean_Progress_Close_settleFix_fixpoint"
+    },
+    {
       "name": "Workflow.Progress.Close.uncovered_of_taskAttested",
       "module": "Cores.Workflow.ProgressCloseRead",
       "test": "TestLean_Progress_Close_uncovered_of_taskAttested"
@@ -7798,9 +7803,9 @@
       "test": "TestLean_Progress_Stalls_reviewRound_stalls"
     },
     {
-      "name": "Workflow.Progress.Stalls.settleFixpoint_stalls",
+      "name": "Workflow.Progress.Stalls.settleFixpoint_onePass",
       "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_settleFixpoint_stalls"
+      "test": "TestLean_Progress_Stalls_settleFixpoint_onePass"
     },
     {
       "name": "Workflow.Progress.Stalls.readmit_stalls",
@@ -8001,6 +8006,186 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.SettleRepeat.settleRounds_stop",
+      "module": "Cores.Workflow.SettleRepeat",
+      "test": "TestLean_SettleRepeat_settleRounds_stop"
+    },
+    {
+      "name": "Workflow.SettleRepeat.settle_of_pass_eq",
+      "module": "Cores.Workflow.SettleRepeat",
+      "test": "TestLean_SettleRepeat_settle_of_pass_eq"
+    },
+    {
+      "name": "Workflow.SettleWaits.waits_pass",
+      "module": "Cores.Workflow.SettleWaits",
+      "test": "TestLean_SettleWaits_waits_pass"
+    },
+    {
+      "name": "Workflow.SettleWaits.waits_settle",
+      "module": "Cores.Workflow.SettleWaits",
+      "test": "TestLean_SettleWaits_waits_settle"
+    },
+    {
+      "name": "Workflow.RejoinMono.joinInputs_rej",
+      "module": "Cores.Workflow.RejoinMono",
+      "test": "TestLean_RejoinMono_joinInputs_rej"
+    },
+    {
+      "name": "Workflow.RejoinMono.complete_rej",
+      "module": "Cores.Workflow.RejoinMono",
+      "test": "TestLean_RejoinMono_complete_rej"
+    },
+    {
+      "name": "Workflow.RejoinMono.gateOpen_rej",
+      "module": "Cores.Workflow.RejoinMono",
+      "test": "TestLean_RejoinMono_gateOpen_rej"
+    },
+    {
+      "name": "Workflow.SettleStill.finished_finish",
+      "module": "Cores.Workflow.SettleFinished",
+      "test": "TestLean_SettleStill_finished_finish"
+    },
+    {
+      "name": "Workflow.SettleStill.rounds_finished",
+      "module": "Cores.Workflow.SettleFinished",
+      "test": "TestLean_SettleStill_rounds_finished"
+    },
+    {
+      "name": "Workflow.SettleStill.pass_after_still",
+      "module": "Cores.Workflow.SettleStill",
+      "test": "TestLean_SettleStill_pass_after_still"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_pass_quiet",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_pass_quiet"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.moves_lower_waits",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_moves_lower_waits"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_bound",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_bound"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_fixpoint",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_fixpoint"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_again",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_again"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_repeats",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_repeats"
+    },
+    {
+      "name": "Workflow.SettleFixpoint.settle_again_still",
+      "module": "Cores.Workflow.SettleFixpoint",
+      "test": "TestLean_SettleFixpoint_settle_again_still"
+    },
+    {
+      "name": "Workflow.SettleFrame.settled_pass",
+      "module": "Cores.Workflow.ProofsSettle",
+      "test": "TestLean_SettleFrame_settled_pass"
+    },
+    {
+      "name": "Workflow.SettleFrame.settled_settle",
+      "module": "Cores.Workflow.ProofsSettle",
+      "test": "TestLean_SettleFrame_settled_settle"
+    },
+    {
+      "name": "Workflow.pass_moves_frame",
+      "module": "Cores.Workflow.ProofsSettle",
+      "test": "TestLean_pass_moves_frame"
+    },
+    {
+      "name": "Workflow.settle_repeats_to",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_settle_repeats_to"
+    },
+    {
+      "name": "Workflow.settleRepeatsTo_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_settleRepeatsTo_iff"
+    },
+    {
+      "name": "Workflow.SettlePasses.pass_settled",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_pass_settled"
+    },
+    {
+      "name": "Workflow.SettlePasses.copy_repeated",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_copy_repeated"
+    },
+    {
+      "name": "Workflow.SettlePasses.settled_eq_pass",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_settled_eq_pass"
+    },
+    {
+      "name": "Workflow.SettlePasses.AttestationsRepeated.is_the_copy",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_AttestationsRepeated_is_the_copy"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleAgain.one_pass_leaves",
+      "module": "Cores.Workflow.Witnesses.SettleAgain",
+      "test": "TestLean_Witnesses_SettleAgain_one_pass_leaves"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleAgain.settle_leaves_nothing",
+      "module": "Cores.Workflow.Witnesses.SettleAgain",
+      "test": "TestLean_Witnesses_SettleAgain_settle_leaves_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleAgain.ids_distinct",
+      "module": "Cores.Workflow.Witnesses.SettleAgain",
+      "test": "TestLean_Witnesses_SettleAgain_ids_distinct"
+    },
+    {
+      "name": "Workflow.Faults.FinishOwed.facts",
+      "module": "Cores.Workflow.Faults.FinishOwed",
+      "test": "TestLean_Faults_FinishOwed_facts"
+    },
+    {
+      "name": "Workflow.Faults.StaleJoinUnrejoined.facts",
+      "module": "Cores.Workflow.Faults.StaleJoinUnrejoined",
+      "test": "TestLean_Faults_StaleJoinUnrejoined_facts"
+    },
+    {
+      "name": "Workflow.Faults.AttestationReleasable.facts",
+      "module": "Cores.Workflow.Faults.AttestationReleasable",
+      "test": "TestLean_Faults_AttestationReleasable_facts"
+    },
+    {
+      "name": "Workflow.LackingOnce.RunsAt.returnLacking",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_RunsAt_returnLacking"
+    },
+    {
+      "name": "Workflow.LackingOnce.lacking_low",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_lacking_low"
+    },
+    {
+      "name": "Workflow.LackingOnce.returnLacking_no_new_case",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_returnLacking_no_new_case"
+    },
+    {
+      "name": "Workflow.LackingOnce.returnLacking_again",
+      "module": "Cores.Workflow.LackingOnce",
+      "test": "TestLean_LackingOnce_returnLacking_again"
     },
     {
       "name": "Workflow.Progress.Holds.reviewHandler_unheld",
@@ -10317,6 +10502,36 @@
       "test": "TestLean_Faults_FirstJoinStalls_refutes",
       "valid": "Workflow.Faults.FirstJoinStalls.control",
       "valid_test": "TestLean_Faults_FirstJoinStalls_control"
+    },
+    {
+      "id": "settle-one-pass-finish-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishOwed",
+      "refutes": "Workflow.SettleFixpoint.settle_again_still",
+      "witness": "Workflow.Faults.FinishOwed.refutes",
+      "test": "TestLean_Faults_FinishOwed_refutes",
+      "valid": "Workflow.Faults.FinishOwed.owed_differs",
+      "valid_test": "TestLean_Faults_FinishOwed_owed_differs"
+    },
+    {
+      "id": "settle-one-pass-stale-join-unrejoined",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StaleJoinUnrejoined",
+      "refutes": "Workflow.SettleFixpoint.settle_again_still",
+      "witness": "Workflow.Faults.StaleJoinUnrejoined.refutes",
+      "test": "TestLean_Faults_StaleJoinUnrejoined_refutes",
+      "valid": "Workflow.Faults.StaleJoinUnrejoined.stale_differs",
+      "valid_test": "TestLean_Faults_StaleJoinUnrejoined_stale_differs"
+    },
+    {
+      "id": "settle-one-pass-attestation-releasable",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestationReleasable",
+      "refutes": "Workflow.SettleFixpoint.settle_again_still",
+      "witness": "Workflow.Faults.AttestationReleasable.refutes",
+      "test": "TestLean_Faults_AttestationReleasable_refutes",
+      "valid": "Workflow.Faults.AttestationReleasable.releasable_differs",
+      "valid_test": "TestLean_Faults_AttestationReleasable_releasable_differs"
     }
   ]
 }

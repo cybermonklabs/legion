@@ -30,9 +30,11 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 | A pass at no head (`HeadsRecorded` false) | `headsUnrecorded_stalls` |
 | A task on main waiting at its merge's gate for another task (`MainGateWaits`) | `mainGate_stalls` |
 | A task idle at its review whose reviewer's report was taken (`ReviewRoundOpen`) | `reviewRound_stalls` |
-| The close's settle leaves a state one more attestation settle pass would change (`SettleUnfixed`) | `settleFixpoint_stalls` |
 | A carried running task idle at a step with nothing owed after a re-admission (`Writes.ReadmitStalls`), one that waited for its agent among them | `readmit_stalls`, `readmit_agent_stalls` |
 | A tree-cleared member left at its step, its pull request deleted, no owe and no run | ProgressProof's `treeClear_route_breaks` (`infra-6532/progress-b`) |
+
+`settleFixpoint_onePass` is the fault the settle's repeated pass removes: one pass of it at a fact's close leaves a
+task passed with its attestation complete, which the copy's settle makes done.
 -/
 
 namespace Workflow
@@ -686,7 +688,7 @@ theorem reviewRound_stalls :
   simp only [roundFact, FactActs, ActsOK, CloseOK]
   decide +kernel
 
-/-! ## The settle's one pass (row: Settle fixpoint) -/
+/-! ## The settle's one pass -/
 
 /-- `w` at its implementation step, its run open, its own pull request merged to main. -/
 def w0 : Task := { (default : Task) with
@@ -711,10 +713,8 @@ def tA : Task := { (default : Task) with
     { key := "w", head := "hw" }], readComparedKnown := true }
 
 /-- Before the fact: `w`'s implementer completed at `hw` (its row), `u`'s tester passed `w` at `hw` (its row and its
-evidence), `w`'s run open; the issue's pull request is open at `hw`. After ProgressProof's fixture `sA`
-(`Witnesses/SettleAgain.lean` on b66fed97, `wA` the state after the event), whose tester failed `w` and moved on through
-its gate only because its work is on main: since the waiting rejoin takes such an attester (`Step.lean:500`,
-`OnMainRejoin.rejoins_waiting_on_main`), the tester here passes. -/
+evidence), `w`'s run open; the issue's pull request is open at `hw`. The state is `Witnesses/SettleAgain.lean`'s
+`preSpared` with `tAs`: the tester passes, so the waiting rejoin (`OnMainRejoin.rejoins_waiting_on_main`) spares it. -/
 def settleOnce : State :=
   { (default : State) with
     attests := true, tasks := [w0, u0, tA],
@@ -741,8 +741,8 @@ def settleFact : List Act := [.event passes]
 /-- The state the fact's close settles. -/
 def beforeSettle : State := runActs step settleOnce settleFact
 
-/-- The close's one pass of the settle of the attestations over that state (`settleFix`, `ProgressCloseLacking.lean`). -/
-def settledOnce : Stepping := settleAttestations { s := beforeSettle, effects := [], «at» := 5 }
+/-- One pass of the settle of the attestations over that state (`settlePass`). -/
+def settledOnce : Stepping := settlePass { s := beforeSettle, effects := [], «at» := 5 }
 
 /-- The fact's result. -/
 def settleResult : State := factOf step settleOnce settleFact 5 [] []
@@ -750,24 +750,23 @@ def settleResult : State := factOf step settleOnce settleFact 5 [] []
 /-- `u` needs `w`, `t` needs `u`. -/
 def rankA (x : String) : Nat := if x = "w" then 0 else if x = "u" then 1 else 2
 
-/-- **Stall: the close's settle leaves a state one more attestation settle pass would change** (the classification's
-row "Settle fixpoint"; after-cutover PR: settle fixpoint, `infra-6532/settle-fixpoint`). The fact: the issue's own pull
-request's event moves `w` on (its implementer's row at the pull request's head): `w` passed. The close's one pass of
-the settle of the attestations (`settleAttestations`, `Step.lean:469-509`) finishes before it moves: `t`'s finish
-waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to passed. So `t` passed with its
-attestation complete, which one more settle makes done, while the close leaves it passed. `u` and `w` stand on main, so
-`t` waits for no task, and its read stands, so it has no next move. With the fixpoint (`Witnesses/SettleAgain.lean` on
-b66fed97) the same close makes `t` done. -/
-theorem settleFixpoint_stalls :
-    Stalls settleOnce settleFact 5 [] [] tA ∧ Inv settleResult ∧ Kept settleResult ∧ Close.SettleUnfixed settledOnce ∧
-      ((settleAttestations settledOnce).s.tasks.getD 2 default).state = TaskDone ∧
-      (settledOnce.s.tasks.getD 2 default).state = TaskPassed := by
-  refine ⟨⟨by inv_dec rankA, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩,
-    by unfold settleResult; inv_dec rankA, by decide +kernel, by unfold Close.SettleUnfixed; decide +kernel,
-    by decide +kernel, by decide +kernel⟩
-  · simp only [settleFact, FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · exact stuck_of (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+/-- **The one-pass fault of the close's settle.** The fact: the issue's own pull request's event moves `w` on (its
+implementer's row at the pull request's head): `w` passed. One pass of the settle of the attestations (`settlePass`)
+finishes before it moves: `t`'s finish waits for `u`, which then moves on (its tester's pass of `w` at `w`'s head) to
+passed. So one pass leaves `t` passed with its attestation complete (`settledOnce`), and the next pass changes the
+tasks. The copy's settle repeats its pass until a pass changes nothing, so it makes `t` done, and so does the fact's
+close (`settleResult`). -/
+theorem settleFixpoint_onePass :
+    Inv settleOnce ∧ Kept settleOnce ∧ FactActs step 5 [] [] settleOnce [] settleFact ∧ Inv settleResult ∧
+      Kept settleResult ∧ (settledOnce.s.tasks.getD 2 default).state = TaskPassed ∧
+      SettleAttest.AttestationComplete settledOnce.s (settledOnce.s.tasks.getD 2 default) ∧
+      (settlePass settledOnce).s.tasks ≠ settledOnce.s.tasks ∧
+      ((settleAttestations { s := beforeSettle, effects := [], «at» := 5 }).s.tasks.getD 2 default).state = TaskDone ∧
+      (settleResult.tasks.getD 2 default).state = TaskDone := by
+  refine ⟨by inv_dec rankA, by decide +kernel, ?_, by unfold settleResult; inv_dec rankA, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  simp only [settleFact, FactActs, ActsOK, CloseOK]
+  decide +kernel
 
 /-! ## A re-admission that carries a running task (row: p-guarantee-reach PR-9) -/
 
@@ -957,9 +956,9 @@ info: 'Workflow.Progress.Stalls.headsUnrecorded_stalls' depends on axioms: [prop
 /-- info: 'Workflow.Progress.Stalls.reviewRound_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reviewRound_stalls
 /--
-info: 'Workflow.Progress.Stalls.settleFixpoint_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Stalls.settleFixpoint_onePass' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms settleFixpoint_stalls
+#guard_msgs in #print axioms settleFixpoint_onePass
 /-- info: 'Workflow.Progress.Stalls.readmit_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms readmit_stalls
 /--

@@ -12,7 +12,7 @@ stand (the skip in the core's `settleAttestations`, `core/workflow/attest.go`). 
 and was rejected (`RejoinsWaiting`) cannot apply: `x` has no report of its own, and its reviewer's start was the one
 held behind the join. LEGION ruled option (a): once its inputs pass again, the settle rejoins a task that waits for
 attestation before its first join: no joined head, and no run of its own at its first attesting place
-(`RejoinsUnjoined`, `Step.lean`'s `settleAttestations`). Its step never started, so its join is carried: the start its
+(`RejoinsUnjoined`, `Step.lean`'s `settlePass`). Its step never started, so its join is carried: the start its
 first join kept stands for the new one. It does not change what a rejection does to the waiting task.
 
 - `UnjoinedIn p`: the rule over a pass `p`. The copy's pass keeps it (`unjoined_in`, from `SettleAttest.settle_rule`).
@@ -44,7 +44,7 @@ def UnjoinedIn (p : Stepping → Stepping) : Prop :=
         ∃ m, (p st).effects = st.effects ++ m ∧ AsksJoin (st.s.tasks.getD j default) m
 
 /-- The copy's pass keeps the rule. -/
-theorem unjoined_in : UnjoinedIn settleAttestations := by
+theorem unjoined_in : UnjoinedIn settlePass := by
   intro st hN ha hl j hj hR hok
   obtain ⟨m, hm, hrule⟩ := settle_rule st hN ha hl
   obtain ⟨h1, h2⟩ := (hrule j hj).2.1 (Rejoins.unjoined hR) hok
@@ -129,20 +129,20 @@ rejoins `x`: at its review (place 1), running, waiting for its join at attempt 2
 asked. -/
 theorem fj_rejoins :
     RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) ∧
-    (settleAttestations fjCase).s.tasks.getD 1 default = Rejoined (fjCase.s.tasks.getD 1 default) ∧
-    (∃ m, (settleAttestations fjCase).effects = fjCase.effects ++ m ∧ AsksJoin (fjCase.s.tasks.getD 1 default) m) ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).«at» = 1 ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).state = TaskRunning ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).wait = WaitJoin ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
-    ((settleAttestations fjCase).s.tasks.getD 1 default).pass = 1 := by
+    (settlePass fjCase).s.tasks.getD 1 default = Rejoined (fjCase.s.tasks.getD 1 default) ∧
+    (∃ m, (settlePass fjCase).effects = fjCase.effects ++ m ∧ AsksJoin (fjCase.s.tasks.getD 1 default) m) ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).«at» = 1 ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).state = TaskRunning ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).wait = WaitJoin ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
+    ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by
   have hR : RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) := by decide +kernel
   obtain ⟨h1, h2⟩ := unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)
   refine ⟨hR, h1, h2, ?_⟩
   rw [h1]
   decide +kernel
 
-/-- The whole settle, Go's `Settle` event (`settle`: the pass, then the run end, the held retros' release, the carried
+/-- The `Settle` event (`settle`: the repeated pass, then the run end, the held retros' release, the carried
 joins and the lacking returns), leaves `x` rejoined the same way, its join asked and carried, and no join of `x` that
 is not carried. -/
 theorem fj_settle_rejoins :
@@ -162,7 +162,7 @@ theorem fj_settle_rejoins :
 and the pass and the whole settle leave it waiting for its attestation as it was. -/
 theorem joined_waits :
     ¬ RejoinsUnjoined joinedCase.s (joinedCase.s.tasks.getD 1 default) ∧
-    (settleAttestations joinedCase).s.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
+    (settlePass joinedCase).s.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
     (settle joinedCase.s joinedCase.«at»).1.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
     ((settle joinedCase.s joinedCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel
@@ -172,7 +172,7 @@ in no case of the rule's new clause, and the pass and the whole settle leave it 
 was. -/
 theorem ran_waits :
     ¬ RejoinsUnjoined ranCase.s (ranCase.s.tasks.getD 1 default) ∧
-    (settleAttestations ranCase).s.tasks.getD 1 default = ranCase.s.tasks.getD 1 default ∧
+    (settlePass ranCase).s.tasks.getD 1 default = ranCase.s.tasks.getD 1 default ∧
     (settle ranCase.s ranCase.«at»).1.tasks.getD 1 default = ranCase.s.tasks.getD 1 default ∧
     ((settle ranCase.s ranCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel
@@ -182,7 +182,7 @@ ready, and the pass and the whole settle leave `x` waiting for its attestation a
 theorem not_ready_waits :
     ¬ JoinReady returnedCase.s (returnedCase.s.tasks.getD 1 default) ∧
     ¬ RejoinsUnjoined returnedCase.s (returnedCase.s.tasks.getD 1 default) ∧
-    (settleAttestations returnedCase).s.tasks.getD 1 default = returnedCase.s.tasks.getD 1 default ∧
+    (settlePass returnedCase).s.tasks.getD 1 default = returnedCase.s.tasks.getD 1 default ∧
     (settle returnedCase.s returnedCase.«at»).1.tasks.getD 1 default = returnedCase.s.tasks.getD 1 default ∧
     ((settle returnedCase.s returnedCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel
