@@ -4629,7 +4629,10 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 // clock made ctx. ctx must report a deadline: the publish's confirmation reads ctx.Deadline() and
 // takes a context that reports none as a window already spent (publishConfirmed, windowSpent),
 // so a context a fake made, which keeps its deadline to itself, is passed shown one
-// (clock.WithShownDeadline). ctx must stay live until Wait returns.
+// (clock.WithShownDeadline). ctx must stay live until Wait returns. A ctx marked as made under a
+// lock of its caller's (WithLockHeld) is admitted as every request under it is (connForRequest):
+// a forward made while the connection is down sends nothing and answers the loss at once, unsent,
+// rather than wait for the connection with that lock held.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
 	if err != nil {
@@ -4640,7 +4643,8 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
+// msgID, with its reply inbox subscribed first, once the connection admits it as it admits a
+// request (connForRequest).
 func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -4652,7 +4656,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	watch, read := c.watchConnectionWithin(ctx)
