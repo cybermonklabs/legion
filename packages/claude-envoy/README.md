@@ -632,7 +632,7 @@ After A unloads, every observed plugin process, including standbys, must exit wi
 its `SessionEnd` hook, before teardown stops any process.
 The `stopped` case runs four times on each version, and all four runs must pass: each of two orders once as it is and once Held.
 The After-the-owner order starts B only after A's first turn ends and an owner entry is published.
-The Together order starts B before A's first prompt and gives both first prompts at once; B's `thread/start` waits, until the row's guard, for A's plugin server to launch, and the prompts wait up to ten seconds for both threads' plugin servers to publish live entries.
+The Together order starts B before A's first prompt and gives both first prompts at once; B's `thread/start` waits for A's plugin server to launch, and the prompts wait for both threads' plugin servers to publish live entries, each until the row's guard.
 On 0.172.0, 0.173.0 and 0.174.0 its threads turn Codex's `mcp_lazy_stdio_startup` off, so that each starts its own plugin server: under that feature, on by default, Codex starts no server for a thread whose plugin tools are already in the tool cache that every thread of the app server shares, so B would start none if A's server had already listed its tools.
 A Held run builds the plugin with one change of the test's own: each separate standby (`--codex-standby`) waits until the shared app server has exited before it does anything else, and the run says so before its threads start.
 Each run then runs `codex app-server daemon stop`.
