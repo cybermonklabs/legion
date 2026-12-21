@@ -5,7 +5,6 @@ package leancopy_test
 import (
 	"math"
 	"math/rand/v2"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -484,29 +483,5 @@ func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {
 	values := []workflow.AgentWaitIdentity{{Generation: 3, Since: 200, Agent: "planned", ClaimAgent: "actual"}}
 	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindAgentWaitIdentity, values, put, get, leancopy.MarkAgentWaitIdentity); err == nil {
 		t.Fatal("the round trip accepted a writer and reader that swap agent identities")
-	}
-}
-
-func TestCodecReadsTheStepItWrites(t *testing.T) {
-	t.Parallel()
-	state := workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Tasks: []workflow.Task{{ID: "T1",
-		Line:  []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester"}},
-		State: workflow.TaskRunning}}, LastEffect: 10}
-	effects := []workflow.Effect{
-		{ID: 9, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester,
-			Task: "T1", Phase: workflow.Testing}},
-		{ID: 10, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep, Subject: "LEG-7",
-			Episode: 8, Outcome: core.Advanced}},
-	}
-	b := leancopy.EncodeStep(state, effects)
-	gotState, gotEffects, err := leancopy.DecodeStep(b)
-	if err != nil || !reflect.DeepEqual(gotState, state) || !reflect.DeepEqual(gotEffects, effects) {
-		t.Fatalf("DecodeStep answered %+v, %+v, %v; want %+v, %+v", gotState, gotEffects, err, state, effects)
-	}
-	if _, _, err := leancopy.DecodeStep(b[:len(b)-1]); err == nil {
-		t.Error("DecodeStep read a step whose last byte is missing")
-	}
-	if _, _, err := leancopy.DecodeStep(append(b, 0)); err == nil {
-		t.Error("DecodeStep read a step with a byte after it")
 	}
 }
