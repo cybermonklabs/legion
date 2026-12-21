@@ -109,3 +109,9 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
     ],
 )
+
+# The dispatch-fence model's code, which //tests/models reads to validate the manifest.
+exports_files(
+    ["fence.go"],
+    visibility = ["//tests/models:__pkg__"],
+)
