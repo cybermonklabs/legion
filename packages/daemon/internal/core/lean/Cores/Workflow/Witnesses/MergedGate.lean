@@ -198,6 +198,16 @@ def coReadGate (readsB : Bool) (evidence : List Attestation) : Stepping :=
       evidence },
     effects := [], «at» := 100 }
 
+/-- A is both a merging task and an implementation input of T and C. -/
+theorem merging_input_reached :
+    let s := (coReadGate false []).s
+    let a := s.tasks.getD 0 default
+    let c := s.tasks.getD 2 default
+    let t := s.tasks.getD 4 default
+    merges a = true ∧ a.id ∈ c.needs ∧ a.id ∈ t.needs ∧
+      a.id ∈ implementationInputs s.tasks c ∧ a.id ∈ implementationInputs s.tasks t := by
+  decide +kernel
+
 /-- The gate can open while C and U still have no step. -/
 theorem co_read_does_not_hold_a :
     (mergeAttested (coReadGate false (coReadEvidence "ha")) 0).1 = true := by

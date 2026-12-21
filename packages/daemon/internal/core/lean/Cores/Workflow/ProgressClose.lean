@@ -751,6 +751,21 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
 
 /-! ## The guarantee from the result -/
 
+/-- A next move can use a blocker of lower rank when that blocker's move supplies its own. -/
+theorem progressing_of_ranked_blockers {reaches : Notice → Prop} {s : State} (rank : Task → Nat)
+    (escape : ∀ t, OpenTask s t → NextMove reaches s t ∨
+      ∃ u, OpenTask s u ∧ rank u < rank t ∧ (NextMove reaches s u → NextMove reaches s t)) :
+    Progressing reaches s := by
+  intro _ t ht
+  suffices progress : ∀ n t, rank t = n → OpenTask s t → NextMove reaches s t from progress _ t rfl ht
+  intro n
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro current hn open_
+    rcases escape current open_ with move | ⟨u, openU, below, lift⟩
+    · exact move
+    · exact lift (ih (rank u) (hn ▸ below) u rfl openU)
+
 /-- **The reading of the close's result.** A state that keeps the invariant, holds none of the stalls #10082's copy
 leaves (`Excluded`), whose attesting tasks are settled (`AttestSettled`) and whose held starts' agents are held
 (`HeldBlocked`, what the close's last `AgentAvailable` leaves), has a next move for each of its open tasks, where each

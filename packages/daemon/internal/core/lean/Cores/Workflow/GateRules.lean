@@ -441,6 +441,18 @@ theorem gateAttestationsCovered_iff (s : State) (t : Task) :
       · exact covered a ha i hi step id input related
     · exact Or.inl (by simpa using step)
 
+/-- Missing gate evidence names a particular attester's step and a relevant input. -/
+theorem gate_uncovered_of_false {s : State} {t : Task} (h : gateAttestationsCovered s t = false) :
+    ∃ a ∈ s.tasks, ∃ i < a.line.length, ∃ id ∈ attestedInputs s a (Int64.ofNat (i + 1)),
+      isStepPlace a (Int64.ofNat (i + 1)) = true ∧ reads s.tasks t.id id = true ∧
+      gateInputCovered s t a (Int64.ofNat (i + 1)) id = false := by
+  refine Classical.byContradiction fun noBlocker => ?_
+  have covered := (gateAttestationsCovered_iff s t).mpr (fun a ha i hi hp id hid hreads => by
+    cases failed : gateInputCovered s t a (Int64.ofNat (i + 1)) id
+    · exact False.elim (noBlocker ⟨a, ha, i, hi, id, hid, hp, hreads, failed⟩)
+    · rfl)
+  exact Bool.false_ne_true (h.symm.trans covered)
+
 /-- The copy's gate reads `GateOpen`: `mergeAttested` lets the pass through exactly where the gate opens. -/
 theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔ GateOpensAt st ti := by
   unfold mergeAttested GateOpensAt GateOpen GateAttestationComplete
@@ -465,7 +477,7 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       by_cases same : u.id = t.id
       · exact Or.inl (Or.inl same)
       · cases related : reads F.s.tasks t.id u.id
-        · exact Or.inr related
+        · exact Or.inr rfl
         · exact Or.inl (Or.inr (ready u hu same related))
     · rcases complete with on | ⟨head, needs, joined, covered, ancestry⟩
       · exact Or.inl on

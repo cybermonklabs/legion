@@ -730,9 +730,12 @@ def visitReads (tasks : List Task) («to» : String) : Nat → String → List S
 def reads (tasks : List Task) («from» «to» : String) : Bool :=
   (visitReads tasks «to» ((tasks.map fun u => u.needs.length).sum + 2) «from» []).1
 
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
 /-- A merging task waiting at its last passed step can supply that head to an attester. -/
 def gatedPassed (t : Task) : Bool :=
-  (t.line.any fun step => step.phase == Merging) && t.state == TaskRunning && t.wait == WaitAttestation &&
+  merges t && t.state == TaskRunning && t.wait == WaitAttestation &&
     isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
 
 /-- A gate checks evidence for an input only if the merging task reads that input.
@@ -896,9 +899,6 @@ def finishRounds : Nat → Stepping → Stepping
 
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
-
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
