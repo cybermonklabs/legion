@@ -303,9 +303,15 @@ go_test(
     deadline = 900,  # keep
     embed = [":legion_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # resources and cpu: what those builds hold, which Bazel would otherwise count as one test's
+    # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
+    # leg's `ci-leg: machine` line, 08:32:21Z), with margin; cpu:2 counts it as two of the leg's
+    # four CPUs.
     tags = [
+        "cpu:2",
         "no-sandbox",
         "requires-network",
+        "resources:memory:3000",
         "x86_64",
     ],  # keep
     deps = [

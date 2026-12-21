@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
 import {
   DELETED_POST_DELIVERY_ERROR,
-  DELIVERY_DUPLICATE_WINDOW_MS,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
 } from "@legion/contracts/dispatch-api-constants";
-import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import {
+  DELIVERY_DUPLICATE_WINDOW_MS,
+  NO_LIVE_SESSION,
+} from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
