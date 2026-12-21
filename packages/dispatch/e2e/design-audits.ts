@@ -110,8 +110,20 @@ export async function designFindings(
   audit: DesignAudit,
   verifyPhoneAgePress?: VerifyPhoneAgePress
 ): Promise<string[]> {
+  // Measure the boxes and collect their press points from the same rendered state.
   const findings = await page.evaluate(
-    ({ audit, controls, heights, iconSize, nothing, pressSquare, roots, scale, sizes, testPhoneAge }) => {
+    ({
+      audit,
+      controls,
+      heights,
+      iconSize,
+      nothing,
+      pressSquare,
+      roots,
+      scale,
+      sizes,
+      testPhoneAge,
+    }) => {
       const counts = new Map<string, number>();
       const presses: PhoneAgePress[] = [];
       const report = (line: string) => counts.set(line, (counts.get(line) ?? 0) + 1);

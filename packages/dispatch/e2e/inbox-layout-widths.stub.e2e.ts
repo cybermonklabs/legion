@@ -46,7 +46,7 @@ import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { countParses, readParseCounts, rewrittenParseCallSites } from "./parse-counting";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
-import { settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
 import { expect, type Locator, type Page, type TestInfo } from "./test";
 
@@ -1326,6 +1326,7 @@ async function expectCompactRows(
   touch: boolean,
   numbers: Record<string, number>
 ) {
+  // Compare all row positions and widths from the same rendered list.
   const drawn = await compactRowBoxes(page, phone);
   expect(drawn.rows.map((row) => row.id).sort(), `${at}: the listed row ids`).toEqual(
     rows.map((row) => row.id).sort()
@@ -1584,16 +1585,17 @@ async function expectWideActions(
       .toHaveCount(kind === "reply" ? 1 : 0);
     // The stacked card-head change puts Copy reference in the head's menu; the layout base
     // already owns a visible copy control in the head itself.
-    const direct = inboxPane(page)
-      .locator("header [data-copy-ref] button")
-      .filter({ visible: true });
-    if ((await direct.count()) > 0) {
-      await expect(direct.first(), `${kind}: the opened head offers Copy reference`).toBeVisible();
+    const head = inboxPane(page);
+    const direct = head.locator("header [data-copy-ref] button").filter({ visible: true }).first();
+    const more = head.getByRole("button", { name: /^(More|More actions)$/ }).first();
+    const copy = await settledState(`${kind}: the opened head's copy control`, [
+      ["direct", direct],
+      ["menu", more],
+    ]);
+    if (copy === "direct") {
+      await expect(direct, `${kind}: the opened head offers Copy reference`).toBeVisible();
     } else {
-      await inboxPane(page)
-        .getByRole("button", { name: /^(More|More actions)$/ })
-        .first()
-        .click();
+      await more.click();
       await expect(
         page.getByRole("menu").getByRole("menuitem", { name: /^Copy reference/ }),
         `${kind}: the opened head's menu offers Copy reference`
@@ -1821,7 +1823,8 @@ compact(
       verifyPhoneAgePress: async ({ row, x, y }) => {
         const hit = await page.evaluate(
           ({ x, y }) =>
-            document.elementFromPoint(x, y)
+            document
+              .elementFromPoint(x, y)
               ?.closest("[data-inbox-row-age]")
               ?.closest("[data-inbox-phone-row]")
               ?.closest("[data-inbox-row]")
@@ -1837,7 +1840,10 @@ compact(
         sharedPresses++;
       },
     });
-    expect(sharedPresses, "the Done fixture exercises the shared key and age hit area").toBeGreaterThan(0);
+    expect(
+      sharedPresses,
+      "the Done fixture exercises the shared key and age hit area"
+    ).toBeGreaterThan(0);
     await page.screenshot({ path: info.outputPath("done-rows-390.png") });
   }
 );

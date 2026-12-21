@@ -439,7 +439,7 @@ export function rowFaults(
   touch: boolean
 ): string[] {
   const faults: string[] = [];
-  const require = (ok: boolean, why: string) => {
+  const checkPart = (ok: boolean, why: string) => {
     if (!ok) faults.push(why);
   };
   const part = (name: keyof typeof PARTS) => row.measured.find((each) => each.name === name);
@@ -450,33 +450,34 @@ export function rowFaults(
   const text = part("text");
   const title = part("title");
   const approval = part("approval");
-  require(row.blockHeight ===
-    ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
-  require(key?.text === want.key, `the key or document name must read ${want.key ?? "nothing"}`);
-  require((status?.label ?? undefined) === want.status &&
-    (status === undefined ||
-      status.text ===
-        ""), `the icon must name ${want.status ?? "no status"} without drawing a status word`);
-  require(part("priority")?.text ===
-    want.priority, `the priority must read ${want.priority ?? "nothing"}`);
-  require(part("urgency")?.text ===
-    want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
-  require(
+  checkPart(row.blockHeight === ROW_HEIGHT, `the two-line block measures ${row.blockHeight} px, not 56`);
+  checkPart(key?.text === want.key, `the key or document name must read ${want.key ?? "nothing"}`);
+  checkPart(
+    (status?.label ?? undefined) === want.status && (status === undefined || status.text === ""),
+    `the icon must name ${want.status ?? "no status"} without drawing a status word`
+  );
+  checkPart(part("priority")?.text === want.priority, `the priority must read ${want.priority ?? "nothing"}`);
+  checkPart(part("urgency")?.text === want.urgency, `the urgency must read ${want.urgency ?? "nothing"}`);
+  checkPart(
     approval?.text === want.approval,
     `the approval mark must read ${want.approval ?? "nothing for a row with no gate"}`
   );
   if (approval !== undefined) {
-    require(approval.line === 2, "the approval mark is not on line two");
+    checkPart(approval.line === 2, "the approval mark is not on line two");
   }
-  require((part("age")?.text.length ?? 0) > 0, "the row draws no age");
+  checkPart((part("age")?.text.length ?? 0) > 0, "the row draws no age");
   for (const each of row.measured) {
-    require(each.left >= row.box.left - 0.5 &&
-      each.right <= row.box.right + 0.5, `${each.name} is outside the row`);
+    checkPart(
+      each.left >= row.box.left - 0.5 && each.right <= row.box.right + 0.5,
+      `${each.name} is outside the row`
+    );
     const mayShorten =
       ["author", "text", "title"].includes(each.name) ||
       (each.name === "key" && want.kind === "document");
-    require(each.ink <= each.room + (mayShorten ? 0 : 1) ||
-      (mayShorten && each.ellipsis), `${each.name} is cut without a permitted ellipsis`);
+    checkPart(
+      each.ink <= each.room + (mayShorten ? 0 : 1) || (mayShorten && each.ellipsis),
+      `${each.name} is cut without a permitted ellipsis`
+    );
   }
   const order = (line: number, wanted: (keyof typeof PARTS)[]) => {
     const actual = row.measured
@@ -484,61 +485,61 @@ export function rowFaults(
       .sort((a, b) => a.left - b.left)
       .map((each) => each.name);
     const used = wanted.filter((name) => part(name) !== undefined);
-    require(actual.join() ===
-      used.join(), `line ${line} draws ${actual.join(", ")} instead of ${used.join(", ")}`);
+    checkPart(
+      actual.join() === used.join(),
+      `line ${line} draws ${actual.join(", ")} instead of ${used.join(", ")}`
+    );
   };
   order(2, ["approval", "text", "age"]);
   if (want.kind === "document") {
-    require(key !== undefined &&
-      key.right - key.left >= 63.5, "the document name has less than 64 px");
+    checkPart(key !== undefined && key.right - key.left >= 63.5, "the document name has less than 64 px");
   }
   const omitted = (line: string) =>
     row.shortens.some((item) => item.line === line && item.room < 40);
   if (!omitted("two")) {
-    require(text !== undefined &&
-      text.height <= 20.5 &&
-      text.text.includes(
-        want.text.slice(0, 24)
-      ), "line two does not show one line of the item's own first text");
-    require(text !== undefined &&
-      !text.text.includes(
-        "This second line must not be shown."
-      ), "line two repeats the rest of the reply");
+    checkPart(
+      text !== undefined && text.height <= 20.5 && text.text.includes(want.text.slice(0, 24)),
+      "line two does not show one line of the item's own first text"
+    );
+    checkPart(
+      text !== undefined && !text.text.includes("This second line must not be shown."),
+      "line two repeats the rest of the reply"
+    );
   }
   if (phone) {
     order(1, ["check", "author", "status", "key", "priority", "urgency"]);
-    require(check !== undefined &&
-      (check.label?.startsWith("Select ") ?? false), "no Select checkbox");
-    require(part("author")?.text ===
-      (want.author ?? THREAD_SESSION.title), "the row does not show who wrote it");
-    require(row.buttons.length === 0, `the phone row holds a button: ${row.buttons.join(", ")}`);
-    require(row.chips.length ===
-      0, `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`);
+    checkPart(check !== undefined && (check.label?.startsWith("Select ") ?? false), "no Select checkbox");
+    checkPart(
+      part("author")?.text === (want.author ?? THREAD_SESSION.title),
+      "the row does not show who wrote it"
+    );
+    checkPart(row.buttons.length === 0, `the phone row holds a button: ${row.buttons.join(", ")}`);
+    checkPart(row.chips.length === 0, `the phone row holds a chip, pill or badge: ${row.chips.join(", ")}`);
   } else {
     order(1, ["unread", "status", "key", "title", "priority", "urgency"]);
-    require(avatar !== undefined && Boolean(avatar.label), "the writer's avatar has no kind badge");
+    checkPart(avatar !== undefined && Boolean(avatar.label), "the writer's avatar has no kind badge");
     if (touch)
-      require(check?.painted === true &&
-        avatar !== undefined &&
-        check.right <= avatar.left + 0.5, "the touch checkbox does not stand before the avatar");
+      checkPart(
+        check?.painted === true && avatar !== undefined && check.right <= avatar.left + 0.5,
+        "the touch checkbox does not stand before the avatar"
+      );
     if (want.kind === "reply" || want.kind === "agent") {
-      require(part("unread") !== undefined, "the unread thread has no unread mark");
+      checkPart(part("unread") !== undefined, "the unread thread has no unread mark");
     }
     if (want.title !== undefined && !omitted("one")) {
       const expected = want.kind === "reply" ? want.title.slice(0, 18) : want.title.slice(0, 24);
-      require(title?.text.includes(expected) ===
-        true, "line one does not show the title or subject");
+      checkPart(title?.text.includes(expected) === true, "line one does not show the title or subject");
     }
     const moved = row.buttons.filter((name) =>
       /^(Dismiss|Copy reference|Move to Inbox)/.test(name)
     );
-    require(moved.length === 0, `the waiting row still holds ${moved.join(", ")}`);
+    checkPart(moved.length === 0, `the waiting row still holds ${moved.join(", ")}`);
     for (const item of row.shortens) {
       const seen = item.line === "one" ? title : text;
       if (item.room < 39.5)
-        require(seen === undefined, `line ${item.line} draws its text in less than 40 px`);
+        checkPart(seen === undefined, `line ${item.line} draws its text in less than 40 px`);
       if (item.room > 40.5)
-        require(seen !== undefined, `line ${item.line} omits its text with room to show it`);
+        checkPart(seen !== undefined, `line ${item.line} omits its text with room to show it`);
     }
   }
   return faults;

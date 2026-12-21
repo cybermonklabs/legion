@@ -128,8 +128,8 @@ const agreeOf = (item: Locator) => item.locator("button[data-done-agree]");
 const changeOf = (item: Locator) => item.locator("button[data-done-change]");
 const reasonOf = (item: Locator) => item.locator("[data-done-unchangeable]");
 const actLineOf = (item: Locator) => item.locator("[data-done-act-line]");
-/** The time a row's head draws: for an answered ask, the reader's newest act on it. */
-const actedOf = (item: Locator) => item.locator("[data-inbox-row-head] > time");
+/** The time line two draws: for an answered ask, the reader's newest act on it. */
+const actedOf = (item: Locator) => item.locator("[data-inbox-row-age] time");
 
 /** The card an answered ask opens in the reading column, or in the reading view below the split
  *  width. */
@@ -994,6 +994,7 @@ function censusOf(page: Page, seed: Census): CensusAction[] {
       return;
     }
     const item = row(page, id);
+    // Inspect the virtual window now to decide whether to walk it to reach this row.
     if ((await item.count()) === 0) await showDoneRow(page, id);
     const block = item.locator("[data-inbox-phone-row]");
     if (hit === "age") await expect(block).toHaveCSS("height", "56px");
@@ -1688,9 +1689,7 @@ async function census(browser: Browser, size: Size, testInfo: TestInfo): Promise
         } catch (error) {
           const why = error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
           missing.push(`${item.id} ${item.action} (main: ${item.main}): ${why}`);
-          lines.push(
-            `MISSING  ${item.id}  ${item.action}  (main: ${item.main})\n${String(error)}`
-          );
+          lines.push(`MISSING  ${item.id}  ${item.action}  (main: ${item.main})\n${String(error)}`);
         }
       });
     }

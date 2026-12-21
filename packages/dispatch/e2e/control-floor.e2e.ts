@@ -167,13 +167,14 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
 test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const seed = await seedFloor();
   const width = testInfo.project.name === "iphone" ? 390 : 1024;
-  const other = width === 1024
-    ? await createAsk(
-        seed.key,
-        { question: "Which row is open before the tap?" },
-        { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
-      )
-    : undefined;
+  const other =
+    width === 1024
+      ? await createAsk(
+          seed.key,
+          { question: "Which row is open before the tap?" },
+          { actor: { id: "e2e-control-floor", kind: "session" }, as: "agent" }
+        )
+      : undefined;
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
