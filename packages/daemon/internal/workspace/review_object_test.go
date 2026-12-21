@@ -1515,3 +1515,85 @@ func TestReviewPreparationFillsOnlyThePinnedSnapshotsOfABloblessClone(t *testing
 		t.Fatal("the review fetch changed refs or the working copy")
 	}
 }
+
+func TestReviewRebaseDoesNotResendWarmFilesForOneColdBlob(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	warm := make([]byte, 4<<20)
+	// Make the unchanged file hard to compress, so sending it is visible on the wire.
+	var x uint64 = 0x123456789abcdef
+	for i := range warm {
+		x ^= x << 13
+		x ^= x >> 7
+		x ^= x << 17
+		warm[i] = byte(x)
+	}
+	base := f.commit("base", map[string]string{"unchanged.bin": string(warm), "notes.txt": "initial notes\n"})
+	head := f.commit("head", map[string]string{"notes.txt": "new notes\n"})
+	headTree := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+"^{tree}")
+	cold := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":notes.txt")
+	unchanged := f.fixture.Run(f.ws.Clone, f.git, "rev-parse", head+":unchanged.bin")
+	f.fixture.Run(f.ws.Clone, f.git, "config", "uploadpack.allowFilter", "true")
+	f.fixture.Run(f.ws.Clone, f.git, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	fetchBytes := func(label, filter, want string, direct bool) int64 {
+		t.Helper()
+		ws, err := Location(t.TempDir(), f.ws.Repo, "LEGION-2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(ws.Clone), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f.fixture.Run(f.root, f.git, "clone", "--quiet", "--no-checkout", "--filter="+filter, "file://"+f.ws.Clone, ws.Clone)
+		f.fixture.Run(ws.Clone, f.git, "worktree", "add", "--detach", ws.Dir, base)
+		offline := f.fixture.With("GIT_NO_LAZY_FETCH=1")
+		offline.Run(ws.Clone, f.git, "cat-file", "-e", unchanged)
+		if _, err := offline.Try(ws.Clone, f.git, "cat-file", "-e", cold); err == nil {
+			t.Fatal("the changed blob is already present before the fetch")
+		}
+		_, treeErr := offline.Try(ws.Clone, f.git, "cat-file", "-e", headTree)
+		if (treeErr != nil) != (filter == "tree:0") {
+			t.Fatalf("%s: unexpected head tree presence before repair: %v", label, treeErr)
+		}
+		traceDir := t.TempDir()
+		packets, pack := filepath.Join(traceDir, "packets"), filepath.Join(traceDir, "wire.pack")
+		capture := f.fixture.With("GIT_TRACE_PACKET="+packets, "GIT_TRACE_PACKFILE="+pack)
+		if direct {
+			capture.Run(ws.Clone, f.git, "-c", "fetch.negotiationAlgorithm=noop", "fetch",
+				"--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--", "origin", cold)
+		} else {
+			run := NewRunnerIn(procgroup.NoReaper, capture.Env, CommandTimeout, map[string]string{"git": f.git})
+			origin := ReviewOrigin{URL: f.ws.Clone, credential: func() (remote, error) { return remote{}, nil }}
+			if err := PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, origin); err != nil {
+				t.Fatal(err)
+			}
+		}
+		offline.Run(ws.Clone, f.git, "cat-file", "-e", cold)
+		sent, err := os.Stat(pack)
+		if err != nil || sent.Size() == 0 {
+			t.Fatalf("%s: no wire pack: %v", label, err)
+		}
+		wire, err := os.ReadFile(packets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d bytes on the wire", label, sent.Size())
+		if n := bytes.Count(wire, []byte("> command=fetch\n")); n != 1 {
+			t.Errorf("%s: sent %d fetch requests, want one", label, n)
+		}
+		if !bytes.Contains(wire, []byte("> want "+want+"\n")) {
+			t.Errorf("%s: the fetch did not request %s", label, want)
+		}
+		return sent.Size()
+	}
+
+	direct := fetchBytes("stock Git", "blob:none", cold, true)
+	if direct >= 1<<10 {
+		t.Fatalf("the exact-blob control received %d bytes for the 10-byte file, want less than 1 KiB", direct)
+	}
+	if repair := fetchBytes("cold blob", "blob:none", cold, false); repair > direct+(1<<10) {
+		t.Errorf("snapshot repair received %d bytes; the exact-blob control used %d bytes", repair, direct)
+	}
+	fetchBytes("cold tree", "tree:0", head, false)
+}

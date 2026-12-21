@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -144,12 +145,23 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 	var repaired map[string]bool
 	var repairTip string
 	checkedRepairTip := false
+	checkedColdBlobs := false
 	repairDepth := 16
 	for {
 		err := store.verifyReviewSnapshots(ctx, base, head)
 		var incomplete *reviewIncompleteObjects
 		if !errors.As(err, &incomplete) || ctx.Err() != nil {
 			return err
+		}
+		if !checkedColdBlobs && errors.Is(err, errIncompleteReviewSnapshot) && !origin.IsZero() && store.hasPromisorPacks() {
+			checkedColdBlobs = true
+			fetched, err := store.fetchColdReviewBlobs(ctx, origin, incomplete.ids)
+			if err != nil {
+				return err
+			}
+			if fetched {
+				continue
+			}
 		}
 		if repaired == nil {
 			repaired = make(map[string]bool)
@@ -172,7 +184,7 @@ func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, 
 				return err
 			}
 			repairDepth = min(repairDepth*2, reviewLimits.readObjects)
-		} else if err := store.fetchCommits(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
+		} else if err := store.fetchReviewObjects(ctx, origin, reviewFetch{ids: incomplete.ids, depth: 1, refetch: true}); err != nil {
 			return err
 		}
 	}
@@ -230,6 +242,32 @@ func (store *reviewObjectStore) checkReviewSnapshots(ctx context.Context, tips [
 	return result, answered(args, result, err)
 }
 
+// A snapshot whose trees are present can be filled without resending any warm blobs.
+// A missing tree may conceal other missing objects, so leave it to the bounded commit repair.
+func (store *reviewObjectStore) fetchColdReviewBlobs(ctx context.Context, origin ReviewOrigin, tips []string) (bool, error) {
+	walk := []string{"rev-list", "--quiet", "--objects", "--no-object-names", "--no-walk"}
+	trees, err := store.gitRun(ctx, store.objects, "", slices.Concat(walk, []string{"--filter=blob:none"}, tips, []string{"--"})...)
+	if err != nil || trees.ExitCode != 0 {
+		return false, err
+	}
+	missing, err := store.gitRunBounded(ctx, store.objects, "", int64(reviewLimits.readObjects)*42,
+		slices.Concat(walk, []string{"--missing=print"}, tips, []string{"--"})...)
+	if err != nil || missing.ExitCode != 0 || len(missing.stdoutBytes) == 0 {
+		return false, err
+	}
+	var stdin strings.Builder
+	stdin.Grow(len(missing.stdoutBytes))
+	for line := range bytes.Lines(missing.stdoutBytes) {
+		id, marked := bytes.CutPrefix(bytes.TrimSuffix(line, []byte{'\n'}), []byte{'?'})
+		if !marked || !reviewround.IsHead(string(id)) {
+			return false, errors.New("Git listed an invalid missing review object")
+		}
+		stdin.Write(id)
+		stdin.WriteByte('\n')
+	}
+	return true, store.fetchReviewObjects(ctx, origin, reviewFetch{stdin: stdin.String()})
+}
+
 func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned string) (string, error) {
 	for i := range 2 {
 		id := pinned
@@ -257,7 +295,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 }
 
 func (store *reviewObjectStore) fetchAbsentCommits(ctx context.Context, origin ReviewOrigin, ids []string, have string, depth int) error {
-	err := store.fetchCommits(ctx, origin, reviewFetch{ids: ids, have: have, depth: depth})
+	err := store.fetchReviewObjects(ctx, origin, reviewFetch{ids: ids, have: have, depth: depth})
 	var rejected *reviewNegotiatedFetchError
 	if !errors.As(err, &rejected) || ctx.Err() != nil {
 		return err
@@ -291,6 +329,7 @@ type reviewFetch struct {
 	have    string
 	depth   int
 	refetch bool
+	stdin   string
 }
 
 type reviewNegotiatedFetchError struct{ err error }
@@ -299,7 +338,7 @@ func (e *reviewNegotiatedFetchError) Error() string { return e.err.Error() }
 func (e *reviewNegotiatedFetchError) Unwrap() error { return e.err }
 
 // The fetch uses the given credential and its own Git configuration, never the workspace's.
-func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
+func (store *reviewObjectStore) fetchReviewObjects(ctx context.Context, origin ReviewOrigin, fetch reviewFetch) error {
 	if origin.IsZero() {
 		return fmt.Errorf("review commits %s are missing and no fetch is configured", strings.Join(fetch.ids, ", "))
 	}
@@ -325,19 +364,28 @@ func (store *reviewObjectStore) fetchCommits(ctx context.Context, origin ReviewO
 	if fetch.refetch {
 		args = append(args, "--refetch")
 	}
-	args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	if fetch.stdin != "" {
+		args = append(args, "--stdin")
+	} else {
+		args = append(args, "--depth="+strconv.Itoa(fetch.depth))
+	}
 	if fetch.have != "" {
 		args = append(args, "--negotiation-tip="+fetch.have)
 	}
 	args = append(args, "--", origin.URL)
 	args = append(args, fetch.ids...)
 	env := slices.Concat(store.env(store.objects), []string{"GIT_ALLOW_PROTOCOL=" + protocol}, cred.env)
-	result, runErr := runCommandTimeout(ctx, store.run, args, env, store.metadata, CloneTimeout)
+	result, runErr := runBoundedCommand(ctx, store.run, Command{
+		Argv: args, Env: env, Dir: store.metadata, Timeout: CloneTimeout, Stdin: fetch.stdin,
+	})
 	if err := os.Remove(store.shallow); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear the review fetch boundary: %w", err)
 	}
 	result.Stderr = cred.scrub(result.Stderr)
 	if _, err := checkedResult(args, result, runErr); err != nil {
+		if fetch.stdin != "" {
+			return fmt.Errorf("fetch missing review snapshot blobs: %s", cred.scrub(err.Error()))
+		}
 		fetchErr := fmt.Errorf("fetch pinned review commits: %s", cred.scrub(err.Error()))
 		if fetch.have != "" && runErr == nil && !result.TimedOut && result.ExitCode != 0 {
 			return &reviewNegotiatedFetchError{fetchErr}
