@@ -142,8 +142,10 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     inner block's question, which is that option's content; a non-waiting block in an option is
 //     that option's content; a sub-item under an option is the option's.
 //   - A direct option stays one: the ask record lists only the direct items of the option list, so
-//     an option moved into a sub-list under another option of the same open block is refused, and
-//     one moved among the direct options stands.
+//     an option moved into a sub-list under another option of the same open block, by its
+//     paragraph or by its own list item, is refused, and so is a batch that moves the whole option
+//     list under one of its options; an option moved among the direct options stands, and so does a
+//     sub-item promoted to one.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
 	// shipped one before either is installed.
@@ -164,9 +166,10 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 	type row struct {
 		name, markdown string
 		states         map[string]string
-		// move is the text of the moved block, or of a block of the moved list where list is set.
+		// move is the text of the moved block; lift moves instead the nearest node of that type
+		// holding it, its list item or its list.
 		move   string
-		list   bool
+		lift   string
 		before string
 		// refused is the block the refusal names, "" for a move that stands.
 		refused string
@@ -181,15 +184,17 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			{name: "ask in ask, an inner option into the outer list", markdown: nested("ask", "ask"), states: bothOpen, move: "In: Target", before: "Outer: Kept", refused: "inner"},
 			{name: "ask in ask, the inner question moved out of both", markdown: nested("ask", "ask"), states: bothOpen, move: "Which shelf?", before: "Intro.", refused: "outer"},
 			{name: "ask in ask, the inner question's note moved within the inner block", markdown: nested("ask", "ask"), states: bothOpen, move: "Shelf note.", before: "Which shelf?"},
-			{name: "an open ask's option list moved out", markdown: flat("ask"), states: open, move: "Yes: Ship it", list: true, before: "Intro.", refused: "lists"},
+			{name: "an open ask's option list moved out", markdown: flat("ask"), states: open, move: "Yes: Ship it", lift: "bullet_list", before: "Intro.", refused: "lists"},
 			{name: "a sub-item of an option moved out", markdown: subList, states: open, move: "detail: B", before: "Intro.", refused: "lists"},
 			{name: "a sub-item of an option moved within it", markdown: subList, states: open, move: "detail: B", before: "detail: A"},
 			{name: "an option moved into a sub-list under another option", markdown: subList, states: open, move: "Hold: Wait", before: "detail: A", refused: "lists"},
+			{name: "an option moved by its own list item into a sub-list under another option", markdown: subList, states: open, move: "Hold: Wait", lift: "list_item", before: "detail: A", refused: "lists"},
 			{name: "an option moved among the direct options", markdown: subList, states: open, move: "Hold: Wait", before: "Yes: Ship it"},
+			{name: "a sub-item promoted to a direct option", markdown: subList, states: open, move: "detail: B", before: "Hold: Wait"},
 		}},
 		{name: "poll waits", schema: &pollWaits, waiting: []string{"poll"}, rows: []row{
 			{name: "an open poll's option moved out", markdown: flat("poll"), states: open, move: "Hold: Wait", before: "Intro.", refused: "lists"},
-			{name: "an open poll's option list moved out", markdown: flat("poll"), states: open, move: "Yes: Ship it", list: true, before: "Intro.", refused: "lists"},
+			{name: "an open poll's option list moved out", markdown: flat("poll"), states: open, move: "Yes: Ship it", lift: "bullet_list", before: "Intro.", refused: "lists"},
 			{name: "a poll with no state yet, its option moved out", markdown: flat("poll"), move: "Hold: Wait", before: "Intro.", refused: "lists"},
 			{name: "an answered poll's option moved out", markdown: flat("poll"), states: answered, move: "Hold: Wait", before: "Intro."},
 			{name: "a resolved poll's option moved out", markdown: flat("poll"), states: map[string]string{"lists": "resolved"}, move: "Hold: Wait", before: "Intro."},
@@ -232,14 +237,17 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 					pmdoc.AskOf(held).SetState(pmdoc.AskState(state))
 				}
 				moved := blockIDOfText(t, tree, row.move)
-				if row.list {
+				if row.lift != "" {
 					path, err := pmdoc.BlockPathOf(tree, moved)
 					if err != nil {
 						t.Fatalf("%s: %v", row.name, err)
 					}
-					at := slices.IndexFunc(path.Path, func(entry pmdoc.BlockPathEntry) bool { return entry.Type == "bullet_list" })
+					at := len(path.Path) - 1
+					for at >= 0 && path.Path[at].Type != row.lift {
+						at--
+					}
 					if at < 0 || path.Path[at].ID == "" {
-						t.Fatalf("%s: no list with an id holds %q", row.name, row.move)
+						t.Fatalf("%s: no %s with an id holds %q", row.name, row.lift, row.move)
 					}
 					moved = path.Path[at].ID
 				}
@@ -254,6 +262,42 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 			}
 		})
 	}
+	// A batch can keep the owner at each move and still take its direct options away: the second
+	// question paragraph retyped to a callout, Beta's sub-list moved before it, into the ask, then
+	// the whole option list moved under that sub-list's first item, which leaves the ask only the
+	// sub-list's items as options.
+	t.Run("the option list moved under one of its own sub-items in a batch", func(t *testing.T) {
+		tree, err := parseInput("Intro.\n\n:::ask{#lists urgency=\"med\" multiple=\"false\"}\nQuestion one.\n\nQuestion two.\n\n- Alpha: Keep\n- Beta: Keep\n\n  - detail: A\n  - detail: B\n- Gamma: Drop\n:::\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pmdoc.AskOf(typedBlockWithID(tree, "lists")).SetState(pmdoc.AskStateOpen)
+		detail := blockIDOfText(t, tree, "detail: A")
+		path, err := pmdoc.BlockPathOf(tree, detail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lists []string
+		for _, entry := range path.Path {
+			if entry.Type == "bullet_list" {
+				lists = append(lists, entry.ID)
+			}
+		}
+		if len(lists) != 2 {
+			t.Fatalf("detail: A stands in lists %q, want the option list and Beta's sub-list", lists)
+		}
+		question := blockIDOfText(t, tree, "Question two.")
+		_, err = applyOperations(tree, []model.EditOp{
+			{Op: "retype", Block: question, Type: "callout", Attributes: map[string]any{"kind": "warning"}},
+			{Op: "move", Block: lists[1], Before: "block:" + question},
+			{Op: "move", Block: lists[0], After: "block:" + detail},
+			{Op: "move", Block: question, Before: "Intro."},
+		})
+		var invalid *ErrInvalidOp
+		if !errors.As(err, &invalid) || !strings.Contains(err.Error(), "operation 2:") || !strings.Contains(err.Error(), `open ask "lists"`) {
+			t.Fatalf("the batch answered %v, want its third operation refused naming the block lists", err)
+		}
+	})
 }
 
 // typedBlockWithID is the block of tree carrying id, whatever its type, or nil.
