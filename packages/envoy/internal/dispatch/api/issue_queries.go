@@ -2419,8 +2419,9 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 }
 
 // readIssueParts reads the caller's current project access and the issue's first parts in the
-// same batch. A missing issue and one outside the caller's view both answer pgx.ErrNoRows,
-// before the second batch resolves any of the first batch's items.
+// same batch at the present. At a cut it resolves present project access separately, before
+// sending the historical batch. A missing issue and one outside the caller's view both answer
+// pgx.ErrNoRows before the second batch resolves any of the first batch's items.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
@@ -2429,7 +2430,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 
 	first := &pgx.Batch{}
 	var viewer model.Viewer
-	if err := access.QueueResolve(first, who, &viewer); err != nil {
+	_, atCut := asof.CutFrom(ctx)
+	if atCut {
+		var err error
+		viewer, err = s.viewerOf(ctx, who)
+		if err != nil {
+			return issueRead{}, err
+		}
+	} else if err := access.QueueResolve(first, who, &viewer); err != nil {
 		return issueRead{}, err
 	}
 	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
@@ -2471,7 +2479,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
 	// no history and which the answer leaves out (issueAtTheCut).
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		// pull_request_heads keeps only each pull request's present state, so a read at a cut does
 		// not read it. An issue no pull request is attributed to answers no row, which the read

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,9 +23,8 @@ import (
 // /api/v2/issues/{key}?exclude=artifacts answers every member of GET /api/v2/issues/{key} except
 // artifacts byte for byte the same (last_seq and inherited priority/components among them), moves
 // last_seq by one when an event is appended, refuses the same credentials with the same status and
-// code, and answers 404 ISSUE_NOT_FOUND for an unknown key. Its database work is the issue row
-// statement and the external links statement with no children count (issueProgressLateral /
-// issues_parent_key).
+// code, and answers 404 ISSUE_NOT_FOUND for an unknown key. It reads project sight, the issue
+// row and external links in one trip, without counting children (issueProgressLateral).
 func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -204,16 +204,19 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		if resp.Code != http.StatusOK {
 			t.Fatalf("boot read %s: status=%d body=%s", child.Key, resp.Code, resp.Body.String())
 		}
-		if len(trips) != 1 || len(batched) != 2 {
-			t.Fatalf("boot read made %d round trips (%v) with %d batched statements (%v); want 1 batch of [row, external links]",
+		if len(trips) != 1 || len(batched) != 3 {
+			t.Fatalf("boot read made %d round trips (%v) with %d batched statements (%v); want 1 batch of [project sight, row, external links]",
 				len(trips), trips, len(batched), issueReadStatementNames(batched))
 		}
-		rowSQL, linksSQL := batched[0], batched[1]
+		if batched[0] != access.VisibleProjectsSQL {
+			t.Errorf("first statement was %v, want project sight", issueReadStatementNames(batched[:1]))
+		}
+		rowSQL, linksSQL := batched[1], batched[2]
 		if linksSQL != issueExternalLinksStatement {
-			t.Errorf("second statement was %v, want issueExternalLinksStatement", issueReadStatementNames([]string{linksSQL}))
+			t.Errorf("third statement was %v, want issueExternalLinksStatement", issueReadStatementNames([]string{linksSQL}))
 		}
 		if !strings.Contains(rowSQL, "from issues i") {
-			t.Errorf("first statement does not read the issue row: %v", issueReadStatementNames([]string{rowSQL}))
+			t.Errorf("second statement does not read the issue row: %v", issueReadStatementNames([]string{rowSQL}))
 		}
 		if strings.Contains(rowSQL, issueProgressLateral) ||
 			strings.Contains(rowSQL, "c.parent_key = i.key") ||
