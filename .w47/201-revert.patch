@@ -1,0 +1,35 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index f112dc9ac8..e46c1c12ae 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -29,7 +29,6 @@ import {
+   useQueryClient,
+ } from "@tanstack/react-query";
+ import {
+-  memo,
+   type ReactNode,
+   use,
+   useCallback,
+@@ -836,11 +835,9 @@ function LiveTurnNote({
+ 
+ /**
+  * What an Agent thread draws of the answer its body chose: the turns, the composer, and the line of
+- * a session the live list no longer holds. Drawn again only when a prop changes: a list answer that
+- * still leaves the root out changes none, and drawing the turns and the composer again for it would
+- * put the render of the next answer, which does change them, behind that work.
++ * a session the live list no longer holds.
+  */
+-const AgentThreadView = memo(function AgentThreadView({
++function AgentThreadView({
+   dataAt,
+   live,
+   markNewest,
+@@ -959,7 +956,7 @@ const AgentThreadView = memo(function AgentThreadView({
+       )}
+     </>
+   );
+-});
++}
+ 
+ /**
+  * A one-off message the reader sent an agent session, with every message under it: the reader's

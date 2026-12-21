@@ -1,0 +1,37 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index 0e32ebde88..a77c05f9e6 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -264,23 +264,16 @@ const drawnBlocks = new WeakSet<HTMLPreElement>();
+ 
+ /** Replaces `pre` with its drawn figure, moving `pre` itself into the source disclosure; with no
+  *  renderer (`unavailable`) it leaves `pre` as code. `key` is the source's key, under which an
+- *  opened disclosure is remembered and read back on a later paint of the same source. Where
+- *  `pre` carries an Inbox open's identifier (`isInboxOpenIdentifier`), the figure's own words, its
+- *  disclosure's summary and a refusal's reason, carry it too: they are what the reader sees in
+- *  place of the words `pre` showed. */
++ *  opened disclosure is remembered and read back on a later paint of the same source. */
+ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): void {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const marked = pre.getAttribute("elementtiming");
+-  // A caller's own mark outside an Inbox scope times only the text block it tagged.
+-  const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
+   const figure = document.createElement("figure");
+   figure.className = "dispatch-mermaid";
+   const details = document.createElement("details");
+   details.className = "dispatch-mermaid-source";
+   const summary = document.createElement("summary");
+   summary.textContent = "Mermaid source";
+-  if (timing !== null) summary.setAttribute("elementtiming", timing);
+   if ("svg" in drawn) {
+     const preview = document.createElement("div");
+     preview.className = "dispatch-mermaid-preview";
+@@ -304,7 +297,6 @@ function drawBlock(pre: HTMLPreElement, drawn: MermaidDrawing, key: string): voi
+     status.setAttribute("role", "status");
+     status.className = dangerText;
+     status.textContent = drawn.error;
+-    if (timing !== null) status.setAttribute("elementtiming", timing);
+     figure.append(status);
+     details.open = true;
+   }

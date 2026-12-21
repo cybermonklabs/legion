@@ -1,0 +1,58 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index abc1c71c53..12c37e4253 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -185,7 +185,7 @@ import { GROUP_PAGE, groupItems } from "./InboxGroups";
+ import { useInboxOpenTiming } from "./inbox-open-timing";
+ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+-import { cancelGatheredRowRead, dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
++import { cancelGatheredRowRead, startInboxRowRead } from "./inbox-row-reads";
+ import { matchesInboxSearch } from "./inbox-search";
+ import {
+   type AnsweredAsk,
+@@ -2246,10 +2246,7 @@ function InboxBody({
+     paneRef
+   );
+   const startOpen = (id: string, event: Event | undefined) => {
+-    if (id !== paneSelection.id) {
+-      dropStaleRowRead(queryClient, byId.get(id));
+-      cancelGatheredRowRead(queryClient, byId.get(id));
+-    }
++    if (id !== paneSelection.id) cancelGatheredRowRead(queryClient, byId.get(id));
+     const timing = startOpenTiming(id, event);
+     if (id === paneSelection.id) return;
+     const row = byId.get(id);
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index c7985c1cf4..4df569c112 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -182,28 +182,6 @@ function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+     : inboxCommentQuery(thread.thread_id).queryKey;
+ }
+ 
+-/** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
+- *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
+- *  The issue page reads the thread's owner list again when that event lands there, and that list
+- *  then holds the change, so drawing the stale read could show less than it. It runs before the
+- *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
+- *  timed read, which the open waits on. */
+-export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+-  if (row?.kind !== "thread" || row.thread.kind === "agent" || row.thread.kind === "ask") return;
+-  const queryKey = rowReadKey(row);
+-  if (queryKey === undefined) return;
+-  const query = client.getQueryCache().find({ exact: true, queryKey });
+-  if (
+-    query === undefined ||
+-    !query.state.isInvalidated ||
+-    query.state.fetchStatus !== "idle" ||
+-    query.getObserversCount() > 0
+-  ) {
+-    return;
+-  }
+-  client.getQueryCache().remove(query);
+-}
+-
+ /** Cancels the pressed thread's own read where a view on the page sent it in the page's reads and
+  *  it has not answered (`cancelGatheredFetch`): a document in the reading column reads there, held
+  *  while its first wave mounts, the threads of its decision blocks' footers and the comments and

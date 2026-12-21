@@ -1,0 +1,61 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index f112dc9ac8..f17cfbee50 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -110,7 +110,6 @@ import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+ import { EarlierReplies } from "../threads/EarlierReplies";
+ import { quoteInto } from "../threads/quote-reply";
+ import { QuotableText } from "../threads/SelectedWordsBar";
+-import { LaterReplies, useStagedReplies } from "../threads/staged-replies";
+ import { threadLayout, unreadWrites } from "../threads/thread-layout";
+ import { useThreadOrder } from "../threads/thread-order";
+ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+@@ -230,7 +229,6 @@ function ThreadTurnView({
+ function ThreadTurns({
+   composer,
+   composerWaits = false,
+-  dataAt,
+   markNewest,
+   openAtFirstUnread,
+   replies,
+@@ -310,14 +308,6 @@ function ThreadTurns({
+   // Every message is drawn and an unread one is never folded away, so it is on the page once the
+   // staging has drawn it.
+   const newestId = (replies.at(-1) ?? root)?.id;
+-  const later = useRef<HTMLDivElement>(null);
+-  const { drawn, finish } = useStagedReplies(
+-    shown,
+-    openAt === undefined ? undefined : firstUnreadId,
+-    threadId,
+-    dataAt,
+-    later
+-  );
+   const turnView = (turn: ThreadTurn): ReactNode => (
+     <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
+       <div ref={turn.id === newestId ? markNewest : undefined}>
+@@ -335,10 +325,7 @@ function ThreadTurns({
+   const fold = (
+     <EarlierReplies
+       count={folded.length}
+-      onToggle={() => {
+-        finish();
+-        setShowEarlier(!showEarlier);
+-      }}
++      onToggle={() => setShowEarlier(!showEarlier)}
+       open={showEarlier}
+       replies={(id) => (
+         <div className="space-y-2" id={id}>
+@@ -355,12 +342,7 @@ function ThreadTurns({
+     >
+       {root === undefined ? null : turnView(root)}
+       {composerFirst ? composer : fold}
+-      {shown.length === 0 ? null : (
+-        <>
+-          <div className="space-y-2">{drawn.map(turnView)}</div>
+-          <LaterReplies count={shown.length - drawn.length} place={later} />
+-        </>
+-      )}
++      {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}
+       {composerFirst ? fold : composer}
+     </div>
+   );

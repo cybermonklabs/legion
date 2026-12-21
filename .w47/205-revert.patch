@@ -1,0 +1,79 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 66c8bc10e8..06f902c81f 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -14,7 +14,6 @@ import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+ import { queryOptions, useQuery } from "@tanstack/react-query";
+ import {
+   createContext,
+-  memo,
+   type ReactNode,
+   type RefObject,
+   useCallback,
+@@ -823,45 +822,16 @@ export function DocumentOwner({ children }: { children: ReactNode }): ReactNode
+   );
+ }
+ 
+-/** Whether `left` and `right` hold the same values at the same keys. */
+-function sameFields(left: object, right: object): boolean {
+-  const ours: readonly (readonly [string, unknown])[] = Object.entries(left);
+-  const theirs = new Map<string, unknown>(Object.entries(right));
+-  if (ours.length !== theirs.size) return false;
+-  return ours.every(([key, was]) => theirs.has(key) && Object.is(was, theirs.get(key)));
+-}
+-
+ /**
+  * The body the column draws in a document: the live document opened at one block, under the
+  * host's own head, with what it falls back to where the document cannot be opened or the block
+  * cannot be placed. Under a `DocumentOwner` it is drawn by that owner; a flow hands its own
+  * changes up in the commit it makes them.
+- *
+- * A host is drawn again whenever the Inbox is, and hands a pane only where it differs from the
+- * one it last handed, so the document under the owner is drawn again only for a change of what
+- * it draws, never in a second commit of its own after every render of the host. The pane's fields
+- * are compared by identity, so a host keeps each object, function and element it hands while what
+- * it says is unchanged (`ReadingPane`, `ThreadPane`, `DonePane`): the ask, its thread and the
+- * row's document are cache data, and the open is one object per press.
+  */
+ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
+   const hand = useContext(DocumentOwnerContext);
+-  // The host's answer callback is new at each render and is called only when an ask is answered,
+-  // so the pane hands one callback of its own that calls the host's latest.
+-  const answered = useRef(pane.onAskAnswered);
+-  answered.current = pane.onAskAnswered;
+-  const onAskAnswered = useCallback<AskAnswered>((askId) => answered.current?.(askId), []);
+-  const next: DocumentPaneProps = {
+-    ...pane,
+-    onAskAnswered: pane.onAskAnswered === undefined ? undefined : onAskAnswered,
+-  };
+-  const handed = useRef(next);
+-  if (!sameFields(handed.current, next)) {
+-    handed.current = next;
+-  }
+-  const kept = handed.current;
+-  useLayoutEffect(() => hand?.(kept), [hand, kept]);
+-  return hand === undefined ? <DocumentPaneBody {...kept} /> : null;
++  useLayoutEffect(() => hand?.(pane), [hand, pane]);
++  return hand === undefined ? <DocumentPaneBody {...pane} /> : null;
+ }
+ 
+ /** The order writes move an ask's state in. An issue's reopen moves a withdrawn ask back to open,
+@@ -907,11 +877,8 @@ export function askRowAsNew(row: Ask, read: Ask): boolean {
+  * element is moved into the block's slot, so React keeps every instance in it. A decision's footer
+  * has an element of its own, so the footer its block received stays in that block, drawn as the
+  * block's own, while the reader selects other decisions or threads of the document.
+- *
+- * Memoized: its owner is drawn again with every render of the column above it, and draws it with
+- * the pane last handed, which `DocumentPane` keeps while it draws the same.
+  */
+-const DocumentPaneBody = memo(function DocumentPaneBody({
++function DocumentPaneBody({
+   after,
+   artifactId,
+   blockId,
+@@ -1585,4 +1552,4 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+       {after}
+     </PaneFrame>
+   );
+-});
++}

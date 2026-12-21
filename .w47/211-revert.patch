@@ -1,0 +1,63 @@
+diff --git a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+index f112dc9ac8..477dfb4e08 100644
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -23,7 +23,6 @@ import {
+ import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+ import {
+   type QueryClient,
+-  type QueryKey,
+   type QueryObserverResult,
+   useQuery,
+   useQueryClient,
+@@ -106,7 +105,6 @@ import { WHOLE_TEXT } from "../refs/task-comments";
+ import { textSourceOf } from "../refs/text-references";
+ import { WorkspaceLink } from "../refs/WorkspaceLink";
+ import { type DwellRef, useDwell } from "../shell/useDwell";
+-import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
+ import { EarlierReplies } from "../threads/EarlierReplies";
+ import { quoteInto } from "../threads/quote-reply";
+ import { QuotableText } from "../threads/SelectedWordsBar";
+@@ -1161,26 +1159,6 @@ export interface ThreadBodyProps {
+   thread: MyReplyRow;
+ }
+ 
+-/** The reads a thread's own body draws from. It reports them on screen, so a refresh asks them
+- *  before the issue's and the Inbox list's (`refreshQueries`): an Inbox list answer that lands
+- *  first renders every row in one pass, which the thread's new words would wait behind. An ask's
+- *  card reports its own read. */
+-function ownReads(row: MyReplyThreadRow | MyReplyAgentRow): readonly QueryKey[] {
+-  if (row.kind === "agent") {
+-    return [
+-      inboxAgentQuery(row.session.id).queryKey,
+-      agentConversationQuery(row.session.id, row.thread_id).queryKey,
+-    ];
+-  }
+-  if (row.kind === "ask") return [];
+-  if (row.kind === "message") {
+-    return row.issue === undefined
+-      ? []
+-      : [inboxMessageQuery(row.issue.key, row.thread_id).queryKey];
+-  }
+-  return [inboxCommentQuery(row.thread_id).queryKey];
+-}
+-
+ /** A Reply or an Agent row's thread, whichever shape it is. */
+ export function ThreadBody({
+   openAtFirstUnread = false,
+@@ -1191,7 +1169,6 @@ export function ThreadBody({
+   // own kind names first. An Agent row is on no issue and in no document, so it has neither of
+   // these; its own body needs neither.
+   const row = inboxThreadRow(thread);
+-  const [, ownReadsRef] = useQueriesOnScreen(ownReads(row));
+   const document = row.kind === "agent" ? undefined : row.document;
+   const anchor = row.kind === "agent" ? undefined : row.anchor;
+   // An anchored root carries the document id its composer needs; an unanchored one finds it
+@@ -1240,7 +1217,6 @@ export function ThreadBody({
+   };
+   return (
+     <div
+-      ref={ownReadsRef}
+       className={`border-t pt-2 ${borderDefault}`}
+       data-inbox-thread-body={thread.kind}
+       data-testid={`inbox-thread-${thread.kind}`}
