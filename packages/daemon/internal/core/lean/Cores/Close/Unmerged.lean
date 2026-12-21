@@ -126,6 +126,7 @@ def mainGateFacts : Facts :=
   ⟨"o/r", ⟨12, "hm", "m12", "main", "o/r", Time.zero⟩, [], [], ⟨1, 0⟩, 2, [], [], [],
     some ⟨2, ⟨5, 0⟩, "", .decoded ⟨[], none, none, []⟩⟩, 2, [], false, [], false, 0, "", [], [⟨"t", "h1"⟩]⟩
 
+set_option maxRecDepth 4096 in
 /-- **`mainGate`'s close**: the judge's wait holds `t@h1` alone and is not done; the engine starts the next change with
 `t@h1` as its input, whose notice names it. Control: the same facts with that head merged close. -/
 theorem main_gate_change :
