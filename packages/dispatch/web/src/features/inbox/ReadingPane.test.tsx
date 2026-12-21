@@ -5673,6 +5673,60 @@ test("a decision drawn live from its readiness is drawn retired once the feed re
   }
 });
 
+// A retired document's decision is read-only while its issue is closed, as its readiness answer
+// says. The issue's reopen, which the feed reports, moves that admission: the column reads it
+// again, and the decision gets the actions its rules permit.
+test("a retired decision opened on a closed issue gets its actions once the feed reports the issue reopened", async () => {
+  const ask = decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] });
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("read_only"))
+  );
+  const text = spyOn(api, "getArtifactTextWithBlocks").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const asks = mockAskReads([ask]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { client, view } = renderPane({ ask });
+  try {
+    const early = await earlyDecision(view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    expect(within(early).queryAllByRole("radio")).toEqual([]);
+    readiness.mockResolvedValue(readinessOf(retired("writable")));
+    await feedEvent(client, "issue.updated", {
+      assignee: "alice@example.com",
+      blocked_by: [],
+      changed: ["status", "closed_at"],
+      closed_at: null,
+      components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
+      key: "CORE-1",
+      parent: null,
+      priority: 1,
+      priority_from: null,
+      project: "CORE",
+      resolved_priority: 1,
+      status: "todo",
+      title: "Ship the release",
+    });
+    const pane = screen.getByTestId("inbox-pane");
+    expect(await within(pane).findByRole("radio", { name: "Ship" })).toBeVisible();
+    expect(within(pane).getByRole("button", { name: "Ask back" })).toBeVisible();
+    await userEvent.setup().click(within(pane).getByRole("button", { name: "More actions" }));
+    const menu = await within(globalThis.document.body).findByRole("menu", {
+      name: "More actions",
+    });
+    const items = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.firstElementChild?.textContent ?? "");
+    expect(items).toContain("Hand this question to…");
+    expect(items).toContain("Decline to answer");
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    text.mockRestore();
+    asks.mockRestore();
+  }
+});
+
 // The same holds for the block's own facts: a version of the document that edits the block,
 // which the feed reports, takes the early form off the readiness answer read before it.
 test("a decision drawn from its readiness draws its block's edited question once the feed reports the version", async () => {

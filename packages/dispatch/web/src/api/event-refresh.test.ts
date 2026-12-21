@@ -89,6 +89,54 @@ test("an answer of an ask on no block refreshes no decision block's readiness", 
   ).toEqual([]);
 });
 
+/** An `issue.*` payload of CORE-1 as the server writes it: the issue after the write, flat, with
+ *  the fields the write moved. */
+function issueWrite(fields: Record<string, unknown>): Record<string, unknown> {
+  return {
+    assignee: "alice@example.com",
+    blocked_by: [],
+    closed_at: null,
+    components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
+    key: "CORE-1",
+    parent: "CORE-0",
+    priority: 1,
+    priority_from: null,
+    project: "CORE",
+    resolved_priority: 1,
+    status: "in_progress",
+    title: "Ship the release",
+    ...fields,
+  };
+}
+
+// A document's readiness answer is read-only while its issue is closed, and the read holds no
+// issue, so a close or a reopen of any issue reaches every decision block's readiness.
+test.each([
+  [
+    "a close of the issue",
+    event(
+      "issue.closed",
+      issueWrite({
+        changed: ["status", "closed_at"],
+        closed_at: "2026-10-26T00:00:00Z",
+        status: "done",
+      })
+    ),
+  ],
+  [
+    "a reopen of the issue",
+    event("issue.updated", issueWrite({ changed: ["status", "closed_at"], status: "todo" })),
+  ],
+])("%s refreshes the readiness of every decision block", (_, incoming) => {
+  expect(staleReadiness(incoming)).toEqual(["named", "other"]);
+});
+
+test("a retitle of the issue refreshes no decision block's readiness", () => {
+  expect(
+    staleReadiness(event("issue.updated", issueWrite({ changed: ["title"], title: "Renamed" })))
+  ).toEqual([]);
+});
+
 const cases = [
   {
     name: "an edit of a descendant",
