@@ -116,9 +116,7 @@ Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon
 1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
 the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
 four eight-slot targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
-run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests:
-`daemon_group1_test` carries `daemon_test`'s `slow` tag and `daemon_group2_test` does not, so a
-test moved between them would change which runs, pull request or merge group, run it. The
+run 49686203223's logs to about 274 s each. The two four-slot groups keep their tests. The
 heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
 link to it.
 
@@ -134,7 +132,7 @@ each built its own before (`daemon_test`'s `shared_inner` keeps the args off tha
 Not one target with Bazel's `shard_count`, though rules_go deals a sharded test's cases across its
 shards itself: `.github/scripts/ci-targets/targets.py` packs labels onto legs (`leg_count`, `pack`),
 and a leg runs `bazel test` over its labels, so every shard of a target runs in one leg; and
-`daemon_test` is `exclusive`, so Bazel runs those shards one after another. One sharded target
+`daemon_test` is `exclusive-if-local`, so Bazel runs those shards one after another. One sharded target
 would run the whole package's race tests on one runner, about 2,000 s.
 
 Two rules hold the groups:

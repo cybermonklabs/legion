@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",
@@ -149,5 +149,8 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

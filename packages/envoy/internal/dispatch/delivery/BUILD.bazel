@@ -296,6 +296,9 @@ go_test(
     race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
+    # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1600"],  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
@@ -354,7 +357,7 @@ go_test(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone (exclusive) in the plain build, by
+# The xid window rows the race build cannot judge, alone (exclusive-if-local) in the plain build, by
 # their prefix, so a row added later lands here. They judge gaps
 # (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server delivery_test's services start, in
 # the sandbox.
@@ -368,7 +371,10 @@ go_test_part(
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive) so nothing else loads their machine.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestHoldExpiryMatchesTheDatabaseClock",
@@ -83,6 +83,9 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server duty_test's services name.
-    tags = ["exclusive"],
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server duty_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

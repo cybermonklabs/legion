@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The last step of test-arm64 leg 1 in .github/workflows/ci.yaml runs it on pull_request,
-# group and full routes, plus dispatches naming test-arm64, after that leg's tests and beside the
-# other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
-# command instead. Every admitted route runs it exactly once; refused routes never run it.
+# beside it. On a pull request whose gate decided check, the last step of build leg 1 in
+# .github/workflows/ci.yaml runs it, after that leg's build and beside the other legs. The last
+# step of test-arm64 leg 1 runs it on group and full routes, plus dispatches naming test-arm64,
+# after that leg's tests. On release and other named routes, which admit no arm64 leg, targets runs
+# the same command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs three checks, each under its own ceiling and to its end however the others end:
+# It runs four checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
-#                            (.github/scripts/go_name_lists.py), 600 s for both.
+#                            (.github/scripts/go_name_lists.py), 600 s for both;
+#   the remote configuration `bazel test --config=remote //bazel/remote:all_files`, 120 s: each
+#                            option of .bazelrc's remote lines parses on this Bazel, for the test
+#                            command a runner runs (bazel/remote/README.md), with no operator file.
+#                            The target holds no test, so Bazel exits 4 once it took every option
+#                            and analyzed the package; a refused option exits 2.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
@@ -71,4 +77,5 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the remote configuration" 120 bash -c 'out=$("$BAZEL" test --config=remote //bazel/remote:all_files 2>&1); status=$?; [ "$status" -eq 4 ] && exit 0; printf "%s\n" "$out" >&2; echo "::error::bazel test --config=remote exited $status where a run that takes every option of the remote lines and finds no test exits 4: its ERROR line above names what it refused" >&2; exit 1'
 exit "$failed"

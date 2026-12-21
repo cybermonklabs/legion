@@ -8,10 +8,19 @@
 # or to the program every test runs under (.bazelrc's --run_under), selects every test on
 # pull_request, and no other file widens what the graph reaches; every route leaves out
 # graph-audit; the scheduled full run places every other test but the inners in
-# exactly one class population; pull_request leaves out
-# slow and merge-group-placement, which every other route keeps; merge-group, train and manual
+# exactly one class population; pull_request leaves out each reached test whose effective timeout
+# (its timeout attribute, else its size's) is long or eternal, each tagged external and each reader
+# of the listener image, so it has no image leg, which every other route keeps, names each in one
+# `select:` line and in pr-left-out.json, and keeps a small test with a moderate timeout and a large
+# one with a short timeout; merge-group, train and manual
 # main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
-# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
+# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set;
+# build-parts hold a pull request's impacted rules, or every rule of //... where it selects every
+# test, as explicit labels, but the manual ones and every test its parts hold or it leaves out,
+# over legs of at most 1000 labels each, never more than 6 nor than its packages, each package
+# whole, dealt largest first; an empty change and every other route give one empty leg, and
+# `build-legs` names them),
+# the refusals (a failed query of those rules among them; a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
 # empty answer: an impacted file naming no target of this repository, and a change whose impacted
@@ -27,14 +36,23 @@
 # daily list, the docker fact of a ci-step test (the test Docker's canary: in no part; where the
 # route keeps it and no leg of its class has docker already, exactly one leg of its class gets it,
 # the least loaded leg, which is the class's one empty leg where it selected no test; an unimpacted
-# canary, or one of a class the route leaves out, gives none), the time limits, the `legs` output
+# canary, one of a class the route leaves out, or one a pull request leaves out for its external
+# tag or timeout, gives none), the time limits, the `legs` output
 # every test job builds its matrix from, and the manifest and part files every leg validates. Every
 # selected test that inherits ENVOY_SMOKE_IMAGE or
 # ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
-# The slow tag alone keeps a test off pull requests: the table places no test.
+# A selected test whose (architecture, set) pair bazel/remote/property-sets.json does not list
+# refuses on every route, each architecture's pair its own, and so does a test a pull request leaves
+# to the group; so does a test whose exec_properties hold a key without the test. prefix, test.arch
+# or test.OSFamily; the group route, which reads all of //..., also refuses a listed pair no test of
+# //... asks for; a list that is missing, malformed, unsorted or holds a pair twice refuses, each
+# with its own message. Every test a route reads that is tagged local, no-remote, no-remote-exec or
+# exclusive, or sets local = True, refuses on every route, one the route leaves out too, each named,
+# while exclusive-if-local, no-sandbox and requires-network are selected.
+# A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
 # when the base predates its options, with an undefined-config refusal as a negative control.
@@ -64,9 +82,9 @@ IMPACTED = HERE / "impacted.sh"
 FAKE_BAZEL = textwrap.dedent(r'''
     #!/usr/bin/env python3
     """A `bazel query --output=xml --query_file=<file>` over the fixture graph in FAKE_GRAPH,
-    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies), and
-    logging each query to FAKE_LOG. Where FAKE_STDERR names a file, it prints that file and exits
-    FAKE_EXIT, as a real job's query did."""
+    answering the shapes targets.py sends (and --output=label for the CI tools' dependencies and
+    for the rules a pull request builds), and logging each query to FAKE_LOG. Where FAKE_STDERR
+    names a file, it prints that file and exits FAKE_EXIT, as a real job's query did."""
     import json, os, re, sys
     from xml.sax.saxutils import quoteattr
     args = sys.argv[1:]
@@ -98,6 +116,20 @@ FAKE_BAZEL = textwrap.dedent(r'''
                              f"'{package}' defined by /work/{package}/BUILD.bazel\n")
         sys.exit(failed)
     if "--output=label" in args:
+        build = re.fullmatch(r'let r = kind\(rule, (//\.\.\.|set\(.*\))\) in \$r'
+                             r'( except attr\(tags, "\\bmanual\\b", \$r\))?', text, re.S)
+        if build:
+            # kind(rule, ...) drops a source file: one of kind "source file" in the graph, or a label
+            # the graph does not hold.
+            universe = list(graph) if build.group(1) == "//..." else listed(build.group(1))
+            rules = [label for label in universe if label in graph and graph[label]["kind"] != "source file"]
+            if any(graph[label].get("silent_failure") for label in rules):
+                sys.stderr.write("Loading: 0 packages loaded\n")
+                sys.exit(failed)
+            if build.group(2):
+                rules = [label for label in rules if "manual" not in graph[label].get("tags", [])]
+            print("\n".join(sorted(rules)))
+            sys.exit(0)
         match = re.fullmatch(r'kind\("source file", deps\((set\(.*\))\)\) \+ buildfiles\(deps\(\1\)\)', text)
         if not match:
             sys.exit(f"fake bazel: unexpected label query {text!r}")
@@ -166,6 +198,15 @@ FAKE_BAZEL = textwrap.dedent(r'''
             print('        <list name="srcs">' + "".join(f'<label value={quoteattr(s)}/>' for s in rule["srcs"]) + '</list>')
         if rule.get("env_inherit"):
             print('        <list name="env_inherit">' + "".join(f'<string value={quoteattr(t)}/>' for t in rule["env_inherit"]) + '</list>')
+        for name in ("size", "timeout"):
+            if rule.get(name):
+                print(f'        <string name="{name}" value={quoteattr(rule[name])}/>')
+        if rule.get("exec_properties"):
+            print('        <dict name="exec_properties">' + "".join(
+                f'<pair><string value={quoteattr(k)}/><string value={quoteattr(v)}/></pair>'
+                for k, v in rule["exec_properties"].items()) + '</dict>')
+        if "local" in rule:
+            print(f'        <boolean name="local" value="{"true" if rule["local"] else "false"}"/>')
         print('    </rule>')
     print('</query>')
 ''').lstrip()
@@ -176,7 +217,7 @@ GRAPH = {
     "//a:arm_test": {"kind": "go_test"},
     "//a:arm2_test": {"kind": "sh_test", "tags": ["deadline:3600"], "data": ["//a:arm2_test_inner"]},
     "//a:arm2_test_inner": {"kind": "go_test", "tags": ["ci-inner", "manual"]},
-    "//a:slow_test": {"kind": "go_test", "tags": ["slow", "external"]},
+    "//a:external_test": {"kind": "go_test", "tags": ["external"]},
     # #8816's with_tools_test: @bun_checkout's install in its own data, in its canonical form.
     "//a:api_test": {"kind": "sh_test",
                      "data": ["//a:api_inner", "@@+_repo_rules+bun_checkout//:install", "//a:fixture.json"]},
@@ -186,26 +227,24 @@ GRAPH = {
     "//b:wrapped_tools": {"kind": "sh_test", "tags": ["ci-inner", "manual"], "data": ["@bun_checkout//:install"]},
     "//.github/scripts:disk_watch_test": {"kind": "sh_test", "tags": ["requires-userns"]},
     "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
-    "//x:x86_slow_test": {"kind": "go_test", "tags": ["x86_64", "slow"]},
     "//packages/dispatch:e2e_ask_card": {"kind": "sh_test",
-                                         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-excluded"],
+                                         "tags": ["x86_64", "exclusive-if-local", "leg-prepare:dispatch-host", "merge-group-excluded"],
                                          "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
-    # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
+    # The two-build tests: the release route runs the two tagged release-comparison.
     "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test": {
-        "kind": "sh_test", "tags": ["x86_64", "merge-group-placement", "release-comparison"]},
+        "kind": "sh_test", "tags": ["x86_64", "release-comparison"]},
     "//packages/dispatch:e2e_cross_build_previous": {
         "kind": "sh_test",
-        "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host", "merge-group-placement", "release-comparison"],
+        "tags": ["x86_64", "exclusive-if-local", "leg-prepare:dispatch-host", "release-comparison"],
         "data": [E2E_DATA]},
-    "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test": {"kind": "sh_test",
-                                                                  "tags": ["x86_64", "merge-group-placement"]},
+    "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test": {"kind": "sh_test", "tags": ["x86_64"]},
     "//packages/dispatch:e2e_full_shard_1": {"kind": "sh_test",
-                                            "tags": ["browser", "e2e-lane:full", "e2e-shard:1", "exclusive"],
+                                            "tags": ["browser", "e2e-lane:full", "e2e-shard:1", "exclusive-if-local"],
                                             "data": [E2E_DATA]},
     "//packages/dispatch:e2e_chromium_bus": {"kind": "sh_test",
-                                            "tags": ["browser", "e2e-project:chromium-bus", "exclusive"],
+                                            "tags": ["browser", "e2e-project:chromium-bus", "exclusive-if-local"],
                                             "data": [E2E_DATA]},
     # A graph audit, which .github/scripts/graph-checks.sh runs itself: no route selects it.
     "//a:graph_audit_test": {"kind": "sh_test", "tags": ["graph-audit"]},
@@ -218,6 +257,7 @@ GRAPH = {
     # A near miss: a variable whose name only starts as the image's reads no image.
     "//x:smoke_name_test": {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["ENVOY_SMOKE_IMAGE_TAG"]},
 }
+# The arm64 tests but //a:external_test, which a pull request leaves out and every other route adds.
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
 X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
@@ -225,6 +265,11 @@ X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
 # The x86_64 tests that read the listener image, which test-x86_64's image leg, its last, alone runs.
 IMAGE = ["//packages/envoy/infra/host:host_pulumilive_test", "//packages/envoy/internal/smoke:smoke_test"]
+# A widened pull request's build list: every rule of the graph, explicit labels, less the manual
+# ones and every test the selection puts in a part, which its leg builds, or leaves out (external,
+# or a reader of the listener image), which the merge group builds and runs.
+WIDE_BUILD = sorted(label for label, rule in GRAPH.items() if "manual" not in rule.get("tags", [])
+                    and label not in ARM + X86 + BROWSER + ["//a:external_test"] + IMAGE)
 # The test Docker's canary: tagged ci-step, so it is in no part and runs as a step of a leg whose
 # entry says docker, and requires-docker, the fact it names.
 CANARY = "//packages/envoy/internal/dockercanary:dockercanary_test"
@@ -233,11 +278,6 @@ JOBS = ("test-arm64", "test-x86_64", "test-browser")
 # The most legs each test job may take: the counts every run took before the count followed the
 # selection (targets.py's JOBS), written here so that a change to them is a change to this test.
 MOST = {"test-arm64": 12, "test-x86_64": 15, "test-browser": 7}
-PLACED = ["//packages/dispatch:e2e_cross_build_previous",
-          "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
-          "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"]
-# What a pull request selects of the x86_64 class: every test but the placed ones.
-X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
 
 
@@ -292,12 +332,29 @@ CI_TREE = {
     ".bazelrc": "# the options of every Bazel command\ncommon --enable_bzlmod\n",
 }
 CI_TREE.update({path: "{}\n" for path in EXECUTION_DATA})
+PROPERTY_SETS = "bazel/remote/property-sets.json"
+
+
+def asked_property_sets(graph):
+    """The (architecture, set) pairs the fixture graph's tests ask for, each its test.-prefixed
+    exec_properties without the prefix and the architecture of its class, sorted as the list is: the
+    list a fixture repository holds unless a case writes its own."""
+    rig = {item for rule in graph.values() if rule["kind"] == "rig_binaries" for item in rule.get("binaries", [])}
+    pairs = set()
+    for label, rule in graph.items():
+        tags = rule.get("tags", [])
+        if not rule["kind"].endswith("_test") or {"ci-inner", "ci-service-inner"} & set(tags) or label in rig:
+            continue
+        arch = "x86_64" if "browser" in tags or "x86_64" in tags else "arm64"
+        properties = {k[len("test."):]: v for k, v in rule.get("exec_properties", {}).items() if k.startswith("test.")}
+        pairs.add(tuple(sorted({**properties, "arch": arch}.items())))
+    return [dict(pair) for pair in sorted(pairs)]
 
 
 class Graph:
     made = []
 
-    def __init__(self, graph=None, table=None):
+    def __init__(self, graph=None, table=None, property_sets=None):
         root = Path(tempfile.mkdtemp())
         Graph.made.append(root)
         self.tmp = root
@@ -308,6 +365,9 @@ class Graph:
         for path, text in CI_TREE.items():
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_text(text)
+        sets = asked_property_sets(GRAPH if graph is None else graph) if property_sets is None else property_sets
+        (self.root / PROPERTY_SETS).parent.mkdir(parents=True)
+        (self.root / PROPERTY_SETS).write_text(json.dumps(sets) + "\n")
         git("init", "-q", "-b", "main", cwd=self.root)
         git("add", ".", cwd=self.root)
         git("commit", "-q", "-m", "base", cwd=self.root)
@@ -388,6 +448,23 @@ class Graph:
     def queries(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def pr_left_out(self):
+        """pr-left-out.json: each reached test the pull_request route leaves out, with its reason."""
+        return json.loads((self.out / "pr-left-out.json").read_text())
+
+    def build_parts(self):
+        """Each build-parts/<n>.txt, what leg n of a pull request's `build` job builds, one label a
+        line, for n in the `build-legs` output, which must be 1 to their count."""
+        numbers = self.outputs("build-legs")
+        files = sorted(path.name for path in (self.out / "build-parts").iterdir())
+        if numbers != list(range(1, len(numbers) + 1)) or files != sorted(f"{n}.txt" for n in numbers):
+            raise AssertionError(f"build-legs={numbers} and build-parts holds {files}")
+        return [(self.out / "build-parts" / f"{number}.txt").read_text().splitlines() for number in numbers]
+
+    def build(self):
+        """Every label the `build` job's legs build, sorted."""
+        return sorted(label for part in self.build_parts() for label in part)
+
 
 EVERYTHING = sorted(label for label, rule in GRAPH.items() if rule["kind"].endswith("_test"))
 
@@ -408,11 +485,14 @@ class Routes(unittest.TestCase):
         if image:
             self.assertEqual(graph.selection()["legs"]["test-x86_64"][graph.image_leg()]["labels"], sorted(image))
 
-    def test_pull_request_leaves_out_slow_and_placed_and_keeps_e2e_ask_card(self):
+    def test_pull_request_selects_the_impacted_fast_tests_and_keeps_e2e_ask_card(self):
         graph = Graph()
         impacted = [*EVERYTHING, "//a:lib", "@@rules_go+//go:def", "@//a:arm_test"]
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
-        self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+        # No external test and no reader of the listener image, so no image leg.
+        self.assertSelected(graph, ARM, X86, BROWSER)
+        self.assertEqual(graph.pr_left_out(), {"//a:external_test": "external",
+                                               **{label: "listener image" for label in IMAGE}})
         population = graph.queries()[0]
         self.assertTrue(population.startswith('let t = tests(set("//'), population)
         self.assertIn('except attr(tags, "\\bci-inner\\b", $t)', population)
@@ -422,7 +502,7 @@ class Routes(unittest.TestCase):
         self.assertNotIn("@@rules_go", population)
         # Only what the impacted file names: an impacted set without the browser tests selects none.
         narrow = Graph()
-        self.assertEqual(narrow.select("pull_request", impacted=["//a:arm_test", "//x:x86_slow_test"]).returncode, 0)
+        self.assertEqual(narrow.select("pull_request", impacted=["//a:arm_test", "//a:lib"]).returncode, 0)
         self.assertSelected(narrow, ["//a:arm_test"], [], [])
 
     def test_an_empty_change_selects_nothing_and_passes(self):
@@ -435,6 +515,8 @@ class Routes(unittest.TestCase):
         self.assertEqual(empty.leg_numbers(), {job: [1] for job in JOBS})
         for job in JOBS:
             self.assertEqual((empty.out / f"parts/{job}-1.txt").read_text(), "")
+        self.assertEqual(empty.build_parts(), [[]])
+        self.assertEqual(empty.pr_left_out(), {})
 
     def test_an_empty_answer_for_a_change_is_unknown_and_refused(self):
         # Every tracked file is data of a //:tree check, so a change reaches a test: an empty answer
@@ -489,65 +571,38 @@ class Routes(unittest.TestCase):
         self.assertNotIn("//a:rig_binary", placed)
         self.assertIn("//a:independent_manual_test", placed)
 
-    def test_a_one_spec_change_keeps_full_browser_shards_for_the_group(self):
-        full = [f"//packages/dispatch:e2e_full_shard_{i}" for i in range(1, 7)]
-        fast = "//packages/dispatch:e2e_pull_request_shard_1"
-        fixture = dict(GRAPH)
-        for i, label in enumerate(full, 1):
-            fixture[label] = {"kind": "sh_test", "tags": [
-                "browser", "merge-group-placement", "e2e-lane:full", f"e2e-shard:{i}"]}
-        fixture[fast] = {"kind": "sh_test", "tags": ["browser", "e2e-lane:pull-request", "e2e-shard:1"]}
-        # The graph's reverse dependencies for the changed spec may include all shards.
-        impacted = full + [fast]
-        pr = Graph(fixture)
-        self.assertEqual(pr.select("pull_request", impacted=impacted).returncode, 0, pr.stderr)
-        self.assertEqual(pr.labels("test-browser"), [fast])
-        group = Graph(fixture)
-        self.assertEqual(group.select("group", impacted=impacted, event="merge_group").returncode, 0, group.stderr)
-        self.assertTrue(set(impacted).issubset(group.labels("test-browser")))
-
-    def test_group_routes_leave_out_merge_group_excluded_and_keep_slow(self):
+    def test_group_routes_leave_out_merge_group_excluded(self):
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
-            self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
-                                IMAGE)
+            self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+                                BROWSER, IMAGE)
             self.assertEqual(graph.selection()["route"], "group")
 
     def test_full_and_impacted_whole_graph_select_every_test(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM + ["//a:external_test"], X86, BROWSER, IMAGE)
         self.assertIn("tests(//...)", graph.queries()[0])
+        self.assertEqual(graph.build_parts(), [[]])
+        self.assertEqual(graph.pr_left_out(), {})
         # impacted.sh's //... (the two commits could not be compared) is the whole graph too.
         whole = Graph()
         self.assertEqual(whole.select("pull_request", impacted=["//..."]).returncode, 0, whole.stderr)
         self.assertIn("tests(//...)", whole.queries()[0])
-        self.assertSelected(whole, ARM, X86_PR, BROWSER, IMAGE)
+        self.assertSelected(whole, ARM, X86, BROWSER)
+        # Explicit labels, which the build legs can split, not the pattern //...: every rule of it.
+        self.assertEqual(whole.build(), WIDE_BUILD)
+        self.assertIn('let r = kind(rule, //...) in $r except attr(tags, "\\bmanual\\b", $r)', whole.queries())
 
     def test_manual_main_full_leaves_out_merge_group_excluded(self):
         graph = Graph()
         self.assertEqual(graph.select("full", event="workflow_dispatch", ref="refs/heads/main").returncode, 0,
                          graph.stderr)
-        self.assertSelected(graph, ARM + ["//a:slow_test"],
-                            [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER, IMAGE)
+        self.assertSelected(graph, ARM + ["//a:external_test"], [l for l in X86 if not l.endswith("e2e_ask_card")],
+                            BROWSER, IMAGE)
         self.assertEqual(graph.selection()["route"], "full")
-
-    def test_merge_group_placement_is_left_out_of_pull_requests_alone(self):
-        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
-                              ("group", {"impacted": EVERYTHING, "event": "merge_group",
-                                         "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
-                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
-                              ("named", {"job": "test-x86_64", "event": "workflow_dispatch", "ref": "refs/heads/feature"}),
-                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
-            graph = Graph()
-            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
-            placed = set(graph.labels("test-x86_64")) & set(PLACED)
-            want = {"pull_request": set(), "release": set(PLACED) - {
-                "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test"}}.get(route, set(PLACED))
-            self.assertEqual(placed, want, route)
 
     def test_a_graph_audit_is_left_out_of_every_route(self):
         audit = "//a:graph_audit_test"
@@ -624,9 +679,8 @@ class Routes(unittest.TestCase):
                 graph = Graph()
                 self.assertEqual(graph.select("group", impacted=impacted, event=event, ref=ref).returncode, 0, graph.stderr)
                 self.assertIn("tests(//...)", graph.queries()[0], (event, impacted))
-                self.assertSelected(graph, ARM + ["//a:slow_test"],
-                                    [l for l in X86 if not l.endswith("e2e_ask_card")] + ["//x:x86_slow_test"], BROWSER,
-                                    IMAGE)
+                self.assertSelected(graph, ARM + ["//a:external_test"],
+                                    [l for l in X86 if not l.endswith("e2e_ask_card")], BROWSER, IMAGE)
 
     def test_a_change_to_what_the_run_executes_selects_every_test(self):
         # A change reaching only //a:arm_test through the graph selects every test the route can
@@ -637,7 +691,8 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], path)
             self.assertIn(path, graph.stderr, path)
-            self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+            self.assertSelected(graph, ARM, X86, BROWSER)
+            self.assertEqual(graph.build(), WIDE_BUILD, path)
         # Any other file reaches only the targets the graph says it reaches: a script named in a
         # comment alone, a script's test, and another workflow with its own script.
         for path in NOT_EXECUTED:
@@ -645,6 +700,8 @@ class Routes(unittest.TestCase):
             graph.change(path)
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertSelected(graph, ["//a:arm_test"], [], [])
+            # Its one impacted rule is a test its leg builds, so the build job has nothing to build.
+            self.assertEqual(graph.build_parts(), [[]], path)
             self.assertNotIn("every test is selected", graph.stderr, path)
         # No change at all widens nothing either.
         unchanged = Graph()
@@ -665,12 +722,13 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], text)
             self.assertIn("an option line of .bazelrc", graph.stderr, text)
-            self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+            self.assertSelected(graph, ARM, X86, BROWSER)
+            self.assertEqual(graph.build(), WIDE_BUILD, text)
         removed = Graph()
         (removed.root / ".bazelrc").write_text("# the options of every Bazel command\n")
         git("commit", "-q", "-am", "remove the option", cwd=removed.root)
         self.assertEqual(removed.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, removed.stderr)
-        self.assertSelected(removed, ARM, X86_PR, BROWSER, IMAGE)
+        self.assertSelected(removed, ARM, X86, BROWSER)
         for text in ("# another comment\n", "\n", "   \n"):
             graph = Graph()
             graph.change(".bazelrc", text)
@@ -692,13 +750,13 @@ class Routes(unittest.TestCase):
             self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
             self.assertIn("tests(//...)", graph.queries()[0], path)
             self.assertIn("the program every test runs under", graph.stderr, path)
-            self.assertSelected(graph, ARM, X86_PR, BROWSER, IMAGE)
+            self.assertSelected(graph, ARM, X86, BROWSER)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()
         result = graph.select("named", job="test-x86_64", event="workflow_dispatch", ref="refs/heads/feature")
         self.assertEqual(result.returncode, 0, graph.stderr)
-        self.assertSelected(graph, [], X86 + ["//x:x86_slow_test"], [], IMAGE)
+        self.assertSelected(graph, [], X86, [], IMAGE)
         unknown = Graph()
         self.assertEqual(unknown.select("named", job="lint").returncode, 1)
         self.assertIn("no job a dispatch can name", unknown.stderr)
@@ -972,9 +1030,9 @@ class Partition(unittest.TestCase):
     def test_packed_partition_is_longest_processing_time_first(self):
         table = self.table(**{"//a:api_test": {"uncached_seconds": 2000}, "//a:arm2_test": {"uncached_seconds": 1200},
                               "//a:arm_test": {"uncached_seconds": 1000}, "//b:wrapped_test": {"uncached_seconds": 400},
-                              "//.github/scripts:disk_watch_test": {"uncached_seconds": 360}, "//a:slow_test": {"uncached_seconds": 240}})
+                              "//.github/scripts:disk_watch_test": {"uncached_seconds": 360}, "//a:external_test": {"uncached_seconds": 240}})
         table["limits"] = {}
-        fixture = {**GRAPH, "//a:slow_test": {"kind": "go_test", "tags": ["slow"]}}
+        fixture = {**GRAPH, "//a:external_test": {"kind": "go_test", "tags": []}}
         graph = Graph(graph=fixture, table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
@@ -982,7 +1040,7 @@ class Partition(unittest.TestCase):
         self.assertEqual(sorted(legs, key=int), ["1", "2", "3"])
         self.assertEqual([legs[str(n)]["labels"] for n in range(1, 4)],
                          [["//a:api_test"], ["//.github/scripts:disk_watch_test", "//a:arm2_test"],
-                          ["//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
+                          ["//a:arm_test", "//a:external_test", "//b:wrapped_test"]])
         self.assertEqual([legs[str(n)]["predicted_test_seconds"] for n in range(1, 4)], [2000, 1560, 1640])
         self.assertIn("packed by", graph.stderr)
 
@@ -1005,17 +1063,17 @@ class Partition(unittest.TestCase):
         # the nearest-rank 90th percentile of the measured times of its job's tests that have rows.
         table = self.table(**{"//a:api_test": {"uncached_seconds": 2000}, "//a:arm_test": {"uncached_seconds": 1000},
                               "//b:wrapped_test": {"uncached_seconds": 400}, "//.github/scripts:disk_watch_test": {"uncached_seconds": 360},
-                              "//a:slow_test": {"uncached_seconds": 240}})
+                              "//a:external_test": {"uncached_seconds": 240}})
         table["limits"] = {}
         del table["targets"]["//a:arm2_test"]
-        fixture = {**GRAPH, "//a:slow_test": {"kind": "go_test", "tags": ["slow"]}}
+        fixture = {**GRAPH, "//a:external_test": {"kind": "go_test", "tags": []}}
         graph = Graph(graph=fixture, table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main", fresh="true").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-arm64"]
         # p90 is 2,000 s uncached; both 500 s expected costs get separate legs.
         self.assertEqual([legs[str(n)]["labels"] for n in range(1, 4)],
                          [["//a:api_test"], ["//a:arm2_test"],
-                          ["//.github/scripts:disk_watch_test", "//a:arm_test", "//a:slow_test", "//b:wrapped_test"]])
+                          ["//.github/scripts:disk_watch_test", "//a:arm_test", "//a:external_test", "//b:wrapped_test"]])
         self.assertIn("::notice::test-arm64: 1 test has no row in .github/ci/test-times.json and is estimated uncached at "
                       "2000 s, the 90th percentile of the job's rows this run: //a:arm2_test", graph.stderr)
 
@@ -1048,13 +1106,13 @@ class Partition(unittest.TestCase):
         # Every x86_64 test lacks a row: they pack at the p90 of the whole table's measurements, and run.
         table = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
         # The image readers are x86_64 tests too, in the image leg: their rows go as well.
-        for label in X86 + IMAGE + ["//x:x86_slow_test"]:
+        for label in X86 + IMAGE:
             table["targets"].pop(label, None)
         self.assertFalse([label for label in X86 + IMAGE if label in table["targets"]])
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = sorted(label for leg in graph.selection()["legs"]["test-x86_64"].values() for label in leg["labels"])
-        self.assertEqual(placed, sorted(X86 + ["//x:x86_slow_test"] + IMAGE))
+        self.assertEqual(placed, sorted(X86 + IMAGE))
         self.assertIn("the 90th percentile of the table's rows", graph.stderr)
 
     def test_an_empty_table_still_places_new_tests(self):
@@ -1081,16 +1139,18 @@ class Partition(unittest.TestCase):
 class WorkThatRuns(unittest.TestCase):
     """A leg is packed by the work expected to run in it, not by every selected test's uncached
     seconds: a test the change does not reach is a remote-cache hit; one tagged external always
-    runs; one tagged exclusive runs alone, after the leg's other tests, so two in one leg run one
+    runs; one tagged exclusive-if-local runs alone, after the leg's other tests, so two in one leg run one
     after the other. The time limits still cover every test of the leg running uncached."""
 
     def test_cheap_external_tests_do_not_add_legs(self):
+        # A merge group runs every external test (a pull request leaves them out), so it shows
+        # their cost: thirteen one-second ones add no leg.
         external = [f"//c:e{n:02d}_test" for n in range(13)]
         plain = [f"//c:p{n:02d}_test" for n in range(21)]
         fixture = {label: {"kind": "sh_test", "tags": ["external"]} for label in external}
         fixture.update({label: {"kind": "sh_test"} for label in plain})
         graph = Graph(graph=fixture, table={"targets": {label: {"uncached_seconds": 1} for label in fixture}})
-        self.assertEqual(graph.select("pull_request", impacted=external + plain).returncode, 0, graph.stderr)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         self.assertEqual(graph.leg_numbers()["test-arm64"], [1])
         self.assertCountEqual(graph.labels("test-arm64"), external + plain)
 
@@ -1145,7 +1205,7 @@ class WorkThatRuns(unittest.TestCase):
         # would run 500 s of exclusive tests one after the other, twice its longest test.
         exclusive = ["//e:first_test", "//e:second_test"]
         short = [f"//e:short_{n}_test" for n in range(5)]
-        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"]} for label in exclusive}
+        fixture = {label: {"kind": "sh_test", "tags": ["exclusive-if-local"]} for label in exclusive}
         fixture.update({label: {"kind": "sh_test"} for label in short})
         rows = {label: {"uncached_seconds": 250} for label in exclusive}
         rows.update({label: {"uncached_seconds": 10} for label in short})
@@ -1156,6 +1216,147 @@ class WorkThatRuns(unittest.TestCase):
         self.assertEqual([[label for label in legs[n]["labels"] if label in exclusive] for n in ("1", "2")],
                          [["//e:first_test"], ["//e:second_test"]])
         self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], exclusive + short)
+
+    def test_reached_resource_tagged_tests_count_whole_and_spread(self):
+        # A test that reserves CPUs or memory holds what several ordinary tests would, so its leg
+        # runs fewer tests beside it: the packing counts it whole, as it counts exclusive and
+        # external work. Untagged, the same two 250 s tests and five 10 s tests are a quarter of
+        # 550 s, one leg; with any resource tag each heavy test takes a leg of its own.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 250} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for tags, legs_wanted in (([], [1]), (["cpu:2"], [1, 2]), (["resources:cpu:2"], [1, 2]),
+                                  (["resources:memory:5500"], [1, 2]), (["resources:gpu:1"], [1])):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("pull_request", impacted=heavy + short).returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+                    self.assertGreaterEqual(min(leg["expected_test_seconds"] for leg in legs.values()), 250)
+
+    def test_resource_tagged_tests_count_whole_in_a_merge_group(self):
+        # A merge group cannot see what its change reaches, so each test costs its measured chance
+        # of running times its run cost plus a cache check otherwise. A resource-tagged test's run
+        # cost is its whole estimate, an untagged one's a quarter of it. Two 1,100 s tagged tests
+        # then cost about 0.19 x 1,100 s each, more than a third of a leg's share, so each takes a
+        # leg of its own; untagged, they and five 10 s tests share one leg.
+        heavy = ["//h:first_test", "//h:second_test"]
+        short = [f"//h:short_{n}_test" for n in range(5)]
+        rows = {label: {"uncached_seconds": 1100} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        chance, cache = 0.19, 0.7
+        short_cost = 5 * (chance * 10 / 4 + (1 - chance) * cache)
+        for tags, legs_wanted, heavy_run in (([], [1], 1100 / 4), (["cpu:2"], [1, 2], 1100),
+                                             (["resources:memory:5500"], [1, 2], 1100)):
+            with self.subTest(tags=tags):
+                fixture = {label: {"kind": "sh_test", "tags": tags} for label in heavy}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                self.assertAlmostEqual(sum(leg["expected_test_seconds"] for leg in legs.values()),
+                                       2 * (chance * heavy_run + (1 - chance) * cache) + short_cost, places=5)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual([[label for label in legs[n]["labels"] if label in heavy] for n in ("1", "2")],
+                                     [["//h:first_test"], ["//h:second_test"]])
+
+    def test_tests_whose_memory_clashes_go_to_different_legs(self):
+        # Bazel admits a test while the memory reserved beside it fits the leg's budget, .bazelrc's
+        # build:ci --local_resources=memory, so two tests whose resources:memory tags exceed it
+        # together run one after the other on one leg. Two such 500 s tests in a merge group cost
+        # one leg by work, so the packing takes a second leg for them; a pair that fits, or a tree
+        # whose .bazelrc names no budget, keeps one leg. A budget that is no number is refused.
+        heavy = ["//m:first_test", "//m:second_test"]
+        short = [f"//m:short_{n}_test" for n in range(3)]
+        rows = {label: {"uncached_seconds": 500} for label in heavy}
+        rows.update({label: {"uncached_seconds": 10} for label in short})
+        for memory, rc, legs_wanted in (((7100, 5800), "build:ci --local_resources=memory=9600\n", [1, 2]),
+                                        ((4000, 5000), "build:ci --local_resources=memory=9600\n", [1]),
+                                        ((7100, 5800), "build:ci --jobs=4\n", [1])):
+            with self.subTest(memory=memory, rc=rc):
+                fixture = {label: {"kind": "sh_test", "tags": [f"resources:memory:{mb}"]}
+                           for label, mb in zip(heavy, memory)}
+                fixture.update({label: {"kind": "sh_test"} for label in short})
+                graph = Graph(graph=fixture, table={"targets": rows})
+                graph.change(".bazelrc", rc)
+                self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+                self.assertEqual(graph.leg_numbers()["test-arm64"], legs_wanted)
+                legs = graph.selection()["legs"]["test-arm64"]
+                self.assertCountEqual([label for leg in legs.values() for label in leg["labels"]], heavy + short)
+                if legs_wanted == [1, 2]:
+                    self.assertEqual(sorted(sorted(label for label in legs[n]["labels"] if label in heavy)
+                                            for n in ("1", "2")), [["//m:first_test"], ["//m:second_test"]])
+        graph = Graph(graph={heavy[0]: {"kind": "sh_test", "tags": ["resources:memory:7100"]}},
+                      table={"targets": rows})
+        graph.change(".bazelrc", "build:ci --local_resources=memory=HOST_RAM*.5\n")
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 1)
+        self.assertIn("no whole number of MB", graph.stderr)
+
+    def test_the_leg_memory_budget_is_read_as_bazel_reads_it(self):
+        # The repository's .bazelrc gives a number, so the clash rule is on in CI.
+        targets = QueryFailures().module()
+        root = HERE.parents[2]
+        budget = targets.leg_memory_budget(root / ".bazelrc", root)
+        self.assertIsInstance(budget, int)
+        self.assertGreater(budget, 0)
+        # Each form Bazel accepts, its precedence for `bazel test --config=ci`, and imports.
+        cases = (
+            ("build:ci --local_resources memory=9600\n", {}, 9600),
+            ("build:ci --jobs=4 --local_resources=memory=9600 --keep_going\n", {}, 9600),
+            ("build:ci --local_resources=cpu=4 --local_resources memory=9600\n", {}, 9600),
+            ("common:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\ntest:ci --local_resources=memory=9600\n", {}, 9600),
+            ("test:ci --local_resources=memory=9600\nbuild:ci --local_resources=memory=8000\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nbuild --local_resources=memory=4000\n", {}, 9600),
+            ("build:ci --local_resources=memory=8000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_ram_resources=9600\n", {}, 9600),
+            ("build:other --local_resources=memory=4000\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("import %workspace%/ci.bazelrc\n", {"ci.bazelrc": "build:ci --local_resources=memory=9600\n"}, 9600),
+            ("try-import %workspace%/missing.bazelrc\nbuild:ci --local_resources=memory=9600\n", {}, 9600),
+            ("build:ci --local_resources=memory=9600\nimport %workspace%/ci.bazelrc\n",
+             {"ci.bazelrc": "build:ci --local_resources=memory=8000\n"}, 8000),
+            ("build:ci --local_resources=cpu=4  # the memory is Bazel's default\n", {}, None),
+            ("build:ci --keep_going\n", {}, None),
+        )
+        for rc, imported, wanted in cases:
+            with self.subTest(rc=rc, imported=imported), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                for name, text in imported.items():
+                    (workspace / name).write_text(text)
+                (workspace / ".bazelrc").write_text(rc)
+                self.assertEqual(targets.leg_memory_budget(workspace / ".bazelrc", workspace), wanted)
+        # A line Bazel may read a budget from that this cannot read is refused, naming the line.
+        for rc, imported, said in (
+                ("build:ci --local_resources=memory=HOST_RAM*.5\n", {}, "HOST_RAM*.5"),
+                ("build:ci --local_resources memory:9600\n", {}, "memory:9600"),
+                ("test:ci --local_ram_resources HOST_RAM\n", {}, "HOST_RAM"),
+                ("import %workspace%/missing.bazelrc\n", {}, "missing.bazelrc")):
+            with self.subTest(refused=rc), tempfile.TemporaryDirectory() as tmp:
+                workspace = Path(tmp)
+                (workspace / ".bazelrc").write_text(rc)
+                with self.assertRaises(targets.Refusal) as refusal:
+                    targets.leg_memory_budget(workspace / ".bazelrc", workspace)
+                self.assertIn(said, str(refusal.exception))
+
+    def test_a_memory_clash_moves_a_test_to_a_leg_without_one(self):
+        # Longest first onto the least-loaded leg puts the 450 s test beside the 500 s one, whose
+        # reservation it cannot share 9,600 MB with: it goes to the other leg instead.
+        targets = QueryFailures().module()
+        costs = {"//p:long": 1000, "//p:first": 500, "//p:second": 450}
+        memory = {"//p:first": 7100, "//p:second": 5800}
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 9600)
+        self.assertCountEqual(parts, [["//p:long", "//p:second"], ["//p:first"]])
+        parts, _ = targets.pack(costs, 2, costs, set(), None, None, memory, 13000)
+        self.assertCountEqual(parts, [["//p:long"], ["//p:first", "//p:second"]])
 
     def test_an_unreached_test_adds_only_its_cache_check(self):
         # A change to a file ci.yaml executes selects every test, but bazel-diff still names what
@@ -1207,7 +1408,7 @@ class WorkThatRuns(unittest.TestCase):
 
     def test_known_group_reach_overrides_the_probability_even_for_exclusive_tests(self):
         fixture = {"//u:reached_test": {"kind": "sh_test"},
-                   "//u:unreached_test": {"kind": "sh_test", "tags": ["exclusive"]}}
+                   "//u:unreached_test": {"kind": "sh_test", "tags": ["exclusive-if-local"]}}
         rows = {"//u:reached_test": {"uncached_seconds": 100}, "//u:unreached_test": {"uncached_seconds": 900}}
         graph = Graph(graph=fixture, table={"targets": rows})
         self.assertEqual(graph.select("group", event="merge_group", impacted=["//u:reached_test"]).returncode, 0,
@@ -1230,7 +1431,7 @@ class WorkThatRuns(unittest.TestCase):
 
     def test_unknown_browser_reach_uses_the_event_probability(self):
         label = "//u:browser_test"
-        fixture = {label: {"kind": "sh_test", "tags": ["browser", "exclusive", "e2e-project:test"]}}
+        fixture = {label: {"kind": "sh_test", "tags": ["browser", "exclusive-if-local", "e2e-project:test"]}}
         table = {"targets": {label: {"uncached_seconds": 1000}}}
         for event, probability in (("merge_group", 1 / 3), ("workflow_dispatch", .87)):
             with self.subTest(event=event):
@@ -1253,7 +1454,7 @@ class WorkThatRuns(unittest.TestCase):
     def test_cold_cache_work_does_not_exceed_a_family_limit_when_legs_allow(self):
         reached = "//u:reached_test"
         cached = [f"//u:cached_{n:02d}_test" for n in range(10)]
-        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"]} for label in cached}
+        fixture = {label: {"kind": "sh_test", "tags": ["exclusive-if-local"]} for label in cached}
         fixture[reached] = {"kind": "sh_test"}
         rows = {label: {"uncached_seconds": 400} for label in cached}
         rows[reached] = {"uncached_seconds": 100}
@@ -1336,14 +1537,14 @@ class Legs(unittest.TestCase):
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
-                                                  if label not in ["//a:slow_test", *IMAGE]], entry)
+                                                  if label not in ["//a:external_test", *IMAGE]], entry)
                 self.assertEqual(sorted(entry["daily_withheld"]), sorted(labels & set(IMAGE)), entry)
         daily = [label for entries in legs.values() for entry in entries.values() for label in entry["daily"]]
         placed = [label for entries in legs.values() for entry in entries.values() for label in entry["labels"]]
         withheld = {label: why for entries in legs.values() for entry in entries.values()
                     for label, why in entry["daily_withheld"].items()}
-        self.assertIn("//a:slow_test", placed)
-        self.assertNotIn("//a:slow_test", daily)
+        self.assertIn("//a:external_test", placed)
+        self.assertNotIn("//a:external_test", daily)
         self.assertIn("reads ENVOY_SMOKE_IMAGE, which the leg's prepare step builds with the cache",
                       withheld["//packages/envoy/internal/smoke:smoke_test"])
         self.assertIn("reads ENVOY_SMOKE_HELD_PORT_IMAGE", withheld["//packages/envoy/infra/host:host_pulumilive_test"])
@@ -1468,10 +1669,13 @@ class Legs(unittest.TestCase):
     def test_an_impacted_canary_gives_exactly_one_leg_of_its_class_docker(self):
         # A change that reaches the canary and no requires-docker test: the canary is in no part,
         # yet exactly one leg of its class gets docker, so that leg starts the test Docker and runs
-        # the canary. The least loaded leg takes it: plain_2's 300 s expected-work leg.
+        # the canary. The least loaded leg takes it: plain_2's 300 s expected-work leg. The canary here
+        # is not tagged external, which a pull request leaves out (the next case), so it shows where
+        # the fact goes on that route.
+        tags = [tag for tag in CANARY_TAGS if tag != "external"]
         plain = {f"//p:plain_{n}_test": seconds for n, seconds in enumerate((2400, 2400, 1200))}
         fixture = {label: {"kind": "sh_test", "tags": []} for label in plain}
-        fixture[CANARY] = {"kind": "go_test", "tags": CANARY_TAGS}
+        fixture[CANARY] = {"kind": "go_test", "tags": tags}
         fixture["//x:x86_test"] = {"kind": "go_test", "tags": ["x86_64"]}
         rows = {"targets": {label: {"uncached_seconds": seconds} for label, seconds in plain.items()}}
         graph = Graph(graph=fixture, table=rows)
@@ -1493,29 +1697,41 @@ class Legs(unittest.TestCase):
         self.assertEqual(self.docker_legs(empty, "test-x86_64"), [])
         self.assertEqual(self.docker_legs(empty, "test-browser"), [])
         # The class is the canary's own: a ci-step test tagged x86_64 gives a test-x86_64 leg the fact.
-        fixture[CANARY] = {"kind": "go_test", "tags": CANARY_TAGS + ["x86_64"]}
+        fixture[CANARY] = {"kind": "go_test", "tags": tags + ["x86_64"]}
         x86 = Graph(graph=fixture)
         self.assertEqual(x86.select("pull_request", impacted=[CANARY, "//p:plain_0_test"]).returncode, 0, x86.stderr)
         self.assertEqual(self.docker_legs(x86, "test-x86_64"), ["1"])
         self.assertEqual(self.docker_legs(x86, "test-arm64"), [])
 
     def test_a_canary_the_route_does_not_keep_gives_no_leg_docker(self):
-        # An impacted set without the canary, a named dispatch of another class, and the release
-        # route, which keeps release-comparison alone, give no leg the fact.
+        # An impacted set without the canary, a pull request whose change reaches the canary, which
+        # is tagged external, or a ci-step test whose timeout is long, a named dispatch of another
+        # class, and the release route, which keeps release-comparison alone, give no leg the fact.
         fixture = {"//p:plain_test": {"kind": "sh_test"}, "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
                    CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
-        for route, kwargs in (("pull_request", {"impacted": ["//p:plain_test", "//x:x86_test"]}),
-                              ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}),
-                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
-            with self.subTest(route=route):
-                graph = Graph(graph=fixture)
+        long_step = {**fixture, CANARY: {"kind": "go_test", "tags": [tag for tag in CANARY_TAGS if tag != "external"],
+                                         "timeout": "long"}}
+        for name, graph_data, route, kwargs, left in (
+                ("unimpacted", fixture, "pull_request", {"impacted": ["//p:plain_test", "//x:x86_test"]}, {}),
+                ("external", fixture, "pull_request", {"impacted": ["//p:plain_test", CANARY]}, {CANARY: "external"}),
+                ("long", long_step, "pull_request", {"impacted": ["//p:plain_test", CANARY]}, {CANARY: "timeout long"}),
+                ("named", fixture, "named", {"job": "test-x86_64", "event": "workflow_dispatch"}, {}),
+                ("release", fixture, "release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}, {})):
+            with self.subTest(case=name):
+                graph = Graph(graph=graph_data)
                 self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
                 for job in JOBS:
                     self.assertEqual(self.docker_legs(graph, job), [], job)
-        # The control: the full route requests every test, the canary among them.
+                self.assertEqual(graph.pr_left_out(), left)
+        # The controls: the full route requests every test, the canary among them, and the group
+        # keeps the ci-step test whose timeout is long.
         full = Graph(graph=fixture)
         self.assertEqual(full.select("full", event="schedule").returncode, 0, full.stderr)
         self.assertEqual(self.docker_legs(full, "test-arm64"), ["1"])
+        group = Graph(graph=long_step)
+        self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
+        self.assertEqual(self.docker_legs(group, "test-arm64"), ["1"])
+        self.assertEqual(group.pr_left_out(), {})
 
     def test_existing_namespace_targets_follow_their_tags(self):
         for label, job, extra_tags in (
@@ -1570,13 +1786,13 @@ class Legs(unittest.TestCase):
             shared: {"kind": "filegroup", "srcs": ["//packages/dispatch:e2e/chromium-netlink.c"]},
             "//packages/dispatch:web_dist": {"kind": "dispatch_web_dist"},
             "//packages/dispatch:control_inputs": {"kind": "filegroup", "srcs": [shared]},
-            control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive"],
+            control: {"kind": "sh_test", "tags": ["browser", "e2e-project:no-contracts", "exclusive-if-local"],
                       # A test rule's own srcs, its script, is no input the bundle walk follows.
                       "srcs": [harness], "data": ["//packages/dispatch:control_inputs"]},
         }
         for label in alone:
             project = label.split(":e2e_")[1].replace("_", "-")
-            fixture[label] = {"kind": "sh_test", "tags": ["browser", f"e2e-project:{project}", "exclusive"],
+            fixture[label] = {"kind": "sh_test", "tags": ["browser", f"e2e-project:{project}", "exclusive-if-local"],
                               "data": [harness, "//.github/scripts:dispatch-browser-alone-suite.sh"]}
         # Each test measured at LEG_SECONDS takes a leg of its own, so no flag is a neighbour's.
         table = {"targets": {label: {"uncached_seconds": 600} for label in alone + [control]}}
@@ -1729,7 +1945,7 @@ class Legs(unittest.TestCase):
         # minutes, the timeout-minutes its job reads (ci_route_test), after which GitHub cancels it
         # and ci-ok fails the run. A leg that hangs is cut at 50 minutes, not after 360.
         table = Partition().table(**{label: {"uncached_seconds": 600 if label == "//x:x86_test" else 1}
-                                     for label in X86 + IMAGE + ["//x:x86_slow_test"]})
+                                     for label in X86 + IMAGE})
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="pull_request").returncode, 0, graph.stderr)
         legs = graph.selection()["legs"]["test-x86_64"]
@@ -1822,8 +2038,6 @@ class Image(unittest.TestCase):
             "kind": "go_test", "tags": ["x86_64", "release-comparison"], "env_inherit": ["ENVOY_SMOKE_IMAGE"]}
         smoke = ["//packages/envoy/internal/smoke:smoke_test"]
         for route, kwargs, want in (
-            ("pull_request", {"impacted": smoke + ["//x:x86_test"]}, smoke),
-            ("pull_request", {"impacted": smoke}, smoke),
             ("group", {"event": "merge_group"}, IMAGE),
             ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}, IMAGE),
             ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}, IMAGE),
@@ -1839,6 +2053,36 @@ class Image(unittest.TestCase):
                 self.assertEqual({label: where[label] for label in want},
                                  {label: [("test-x86_64", image_leg)] for label in want})
 
+    def test_a_pull_request_leaves_out_every_reader_and_has_no_image_leg(self):
+        # The image job keeps its merge-group and daily placement: a pull request whose change
+        # reaches a reader of either image leaves it out, names it, and starts no image leg.
+        reached = [*IMAGE, "//x:x86_test", "//x:smoke_name_test"]
+        graph = Graph()
+        self.assertEqual(graph.select("pull_request", impacted=reached).returncode, 0, graph.stderr)
+        self.assertEqual(graph.labels("test-x86_64"), ["//x:smoke_name_test", "//x:x86_test"])
+        self.assertEqual(graph.leg_numbers()["test-x86_64"], [1])
+        self.assertEqual(graph.pr_left_out(), {label: "listener image" for label in IMAGE})
+        line = next(line for line in graph.stderr.splitlines() if line.startswith("select: the pull_request route"))
+        for label in IMAGE:
+            self.assertIn(f"{label} (listener image)", line)
+        # The control: the group places the same readers in the image leg, test-x86_64's last.
+        group = Graph()
+        self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
+        self.assertEqual(group.selection()["legs"]["test-x86_64"][group.image_leg()]["labels"], IMAGE)
+        self.assertEqual(group.pr_left_out(), {})
+
+    def test_a_pull_request_keeps_a_test_of_a_readers_package_that_reads_no_image(self):
+        # The left-out set holds the readers alone: a test in a reader's own package whose
+        # env_inherit names neither image variable reads no image, so a pull request runs it.
+        smoke_unit, host_unit = "//packages/envoy/internal/smoke:smoke_unit_test", "//packages/envoy/infra/host:host_unit_test"
+        fixture = {**GRAPH, smoke_unit: {"kind": "go_test", "tags": ["x86_64"]},
+                   host_unit: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": ["PULUMI_HOME"]}}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=[*IMAGE, smoke_unit, host_unit]).returncode, 0,
+                         graph.stderr)
+        self.assertEqual(sorted(graph.labels("test-x86_64")), sorted([smoke_unit, host_unit]))
+        self.assertEqual(graph.pr_left_out(), {label: "listener image" for label in IMAGE})
+
     def test_the_held_port_image_target_is_built_by_its_readers_leg_and_never_selected(self):
         # The held-port image's target inherits both image variables, so it reads the listener
         # image; tagged ci-shared-image, as the listener image's own target is, no route selects
@@ -1851,7 +2095,6 @@ class Image(unittest.TestCase):
         image_target = {"kind": "sh_test", "tags": ["ci-shared-image", "no-sandbox", "requires-network", "x86_64"],
                         "env_inherit": ["ENVOY_SMOKE_HELD_PORT_IMAGE", "ENVOY_SMOKE_IMAGE"]}
         for route, kwargs, readers in (
-            ("pull_request", {"impacted": [held_port, reader]}, [reader]),
             ("group", {"event": "merge_group"}, IMAGE),
             ("full", {"event": "schedule", "ref": "refs/heads/main"}, IMAGE),
             ("named", {"job": "test-x86_64", "event": "workflow_dispatch"}, IMAGE),
@@ -1878,7 +2121,8 @@ class Image(unittest.TestCase):
                 self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
                 where = self.placements(graph)
                 self.assertEqual({label: legs for label, legs in where.items() if len(legs) != 1}, {})
-                self.assertLessEqual(set(IMAGE), set(where))
+                # A pull request leaves out every reader of the listener image; every other route keeps them.
+                self.assertEqual(set(IMAGE) & set(where), set() if route == "pull_request" else set(IMAGE))
                 for job, entries in graph.selection()["legs"].items():
                     for leg, entry in entries.items():
                         self.assertEqual((graph.out / f"parts/{job}-{leg}.txt").read_text().splitlines(),
@@ -1954,7 +2198,7 @@ class LegCounts(unittest.TestCase):
         # Forty exclusive tests of ten minutes each need forty legs: each job takes its maximum.
         fixture, rows = {}, {}
         for tags in ([], ["x86_64"], ["browser"]):
-            graph, times = self.many(40, tags + ["exclusive"])
+            graph, times = self.many(40, tags + ["exclusive-if-local"])
             fixture.update(graph)
             rows.update(times)
         graph = Graph(graph=fixture, table={"targets": rows})
@@ -2023,21 +2267,321 @@ class LegCounts(unittest.TestCase):
             self.assertTrue(graph.selection()["legs"][job]["1"]["docker"], job)
 
 
-class SlowTag(unittest.TestCase):
+class PropertySets(unittest.TestCase):
+    """bazel/remote/property-sets.json lists each (architecture, set) pair a test asks for: the
+    test.-prefixed keys of its exec_properties without the prefix, and the architecture of its
+    class. The selection refuses a selected test whose pair the list does not hold, and the group
+    route, which reads all of //..., a listed pair no test asks for."""
+    PLAIN = [{"arch": "arm64"}, {"arch": "x86_64"}]
+
+    def assertRefused(self, graph, route, text, **kwargs):
+        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
+        self.assertIn(text, graph.stderr)
+        self.assertFalse((graph.out / "selection.json").exists())
+
+    def test_a_test_whose_set_the_list_does_not_hold_refuses(self):
+        fixture = dict(GRAPH)
+        fixture["//a:arm_test"] = {"kind": "go_test", "exec_properties": {"test.docker": "1"}}
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}), ("group", {"event": "merge_group"}),
+                              ("full", {"event": "schedule"})):
+            with self.subTest(route=route):
+                self.assertRefused(Graph(fixture, property_sets=self.PLAIN), route,
+                                   '//a:arm_test asks for {"arch": "arm64", "docker": "1"}, which '
+                                   'bazel/remote/property-sets.json does not list', **kwargs)
+        # The controls: the list holds the pair, and a pull request that does not select the test.
+        listed = Graph(fixture, property_sets=[{"arch": "arm64"}, {"arch": "arm64", "docker": "1"}, {"arch": "x86_64"}])
+        self.assertEqual(listed.select("group", event="merge_group").returncode, 0, listed.stderr)
+        unselected = Graph(fixture, property_sets=self.PLAIN)
+        self.assertEqual(unselected.select("pull_request", impacted=["//x:x86_test"]).returncode, 0, unselected.stderr)
+
+    def test_a_test_a_pull_request_leaves_to_the_group_is_held_to_the_list(self):
+        # A long test asks for an unlisted pair: the pull request does not run it, but the group
+        # would, so the pull request refuses it first.
+        fixture = {"//t:long_test": {"kind": "go_test", "timeout": "long", "exec_properties": {"test.docker": "1"}},
+                   "//a:arm_test": {"kind": "go_test"}}
+        self.assertRefused(Graph(fixture, property_sets=self.PLAIN), "pull_request",
+                           '//t:long_test asks for {"arch": "arm64", "docker": "1"}, which '
+                           'bazel/remote/property-sets.json does not list', impacted=sorted(fixture))
+        # The control: with the pair listed, the pull request leaves the test out and passes.
+        listed = Graph(fixture, property_sets=[{"arch": "arm64"}, {"arch": "arm64", "docker": "1"}, {"arch": "x86_64"}])
+        self.assertEqual(listed.select("pull_request", impacted=sorted(fixture)).returncode, 0, listed.stderr)
+        self.assertEqual(listed.pr_left_out(), {"//t:long_test": "timeout long"})
+
+    def test_a_key_without_the_test_prefix_or_of_the_platform_refuses(self):
+        # A key without the test. prefix reaches every action of the target, its builds included,
+        # and arch and OSFamily are the platform's: each refuses the selection, on every route.
+        cases = {
+            "capture-variant": "//a:arm_test sets the execution property 'capture-variant' without the test. prefix",
+            "docker": "//a:arm_test sets the execution property 'docker' without the test. prefix",
+            "test.arch": "//a:arm_test sets 'test.arch', a property its platform sets",
+            "test.OSFamily": "//a:arm_test sets 'test.OSFamily', a property its platform sets",
+        }
+        for key, text in cases.items():
+            for route, kwargs in (("pull_request", {"impacted": ["//a:arm_test"]}), ("group", {"event": "merge_group"})):
+                with self.subTest(key=key, route=route):
+                    fixture = dict(GRAPH)
+                    fixture["//a:arm_test"] = {"kind": "go_test", "exec_properties": {key: "1"}}
+                    self.assertRefused(Graph(fixture, property_sets=self.PLAIN), route, text, **kwargs)
+        # The control: the same test with the capability under the prefix, listed, is selected.
+        fixture = dict(GRAPH)
+        fixture["//a:arm_test"] = {"kind": "go_test", "exec_properties": {"test.docker": "1"}}
+        listed = Graph(fixture, property_sets=[{"arch": "arm64"}, {"arch": "arm64", "docker": "1"}, {"arch": "x86_64"}])
+        self.assertEqual(listed.select("group", event="merge_group").returncode, 0, listed.stderr)
+
+    def test_the_group_route_refuses_a_listed_set_no_test_asks_for(self):
+        unused = [*self.PLAIN, {"arch": "x86_64", "postgres": "1"}]
+        self.assertRefused(Graph(property_sets=unused), "group",
+                           'bazel/remote/property-sets.json lists {"arch": "x86_64", "postgres": "1"}, which no test '
+                           'of //... asks for', event="merge_group")
+        # A plain set of an architecture none of whose tests is in //... is unused too.
+        self.assertRefused(Graph({"//a:arm_test": {"kind": "go_test"}}, property_sets=self.PLAIN), "group",
+                           'bazel/remote/property-sets.json lists {"arch": "x86_64"}, which no test of //... asks for',
+                           event="merge_group")
+        # The controls: the other routes select part of //... and read no unused pair, and the
+        # group passes with the list the graph asks for.
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}), ("full", {"event": "schedule"})):
+            graph = Graph(property_sets=unused)
+            self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+        exact = Graph(property_sets=self.PLAIN)
+        self.assertEqual(exact.select("group", event="merge_group").returncode, 0, exact.stderr)
+
+    def test_each_architecture_of_a_set_is_a_pair_of_its_own(self):
+        # An arm64-class test with test.browser asks for the arm64 pair, which the x86_64 pair of a
+        # browser test does not give.
+        fixture = dict(GRAPH)
+        fixture["//packages/dispatch:e2e_chromium_bus"] = {
+            "kind": "sh_test", "tags": ["browser", "e2e-project:chromium-bus"], "exec_properties": {"test.browser": "1"}}
+        fixture["//a:arm_test"] = {"kind": "go_test", "exec_properties": {"test.browser": "1"}}
+        x86_only = [*self.PLAIN, {"arch": "x86_64", "browser": "1"}]
+        self.assertRefused(Graph(fixture, property_sets=x86_only), "group",
+                           '//a:arm_test asks for {"arch": "arm64", "browser": "1"}', event="merge_group")
+        both = [{"arch": "arm64"}, {"arch": "arm64", "browser": "1"}, {"arch": "x86_64"}, {"arch": "x86_64", "browser": "1"}]
+        graph = Graph(fixture, property_sets=both)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+
+    def test_a_list_that_is_not_sorted_pairs_refuses(self):
+        # Each case names its own refusal: an unlisted test's refusal names the file too, so a check
+        # of the file's name alone would pass with any of these branches gone.
+        cases = {
+            "missing": (None, "cannot read the property sets from bazel/remote/property-sets.json"),
+            "not an array": ({"arch": "arm64"}, "want a JSON array of objects whose values are strings"),
+            "a value that is no string": ([{"arch": "arm64", "cpus": 16}],
+                                          "want a JSON array of objects whose values are strings"),
+            "no arch": ([{}], "{} is no set of an architecture"),
+            "another architecture": ([{"arch": "amd64"}], '{"arch": "amd64"} is no set of an architecture'),
+            "a prefixed key": ([{"arch": "arm64", "test.docker": "1"}],
+                               '{"arch": "arm64", "test.docker": "1"} is no set of an architecture'),
+            "unsorted": ([{"arch": "x86_64"}, {"arch": "arm64"}], "want each pair once, sorted"),
+            "a pair twice": ([{"arch": "arm64"}, {"arch": "arm64"}, {"arch": "x86_64"}], "want each pair once, sorted"),
+        }
+        for name, (sets, text) in cases.items():
+            with self.subTest(name):
+                graph = Graph(property_sets=sets if sets is not None else [])
+                if sets is None:
+                    (graph.root / PROPERTY_SETS).unlink()
+                self.assertRefused(graph, "pull_request", text, impacted=EVERYTHING)
+
+
+class OnTheClient(unittest.TestCase):
+    """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
+    on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
+    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
+
+    def assertRefused(self, graph, route, texts, **kwargs):
+        self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
+        for text in texts:
+            self.assertIn(text, graph.stderr)
+        self.assertFalse((graph.out / "selection.json").exists())
+
+    def test_each_tag_and_the_local_attribute_that_keep_a_test_on_the_client_refuse(self):
+        cases = {
+            "local": ({"tags": ["local"]}, "//c:client_test sets the local tag"),
+            "no-remote": ({"tags": ["no-remote"]}, "//c:client_test sets the no-remote tag"),
+            "no-remote-exec": ({"tags": ["no-remote-exec"]}, "//c:client_test sets the no-remote-exec tag"),
+            "exclusive": ({"tags": ["exclusive"]}, "//c:client_test sets the exclusive tag"),
+            "local = True": ({"local": True}, "//c:client_test sets local = True"),
+        }
+        routes = (("pull_request", {"impacted": ["//c:client_test"]}), ("group", {"event": "merge_group"}),
+                  ("full", {"event": "schedule", "ref": "refs/heads/main"}))
+        for name, (attributes, text) in cases.items():
+            for route, kwargs in routes:
+                with self.subTest(name=name, route=route):
+                    fixture = {**GRAPH, "//c:client_test": {"kind": "sh_test", **attributes}}
+                    self.assertRefused(Graph(fixture), route, [text], **kwargs)
+
+    def test_a_test_the_route_leaves_out_refuses_too_and_each_is_named(self):
+        # A pull request leaves a long test to the group, and the group leaves out
+        # merge-group-excluded: neither runs the test, and each still refuses it, so a pull request
+        # fails before a staging would run it.
+        fixture = {**GRAPH, "//c:long_test": {"kind": "sh_test", "timeout": "long", "tags": ["no-remote-exec"]},
+                   "//c:excluded_test": {"kind": "sh_test", "tags": ["local", "merge-group-excluded"]}}
+        self.assertRefused(Graph(fixture), "pull_request", ["//c:long_test sets the no-remote-exec tag"],
+                           impacted=["//c:long_test"])
+        self.assertRefused(Graph(fixture), "group", ["//c:excluded_test sets the local tag",
+                                                    "//c:long_test sets the no-remote-exec tag"], event="merge_group")
+
+    def test_a_test_that_runs_alone_or_outside_the_sandbox_is_selected(self):
+        # The controls: exclusive-if-local runs a test alone and still sends it to an executor;
+        # no-sandbox and requires-network leave the sandbox, not the executor; local = False is the
+        # default.
+        controls = {"//c:alone_test": {"kind": "sh_test", "tags": ["cpu:16", "exclusive-if-local"]},
+                    "//c:host_test": {"kind": "sh_test", "tags": ["external", "no-sandbox", "requires-network"]},
+                    "//c:remote_test": {"kind": "sh_test", "local": False}}
+        graph = Graph({**GRAPH, **controls})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        for label in controls:
+            self.assertIn(label, graph.labels("test-arm64"))
+
+
+# A pull request's legs run the reached tests whose timeout is short or moderate (the timeout
+# attribute, else the size's: small short, medium moderate, large long, enormous eternal; no size is
+# medium) and no external one. FAST are kept, each NOT_FAST left out for the reason it names.
+FAST = {
+    "//t:plain_test": {"kind": "go_test"},
+    "//t:small_test": {"kind": "go_test", "size": "small"},
+    "//t:small_moderate_test": {"kind": "go_test", "size": "small", "timeout": "moderate"},
+    # The timeout attribute, where set, is the test's timeout whatever its size.
+    "//t:large_short_test": {"kind": "sh_test", "size": "large", "timeout": "short"},
+}
+NOT_FAST = {
+    "//t:long_test": ({"kind": "go_test", "timeout": "long"}, "timeout long"),
+    "//t:eternal_test": ({"kind": "sh_test", "timeout": "eternal"}, "timeout eternal"),
+    "//t:large_test": ({"kind": "go_test", "size": "large"}, "timeout long"),
+    "//t:enormous_test": ({"kind": "go_test", "size": "enormous"}, "timeout eternal"),
+    "//t:external_tagged_test": ({"kind": "go_test", "tags": ["external"]}, "external"),
+}
+
+
+class PullRequestSelection(unittest.TestCase):
+    def fixture(self):
+        return {**FAST, **{label: rule for label, (rule, _) in NOT_FAST.items()}}
+
+    def test_a_long_eternal_or_external_test_is_left_out_of_pull_requests_alone(self):
+        graph = Graph(self.fixture())
+        self.assertEqual(graph.select("pull_request", impacted=sorted(self.fixture())).returncode, 0, graph.stderr)
+        self.assertEqual(graph.labels("test-arm64"), sorted(FAST))
+        want = {label: reason for label, (_, reason) in NOT_FAST.items()}
+        self.assertEqual(graph.pr_left_out(), want)
+        lines = [line for line in graph.stderr.splitlines() if line.startswith("select: the pull_request route")]
+        self.assertEqual(len(lines), 1, graph.stderr)
+        self.assertIn(f"leaves out {len(want)} reached test(s)", lines[0])
+        for label, reason in want.items():
+            self.assertIn(f"{label} ({reason})", lines[0])
+        # The group (the train's route too) and the full route keep each of them and leave out none.
+        for route, kwargs in (("group", {"event": "merge_group"}), ("full", {"event": "schedule", "ref": "refs/heads/main"})):
+            with self.subTest(route=route):
+                kept = Graph(self.fixture())
+                self.assertEqual(kept.select(route, **kwargs).returncode, 0, kept.stderr)
+                self.assertEqual(kept.labels("test-arm64"), sorted(self.fixture()))
+                self.assertEqual(kept.pr_left_out(), {})
+                self.assertNotIn("select: the pull_request route", kept.stderr)
+
     def test_the_table_does_not_place_a_test(self):
-        # select reads the tags alone: a fast row tagged slow is still left off a pull request, and
-        # a slow untagged row still runs on one.
-        table = {"targets": {"//a:arm_test": {"uncached_seconds": 900}, "//a:slow_test": {"uncached_seconds": 1}}}
-        graph = Graph(table=table)
-        self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test", "//a:slow_test"]).returncode, 0,
-                         graph.stderr)
-        selected = {label for leg in graph.selection()["legs"]["test-arm64"].values() for label in leg["labels"]}
-        self.assertIn("//a:arm_test", selected)
-        self.assertNotIn("//a:slow_test", selected)
+        # select reads the attributes and tags alone: a fast row whose timeout is long is still left
+        # off a pull request, and a slow row with no timeout still runs on one.
+        fixture = {"//a:arm_test": {"kind": "go_test"}, "//t:long_test": {"kind": "go_test", "timeout": "long"}}
+        table = {"targets": {"//a:arm_test": {"uncached_seconds": 900}, "//t:long_test": {"uncached_seconds": 1}}}
+        graph = Graph(fixture, table=table)
+        self.assertEqual(graph.select("pull_request", impacted=sorted(fixture)).returncode, 0, graph.stderr)
+        self.assertEqual(graph.labels("test-arm64"), ["//a:arm_test"])
         # The group keeps it.
-        group = Graph(table=table)
+        group = Graph(fixture, table=table)
         self.assertEqual(group.select("group", event="merge_group").returncode, 0, group.stderr)
-        self.assertIn("//a:slow_test", group.labels("test-arm64"))
+        self.assertEqual(group.labels("test-arm64"), sorted(fixture))
+
+    def test_build_parts_hold_the_impacted_rules_no_leg_builds(self):
+        # A source file is no rule, another repository's target is no target of ours, a manual rule
+        # is one no wildcard builds either (//a:arm2_test_inner, a wrapper's inner), a test the
+        # selection puts in a part is built by its leg (//a:arm_test, //x:x86_test), and a reached
+        # test the route leaves out (external, long, or a reader of the listener image) is built
+        # and run by the merge group: a pull request builds no expensive test's inputs. The other
+        # rules of their packages stay (//t:long_lib).
+        fixture = {**GRAPH, "//a:fixture.json": {"kind": "source file"},
+                   "//t:long_test": {"kind": "go_test", "timeout": "long"}, "//t:long_lib": {"kind": "go_library"}}
+        left_out = ["//a:external_test", "//t:long_test", "//packages/envoy/internal/smoke:smoke_test"]
+        impacted = ["//a:arm_test", "//a:lib", "//a:arm2_test_inner", "//a:fixture.json", "@@rules_go+//go:def",
+                    "@//x:x86_test", "//t:long_lib", *left_out]
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
+        self.assertEqual(graph.labels("test-arm64"), ["//a:arm_test"])
+        self.assertEqual(graph.labels("test-x86_64"), ["//x:x86_test"])
+        self.assertEqual(sorted(graph.pr_left_out()), sorted(left_out))
+        self.assertEqual(graph.build(), ["//a:lib", "//t:long_lib"])
+        built = [query for query in graph.queries() if query.startswith("let r = kind(rule, ")]
+        self.assertEqual(len(built), 1, graph.queries())
+        self.assertNotIn("@@rules_go", built[0])
+        # Every other route writes the one empty build-parts/1.txt, names the one leg [1], and asks
+        # Bazel for no rule to build, an impacted file given or not.
+        for route, kwargs in (("group", {"impacted": impacted, "event": "merge_group"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}),
+                              ("named", {"job": "test-arm64", "event": "workflow_dispatch"})):
+            with self.subTest(route=route):
+                other = Graph(fixture)
+                self.assertEqual(other.select(route, **kwargs).returncode, 0, other.stderr)
+                self.assertEqual(other.build_parts(), [[]])
+                self.assertFalse([query for query in other.queries() if query.startswith("let r = kind(rule, ")])
+        # A failed query of the rules refuses the selection, as every other failed query does.
+        broken = Graph({**GRAPH, "//a:lib": {"kind": "go_library", "silent_failure": True}})
+        self.assertEqual(broken.select("pull_request", impacted=["//a:arm_test", "//a:lib"]).returncode, 1,
+                         broken.stderr)
+        self.assertIn("::error::cannot read the rules the change reaches: bazel query exited 3 on let r = kind(rule, ",
+                      broken.stderr)
+        self.assertFalse((broken.out / "build-parts").exists())
+
+
+class BuildLegs(unittest.TestCase):
+    """A pull request's build job's legs: one for each 1000 labels, at least one, at most six and at
+    most one for each package; each package's labels on one leg, where their dependencies overlap,
+    the packages dealt largest first onto the leg with the fewest labels, the lower leg on a tie."""
+
+    def widened(self, packages):
+        """A widened pull request over a graph of go_library rules, packages[name] of them in each."""
+        fixture = {f"//{name}:r{n:04d}": {"kind": "go_library"} for name, count in packages.items()
+                   for n in range(count)}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("pull_request", impacted=["//..."]).returncode, 0, graph.stderr)
+        return graph, fixture
+
+    def whole_packages(self, graph, fixture):
+        """The build parts, after checking they hold every rule once, each sorted, each package on one."""
+        parts = graph.build_parts()
+        self.assertEqual(sorted(label for part in parts for label in part), sorted(fixture))
+        for part in parts:
+            self.assertEqual(part, sorted(part))
+        legs = {}
+        for number, part in enumerate(parts, start=1):
+            for label in part:
+                legs.setdefault(label.split(":", 1)[0], set()).add(number)
+        self.assertEqual({package: numbers for package, numbers in legs.items() if len(numbers) != 1}, {})
+        return parts
+
+    def test_one_leg_for_each_thousand_labels_at_most_six_and_one_a_package(self):
+        for name, packages, count in (
+                ("1,000 labels: one leg", {f"p{n:02d}": 100 for n in range(10)}, 1),
+                ("1,001 labels: two legs", {**{f"p{n:02d}": 100 for n in range(10)}, "q": 1}, 2),
+                ("2,500 labels: three legs", {f"p{n:02d}": 50 for n in range(50)}, 3),
+                ("7,000 labels: at most six legs", {f"p{n:02d}": 100 for n in range(70)}, 6),
+                ("2,500 labels of one package: one leg", {"one": 2500}, 1)):
+            with self.subTest(case=name):
+                graph, fixture = self.widened(packages)
+                self.assertEqual(graph.outputs("build-legs"), list(range(1, count + 1)))
+                parts = self.whole_packages(graph, fixture)
+                self.assertTrue(all(parts), [len(part) for part in parts])
+                if count == 3:
+                    self.assertIn("build: 2500 label(s) over 3 leg(s) of at most 6 (leg 1: 850, leg 2: 850, leg 3: 800)",
+                                  graph.stderr)
+
+    def test_packages_stay_whole_dealt_largest_first_onto_the_leg_with_the_fewest(self):
+        # 2,700 labels: three legs. Each package, the largest first, onto the leg with the fewest
+        # labels, the lower on a tie: e (900) to leg 1, d (600) to 2, c (500) to 3, b (400) to 3,
+        # which holds 500 against 600 and 900, and a (300) to 2, which holds 600 against 900 twice.
+        # Each leg's labels are sorted, though a reaches leg 2 after d.
+        graph, fixture = self.widened({"q/e": 900, "q/d": 600, "q/c": 500, "q/b": 400, "q/a": 300})
+        parts = self.whole_packages(graph, fixture)
+        self.assertEqual([sorted({label.split(":", 1)[0] for label in part}) for part in parts],
+                         [["//q/e"], ["//q/a", "//q/d"], ["//q/b", "//q/c"]])
+
 
 
 class Impacted(unittest.TestCase):

@@ -120,6 +120,9 @@ go_test(
     # Its hold and budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL);
     # storetest skips each when that variable is unset.
     services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,608 MB at once (run 50592398535's test-arm64 (11),
+    # its leg's `ci-leg: machine` line at 06:57:41Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -609,7 +612,7 @@ go_tagged_test(
 )
 
 # The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
-# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive, so Bazel runs
+# build, in a part of their own: natscallout_test skips them (-test.skip). Exclusive-if-local, so Bazel runs
 # them alone in their leg: the leg's other tests can take the CPU the hub, its clients and the
 # returning service need inside that timeout.
 # keep
@@ -625,11 +628,14 @@ go_test_part(
     race = "on",
     # The storms read no database, so they start none of natscallout_test's servers.
     services = [],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # The hub-timeout storms, the auth service's at its full 500 connections among them, alone
-# (exclusive) in the plain build.
+# (exclusive-if-local) in the plain build.
 # keep
 go_test_part(
     name = "natscallout_alone_test",
@@ -641,7 +647,10 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 600,
     services = [],
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # Every test of the package but the hub-timeout storms, which natscallout_alone_test runs alone in
