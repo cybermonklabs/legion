@@ -2,7 +2,7 @@
 // the roles those steps name, and the two checks a plan passes before Legion takes it — Validate,
 // what Legion cannot carry out in any release, and Supported, what this release does not carry
 // out yet. It reads the blocks of one version of the plan document, each task block in its place
-// and each need as the task it names (FromBlocks, Places), compares two versions (ChangedTasks),
+// and each need as the task it names (FromBlocks, Places), compares two versions (CompareTasks),
 // judges a later version's change of a running task (RunningChange), and judges whether the one
 // that gives a version writes each task it changes (OwnershipRefusals); it holds no store and
 // calls nothing.
@@ -175,7 +175,7 @@ type Task struct {
 	// no `steps`, and then the task runs the project's default steps (StepsOf).
 	Steps []Step
 	// Text is the block's text, which says what each step must do and which a later version
-	// changes a task by (ChangedTasks).
+	// changes a task by (CompareTasks).
 	Text string
 }
 

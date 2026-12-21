@@ -302,7 +302,7 @@ type PlanTask struct {
 	Merges      bool
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
-	// with the block as it was given, which names none (plan.ChangedTasks).
+	// with the block as it was given, which names none (plan.CompareTasks).
 	StepsByDefault bool
 	State          TaskState
 	StoppedReason  string

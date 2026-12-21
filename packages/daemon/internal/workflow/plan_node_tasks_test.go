@@ -119,7 +119,7 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 // (plan.Task.Replaces). A task Legion refuses to remove, a running or a done one, is never freed:
 // when the owner restores its block after the refused removal, Dispatch dates the block from the
 // restore, and the daemon takes the restored version with the task, its block ID, its attempt and
-// its pass unchanged (keepHeldBlocks), and keeps them at a later version once the task is stopped.
+// its pass unchanged (plan.CompareTasks), and keeps them at a later version once the task is stopped.
 // A text edit of the attested task before any of this keeps its block, its pass and its attempt.
 //
 // The step records differ because a place's count of starts only rises, across every generation
