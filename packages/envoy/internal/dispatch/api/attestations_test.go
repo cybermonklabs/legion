@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -237,32 +238,48 @@ func readAttestationRecords(t *testing.T, handler http.Handler, prefix, issue st
 	return listed.Attestations
 }
 
+// Each pull request of a task's attestation keeps its own verdict and read head: the legacy one
+// without a pull request, two repositories at one number, and one repository at two numbers. A
+// legacy record answers repo and pull_request as explicit nulls.
 func TestAttestationsKeepEachPullRequestsReadHead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createTestIssue(t, handler, "LEG", "Attested in two repositories")
 	actor, step := daemonSessionOf("LEG"), uuid.NewString()
-	const number = 12
 	writes := []struct {
 		prefix, repo, wantRepo, digit string
+		number                        int
 		attempt, entry                int64
 	}{
-		{"/api/v1", "", "", "1", 1, 1},
-		{"/api/v2", "acme/widgets", "acme/widgets", "2", 3, 4},
-		{"/api/v2", "acme/gadgets", "acme/gadgets", "3", 3, 4},
+		{"/api/v1", "", "", "1", 0, 1, 1},
+		{"/api/v2", "acme/widgets", "acme/widgets", "2", 12, 3, 4},
+		{"/api/v2", "acme/gadgets", "acme/gadgets", "3", 12, 3, 4},
 		// A later write to the same pull request wins even with a lower attempt and entry.
-		{"/api/v1", "AcMe/WidGets", "acme/widgets", "4", 1, 2},
+		{"/api/v1", "AcMe/WidGets", "acme/widgets", "4", 12, 1, 2},
+		// The same repository at another number is another pull request.
+		{"/api/v2", "acme/widgets", "acme/widgets", "5", 13, 0, 0},
 	}
 	responses := make([]model.AttestationRecord, len(writes))
 	for i, write := range writes {
 		body := attestationBody(actor, step, "pass")
 		body["read_head"], body["attempt"], body["entry"] = hexOf(write.digit), write.attempt, write.entry
 		if write.repo != "" {
-			body["repo"], body["pull_request"] = write.repo, number
+			body["repo"], body["pull_request"] = write.repo, write.number
 		}
 		response := putAttestationAt(t, handler, write.prefix, issue, "1/a/c/1", body)
 		if response.Code != http.StatusOK {
-			t.Fatalf("write for repo %q at %s: status=%d body=%s, want 200", write.repo, write.prefix, response.Code, response.Body.String())
+			t.Fatalf("write for %s#%d at %s: status=%d body=%s, want 200", write.repo, write.number, write.prefix, response.Code, response.Body.String())
+		}
+		if write.repo == "" {
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
+				t.Fatalf("decode the legacy response %s: %v", response.Body.String(), err)
+			}
+			for _, member := range []string{"repo", "pull_request"} {
+				if raw, present := members[member]; !present || string(raw) != "null" {
+					t.Fatalf("the legacy response %s answers %s as %q (present %t), want an explicit null", response.Body.String(), member, raw, present)
+				}
+			}
 		}
 		responses[i] = decodeBody[model.AttestationRecord](t, response)
 	}
@@ -274,8 +291,8 @@ func TestAttestationsKeepEachPullRequestsReadHead(t *testing.T) {
 			if row.Repo != nil || row.PullRequest != nil {
 				t.Fatalf("legacy attestation has a pull request: %s", asJSON(t, row))
 			}
-		} else if row.Repo == nil || *row.Repo != want.wantRepo || row.PullRequest == nil || *row.PullRequest != number {
-			t.Fatalf("attestation %s, want repo=%q pull_request=%d", asJSON(t, row), want.wantRepo, number)
+		} else if row.Repo == nil || *row.Repo != want.wantRepo || row.PullRequest == nil || *row.PullRequest != want.number {
+			t.Fatalf("attestation %s, want repo=%q pull_request=%d", asJSON(t, row), want.wantRepo, want.number)
 		}
 		if row.Step != step || row.ReadHead != hexOf(want.digit) || row.Attempt != want.attempt || row.Entry != want.entry || row.WrittenAt.IsZero() {
 			t.Fatalf("attestation %s, want step=%s read_head=%s attempt=%d entry=%d and a write time",
@@ -284,18 +301,18 @@ func TestAttestationsKeepEachPullRequestsReadHead(t *testing.T) {
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		listed := readAttestationRecords(t, handler, prefix, issue)
-		if len(listed) != 3 {
-			t.Fatalf("%s lists %s, want two named attestations and one legacy attestation at the same route key", prefix, asJSON(t, listed))
+		if len(listed) != 4 {
+			t.Fatalf("%s lists %s, want three named attestations and one legacy attestation at the same route key", prefix, asJSON(t, listed))
 		}
-		for _, i := range []int{0, 2, 3} {
+		for _, i := range []int{0, 2, 3, 4} {
 			head := hexOf(writes[i].digit)
 			index := slices.IndexFunc(listed, func(row model.AttestationRecord) bool { return row.ReadHead == head })
 			if index < 0 {
-				t.Fatalf("%s lists %s, want read head %s for repo %q", prefix, asJSON(t, listed), head, writes[i].wantRepo)
+				t.Fatalf("%s lists %s, want read head %s for %s#%d", prefix, asJSON(t, listed), head, writes[i].wantRepo, writes[i].number)
 			}
 			check(listed[index], i)
 			if !listed[index].WrittenAt.Equal(responses[i].WrittenAt) {
-				t.Fatalf("%s lists write time %s for repo %q, want %s", prefix, listed[index].WrittenAt, writes[i].wantRepo, responses[i].WrittenAt)
+				t.Fatalf("%s lists write time %s for %s#%d, want %s", prefix, listed[index].WrittenAt, writes[i].wantRepo, writes[i].number, responses[i].WrittenAt)
 			}
 		}
 	}
