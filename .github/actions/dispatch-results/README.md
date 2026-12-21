@@ -73,9 +73,9 @@ It writes nothing, and succeeds, in these cases:
   A leg whose part held no test runs no Bazel, so its step names no invocation, and the action prints a notice and stops.
 
 - **The selection job wrote no snapshot.**
-An event other than a pull request or a staging push writes no selection.
-A run that selected nothing writes no selection.
-In either case, `selection-report` stops with a notice.
+  An event other than a pull request or a staging push writes no selection.
+  A run that selected nothing writes no selection.
+  In either case, `selection-report` stops with a notice.
 
 A snapshot that is missing because its download failed is not such a case.
 `selection-report` gives the action its download step's outcome in the env `SELECTION_DOWNLOAD_OUTCOME`, and where that outcome is set and is not `success`, the action prints an error annotation that names the failed download, and fails the step.
@@ -145,7 +145,7 @@ The `selection-report` job downloads the file in the same run and attempt.
 For a staging push, `ci-report` reads the `Merge-bot-member` lines of the tested commit.
 It adds those pull request numbers and heads to each target report and selection report.
 `ci-ok` does not wait for `selection-report`.
-The merge bot checks the stored selection and the reached results before it posts its `merge-bot` check.
+The selection and target reports let the merge bot read the results for each member separately.
 `targets` references the remote cache's secrets, so it sends nothing itself: a job that also referenced `DISPATCH_RESULTS` would have GitHub mask its lines and skip its outputs.
 Dispatch takes a snapshot only from the `selection-report` job, and only where the check run it names is the `targets` job of that same run and attempt, as GitHub records it.
 A check that names a target this run did not select then reads that target's result at the base, and a target the run selected but did not report has no result: a missing report is never read as a nonselection.

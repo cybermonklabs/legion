@@ -1342,10 +1342,11 @@ class Shape(unittest.TestCase):
         self.assertEqual(self.condition_faults(document), [])
         # The controls: selection-report that reads targets' legs, selection-report without its
         # gate's decision first, and pr-title that reads the gate's decision, are each named.
-        selection = job_head("selection-report") + "github.event_name == 'pull_request') }}"
+        selection_event = "(github.event_name == 'pull_request' || github.event_name == 'push')"
+        selection = job_head("selection-report") + selection_event[1:] + " }}"
         for replacement, fault in (
-                (selection.replace("(github.event_name == 'pull_request')",
-                                   "(github.event_name == 'pull_request' && needs.targets.outputs.legs != '{}')"),
+                (selection.replace(selection_event,
+                                   f"({selection_event} && needs.targets.outputs.legs != '{{}}')"),
                  ["ci.yaml job selection-report reads a job output"]),
                 (selection.replace("!cancelled() && needs.targets.result == 'success' && " + DECIDED + "(",
                                    "(" + DECIDED + "!cancelled() && needs.targets.result == 'success') && ("),
