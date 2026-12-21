@@ -39,6 +39,7 @@ export const dsTextAction = `ds-control inline-flex ${dsHeight} items-center tex
 /** The trigger of the shared list (`components/MultiSelect.tsx`) where a ghost control stands:
  *  the same look as `dsGhostControl`, narrowing with the row it is in. */
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
+export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;
 
 /** The box a `dsGhostTrigger` holds its own row of a mark and words in (`MultiSelect`'s
  *  `triggerTextClassName`): a flex box, so the row is centred in the 28 px control as the other

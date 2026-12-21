@@ -585,12 +585,12 @@ test("AskCard copies its dispatch:// reference under its issue, else under the o
     const documentCard = within(view.getByTestId("ask-ask-2"));
     await user.click(issueCard.getByRole("button", { name: /^More for / }));
     await user.click(
-      issueCard.getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+      issueCard.getByRole("menuitem", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
     );
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1/ask/ask-1"));
     await user.click(documentCard.getByRole("button", { name: /^More for / }));
     await user.click(
-      documentCard.getByRole("button", {
+      documentCard.getByRole("menuitem", {
         name: "Copy reference dispatch://CORE/artifact/design-notes/ask/ask-2",
       })
     );
@@ -3395,7 +3395,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 
     expect(view.container.querySelector(`[data-ask-copy="${reference}"]`)).not.toBeNull();
     await user.click(view.getByRole("button", { name: /^More for / }));
-    expect(view.getByRole("button", { name: `Copy reference ${reference}` })).toBeTruthy();
+    expect(view.getByRole("menuitem", { name: `Copy reference ${reference}` })).toBeTruthy();
   } finally {
     view.unmount();
   }
