@@ -62,6 +62,14 @@ func (b *Bound) Get(key string) ([]byte, uint64, error) {
 	return kv.Get(key)
 }
 
+func (b *Bound) GetFromLeader(key string) ([]byte, uint64, error) {
+	kv, err := b.bucket()
+	if err != nil {
+		return nil, 0, err
+	}
+	return kv.GetFromLeader(key)
+}
+
 func (b *Bound) Create(key string, value []byte) (uint64, error) {
 	kv, err := b.bucket()
 	if err != nil {

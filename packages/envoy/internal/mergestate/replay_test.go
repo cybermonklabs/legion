@@ -720,6 +720,9 @@ func (b *memBucket) Get(key string) ([]byte, uint64, error) {
 	return slices.Clone(v.value), v.revision, nil
 }
 
+// GetFromLeader is Get: the bucket in memory is one copy, always current.
+func (b *memBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
+
 func (b *memBucket) Create(key string, value []byte) (uint64, error) {
 	if _, ok := b.values[key]; ok {
 		return 0, nats.ErrKeyExists
