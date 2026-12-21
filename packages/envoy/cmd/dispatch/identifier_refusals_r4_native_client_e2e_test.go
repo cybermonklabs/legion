@@ -2557,6 +2557,15 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		if err := r4NativeComposedCopies(&bh, left.attempts, hAttempts, "D28", composed); err != nil {
 			t.Errorf("r4/delivery-title/resolve-error/lone-cr-session-id D28 copies: %v", err)
 		}
+		// The Retry answers its attempt row as the settle wrote or read it (message_delivery.go:836-842
+		// and :865-868 at H), so its error is that row's, which D28 renders once (envoy_resolve.go:204
+		// at H, :203 at B).
+		if bh.AnswerConfigs == nil {
+			bh.AnswerConfigs = map[string]identifierComparisonConfig{}
+		}
+		retry := bh.AnswerConfigs["retry"]
+		retry.R4Permissions = append(retry.R4Permissions, r4NativeExactStringPerm("D28", "$.error", func(bVal string) (string, error) { return composed(bVal), nil }))
+		bh.AnswerConfigs["retry"] = retry
 		r4OutputsSideConfig(t, &bh, left.logs, hOut.logs, true)
 		var wObs, bObs *r4Observation
 		var wb r4ComparisonConfig
