@@ -20,9 +20,9 @@ import (
 )
 
 // results_unproven_test.go holds what a read does with a pull request head or merge a cut commit
-// list credited before Dispatch read whole histories: migration 20261220230601 takes its trust, a
-// read that names no commit reads its history again (results_unproven.go), the check states
-// settler reads it not known, and a read that names a commit answers from it as before.
+// list credited: migration 20261220230601 takes its trust, a read that names no commit reads its
+// history again (results_unproven.go), the check states settler reads it not known, and a read
+// that names a commit answers from the stored row.
 
 // wholeCommitListDown is the rollback of the migration that takes trust from the rows no whole read
 // wrote, which rollBackTheWholeCommitList runs to stand a database where the release before served
@@ -117,10 +117,10 @@ func cutListHistory(newest, older string) func(i int) string {
 	}
 }
 
-// answersHistoryAt makes GitHub answer pull request 62 of parityRepo as answersLongHistory does,
-// headed at head instead of unheadedCommit: a pull request of 300 commits from longHistoryBase
-// whose i-th commit's message is message(i), its commit list the newest 250, and its comparison
-// compared, or the whole history where compared is nil. Where merge is set, the pull request
+// answersHistoryAt makes GitHub answer pull request 62 of parityRepo, open at head, as a pull
+// request of 300 commits from longHistoryBase whose i-th commit's message is message(i): its
+// commit list the newest 250, on one page, its read naming the 300, and its comparison compared,
+// or the whole history on one page where compared is nil. Where merge is set, the pull request
 // merged into main by that merge commit when seedCutListMerge's row says.
 func answersHistoryAt(rig *discoveryRig, head, merge string, message func(i int) string, compared *discoveryAnswer) {
 	commits := make([]map[string]any, 300)
@@ -140,17 +140,10 @@ func answersHistoryAt(rig *discoveryRig, head, merge string, message func(i int)
 	if merge != "" {
 		pull["state"], pull["merged"], pull["merged_at"], pull["merge_commit_sha"] = "closed", true, "2026-10-19T12:00:00Z", merge
 	}
-	encoded := func(body any) discoveryAnswer {
-		text, err := json.Marshal(body)
-		if err != nil {
-			panic(err)
-		}
-		return discoveryAnswered(string(text))
-	}
-	rig.github.answer(messagesKey(parityRepo, 62), encoded(commits[50:]))
-	rig.github.answer(parityPull+" of "+parityRepo, encoded(pull))
+	rig.github.answer(messagesKey(parityRepo, 62), discoveryAnsweredJSON(commits[50:]))
+	rig.github.answer(parityPull+" of "+parityRepo, discoveryAnsweredJSON(pull))
 	if compared == nil {
-		whole := encoded(map[string]any{"status": "ahead", "total_commits": len(commits), "commits": commits})
+		whole := discoveryAnsweredJSON(map[string]any{"status": "ahead", "total_commits": len(commits), "commits": commits})
 		compared = &whole
 	}
 	rig.github.answer(parityCompare+" of "+parityRepo, *compared)
@@ -335,8 +328,9 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 
 // TestUnprovenHeadsOfOneIssueAreReadSideBySide: three heads of one issue, each credited before the
 // migration from a cut list, are read again side by side: the stand-in holds each history read
-// until all three are under way, and answers each with a commit whose trailer names the issue. The
-// read answers inside its bound, each head proven and a subject where the issue's pass stands.
+// until all three are under way, and answers each with a commit whose trailer names the issue, or
+// with a 502 after 15 seconds, so each head is proven, and a subject where the issue's pass stands,
+// only where the read reads them side by side.
 func TestUnprovenHeadsOfOneIssueAreReadSideBySide(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -396,9 +390,7 @@ func TestUnprovenHeadsOfOneIssueAreReadSideBySide(t *testing.T) {
 			}
 			return false
 		})
-		started := time.Now()
 		read, _ := rig.read(t, caller, "the read of three unproven heads")
-		t.Logf("the read of three unproven heads took %s", time.Since(started))
 		wantPass(t, read, "k1", model.PassStandsYes, subjects...)
 		if caller == discoveryWriter {
 			for number := range heads {
@@ -482,10 +474,16 @@ func TestTheFlipOwesTheCreditedIssuesStates(t *testing.T) {
 }
 
 // What a read at headCommit answers over TestACommitNamingReadOfAnUnprovenRowAnswersAsToday's issue
-// on main at e8e1d26bdf25, the release before 20261220230601, where no row holds a marker and no
-// flip takes any trust: the same seed rows, results and reads, run there once. commitNamingAtMain
-// is the `?at=` read of either caller (discoveryRig.summary), and commitNamingGateAtMain the merge
-// bot gate's read at the head (GateReader.ResultsAt).
+// where no row holds a marker and no migration takes any trust. Read on 2026-12-21 at main
+// e8e1d26bdf25, the release before 20261220230601: in a jj workspace at that commit, a test of this
+// one's name wrote the same seed rows in that commit's schema, recorded the same results, made the
+// same reads and logged their answers, run from packages/envoy with
+//
+//	DISPATCH_TEST_DATABASE_URL=<a test database> go test -count=1 -v ./internal/dispatch/api \
+//		-run '^TestACommitNamingReadOfAnUnprovenRowAnswersAsToday$'
+//
+// commitNamingAtMain is the `?at=` read of either caller (discoveryRig.summary), and
+// commitNamingGateAtMain the merge bot gate's read at the head (GateReader.ResultsAt).
 const (
 	commitNamingAtMain = "k1 compared with [commit 1111111], pass_stands yes at []: k1's pass at the merged head other_commit; " +
 		"k1's pass at the open head at_basis commit 1111111 | " +

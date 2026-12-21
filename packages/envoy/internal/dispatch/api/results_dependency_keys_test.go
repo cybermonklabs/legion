@@ -298,7 +298,7 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 // inside its route's bounds, and each key the fixture asks from two places among them
 // (keyedTwice). GitHub answers the first read of keyedUnheaded's pull requests 502, so its one
 // fetch is two requests. Pull request 62, which both those commits name, is past the 250 commits
-// GitHub lists (A3), so the read fetches its commit list, its read and its comparison once each.
+// GitHub lists, so the read fetches its commit list, its read and its comparison once each.
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
 // answers. Two reads at once log the fetches of both together and assert no bound on them, since
@@ -947,7 +947,7 @@ const (
 // it for refreshedResultCommit, so the refresh of 52 and the discovery of the pass's commit both
 // attribute it from its commit messages (delivery's attributeHead). Where pastTheList, 52 holds
 // 300 commits from refreshedHistoryBase, refreshedResultCommit the one before its head, past the
-// 250 GitHub lists (A3), so each attribution reads its whole history.
+// 250 GitHub lists, so each attribution reads its whole history.
 func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, false)}

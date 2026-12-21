@@ -697,17 +697,16 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 }
 
 // TestAPullRequestsWholeHistoryIsRead: the history read (fetchCommitMessagesWithToken) answers a
-// pull request's whole history, oldest first, or no history and a typed error, by the rows of the
-// history read (A1 to A12), each against a fake GitHub in the formats GitHub answered for #10593,
-// with each request the fake served counted against the count the read answers, and a token asked
-// for each page. GitHub lists a pull request's newest 250 commits at most and names no page after
-// them, so a list of 250 is whole only where the pull request counts 250 (A2); past that the
-// comparison of its base and head is the history (A3 to A7), accepted only where it adds up to the
-// pull request's count and head and holds every listed commit (A8, A9) and holds at most
-// maxHistoryCommits (A10). A comparison that counts other than the pull request ends after its
-// page 1. GitHub failing to answer is the read's error and unanswered (A11), and a rate limit goes
-// back as one (A12). A caller that holds the pull request's count, base and head makes no read of
-// the pull request.
+// pull request's whole history, oldest first, or no history and a typed error, each row against a
+// fake GitHub in the formats GitHub answered for #10593, with each request the fake served counted
+// against the count the read answers, and a token asked for each page. GitHub lists a pull
+// request's newest 250 commits at most and names no page after them, so a list of 250 is whole
+// only where the pull request counts 250; past that the comparison of its base and head is the
+// history, accepted only where it adds up to the pull request's count and head, holds every listed
+// commit and holds at most maxHistoryCommits. A comparison that counts other than the pull request
+// ends after its page 1. GitHub failing to answer is the read's error and unanswered, and a rate
+// limit goes back as one. A caller that holds the pull request's count, base and head makes no
+// read of the pull request.
 func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 	t.Parallel()
 	const number = 4205
@@ -774,47 +773,47 @@ func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
 		pull, list, compare int32
 		calls               int
 	}{
-		{name: "A1 a list under 250 commits", history: &servedHistory{history: historyOfLength(number, 30, step)},
+		{name: "a list under 250 commits", history: &servedHistory{history: historyOfLength(number, 30, step)},
 			read: whole, list: 1, calls: 1},
-		{name: "A2 a list of 250 the pull request counts", history: &servedHistory{history: historyOfLength(number, 250, step)},
+		{name: "a list of 250 the pull request counts", history: &servedHistory{history: historyOfLength(number, 250, step)},
 			read: whole, pull: 1, list: 3, calls: 4},
-		{name: "A2 a list of 250 whose count the caller holds", history: &servedHistory{history: historyOfLength(number, 250, step)}, known: true,
+		{name: "a list of 250 whose count the caller holds", history: &servedHistory{history: historyOfLength(number, 250, step)}, known: true,
 			read: whole, list: 3, calls: 3},
-		{name: "A3 an older trailer and a newer one", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")},
+		{name: "an older trailer and a newer one", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")},
 			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A3 whose count, base and head the caller holds", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")}, known: true,
+		{name: "an older trailer and a newer one whose count, base and head the caller holds", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")}, known: true,
 			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, list: 3, compare: 2, calls: 5},
-		{name: "A4 an older trailer alone of a held issue", history: &servedHistory{history: trailed("GDGT-11", "GDGT-9999")},
+		{name: "an older trailer alone of a held issue", history: &servedHistory{history: trailed("GDGT-11", "GDGT-9999")},
 			read: whole, trailers: []string{"GDGT-11", "GDGT-9999"}, pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A5 a newer trailer alone", history: &servedHistory{history: trailed("", "GDGT-12")},
+		{name: "a newer trailer alone", history: &servedHistory{history: trailed("", "GDGT-12")},
 			read: whole, trailers: []string{"GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A6 an older trailer, a newer one and a title that mentions a third", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12"), title: "GDGT-13: the work"},
+		{name: "an older trailer, a newer one and a title that mentions a third", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12"), title: "GDGT-13: the work"},
 			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A7 a comparison whose page 1 passes 1 MiB", history: capturedHistory(t),
+		{name: "a comparison whose page 1 passes 1 MiB", history: capturedHistory(t),
 			read: whole, pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A8 a merged pull request the comparison counts otherwise", history: &servedHistory{history: long, merged: true, compared: long[1:]},
+		{name: "a merged pull request the comparison counts otherwise", history: &servedHistory{history: long, merged: true, compared: long[1:]},
 			read: incomplete(true), refused: true, pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "A8 an open pull request whose head is behind its base", history: &servedHistory{history: long, compared: []githubapp.Commit{}, status: "behind"},
+		{name: "an open pull request whose head is behind its base", history: &servedHistory{history: long, compared: []githubapp.Commit{}, status: "behind"},
 			read: incomplete(false), pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "A9 a comparison whose last commit is not the head", history: &servedHistory{history: long, compared: append(slices.Clone(long[:299]), stray)},
+		{name: "a comparison whose last commit is not the head", history: &servedHistory{history: long, compared: append(slices.Clone(long[:299]), stray)},
 			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A9 a listed commit the comparison lacks", history: &servedHistory{history: long, compared: slices.Concat(long[:200], []githubapp.Commit{stray}, long[201:])},
+		{name: "a listed commit the comparison lacks", history: &servedHistory{history: long, compared: slices.Concat(long[:200], []githubapp.Commit{stray}, long[201:])},
 			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},
-		{name: "A9 a list whose head moved", history: &servedHistory{history: long, list: long[49:299]},
+		{name: "a list whose head moved", history: &servedHistory{history: long, list: long[49:299]},
 			read: incomplete(false), pull: 1, list: 3, calls: 4},
-		{name: "A9 a merged pull request whose list's head moved", history: &servedHistory{history: long, merged: true, list: long[49:299]},
+		{name: "a merged pull request whose list's head moved", history: &servedHistory{history: long, merged: true, list: long[49:299]},
 			read: incomplete(true), refused: true, pull: 1, list: 3, calls: 4},
-		{name: "A10 a comparison past maxHistoryCommits", history: &servedHistory{history: long, merged: true, commits: count(maxHistoryCommits + 1), total: count(maxHistoryCommits + 1)},
+		{name: "a comparison past maxHistoryCommits", history: &servedHistory{history: long, merged: true, commits: count(maxHistoryCommits + 1), total: count(maxHistoryCommits + 1)},
 			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "A10 an open pull request whose count is under maxHistoryCommits", history: &servedHistory{history: long, total: count(maxHistoryCommits + 1)},
+		{name: "an open pull request whose count is under maxHistoryCommits", history: &servedHistory{history: long, total: count(maxHistoryCommits + 1)},
 			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "A11 a comparison GitHub answers 502 at every try", history: &servedHistory{history: long, fail: failing("compare", http.StatusBadGateway)},
+		{name: "a comparison GitHub answers 502 at every try", history: &servedHistory{history: long, fail: failing("compare", http.StatusBadGateway)},
 			read: status(http.StatusBadGateway), pull: 1, list: 3, compare: githubPageAttempts, calls: 5},
-		{name: "A11 a pull request GitHub answers 503", history: &servedHistory{history: long, fail: failing("pull", http.StatusServiceUnavailable)},
+		{name: "a pull request GitHub answers 503", history: &servedHistory{history: long, fail: failing("pull", http.StatusServiceUnavailable)},
 			read: status(http.StatusServiceUnavailable), pull: 1, list: 3, calls: 4},
-		{name: "A12 a comparison GitHub answers 429", history: &servedHistory{history: long, fail: failing("compare", http.StatusTooManyRequests)},
+		{name: "a comparison GitHub answers 429", history: &servedHistory{history: long, fail: failing("compare", http.StatusTooManyRequests)},
 			read: limited, pull: 1, list: 3, compare: 1, calls: 5},
-		{name: "A12 a pull request GitHub answers 429", history: &servedHistory{history: long, fail: failing("pull", http.StatusTooManyRequests)},
+		{name: "a pull request GitHub answers 429", history: &servedHistory{history: long, fail: failing("pull", http.StatusTooManyRequests)},
 			read: limited, pull: 1, list: 3, calls: 4},
 	} {
 		t.Run(row.name, func(t *testing.T) {

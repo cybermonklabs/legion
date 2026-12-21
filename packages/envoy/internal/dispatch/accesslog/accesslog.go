@@ -667,7 +667,7 @@ func Detached(ctx context.Context) context.Context {
 // line of the request's own work, such as a results read's line of a read that failed, carries it,
 // so a reader finds the request each such line was written for, and never another's: the id is
 // unique across processes, since two processes write into one log. A context no request made, and
-// one Detached masks, answers "" and mints nothing. request_id stays the browser's timing id.
+// one Detached masks, answers "" and mints nothing. request_id is the browser's timing id.
 func LogID(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {

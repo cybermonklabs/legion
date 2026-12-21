@@ -93,7 +93,7 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 // the API's Attributor holds, Attributor.WithCommitHistories), with the fields it holds: what a
 // writer's read writes there, the default branches and the compare holds, the claims, the settles
 // and the count of their completions, and the whole histories a writer's read validated. A
-// read-only read reads them and writes none of them (plan D32). Any other field keeps something
+// read-only read reads them and writes none of them. Any other field keeps something
 // across requests whatever type it is, such as a memory of the branch answers read-only reads
 // learned, so the code-rule analyzer headsreads reports it until this list names it.
 var processHolds = map[string][]string{
@@ -933,8 +933,7 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 // lower case and its number, equal in every column of HeadAnswers but checked_at and its stamp's
 // moment, the repository as written among them, the first; then one answer each later repeat
 // replaces the read time and the stamp's moment of; and a third only where that second answer
-// carries a read time and a repeat carries none, after which each repeat replaces the third's
-// (plan D33).
+// carries a read time and a repeat carries none, after which each repeat replaces the third's.
 func foldAnswerRuns(steps []foldStep) int {
 	type run struct {
 		answer   string

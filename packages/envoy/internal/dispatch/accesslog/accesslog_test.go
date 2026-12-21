@@ -124,8 +124,8 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 // TestTheRequestLineCountsHistoryCalls: the line counts, as github_history_calls, the requests its
 // request sent to GitHub, through GitHubTransport, under the caller kind of a pull request's history
 // read (HistoryCaller), which github_calls counts too. It is written right after github_calls, and
-// only on a line whose request sent one, so a line with none, as every line the pins above hold,
-// reads as it did. A request sent on a context Detached masks adds nothing to either.
+// only on a line whose request sent one, so a line whose request sent none names no
+// github_history_calls. A request sent on a context Detached masks adds nothing to either.
 func TestTheRequestLineCountsHistoryCalls(t *testing.T) {
 	t.Parallel()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") }))

@@ -27,16 +27,13 @@ import (
 type servedHistory struct {
 	repo   string
 	number int
-	// state is the pull request's state, open where empty; merged makes it closed and merged.
-	state  string
+	// merged makes the pull request closed and merged; it is open otherwise.
 	merged bool
 	base   string
 	// history is the pull request's whole history, oldest first; its last commit is the head.
 	history []githubapp.Commit
 	// commits is the count the pull request answers, len(history) where nil.
 	commits *int
-	// head is the head the pull request answers, history's last where empty.
-	head string
 	// list is what the commit list answers, history's newest 250 where nil.
 	list []githubapp.Commit
 	// compared is what the comparison lists, history where nil; total is its total_commits,
@@ -48,8 +45,8 @@ type servedHistory struct {
 	status    string
 	pageSize  int
 	pageBytes []int
-	// title, body, branch and headRepo are the pull request's own (headRepo is repo where empty).
-	title, body, branch, headRepo string
+	// title and branch are the pull request's own.
+	title, branch string
 	// fail answers a request itself where it says so: what is "pull", "list" or "compare", and page
 	// the page the request asked for.
 	fail func(w http.ResponseWriter, r *http.Request, what string, page int) bool
@@ -76,9 +73,6 @@ func historyOfLength(number, n int, message func(i int) string) []githubapp.Comm
 }
 
 func (h *servedHistory) headSHA() string {
-	if h.head != "" {
-		return h.head
-	}
 	return h.history[len(h.history)-1].SHA
 }
 
@@ -117,15 +111,15 @@ func (h *servedHistory) url() string {
 // pullJSON is the pull request as GitHub answers it: alone (GET pulls/{n}), with its count of
 // commits, or in the list form of a commit's pull requests, which carries no count.
 func (h *servedHistory) pullJSON(listForm bool) map[string]any {
-	state := cmp.Or(h.state, "open")
+	state := "open"
 	if h.merged {
 		state = "closed"
 	}
 	answer := map[string]any{
-		"number": h.number, "title": h.title, "body": h.body, "html_url": h.url(),
+		"number": h.number, "title": h.title, "body": "", "html_url": h.url(),
 		"user": map[string]any{"login": "octocat"}, "labels": []any{}, "state": state, "merged": h.merged,
 		"created_at": "2026-11-27T12:57:00Z", "updated_at": "2026-11-28T12:57:00Z",
-		"head": map[string]any{"ref": cmp.Or(h.branch, "topic"), "sha": h.headSHA(), "repo": map[string]any{"full_name": cmp.Or(h.headRepo, h.repo)}},
+		"head": map[string]any{"ref": cmp.Or(h.branch, "topic"), "sha": h.headSHA(), "repo": map[string]any{"full_name": h.repo}},
 		"base": map[string]any{"ref": "main", "sha": h.base, "repo": map[string]any{"full_name": h.repo}},
 	}
 	if h.merged {
@@ -330,7 +324,7 @@ func TestCommitMessageReadsKeysByHead(t *testing.T) {
 	}
 }
 
-// TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete (A15): an intake's head
+// TestAnIntakeWhoseHistoryReadPassesItsDeadlineWritesTheRowIncomplete: an intake's head
 // write whose history read GitHub holds past the read's own deadline (intakeTuning.historyTimeout,
 // on the intake's clock) writes the head row anyway, within the handler's message timeout, which
 // has not passed: incomplete, crediting nobody, and unread, so the reconcile reads the history

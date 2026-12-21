@@ -667,7 +667,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		})
 	})
 
-	t.Run("A11 a pull request at the commit past the 250 commits GitHub lists, whose history GitHub fails to compare at every try, leaves the check unknown for read_failed", func(t *testing.T) {
+	t.Run("a pull request at the commit past the 250 commits GitHub lists, whose history GitHub fails to compare at every try, leaves the check unknown for read_failed", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
@@ -681,7 +681,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		})
 	})
 
-	t.Run("A3 a pull request at the commit whose whole history credits another issue changes no answer and leaves no read_failed", func(t *testing.T) {
+	t.Run("a pull request at the commit whose whole history credits another issue changes no answer and leaves no read_failed", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
@@ -1611,6 +1611,15 @@ func discoveryAnswered(body string) discoveryAnswer {
 	return discoveryAnswer{status: http.StatusOK, body: body}
 }
 
+// discoveryAnsweredJSON is GitHub answering body as JSON.
+func discoveryAnsweredJSON(body any) discoveryAnswer {
+	text, err := json.Marshal(body)
+	if err != nil {
+		panic(err)
+	}
+	return discoveryAnswered(string(text))
+}
+
 // discoveryGitHub is what a row puts before its stand-in's script (parityGitHub.intercepts): the
 // requests the stand-in served, by the key each is read by (discoveryKey), the answers the row
 // gives in the script's place, by key, and the row's hold, where it sets one, which sees each
@@ -1923,56 +1932,21 @@ func (r *discoveryRig) namesPullPast() {
 }
 
 // longHistoryBase is the base commit of pull request 62 wherever GitHub answers its read
-// (answersLongHistory, answersOneCommit).
+// (answersHistoryAt, answersOneCommit).
 const longHistoryBase = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
-// answersLongHistory makes GitHub answer pull request 62 of parityRepo, open at unheadedCommit
-// (namesUnattributedPull), as a pull request of 300 commits from longHistoryBase, whose i-th
-// commit's message is message(i): its commit list the newest 250, on one page, its read naming
-// the 300, and its comparison compared, or the whole history on one page where compared is nil.
+// answersLongHistory makes GitHub answer pull request 62 of parityRepo open at unheadedCommit
+// (namesUnattributedPull), as answersHistoryAt answers it.
 func (r *discoveryRig) answersLongHistory(message func(i int) string, compared *discoveryAnswer) {
-	commits := make([]map[string]any, 300)
-	for i := range commits {
-		sha := fmt.Sprintf("c6%038x", i)
-		if i == len(commits)-1 {
-			sha = unheadedCommit
-		}
-		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message(i)}}
-	}
-	encoded := func(body any) string {
-		text, err := json.Marshal(body)
-		if err != nil {
-			panic(err)
-		}
-		return string(text)
-	}
-	r.github.answer(messagesKey(parityRepo, 62), discoveryAnswered(encoded(commits[50:])))
-	r.github.answer(parityPull+" of "+parityRepo, discoveryAnswered(encoded(map[string]any{
-		"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
-		"state": "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": len(commits),
-		"head": map[string]any{"ref": "legion/x", "sha": unheadedCommit, "repo": map[string]any{"full_name": parityRepo}},
-		"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityRepo}},
-	})))
-	if compared == nil {
-		whole := discoveryAnswered(encoded(map[string]any{"status": "ahead", "total_commits": len(commits), "commits": commits}))
-		compared = &whole
-	}
-	r.github.answer(parityCompare+" of "+parityRepo, *compared)
+	answersHistoryAt(r, unheadedCommit, "", message, compared)
 }
 
 // answersOneCommit makes GitHub answer pull request 62 of parityRepo, open at unheadedCommit
 // (namesUnattributedPull) and updated at updated, as a pull request of one commit, unheadedCommit,
 // whose message is message: its read naming that one commit, and its commit list that commit.
 func (r *discoveryRig) answersOneCommit(message string, updated time.Time) {
-	encoded := func(body any) discoveryAnswer {
-		text, err := json.Marshal(body)
-		if err != nil {
-			panic(err)
-		}
-		return discoveryAnswered(string(text))
-	}
-	r.github.answer(messagesKey(parityRepo, 62), encoded([]map[string]any{{"sha": unheadedCommit, "commit": map[string]any{"message": message}}}))
-	r.github.answer(parityPull+" of "+parityRepo, encoded(map[string]any{
+	r.github.answer(messagesKey(parityRepo, 62), discoveryAnsweredJSON([]map[string]any{{"sha": unheadedCommit, "commit": map[string]any{"message": message}}}))
+	r.github.answer(parityPull+" of "+parityRepo, discoveryAnsweredJSON(map[string]any{
 		"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
 		"state": "open", "merged": false, "updated_at": updated.UTC().Format(time.RFC3339), "commits": 1,
 		"head": map[string]any{"ref": "legion/x", "sha": unheadedCommit, "repo": map[string]any{"full_name": parityRepo}},

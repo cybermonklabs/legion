@@ -437,8 +437,7 @@ func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo stri
 		" and not attribution_inputs_stale and attribution_whole_read_at is not null"); err != nil {
 		return err
 	}
-	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
-	return err
+	return backOffAttributionRead(ctx, pool, repo, number, listed)
 }
 
 // attributionGoneBackOff backs off the unread row $1#$2 the backfill listed at updated_at $3, which
@@ -456,10 +455,11 @@ const attributionGoneBackOff = `
 	where repo = $1 and number = $2 and updated_at = $3 and ` + attributionInputsUnread
 
 // backOffAttributionRead backs the read of repo#number off (attributionGoneBackOff), which the
-// backfill listed at updated_at listed and whose whole history read GitHub refuses for good
-// (readAttributionInputs): the same read meets the same answer, so the row takes no slot of the
-// backfill's newest-first list at every pass. A store of inputs read from GitHub, an edit's forget
-// or a head write that credits another issue ends the back-off.
+// backfill listed at updated_at listed and which GitHub answered gone (StoreGoneAttributionInputs)
+// or whose whole history read GitHub refuses for good (readAttributionInputs): the same read meets
+// the same answer, so the row takes no slot of the backfill's newest-first list at every pass. A
+// store of inputs read from GitHub, an edit's forget or a head write that credits another issue
+// ends the back-off.
 func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
 	return err

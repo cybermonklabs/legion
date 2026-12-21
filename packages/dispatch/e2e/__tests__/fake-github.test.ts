@@ -129,7 +129,7 @@ process.exit(0);`,
 
 // The rows below each start a fake GitHub of their own, as the harness starts it, and ask it over
 // HTTP; no browser or Dispatch stack is started. Each of the fake's opt-in answers is read beside
-// a fixture that leaves it off, which must read what it always read.
+// a fixture that leaves it off, whose answer must carry none of it.
 const fakeGithubModule = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
 
 /** A fake GitHub of the row's own on a port the OS chose, read from the line it prints once it
@@ -287,7 +287,7 @@ const seed = {
   },
 };
 
-test("a pull request with a history lists its newest 250 commits with next links and reads with its count and base, and one without lists and reads as before", async () => {
+test("a pull request with a history lists its newest 250 commits with next links and reads with its count and base, and one without lists every commit with no next link and reads with no count or base sha", async () => {
   await withFakeGithub(async (origin) => {
     expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
     const path = "/repos/acme/widgets/pulls/41/commits?per_page=100";
@@ -327,7 +327,7 @@ test("a pull request with a history lists its newest 250 commits with next links
   });
 });
 
-test("the compare of a history's base and head pages it whole at up to 250 a page, sized as the fixture says, and a branch compare answers as before", async () => {
+test("the compare of a history's base and head pages it whole at up to 250 a page, sized as the fixture says, and a branch compare answers its status alone", async () => {
   await withFakeGithub(async (origin) => {
     expect((await putFixture(origin, "/__fixture/repos", seed)).status).toBe(200);
     const path = `/repos/acme/widgets/compare/${base}...${head}?per_page=250`;

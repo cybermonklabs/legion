@@ -734,9 +734,9 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 
 // TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass keeps the head stamped and the
 // merge window's retry delayed after a commit history GitHub refuses for good, here a page that
-// does not decode, or a merged pull request whose comparison counts other than the pull request
-// (A8, after the comparison's page 1) (commitReadRefusedForGood), unless a link overtakes the
-// read. A merged pull request owes the merge window no link read.
+// does not decode, or a merged pull request whose comparison counts other than the pull request,
+// after the comparison's page 1 (commitReadRefusedForGood), unless a link overtakes the read. A
+// merged pull request owes the merge window no link read.
 func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -752,7 +752,7 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 	}{
 		{name: "nothing else changes", number: 5821, wantChecked: true, wantReads: 1},
 		{name: "overtaken by a link", number: 5822, linkDuringRead: true, wantReads: 1},
-		{name: "A8 a merged pull request whose comparison counts otherwise", number: 5825, merged: true, wantChecked: true, wantReads: 3 + 1},
+		{name: "a merged pull request whose comparison counts otherwise", number: 5825, merged: true, wantChecked: true, wantReads: 3 + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -817,8 +817,8 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 // with a 503 or with a connection closed before any answer (a transport failure that is no
 // timeout, which readGitHubPage does not ask again for), or whose history does not add up for an
 // open pull request, here a commit list of 300 commits' newest 250 that ends before the head a push
-// moved (A9), leaves the row incomplete and unread: it keeps its issue and its older rule, and the
-// next pass offers it again. Stamped under the current rule instead, the row would keep the
+// moved, leaves the row incomplete and unread: it keeps its issue and its older rule, and the next
+// pass offers it again. Stamped under the current rule instead, the row would keep the
 // title's issue for good. The refresh after GitHub answers credits the trailer's issue, stamps the
 // current rule and records the move on both issues.
 func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *testing.T) {
@@ -834,7 +834,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}},
 		{name: "a connection closed with no answer", number: 5824, fail: closeWithNoAnswer},
-		{name: "A9 a list whose head moved", number: 5826},
+		{name: "a list whose head moved", number: 5826},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -967,17 +967,17 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 	}
 }
 
-// TestEveryCallerTakesTheIssueOfTheWholeHistory: rows A3 to A6 of the history read, a pull request
-// of 300 commits whose commit list GitHub cuts at its newest 250, through each caller that reads
-// a history: the record-time read-through (ReadThroughCommitPulls, whose commit's pull requests
-// carry no count, so its history read reads the pull request), the intake's head write
-// (recordPullRequestHead, which reads it too), the reconcile's refresh (RefreshPullRequestHead)
-// and the backfill (readAttributionInputs, whose inputs the stored rows' walk then credits). Each
-// reads the whole history and credits the issue the first commit trailer of a held issue names,
-// in commit order, so all four credit the same issue: an older commit's trailer above a newer
-// one's (A3), an older trailer where the newer names no held issue (A4), the newer where no older
-// one names an issue (A5), and an older trailer above a title that mentions a third issue (A6).
-// A read of the cut list would credit the newer trailer or nobody in A3, A4 and A6.
+// TestEveryCallerTakesTheIssueOfTheWholeHistory: a pull request of 300 commits whose commit list
+// GitHub cuts at its newest 250, through each caller that reads a history: the record-time
+// read-through (ReadThroughCommitPulls, whose commit's pull requests carry no count, so its history
+// read reads the pull request), the intake's head write (recordPullRequestHead, which reads it
+// too), the reconcile's refresh (RefreshPullRequestHead) and the backfill (readAttributionInputs,
+// whose inputs the stored rows' walk then credits). Each reads the whole history and credits the
+// issue the first commit trailer of a held issue names, in commit order, so all four credit the
+// same issue: an older commit's trailer above a newer one's, an older trailer where the newer names
+// no held issue, the newer where no older one names an issue, and an older trailer above a title
+// that mentions a third issue. A read of the cut list would credit the newer trailer or nobody in
+// the first, second and fourth rows.
 func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -990,10 +990,10 @@ func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
 		olderKey, newerKey string
 		title, want        string
 	}{
-		{name: "A3 an older trailer and a newer one", number: 6110, olderKey: older, newerKey: newer, title: "feat: the work", want: older},
-		{name: "A4 an older trailer alone of a held issue", number: 6120, olderKey: older, newerKey: "GDGT-9999", title: "feat: the work", want: older},
-		{name: "A5 a newer trailer alone", number: 6130, newerKey: newer, title: "feat: the work", want: newer},
-		{name: "A6 an older trailer, a newer one and a title that mentions a third", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ": the work", want: older},
+		{name: "an older trailer and a newer one", number: 6110, olderKey: older, newerKey: newer, title: "feat: the work", want: older},
+		{name: "an older trailer alone of a held issue", number: 6120, olderKey: older, newerKey: "GDGT-9999", title: "feat: the work", want: older},
+		{name: "a newer trailer alone", number: 6130, newerKey: newer, title: "feat: the work", want: newer},
+		{name: "an older trailer, a newer one and a title that mentions a third", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ": the work", want: older},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// serve serves the row's pull request as number, merged where the caller reads a

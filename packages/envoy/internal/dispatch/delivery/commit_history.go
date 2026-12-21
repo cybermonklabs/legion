@@ -123,7 +123,7 @@ const historyReadMessage = "dispatch delivery: a pull request's history was read
 const commitHistoryMemoFloor = 64 << 20
 
 // commitHistoryReadBytes bounds one history the memo keeps: a history whose messages pass it is
-// read from GitHub at each read, as before.
+// read from GitHub at each read.
 const commitHistoryReadBytes = 16 << 20
 
 // commitHistoryEntryBytes is what one kept history costs beside its messages (its key, the map's
@@ -515,7 +515,8 @@ type CommitMessageReads struct {
 	// Writer is whether the request the memo holds the reads of writes what it reads (the
 	// comparison reader's, where its caller is not read-only): only a writer's whole read fills
 	// the process's memo of whole histories (CommitHistories), as a read-only caller's read stores
-	// nothing and keeps nothing after its request (branch.go, D32). The zero value fills nothing.
+	// nothing and keeps nothing after its request (branch.go, markSeen). The zero value fills
+	// nothing.
 	Writer bool
 	// Logger is where the attributions that read through the memo write their lines: the results
 	// read's own (api's comparisonReader.log), which names its request's log_id. Nil, as in a memo

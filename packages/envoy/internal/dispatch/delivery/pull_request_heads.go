@@ -1810,7 +1810,7 @@ func (a answerArray) at(place string) string {
 // read time and a repeat carries none, so the read time that raised the rule is not lost, after
 // which each repeat replaces the third's. A run of equal answers, which every result commit behind
 // one pull request's head makes, is so laid on as at most three, and the cost of laying a
-// request's answers grows with its distinct answers alone (plan D33). The merge of each head is
+// request's answers grows with its distinct answers alone. The merge of each head is
 // kept all the same, as a writer's store of it writes its branch answer. Each answer carries the
 // code of its head, one code for each head the request's answers name, of its base branch alike,
 // and of its state (headStateCode), which answeredHeadsRelation compares where a step carries the

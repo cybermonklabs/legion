@@ -699,12 +699,12 @@ export const comparePageCommits = 250;
 /** The bytes of each compare page of a 4,205-commit history of cybermonklabs/legion (pull request
  *  10241) at 250 commits a page, page 1 first, as GitHub served them: 18,380,957 bytes in all, 11
  *  pages over 1 MiB, and 19 files on page 1. */
-export const sizedPageBytes = [
+const sizedPageBytes = [
   1_182_517, 1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839,
   1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,
 ] as const;
 
-/** The bytes of page 1, with its 7 files, of a 2,291-commit history's compare of
+/** The bytes of page 1, with its 7 files, of a 2,292-commit history's compare of
  *  cybermonklabs/legion (pull request 10593) at 250 commits a page. */
 const secondPageOneBytes = 1_055_087;
 
@@ -779,7 +779,7 @@ export interface HistoryPull {
 /** The commit at `index` (0-based, oldest first) of pull request `number`'s messages, as the fake
  *  GitHub derives it (fake-github.ts, commitsOf); the last commit of a pull request with a history
  *  is its head instead. */
-export function historyCommitOf(number: number, index: number): string {
+function historyCommitOf(number: number, index: number): string {
   return `${number.toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`;
 }
 
@@ -816,8 +816,8 @@ function trailered(
 }
 
 /** The named pull request of the history case; a name the case does not hold throws. */
-export function historyPullOf(history: HistoryCase, name: HistoryPullName): HistoryPull {
-  const found = history.pulls.find((each) => each.name === name);
+export function historyPullOf(pulls: readonly HistoryPull[], name: HistoryPullName): HistoryPull {
+  const found = pulls.find((each) => each.name === name);
   if (found === undefined) throw new Error(`the history case holds no pull request ${name}`);
   return found;
 }
@@ -828,7 +828,7 @@ export function historyPullOf(history: HistoryCase, name: HistoryPullName): Hist
  *    passes, and four earlier heads its other results are at. Each earlier head's commit-pulls
  *    answer names #13001 and 31 open pull requests of other issues, 30 a page, and page 1 passes
  *    1 MiB. 28 of the 31 name held_branch by their branches; three, #10241, #10593 and #10759,
- *    hold 4,205, 2,291 and 2,309 commits whose oldest trailers held_oldest and newest
+ *    hold 4,205, 2,292 and 2,309 commits whose oldest trailers held_oldest and newest
  *    held_newest. The first earlier head's answer names the sized pull request too.
  *  - The sized pull request #10900, merged, holds 4,205 commits whose compare pages are the
  *    measured ones (sizedPageBytes), and names no issue anywhere; the sized issue's one result is
@@ -843,7 +843,7 @@ export function historyPullOf(history: HistoryCase, name: HistoryPullName): Hist
  *    at their own open one's.
  *  - #12200, which the prior build's seed announces, is #12003's case for x_seeded and y_seeded:
  *    x_seeded passes at its oldest commit and y_seeded at its head.
- *  - #12015, which the A15 cell announces, is #12003's case for y15, passing at its head. */
+ *  - #12015, which the 9i cell announces, is #12003's case for y15, passing at its head. */
 export function historyCaseOf(keys: HistoryKeys): HistoryCase {
   const base = (number: number) => sha(`history-${number}-base`);
   const head = (number: number) => sha(`history-${number}-head`);
@@ -950,7 +950,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
   const pulls: HistoryPull[] = [
     merged31,
     long("long_a", 10241, 4205, { files: 19, page_bytes: sizedPageBytes }),
-    long("long_b", 10593, 2291, { files: 7, page_bytes: [secondPageOneBytes] }),
+    long("long_b", 10593, 2292, { files: 7, page_bytes: [secondPageOneBytes] }),
     long("long_c", 10759, 2309, {}),
     ...shared,
     sized,
@@ -979,11 +979,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
     own("own_w10", 13010, keys.w10),
     own("own_y10", 13020, keys.y10),
   ];
-  const named = (name: HistoryPullName) => {
-    const found = pulls.find((each) => each.name === name);
-    if (found === undefined) throw new Error(`the history case holds no pull request ${name}`);
-    return found;
-  };
+  const named = (name: HistoryPullName) => historyPullOf(pulls, name);
 
   const wide = [
     merged31.number,
@@ -1195,7 +1191,7 @@ export function historyManifestOf(history: HistoryCase): HistoryManifest {
       state: pull.state,
     };
   }
-  const merged31 = historyPullOf(history, "merged31");
+  const merged31 = historyPullOf(history.pulls, "merged31");
   return {
     checks: history.checks,
     installation: historyInstallation,
@@ -1206,8 +1202,8 @@ export function historyManifestOf(history: HistoryCase): HistoryManifest {
     pulls: facts,
     repo: historyRepo,
     results: history.results,
-    seeded_result: historyCommitOf(historyPullOf(history, "seeded").number, 0),
+    seeded_result: historyCommitOf(historyPullOf(history.pulls, "seeded").number, 0),
     shared: history.pulls.filter((each) => each.name === null).map((each) => each.number),
-    sized_result: historyCommitOf(historyPullOf(history, "sized").number, 0),
+    sized_result: historyCommitOf(historyPullOf(history.pulls, "sized").number, 0),
   };
 }

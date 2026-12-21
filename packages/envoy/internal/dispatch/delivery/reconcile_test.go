@@ -1689,7 +1689,7 @@ func TestABackfillRowTheBudgetCannotCoverStopsUnread(t *testing.T) {
 
 // TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff: a delivery row whose whole history
 // read GitHub refuses for good, a merged pull request whose comparison counts other than the pull
-// request (A8) or one past maxHistoryCommits (A10), stores nothing, backs off as a gone row does
+// request or one past maxHistoryCommits, stores nothing, backs off as a gone row does
 // (attributionGoneBackOff), and is not listed at the next pass, which reads nothing of it.
 func TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff(t *testing.T) {
 	t.Parallel()
@@ -1698,8 +1698,8 @@ func TestABackfillRowWhoseWholeHistoryIsRefusedForGoodBacksOff(t *testing.T) {
 		number int
 		total  int
 	}{
-		{name: "A8 a comparison that counts otherwise", number: 4207, total: 4204},
-		{name: "A10 a comparison past maxHistoryCommits", number: 4208, total: maxHistoryCommits + 1},
+		{name: "a comparison that counts otherwise", number: 4207, total: 4204},
+		{name: "a comparison past maxHistoryCommits", number: 4208, total: maxHistoryCommits + 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

@@ -3,7 +3,7 @@
 // `GET /api/v1/issues/{key}/results`, of the GitHub requests a read made, and of the credential
 // table. Everything here is pure over its arguments, so the checker's own negative controls (cell
 // 8) hand it planted answers and read what it says.
-import type { Manifest } from "./results-many-heads-fixture";
+import { comparePageCommits, type Manifest } from "./results-many-heads-fixture";
 
 export type JsonValue =
   | null
@@ -683,9 +683,6 @@ export function readFailedWordsProblems(
 /** `maxHistoryCommits` (delivery/intake.go): the most commits of a pull request's history Dispatch
  *  reads before it stops the history incomplete. */
 export const maxHistoryCommits = 10_000;
-/** The commits page 1 of a history's compare holds at the `per_page` Dispatch asks for, which the
- *  fake serves (fake-github.ts, comparePerPageMost). */
-const compareFirstPageCommits = 250;
 /** The pages Dispatch reads of a route at most: a pull request's commits at GitHub's 3 pages, which
  *  hold the newest 250 commits it lists; a commit's pull requests at 10 pages, 30 a page; a
  *  history's compare up to `maxHistoryCommits` at the commits its page 1 holds; and
@@ -693,7 +690,7 @@ const compareFirstPageCommits = 250;
 const pageBounds: Readonly<Record<string, number>> = {
   check_runs: 100,
   commit_pulls: 10,
-  compare_history: Math.ceil(maxHistoryCommits / compareFirstPageCommits),
+  compare_history: Math.ceil(maxHistoryCommits / comparePageCommits),
   pull_commits: 3,
 };
 /** `githubPageAttempts` (delivery/github_pages.go): the tries one page takes at most. */
@@ -772,7 +769,7 @@ export function logLinesOf(text: string): LogFields[] {
 }
 
 /** Whether a line is at Info or above, which production keeps while it drops Debug. */
-export function atInfoOrAbove(line: LogFields): boolean {
+function atInfoOrAbove(line: LogFields): boolean {
   return /^(INFO|WARN|ERROR)/.test(textOf(line.level).toUpperCase());
 }
 
@@ -1004,13 +1001,13 @@ export function diagnosticsProblems(
 
 /** `resultsHistoryTimeout` (api/server_results_state.go): how long a results read's history reads
  *  may run from the request's start. */
-export const historyDeadlineMs = 40_000;
+const historyDeadlineMs = 40_000;
 /** What a history walk must leave of that deadline: a walk stopped at it is a failing answer, so
  *  the deadline is a guard with measured margin. */
-export const historyMarginMs = 10_000;
+const historyMarginMs = 10_000;
 /** The line a history read the results history deadline stopped writes (api's
  *  historyStopMessage). */
-export const historyStopMessage =
+const historyStopMessage =
   "dispatch: a results read's history read stopped at the results history deadline";
 /** The line a Delivery read whose attribution needed a history writes (delivery's
  *  historyReadMessage). */
@@ -1167,7 +1164,7 @@ export function reconcileProblems(evidence: ReconcileEvidence): string[] {
 }
 
 /** The rate reading's message (githubrate.Msg). */
-const rateReadingMessage = "github_rate_reading";
+export const rateReadingMessage = "github_rate_reading";
 
 /** The rate reading takes its reading before the core reset `rule.withinMs` after the first core
  *  read the fake recorded, and counts at least `rule.historyCalls` calls of caller kind

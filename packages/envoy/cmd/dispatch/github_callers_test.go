@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -48,7 +49,7 @@ import (
 
 // historyKind is the caller kind of a pull request's history read beneath any caller (delivery's
 // historyCaller).
-const historyKind = "commit_history"
+const historyKind = accesslog.HistoryCaller
 
 // Every caller of the GitHub client in the server counts its calls under a caller kind of its own
 // (githubrate.WithCaller), and no call counts as other or, where a narrower kind names its

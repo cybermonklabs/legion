@@ -51,11 +51,12 @@ import { harnessPorts } from "./harness-ports";
 // (/__fixture/gate). None of them is set until a fixture sets it. A seed (PUT /__fixture/repos)
 // and PUT /__fixture/requests clear every count.
 //
-// Some of GitHub's answers the fake gives only where a fixture asks for them, so a fixture that
-// asks for none reads what it always read. A pull request with a history (`FakePull.history`)
-// lists its newest 250 commits with next links, answers its count of commits and its base
-// commit, and is read whole through the compare of its base and head, which the counts key
-// apart as `compare_history`. A repository that pages its commits' pull requests
+// The check-runs read of a commit answers its runs a page at a time, and names its next page in a
+// `Link` header, as GitHub does (`linkedPageOf`). Some of GitHub's answers the fake gives only
+// where a fixture asks for them. A pull request with a history (`FakePull.history`) lists its
+// newest 250 commits with next links, answers its count of commits and its base commit, and is
+// read whole through the compare of its base and head, which the counts key apart as
+// `compare_history`. A repository that pages its commits' pull requests
 // (`FakeRepo.commit_pulls_paged`) answers them 30 a page with next links. A `history` delay
 // (/__fixture/delays) holds every history call (`isHistoryCall`). The core counter
 // (/__fixture/rate_limit) answers GET /rate_limit and puts GitHub's X-RateLimit-* headers on
@@ -353,7 +354,8 @@ interface FakeRepo {
   /** Pull requests keyed by number; a number not here answers a server error, as before. */
   readonly pulls?: Record<string, FakePull>;
   /** Check runs keyed by commit sha, in any order. The read pages them as GitHub does
-   *  (`pageOf`), so a commit of 101 runs answers 100 on page 1 and one on page 2. */
+   *  (`linkedPageOf`), so a commit of 101 runs answers 100 on page 1, with a next link, and one
+   *  on page 2. */
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
   /** What the check-runs read of a commit does instead of answering at once, keyed by commit
    *  sha; a commit not here answers at once. */

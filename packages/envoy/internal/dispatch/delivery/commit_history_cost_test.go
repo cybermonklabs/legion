@@ -149,9 +149,9 @@ func TestAHistoryPastThePerReadBoundIsNotKept(t *testing.T) {
 
 // TestOnlyAWritersWholeHistoryFillsTheMemo: only a whole history a writer's read validated through
 // a comparison fills the memo. A read-only caller's read fills nothing, so a writer's read of the
-// same history afterwards still costs every call; and a history that does not add up (A8), past
-// maxHistoryCommits (A10), whose comparison GitHub fails to answer (A11), or whose caller went away
-// mid-read, leaves nothing.
+// same history afterwards still costs every call; and a history that does not add up, past
+// maxHistoryCommits, whose comparison GitHub fails to answer, or whose caller went away mid-read,
+// leaves nothing.
 func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -160,17 +160,17 @@ func TestOnlyAWritersWholeHistoryFillsTheMemo(t *testing.T) {
 		serve func(h *servedHistory) func()
 	}{
 		{name: "a read-only caller's whole read"},
-		{name: "A8 a merged pull request the comparison counts otherwise", fills: true, serve: func(h *servedHistory) func() {
+		{name: "a merged pull request the comparison counts otherwise", fills: true, serve: func(h *servedHistory) func() {
 			total := 299
 			h.merged, h.total = true, &total
 			return nil
 		}},
-		{name: "A10 a comparison past maxHistoryCommits", fills: true, serve: func(h *servedHistory) func() {
+		{name: "a comparison past maxHistoryCommits", fills: true, serve: func(h *servedHistory) func() {
 			total := maxHistoryCommits + 1
 			h.total = &total
 			return nil
 		}},
-		{name: "A11 a comparison GitHub fails at every try", fills: true, serve: func(h *servedHistory) func() {
+		{name: "a comparison GitHub fails at every try", fills: true, serve: func(h *servedHistory) func() {
 			h.fail = func(w http.ResponseWriter, _ *http.Request, what string, _ int) bool {
 				if what != "compare" {
 					return false

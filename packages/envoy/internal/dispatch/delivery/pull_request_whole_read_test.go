@@ -131,7 +131,7 @@ func readWholeReadRow(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	return row
 }
 
-// keysAt reports whether the row holds keys read at head, and whether a history decided its credit.
+// keysAt reports whether the row holds keys read at head.
 func (r wholeReadRow) keysAt(head string) bool {
 	return r.keysHead != nil && *r.keysHead == head && r.trailers != nil && r.mentions != nil
 }
@@ -167,8 +167,8 @@ func offered(t *testing.T, ctx context.Context, pool *store.Pool, number int) bo
 }
 
 // TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted: each writer of an attribution, in the
-// release before's SQL form, which names no marker, leaves the row as the plan's List C says. A
-// complete row of an at-risk source reads incomplete at rule 14, which this build's reconcile offers;
+// release before's SQL form, which names no marker, leaves the row as follows. A complete row of
+// an at-risk source reads incomplete at rule 14, which this build's reconcile offers;
 // one of a safe source stays complete; an upsert that changes no attribution fact keeps a proven
 // row's marker; the walk's move takes it away; the delivery row's copies of the inputs go unread; a
 // stamp at rule 14 is offered once more; and a settle of cut lists holds no read off GitHub.
@@ -362,7 +362,7 @@ func unread(t *testing.T, ctx context.Context, pool *store.Pool, number int) boo
 // and attribution_history_decided as they stand, and writes no stamp of its read, since the row
 // stays complete, and sets its read time as the incomplete write would: unread, or stamped where
 // GitHub refused the read for good, which the rule arm then offers no more. Every other row takes
-// the incomplete write as it always has: incomplete, with no marker, and its keys only where its
+// the incomplete write: incomplete, with no marker, and its keys only where its
 // head and base did not move, and with the stamp of the write's read. A write in the row's own
 // second at another head, and a complete copy of the head a push replaced, keep the keys to the
 // head the row ends with, so the check constraint refuses neither.

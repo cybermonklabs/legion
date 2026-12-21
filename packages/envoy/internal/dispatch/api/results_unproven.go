@@ -14,19 +14,18 @@ import (
 // results_unproven.go holds what a read that names no commit does with a head or a merge of a
 // check's issue whose credit no whole read proved (delivery.AttributedHead.Proven): a row of a
 // source a history can change whose marker no whole read wrote, such as a row a cut commit list
-// credited before Dispatch read whole histories, or one the release before wrote. Such a row is
-// neither a head nor a merge to trust for the issue it credits. The read reads each such row's
-// pull request again, once, side by side (resolveUnproven), before it takes any basis or CI
-// subject; a writer stores what it reads, the credit and its marker, and a read-only caller lays
-// it on its own request. A row a read proved is a basis as any other; one it moved to another
-// issue is no longer this issue's; and one still unproven after that read, its read incomplete,
-// failed or refused for good, reads not known: a head is a basis whose results and subject read
-// unknown for read_failed (headBases, commitStands, eachSubjectStands), a merge leaves the issue's
-// merges unread (mergesIn), and a CI subject taken from such a head is unread (deriveCIResults).
-// Every other issue reads such a row as unattributed, as it reads any incomplete row, since an
-// unproven row is incomplete (results_comparison.go, unattributedAt). A read that names a commit
-// (`?at=`, and the merge bot gate's read at a head) reads none of this: it answers from the stored
-// rows as it always has.
+// credited, or one the release before wrote. Such a row is neither a head nor a merge to trust for
+// the issue it credits. The read reads each such row's pull request again, once, side by side
+// (resolveUnproven), before it takes any basis or CI subject; a writer stores what it reads, the
+// credit and its marker, and a read-only caller lays it on its own request. A row a read proved is
+// a basis as any other; one it moved to another issue is no longer this issue's; and one still
+// unproven after that read, its read incomplete, failed or refused for good, reads not known: a
+// head is a basis whose results and subject read unknown for read_failed (headBases,
+// commitStands, eachSubjectStands), a merge leaves the issue's merges unread (mergesIn), and a CI
+// subject taken from such a head is unread (deriveCIResults). Every other issue reads such a row
+// as unattributed, as it reads any incomplete row, since an unproven row is incomplete
+// (results_comparison.go, unattributedAt). A read that names a commit (`?at=`, and the merge bot
+// gate's read at a head) reads none of this: it answers from the stored rows.
 
 // unprovenRow is one row resolveUnproven reads again: its repository as the row spells it, its
 // number, and whether it merged.

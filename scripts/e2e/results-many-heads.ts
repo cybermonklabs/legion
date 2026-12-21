@@ -27,7 +27,7 @@
 //   ... bun results-many-heads.ts report
 //       reads every chosen cell, runs the checker's negative controls (cell 8), writes
 //       <evidence>/summary.json and summary.md, and exits 1 when a head cell failed, an oracle read
-//       failed, or a negative control did not fail
+//       failed, a control did not fail as it must, or a negative control did not fail
 //
 // RESULTS_MANY_HEADS_CELLS=<id,...> chooses the cells every mode reads, each id whole or a prefix
 // ending in `*`, beside the cells each chosen one is judged against; unset, every cell is chosen.
@@ -105,6 +105,7 @@ import {
   passOf,
   type ReadFailedWordsRule,
   type ReconcileEvidence,
+  rateReadingMessage,
   rateReadingProblems,
   readFailedWordsProblems,
   reconcileProblems,
@@ -165,7 +166,7 @@ const wordsClient = "21.104.0";
  *  compare page timed from an issue pod for a 4,205-commit history of cybermonklabs/legion. Every
  *  other read keeps its own cost; none is held to a measured latency here. */
 const historyLatencyMs = 1_050;
-/** How long the A15 cell holds the announced pull request's compare pages: past the intake's own
+/** How long the 9i cell holds the announced pull request's compare pages: past the intake's own
  *  history deadline (delivery's historyTimeout, two thirds of the intake's 60 s). */
 const intakeHoldMs = 45_000;
 /** The delivery reconcile interval of every head server but the reconcile cell's: its first head
@@ -1405,7 +1406,7 @@ function diagnosisOf(
 
 /** The faults a history cell sets before its reads: 5(b)'s on the unannounced head's commit for
  *  the claim cell, 5(b)'s and 5(g)'s for the two issues of the overlap cell, and a diagnostics
- *  cell's own. The A15 cell sets its own after the intake (runCell). */
+ *  cell's own. The 9i cell sets its own after the intake (runCell). */
 function historyFaultsOf(cell: Cell, manifest: Manifest): Record<string, unknown>[] {
   if (cell.history === "claim") return faultsOf("5b", manifest);
   if (cell.history === "overlap") return [...faultsOf("5b", manifest), ...faultsOf("5g", manifest)];
@@ -1498,7 +1499,7 @@ async function publishHistoryEnvelopes(
   const history = historyCaseOf(manifest.history.issues);
   const published: PublishedEnvelope[] = [];
   for (const name of names) {
-    const pull = historyPullOf(history, name);
+    const pull = historyPullOf(history.pulls, name);
     const payload = historyEnvelopeOf(pull);
     const eventId = `results-many-heads-${name}-${pull.number}-${payload.action}-${pull.head.slice(0, 7)}`;
     await publishPullRequestEnvelope(
@@ -1603,7 +1604,7 @@ async function awaitRateReading(stack: Stack, manifest: Manifest): Promise<numbe
   while (Date.now() < first + rateReadingWithinMs) {
     const read = logLinesOf(readFileSync(stack.server_log, "utf8")).some(
       (line) =>
-        line.msg === "github_rate_reading" &&
+        line.msg === rateReadingMessage &&
         textOf(line.installation_id) === installation &&
         line.before_reset === true
     );
@@ -1624,7 +1625,7 @@ async function awaitRateReading(stack: Stack, manifest: Manifest): Promise<numbe
  *  duty/exclusive.go). */
 function reconcileSeedSQL(manifest: Manifest): string {
   const history = historyCaseOf(manifest.history.issues);
-  const sized = historyPullOf(history, "sized");
+  const sized = historyPullOf(history.pulls, "sized");
   const repo = manifest.history.repo;
   const url = `https://github.com/${repo}/pull/${sized.number}`;
   const actor = JSON.stringify({ id: session, kind: "session" });
@@ -2803,7 +2804,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await Bun.sleep(1_000);
   let faults =
     cell.history === undefined ? faultsOf(cell.fault, manifest) : historyFaultsOf(cell, manifest);
-  // The A15 cell holds the announced pull request's compare pages past the intake's history
+  // The 9i cell holds the announced pull request's compare pages past the intake's history
   // deadline; every other cell sets its delays for its reads.
   await fixture(
     stack,

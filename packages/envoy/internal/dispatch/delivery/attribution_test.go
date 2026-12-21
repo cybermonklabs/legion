@@ -570,7 +570,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 }
 
 // TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial: a completion whose history read fails
-// (a 500 here, which readGitHubPage does not retry) or does not add up to the whole history (A8: a
+// (a 500 here, which readGitHubPage does not retry) or does not add up to the whole history (a
 // merged pull request of 300 commits whose comparison counts 299) writes nothing, so the row stays
 // partial with no sessions and no attribution inputs rather than recording them short for good,
 // and the next pass completes it once the history answers whole.
@@ -583,7 +583,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 		long bool
 	}{
 		{name: "a 500"},
-		{name: "A8 a comparison that counts otherwise", long: true},
+		{name: "a comparison that counts otherwise", long: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

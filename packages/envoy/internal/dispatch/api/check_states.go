@@ -811,7 +811,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. A
 // subject whose credit no whole read proved (checkStateSubject.unproven) is unknown for
 // read_failed, as the results route reads it (eachSubjectStands), until a read proves the row:
-// the settler reads nothing of GitHub, and the flip that took the row's trust owed this settle.
+// the settler reads nothing of GitHub, and the write that left the row unproven owed its issue
+// this settle (check_states_owe_head_insert, check_states_owe_head_update).
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)

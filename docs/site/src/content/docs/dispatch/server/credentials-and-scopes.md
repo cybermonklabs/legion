@@ -157,7 +157,7 @@ The REST transport records a limit GitHub answers in `github_rate_limits` for ev
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, following each next page GitHub names, up to 10 pages of 30, `delivery.commitPullPages`, each page read within 16 MiB, `githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
-A settle an older build recorded, from cut commit lists, covers no commit.
+A settle whose `commit_pull_reads.answered_whole_at` is null covers no commit.
 For each pull request that read names, it reads the pull request's whole history when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
 That history is the pull request's commit list (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), which GitHub cuts at the newest 250 commits, three pages of 100; where the list holds 250, the pull request (`GET /repos/{owner}/{repo}/pulls/{number}`); and where that counts more commits, the comparison of its base and head (`GET /repos/{owner}/{repo}/compare/{base}...{head}`, 250 commits a page, up to 10,000 commits).
 Each of those pages is read within 16 MiB, and each of those calls counts under the caller kind `commit_history`.

@@ -586,8 +586,7 @@ func reconcileUntil(t *testing.T, deps Deps, database *store.Store, what string,
 	testwait.Receive(t, "the reconcile to stop", stopped)
 }
 
-// The heads of the row's pull requests: pastHeadCommit's, a commit past every result, and
-// movedFromHead, the head a row's stored whole read was read at before the pull request moved on.
+// movedFromHead is the head a row's stored whole read was read at before the pull request moved on.
 const movedFromHead = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 
 // pastHeadBasis is pull request 62 at pastHeadCommit as a basis, in short (parityBasisName).
@@ -599,7 +598,7 @@ func sideBySidePass(index int) string {
 }
 
 // TestAResultsReadReadsLongHistoriesSideBySide: three pull requests of 300 commits each, past the
-// 250 GitHub lists (A3), at one result commit, whose sources name no issue, so each one's
+// 250 GitHub lists, at one result commit, whose sources name no issue, so each one's
 // attribution reads its whole history. Their comparisons are held at GitHub as they arrive: the
 // second and third histories arrive while the first is held, so the read reads them side by side,
 // and the calls in flight at once never pass resultsReadConcurrency, also where eight result
@@ -680,8 +679,10 @@ func TestAResultsReadReadsLongHistoriesSideBySide(t *testing.T) {
 	})
 }
 
-// The bytes of each page of #10241's comparison as GitHub served it, 250 commits a page, 4,205 in
-// all (the plan's call accounting).
+// The bytes of each of the 17 pages GitHub's comparison of cybermonklabs/legion#10241's history
+// answered at per_page=250 (4,205 commits,
+// compare/c2d5629723e750109bab17842fb8af5263079aa8...e96f11bd028c757cb442ed59c384434b57e59ad2,
+// read 2026-12-20).
 var sizedPageBytes = []int{
 	1_182_517, 1_074_200, 1_016_186, 1_014_315, 988_774, 1_134_695, 1_285_277, 1_236_990, 1_202_839,
 	1_267_823, 1_234_857, 1_195_343, 1_218_847, 1_271_283, 965_022, 732_960, 359_029,

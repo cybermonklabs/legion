@@ -175,17 +175,17 @@ The repository pages its commits' pull requests 30 a page, and each pull request
 - `merged31`, a merged issue: its merged pull request #13001 has a final head, at which each of its four checks passes, and four earlier heads its other results are at.
   Each earlier head's commit-pulls answer names #13001 and 31 open pull requests of other issues, and its page 1 comes to about 1.4 MB, past 1 MiB.
   28 of the 31 name `held_branch` by their branches.
-  #10241, #10593 and #10759 hold 4,205, 2,291 and 2,309 commits (17, 10 and 10 compare pages), whose oldest commit trailers `held_oldest` and newest `held_newest`, neither `merged31`; #10241's compare pages are the measured ones below, and #10593's page 1 the 1,055,087 bytes measured for that history.
+  #10241, #10593 and #10759 hold 4,205, 2,292 and 2,309 commits (17, 10 and 10 compare pages), whose oldest commit trailers `held_oldest` and newest `held_newest`, neither `merged31`; #10241's compare pages are the measured ones below, and #10593's page 1 the 1,055,087 bytes measured for that history.
   The first earlier head's answer names the sized pull request too, so the read walks four histories, 21 + 14 + 14 + 21 = 70 history calls, about 73.5 s one after another at 1,050 ms each and about 22 s side by side.
 
 - The sized pull request #10900, merged, by the population author, its head in its own repository, holds 4,205 commits whose links, cited issue, branch, body and commits name no held issue, so neither a stronger source nor an early stop decides it.
   Its 17 compare pages are the bytes GitHub served for #10241's at 250 commits a page (1,182,517 to 359,029 bytes, 11 of them over 1 MiB, 19 files on page 1).
   `sized`'s one result is at its oldest commit, which no other pull request holds.
 
-- #12003, #12004, #12005 and #12007 hold 300 commits each: #12003's newest commit trailers `held_newest` and its oldest `y3` (A3); #12004's oldest alone trailers `y4` (A4); #12005's newest alone trailers `x5` (A5); #12007 is #12003's case for `y7`, with a compare page 1 of 1,200,000 bytes and 300 files (A7).
+- #12003, #12004, #12005 and #12007 hold 300 commits each: #12003's newest commit trailers `held_newest` and its oldest `y3`; #12004's oldest alone trailers `y4`; #12005's newest alone trailers `x5`; #12007 is #12003's case for `y7`, with a compare page 1 of 1,200,000 bytes and 300 files.
   Each of those issues passes at its pull request's head.
 
-- #12010, open, and #12110, closed, answer a compare total of 10,001 commits, past the 10,000 Dispatch reads (A10); #12108, closed, answers a total of 299 beside its 300 commits (A8).
+- #12010, open, and #12110, closed, answer a compare total of 10,001 commits, past the 10,000 Dispatch reads; #12108, closed, answers a total of 299 beside its 300 commits.
   `y10` passes at #12010's head and at its own open pull request's; `w8` and `w10` pass at their closed pull request's head and at their own open one's.
 
 - #12200 is #12003's case for `x_seeded` (its oldest commit) and `y_seeded` (its newest): `x_seeded` passes at its oldest commit and `y_seeded` at its head.
@@ -319,16 +319,16 @@ A prior cell is a control: it must show the defect the head repairs, and one tha
 
   the first pass completes the head row and the delivery row, each with a whole read's marker; the head row's refresh writes its Delivery line (`dispatch delivery: a pull request's history was read`) with 20 calls (3 list pages and 17 compare pages; it reads the pull request itself, so the fake serves the row 21) and a whole history, and a later line of the backfill row, which the refresh's memo answers, names 0 calls; the fake serves 3 list pages and 17 compare pages of it, each once, within the pass's 120 calls
 
-- 9d, A3, A4 and A5 (`c9d-read-*` through the results read-through, `c9d-intake-*` through Delivery's intake) — the read-through cells read `y3`, `y4`, `x5` and `y7` in turn, each pull request unannounced, so discovery finds it; the intake cells publish the envelopes of #12003, #12004 and #12005, wait for their head rows, and read `y3`, `y4` and `x5`
+- 9d, the histories past the 250 commits GitHub lists (`c9d-read-*` through the results read-through, `c9d-intake-*` through Delivery's intake) — the read-through cells read `y3`, `y4`, `x5` and `y7` in turn, each pull request unannounced, so discovery finds it; the intake cells publish the envelopes of #12003, #12004 and #12005, wait for their head rows, and read `y3`, `y4` and `x5`
 
-  the head credits #12003 to `y3`, #12004 to `y4`, #12005 to `x5` and #12007 to `y7` (A7, through its compare page over 1 MiB, which the read gets with status 200), each complete with a whole read's marker, after the intake and after the reads, and each of those issues reads `yes`.
-  The prior build credits #12003 and #12007 to `held_newest` and #12004 to nobody, from the cut list, so `y3`, `y4` and `y7` read no `yes`; it credits #12005 to `x5`, whom the whole history names too, which reads `yes` beside the head (A5, the control the two builds agree on)
+  the head credits #12003 to `y3`, #12004 to `y4`, #12005 to `x5` and #12007 to `y7` (#12007 through its compare page over 1 MiB, which the read gets with status 200), each complete with a whole read's marker, after the intake and after the reads, and each of those issues reads `yes`.
+  The prior build credits #12003 and #12007 to `held_newest` and #12004 to nobody, from the cut list, so `y3`, `y4` and `y7` read no `yes`; it credits #12005 to `x5`, whom the whole history names too, which reads `yes` beside the head (the control the two builds agree on)
 
-- 9e, A10 (`c9e-a10-head`) — `y10`, with #12010 unannounced
+- 9e, a history past the 10,000 commits Dispatch reads (`c9e-a10-head`) — `y10`, with #12010 unannounced
 
   `y10`'s pass and its result at #12010's head read not known, #12010's head row is incomplete, its compare is read at page 1 alone, and the not-known answer's cause names `acme/many-heads-history` and #12010 on its own request (["Diagnostics"](#diagnostics))
 
-- 9f, a closed, unmerged pull request whose history read is incomplete (`c9f-a8-closed-*` with #12108 and `w8`, A8; `c9f-a10-closed-*` with #12110 and `w10`, A10) — the prior build's read is recorded, and the head's held beside it
+- 9f, a closed, unmerged pull request whose history read is incomplete (`c9f-a8-closed-*` with #12108 and `w8`; `c9f-a10-closed-*` with #12110 and `w10`) — the prior build's read is recorded, and the head's held beside it
 
   nothing reads not known, and the head's answer equals the prior build's
 
@@ -342,7 +342,7 @@ A prior cell is a control: it must show the defect the head repairs, and one tha
 
   in the claim cell the second read asks GitHub nothing of the faulted commit, and its cause, the first read's failed claim of that commit, carries the first read's `log_id` as `earlier_log_id` with the claim's moment and error; in both cells each read's causes are on its own `log_id`, and no cause line of one read names the other's faulted commit (["Diagnostics"](#diagnostics))
 
-- 9i, a stored incomplete row an earlier read left (`c9i-a15-head`) — the fake holds #12015's compare pages 45 s, past the intake's own 40 s history deadline (A15); the cell publishes #12015's envelope and waits for its head row, then records GitHub's answer for #12015's head commit in `commit_pull_reads` as another process's writer records it, answers each of #12015's compare pages 502, and reads `y15`
+- 9i, a stored incomplete row an earlier read left (`c9i-a15-head`) — the fake holds #12015's compare pages 45 s, past the intake's own 40 s history deadline; the cell publishes #12015's envelope and waits for its head row, then records GitHub's answer for #12015's head commit in `commit_pull_reads` as another process's writer records it, answers each of #12015's compare pages 502, and reads `y15`
 
   the intake leaves #12015's head row incomplete; the read, held off GitHub at that commit by the record, believes the row, and its not-known answer names the stored head on its own request with the intake's delivery id, the envelope's event id, as `earlier_log_id`, and the intake's line of its failed history read names that id as `read_id`.
   A read that read #12015's history again would meet the 502 and name its own failed read instead, which the judge rejects
