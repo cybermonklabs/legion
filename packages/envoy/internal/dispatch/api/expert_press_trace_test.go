@@ -87,6 +87,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
 	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
 	// too (seenAskStatement, seenIssueStatement).
+	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
+	// statement in the batch's last round trip); the first answer only adds the part, which no
+	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
@@ -96,7 +100,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        35,
 		expertPressSendName:          36,
 		expertPressBlockAnswer:       50,
-		expertPressBlockAnswerChange: 55,
+		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{

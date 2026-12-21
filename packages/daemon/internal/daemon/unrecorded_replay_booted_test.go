@@ -1537,7 +1537,9 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
-		session = "ses_impl_" + randomSuffix(t)[:6]
+		// One booted daemon serves every row and refuses a session another of its claims recorded
+		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
+		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
 		OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: "agent-" + r.key, PluginContract: api.DaemonAPIVersion()}, false)
