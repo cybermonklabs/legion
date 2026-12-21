@@ -96,14 +96,15 @@ const acceptedAsUserTurn = "user_turn"
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
 // acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
-// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
+// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within its accept window
+// (contracts.DeliveryAcceptWindowInterval, a minute).
 // claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
 // can be taken, and one that reached its session as a card - an older plugin, a card fallback of
 // the last minute's accept - can never be taken as a turn later.
 // Inside that minute the session itself keeps a carded attempt a card, since only it knows that
 // frame already reached it (the handled attempts of `@legion/pi-shared/dispatch-user-turn`, kept
 // in an Oh My Pi session's transcript and in claude-envoy's `turns/<session id>.json`).
-const acceptFresh = `created_at >= now() - interval '1 minute'`
+const acceptFresh = `created_at >= now() - interval '` + contracts.DeliveryAcceptWindowInterval + `'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
 // the person who wrote message $1, so a message becomes a session's turn only on its author's own

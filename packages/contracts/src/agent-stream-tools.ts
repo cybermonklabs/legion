@@ -900,9 +900,12 @@ export function agentStreamSubagentEnded(
 /**
  * Whether the `subagents` frame lists `child` during the session's turn that started at
  * `turnStartedAt`: a child that has not ended, or whose end that turn took, at or after its
- * start. A background child's end notice starts a turn of its own, at the time of the end it
- * reports, so the child stays through that turn and leaves when the next one starts. Before the
- * session's first turn, and where its end has no time, a child stays.
+ * start. An end that comes while the session is idle belongs to the turn its notice starts, where
+ * the runtime's notice of it starts one, at the time of the end it reports, as a background
+ * child's end notice does in Oh My Pi and Claude Code: the child stays through that turn and
+ * leaves when the next one starts. Where the notice starts no turn, as Codex's does, the end
+ * belongs to no turn, and the child leaves when the next turn starts. Before the session's first
+ * turn, and where its end has no time, a child stays.
  */
 export function agentStreamSubagentPinned(
   child: { readonly state: AgentStreamSubagentState; readonly endedAt?: number | undefined },

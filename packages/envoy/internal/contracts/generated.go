@@ -101,6 +101,12 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
 
+// DeliveryAcceptWindowInterval is how long after an attempt opens its session may still accept
+// it as its own turn, as a Postgres interval: an accept judged later is refused (409
+// ACCEPT_STALE). Generated from DELIVERY_ACCEPT_WINDOW_MS in packages/contracts, which the live
+// view reads to know when no direct turn can take a person's Send, so both read one number.
+const DeliveryAcceptWindowInterval = "60000 milliseconds"
+
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
 // was last seen longer ago than this, and only then may another agent take or release the claim

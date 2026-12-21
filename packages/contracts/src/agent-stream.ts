@@ -755,6 +755,11 @@ export interface AgentStreamReplay {
   readonly earlier?: string | null;
   /** Covers any queued `replay-needed` notice through this sequence, even if some turns need a page. */
   readonly unwatchedThrough?: number;
+  /** This session streams the card that delivers a person's Dispatch message as a `message` frame
+   *  naming that message (`dispatchMessageId`). A replay that lacks it says nothing of the
+   *  session's cards: such a session can take a message as a card that no frame shows. A viewer
+   *  that does not know the field reads the replay as before. */
+  readonly dispatchCards?: true;
 }
 
 /** A session's answer on the request's reply subject, strictly before `before`, oldest first. */

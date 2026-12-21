@@ -376,6 +376,16 @@ export const DELIVERY_ATTEMPT_STATES = ["pending", "sent", "queued", "failed"] a
 
 export type DeliveryAttemptState = (typeof DELIVERY_ATTEMPT_STATES)[number];
 
+/**
+ * How long after an attempt opens Dispatch still lets its session accept it as the session's own
+ * turn. Dispatch refuses every later accept (409 `ACCEPT_STALE`), judged by its own clock against
+ * the attempt's `created_at` (`acceptFresh` in
+ * `packages/envoy/internal/dispatch/api/message_delivery.go`), so once Dispatch's clock is past
+ * `created_at` plus this with no `accepted_at`, no direct turn of the session can take the
+ * message.
+ */
+export const DELIVERY_ACCEPT_WINDOW_MS = 60_000;
+
 /** What a delivery receipt in the event log carries: an attempt that settled, never `pending`,
  *  because the sender that appends the receipt holds the attempt's claim and settles the row in
  *  the statement that appends it. */
