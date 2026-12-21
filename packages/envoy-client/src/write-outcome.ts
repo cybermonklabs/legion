@@ -16,7 +16,7 @@
 // could not present, the credential's failure, since it is why nothing was sent.
 //
 // The cells rest on what Dispatch does (`packages/envoy/internal/dispatch/api/request_keys.go`):
-// every answer its keyed layer gives a keyed POST or PATCH carries the key back, a 5xx included; a
+// every answer its keyed layer gives carries the key back, a 5xx included; a
 // repeat under a key is answered from what the key holds (the stored answer, `409 KEY_IN_FLIGHT`,
 // `422 KEY_REUSED`) and never run twice; a 401, 408, 429 or 5xx is never stored, but for
 // `503 CHECK_STATES_UNSETTLED`, a test handoff's wait that ran out, which recorded nothing and

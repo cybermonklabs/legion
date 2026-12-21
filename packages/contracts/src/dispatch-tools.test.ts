@@ -160,6 +160,9 @@ const validCalls = {
     changes: [{ item_id: "item-1", revision: 2, holder_session: "peer" }],
   },
   dispatch_items: { issue: "DSP-1" },
+  dispatch_goal_start: { issue: "DSP-1", session: "session-1" },
+  dispatch_goal_stop: { issue: "DSP-1" },
+  dispatch_goal_read: { issue: "DSP-1" },
   dispatch_spec_form: { issue: "DSP-1" },
   dispatch_request_approval: {
     issue: "DSP-1",
@@ -334,6 +337,19 @@ describe("plan-update arguments", () => {
   });
 });
 
+describe("goal arguments", () => {
+  test("start accepts an explicit session or leaves it out for an architect", () => {
+    const schema = schemaFor("dispatch_goal_start");
+    expect(schema.parse({ issue: "DSP-1", session: "session-1" })).toEqual({
+      issue: "DSP-1",
+      session: "session-1",
+    });
+    expect(schema.parse({ issue: "DSP-1" })).toEqual({ issue: "DSP-1" });
+    expect(schema.safeParse({ issue: "DSP-1", session: "" }).success).toBe(false);
+    expect(schema.safeParse({ session: "session-1" }).success).toBe(false);
+  });
+});
+
 describe("dispatchToolSpecs", () => {
   test("builds every dispatch tool on real Zod and accepts its valid invocation", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
@@ -365,6 +381,9 @@ describe("dispatchToolSpecs", () => {
       "dispatch_doc_read",
       "dispatch_plan_update",
       "dispatch_items",
+      "dispatch_goal_start",
+      "dispatch_goal_stop",
+      "dispatch_goal_read",
       "dispatch_spec_form",
       "dispatch_request_approval",
       "dispatch_plan_approve",

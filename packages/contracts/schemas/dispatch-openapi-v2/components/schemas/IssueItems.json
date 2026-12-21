@@ -5,10 +5,13 @@
       "$ref": "#/components/schemas/PlanItemCounts"
     },
     "goal": {
-      "additionalProperties": false,
-      "type": [
-        "object",
-        "null"
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Goal"
+        },
+        {
+          "type": "null"
+        }
       ]
     },
     "items": {

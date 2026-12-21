@@ -208,13 +208,8 @@ func oneEvent(appended *model.Event, err error) ([]model.Event, error) {
 
 // endRoleDelivery is the one way an event's delivery to a role ends, in tx, for both reasons it
 // ends - its last keep expired (recordExpiry) or no copy of it can be kept again (recordCannotKeep):
-// every row of the pair still owed a keep is settled undelivered, and the event's role.undelivered
-// record is appended (appendUndelivered) unless the pair had ended already, so the pair has one
-// record however many of its rows end, and no row of it is left owed. record is that record's
-// payload but for its EventType, which appendUndelivered reads: the pair (EventID, Role), the
-// caller's own row's attempt as Keeps, that copy's keep and drop times, and the reason. The caller
-// has written its own row, the Keeps'th, settled undelivered; ended reads whether any other row of
-// the pair was undelivered before it.
+// every row of the pair still owed a keep is settled undelivered. Unless the pair had ended
+// already, appendUndelivered records the failure, without notifying the issue for a goal event.
 func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	var ended bool
 	if err := tx.QueryRow(ctx, `
@@ -229,21 +224,16 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 		return nil, err
 	}
 	if ended {
-		slog.Info("dispatch outbox: an event already recorded undelivered to a role ended again; it keeps its one record",
+		slog.Info("dispatch outbox: an event already recorded undelivered to a role ended again",
 			"event_id", record.EventID, "role", record.Role, "keeps", record.Keeps, "reason", record.Reason)
 		return nil, nil
 	}
 	return appendUndelivered(ctx, deps, tx, record)
 }
 
-// appendUndelivered appends, in tx, the role.undelivered record whose payload is record, with the
-// event's own type as its EventType, on that event's own owner - its issue, its document or its
-// project - written by the outbox's own system actor (graphWriter), which notifies nobody
-// (events.Broker.Notify), so the record wakes no route and reaches no role: it is published to its
-// owner's topic alone, where a person reads it in the owner's history and a session that follows
-// that topic is sent it. It also notes the event for the message a person is sent about it
-// (noteUndelivered). It logs the record at Warn and returns it for the caller to publish once tx
-// has committed.
+// appendUndelivered logs a goal delivery's failure without appending an event or scheduling a
+// message. For other deliveries it records the failure on the event's owner and notes it for an
+// issue message where one exists.
 //
 // An event the log does not hold records nothing but an Error line, and so does one that names no
 // owner. A role an event's route names (addRoute) is kept a copy of only for an event of an issue
@@ -275,6 +265,13 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	}
 	if err != nil {
 		return nil, err
+	}
+	if goalLifecycleEvent(record.EventType) {
+		// A public receipt or issue message would disclose a delivery addressed only to the goal holder.
+		slog.Warn("dispatch outbox: a goal event was not delivered to its role",
+			"event_id", record.EventID, "event_type", record.EventType, "role", record.Role,
+			"keeps", record.Keeps, "reason", record.Reason)
+		return nil, nil
 	}
 	event.Payload = record
 	appended, err := deps.Broker.Append(ctx, tx, event)

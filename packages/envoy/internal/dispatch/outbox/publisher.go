@@ -1335,6 +1335,13 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	if events.RecordsOnly(event.Type) {
 		return d, nil
 	}
+	_, collecting := look.(*wanted)
+	if goalLifecycleEvent(event.Type) {
+		if collecting {
+			return d, nil
+		}
+		return d, addGoalLifecycleRoutes(event, item.routing.goal, d)
+	}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1343,7 +1350,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
+	if !collecting {
 		for _, subject := range OwnerSubjects(event, item.item) {
 			d.add(subject, "publish owner topic", subject)
 		}
@@ -1358,6 +1365,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			}
 		}
 		addClaimantRoute(event, routing.claimant, d)
+		if !collecting && routing.goal.kind != "" {
+			addGoalCommentRoute(event, routing.goal, d)
+		}
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
 		}
@@ -1938,7 +1948,7 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
-	if events.RecordsOnly(event.Type) {
+	if events.RecordsOnly(event.Type) || goalLifecycleEvent(event.Type) {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {

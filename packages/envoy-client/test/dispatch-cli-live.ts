@@ -125,10 +125,15 @@ export interface DispatchCliLive {
   read(issue: string, artifact: string): Promise<string>;
   /**
    * The real CLI entry run as an agent's shell runs it in that session, `dispatch <command>` and
-   * `args` (DISPATCH_SESSION_ID is `session`), and what the run ended with. A refusal is an
-   * answer here, not an error: the row reads the exit status and both streams itself.
+   * `args`. `DISPATCH_SESSION_ID` is `session`; `token` overrides the harness credential.
+   * A refusal is an answer, not an error: the row reads the exit status and both streams itself.
    */
-  runAs(session: string, command: string, args: readonly string[]): Promise<DispatchRun>;
+  runAs(
+    session: string,
+    command: string,
+    args: readonly string[],
+    token?: string
+  ): Promise<DispatchRun>;
   /**
    * Publishes which session holds each Legion role of the issue, `holders` from role to session,
    * as the Legion daemon of the issue's project publishes it: PUT /api/v1/issues/{key}/role-holders
@@ -199,9 +204,10 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
   const runAs = async (
     actingSession: string,
     command: string,
-    args: readonly string[]
+    args: readonly string[],
+    token?: string
   ): Promise<DispatchRun> => {
-    const broker = options.broker?.();
+    const broker = token === undefined ? options.broker?.() : undefined;
     const child = Bun.spawn([...COMMAND, command, ...args], {
       env: {
         ...dispatchCliEnvironment({
@@ -209,7 +215,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
           state: directories.state,
           session: actingSession,
           url: server().url,
-          token: server().token,
+          token: token ?? server().token,
         }),
         ...(broker === undefined
           ? {}

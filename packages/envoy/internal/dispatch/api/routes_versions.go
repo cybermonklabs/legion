@@ -348,6 +348,7 @@ const (
 	projectPathMessage
 	projectPathResult
 	projectPathMarkedDocument
+	projectPathGoal
 )
 
 // documentOwnerKind is whose documents a route's path looks a document up among by its slug or

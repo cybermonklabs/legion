@@ -1511,6 +1511,9 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
+const REQUEST_KEY_RULE =
+  `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`;
+
 export const dispatchToolSpecs = [
   {
     name: "dispatch_issue",
@@ -2860,7 +2863,7 @@ export const dispatchToolSpecs = [
         const { idempotency_key } = value as { idempotency_key?: string };
         return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
       },
-      message: `An idempotency key takes 1 to ${IDEMPOTENCY_KEY_MAX} ASCII letters, digits, dots, underscores, colons or hyphens.`,
+      message: REQUEST_KEY_RULE,
     },
     strict: true,
   },
@@ -2870,6 +2873,66 @@ export const dispatchToolSpecs = [
     description:
       "Read an issue's owner items and Legion tasks as JSON. " +
       "The read includes removed owner items and counts of done and dropped owner items.",
+    arguments: (z) => ({ issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1.") }),
+    strict: true,
+  },
+  {
+    name: "dispatch_goal_start",
+    example: { issue: "DSP-1", session: "session-1" },
+    description:
+      "Start a goal for an issue or move the goal to another session. A person or a session acting for a person starts it. " +
+      "Name a session on an issue Legion does not run. On an issue Legion runs, omit the session or name the current architect. Prints the goal as JSON.",
+    arguments: (z) => ({
+      issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1."),
+      session: z.string({ min: 1 }).describe("Session ID of the goal holder.").optional(),
+      idempotency_key: z
+        .string()
+        .describe("Reuse this key to retry the same start. Omit it to generate a new key.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { idempotency_key } = value as { idempotency_key?: string };
+        return idempotency_key === undefined || IDEMPOTENCY_KEY_PATTERN.test(idempotency_key);
+      },
+      message: REQUEST_KEY_RULE,
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_goal_stop",
+    example: { issue: "DSP-1" },
+    description:
+      "Stop the issue's current goal as a person or a session acting for a person. Dispatch refuses GOAL_CHANGED if the observed goal is no longer current. " +
+      "If there is no current goal, prints a null goal and writes nothing. Otherwise prints the goal it stopped as JSON.",
+    arguments: (z) => ({
+      issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1."),
+      goal_id: z
+        .string({ min: 1 })
+        .describe("Previously observed goal ID. Omit it to read the current goal once.")
+        .optional(),
+      idempotency_key: z
+        .string()
+        .describe("For a manual retry, reuse the original key and give the original goal ID.")
+        .optional(),
+    }),
+    validation: {
+      check: (value) => {
+        const { goal_id, idempotency_key } = value as { goal_id?: string; idempotency_key?: string };
+        return (
+          idempotency_key === undefined ||
+          (goal_id !== undefined && IDEMPOTENCY_KEY_PATTERN.test(idempotency_key))
+        );
+      },
+      message: `--idempotency-key needs the original --goal-id. ${REQUEST_KEY_RULE}`,
+    },
+    strict: true,
+  },
+  {
+    name: "dispatch_goal_read",
+    example: { issue: "DSP-1" },
+    description:
+      "Read the issue's goal and plan items as JSON, including done, dropped and removed items.",
     arguments: (z) => ({ issue: z.string({ min: 1 }).describe("Issue key, such as DSP-1.") }),
     strict: true,
   },

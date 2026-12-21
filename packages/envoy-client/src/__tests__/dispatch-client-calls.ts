@@ -62,6 +62,16 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   getIssueItems: (client) => client.getIssueItems("DSP-1"),
   listPlanUpdates: (client) => client.listPlanUpdates("DSP-1"),
+  getIssueGoal: (client) => client.getIssueGoal("DSP-1"),
+  getSessionGoals: (client) => client.getSessionGoals("session-1"),
+  startGoal: (client) => client.startGoal("DSP-1", { session_id: "session-1" }),
+  stopGoal: (client) => client.stopGoal("DSP-1", "goal-1"),
+  recordGoalLocalEnd: (client) =>
+    client.recordGoalLocalEnd("goal-1", {
+      session_id: "session-1",
+      kind: "complete",
+      host_goal_id: "host-goal-1",
+    }),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", include_parent: true, actor }),

@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "link": {
+      "type": "string"
+    },
+    "version": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "link",
+    "version"
+  ],
+  "type": "object"
+}

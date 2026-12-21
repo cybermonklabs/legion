@@ -55,14 +55,12 @@ type pendingEvent struct {
 	failureLog string
 }
 
-// routing is what the batch read off the event's issue when it publishes, not what it was when the
-// event was written: the owner's route (the issue's, or the issue's whose document the event is
-// about), and the session holding the issue's claim ("" when the issue is unclaimed or a person
-// holds it, since a person has no Envoy topic). Every batch reads them again (readBatchSQL), so a
-// retry after the route or the claim moved reaches the new destination.
+// Routing comes from the same read as the pending event, so a retry sees changes to the issue's
+// route, claimant, or active goal. A goal's terminal event reads its own goal, not the active one.
 type routing struct {
 	route    *string
 	claimant string
+	goal     goalHolder
 }
 
 // readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
@@ -148,6 +146,7 @@ const readBatchSQL = `
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
+	       coalesce(goal_holder.holder_kind, ''), coalesce(goal_holder.holder_session, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size
 	from ranked r
@@ -156,6 +155,7 @@ const readBatchSQL = `
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
+	` + goalHolderJoin + `
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -207,6 +207,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.slug,
 			&item.routing.route,
 			&item.routing.claimant,
+			&item.routing.goal.kind,
+			&item.routing.goal.session,
 			&owner,
 			&item.due,
 			&item.nextAttempt,

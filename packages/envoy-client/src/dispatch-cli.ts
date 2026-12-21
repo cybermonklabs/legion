@@ -733,6 +733,9 @@ export async function runDispatchCli(
     parsed.tool === "dispatch_delivery_rank" ||
     parsed.tool === "dispatch_plan_update" ||
     parsed.tool === "dispatch_items" ||
+    parsed.tool === "dispatch_goal_start" ||
+    parsed.tool === "dispatch_goal_stop" ||
+    parsed.tool === "dispatch_goal_read" ||
     printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);

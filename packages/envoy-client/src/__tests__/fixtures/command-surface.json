@@ -1575,6 +1575,146 @@
       ]
     },
     {
+      "tool": "dispatch_goal_read",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/items",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"goal\": null,",
+        "  \"items\": [],",
+        "  \"closed\": {",
+        "    \"done\": 0,",
+        "    \"dropped\": 0",
+        "  },",
+        "  \"legion_managed\": false,",
+        "  \"latest_check_in\": null",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_goal_start",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1",
+        "session": "session-1"
+      },
+      "requests": [
+        {
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/goal",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "session_id": "session-1"
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"goal\": {",
+        "    \"goal_id\": \"01234567-0000-4000-8000-000000000001\",",
+        "    \"issue\": \"DSP-1\",",
+        "    \"holder\": {",
+        "      \"kind\": \"session\",",
+        "      \"session_id\": \"session-1\"",
+        "    },",
+        "    \"started_by\": {",
+        "      \"kind\": \"user\",",
+        "      \"id\": \"person@example.com\"",
+        "    },",
+        "    \"started_at\": \"2026-01-02T03:04:05Z\",",
+        "    \"ended_at\": null,",
+        "    \"end_reason\": null,",
+        "    \"objective\": {",
+        "      \"title\": \"A goal\",",
+        "      \"spec\": {",
+        "        \"link\": \"dispatch://DSP-1/spec\",",
+        "        \"version\": null",
+        "      },",
+        "      \"plan_link\": \"dispatch://DSP-1/artifact/plan-md\"",
+        "    }",
+        "  }",
+        "}"
+      ]
+    },
+    {
+      "tool": "dispatch_goal_stop",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/goal",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "DELETE",
+          "path": "/api/v2/issues/DSP-1/goal?goal_id=01234567-0000-4000-8000-000000000001",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "{",
+        "  \"goal\": {",
+        "    \"goal_id\": \"01234567-0000-4000-8000-000000000001\",",
+        "    \"issue\": \"DSP-1\",",
+        "    \"holder\": {",
+        "      \"kind\": \"session\",",
+        "      \"session_id\": \"session-1\"",
+        "    },",
+        "    \"started_by\": {",
+        "      \"kind\": \"user\",",
+        "      \"id\": \"person@example.com\"",
+        "    },",
+        "    \"started_at\": \"2026-01-02T03:04:05Z\",",
+        "    \"ended_at\": \"2026-01-02T03:04:05Z\",",
+        "    \"end_reason\": \"stopped\",",
+        "    \"objective\": {",
+        "      \"title\": \"A goal\",",
+        "      \"spec\": {",
+        "        \"link\": \"dispatch://DSP-1/spec\",",
+        "        \"version\": null",
+        "      },",
+        "      \"plan_link\": \"dispatch://DSP-1/artifact/plan-md\"",
+        "    }",
+        "  }",
+        "}"
+      ]
+    },
+    {
       "tool": "dispatch_handoff_read",
       "call": "valid",
       "args": {

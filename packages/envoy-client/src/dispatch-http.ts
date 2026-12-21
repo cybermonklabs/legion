@@ -1749,12 +1749,11 @@ const UNKEYED_REQUESTS = {
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
-/** The entries `#json` sends: a GET, the read-only POSTs, or a PUT/DELETE write. Other POSTs
- *  and PATCHes use `WriteMethod`. */
-type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, WriteMethod>;
+/** The entries `#json` sends: a GET, a read-only POST, or an unkeyed PUT/DELETE. */
+type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
 /** The methods of a write under a key (`WriteCall`), whose 2xx is read into its row. */
-type WriteMethod = "POST" | "PATCH";
+type WriteMethod = DispatchApiMethod;
 
 /** The members a write's callers read of its 2xx, in the forms its route answers
  *  (`dispatch-write-rows.ts`). A 2xx that names the call's key back and is not this row is a
@@ -2050,12 +2049,24 @@ export type PlanUpdateResponse = WithWriteRecipients<{
   };
 }>;
 
+type IssueGoalRoute = PathsV2["/api/v2/issues/{key}/goal"];
+type SessionGoalRoute = PathsV2["/api/v2/sessions/{id}/goals"]["get"];
+type GoalLocalEndRoute = PathsV2["/api/v2/goals/{goal_id}/local-ends"]["post"];
+
+export type IssueGoal = IssueGoalRoute["get"]["responses"][200]["content"]["application/json"];
+export type Goal = NonNullable<IssueGoal["goal"]>;
+export type SessionGoals = SessionGoalRoute["responses"][200]["content"]["application/json"];
+export type GoalStartInput =
+  NonNullable<IssueGoalRoute["put"]["requestBody"]>["content"]["application/json"];
+export type GoalLocalEndInput = GoalLocalEndRoute["requestBody"]["content"]["application/json"];
+export type GoalLocalEnd = GoalLocalEndRoute["responses"][200]["content"]["application/json"];
+
 /**
- * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
- * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
+ * JSON HTTP client for Dispatch's native-tool API. Reads, unkeyed PUTs and DELETEs, and
+ * `sendRoute`'s write go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
  * client to wait out (`waitsOut`), once its `Retry-After` passes (three sends in one `#send` at
  * most, and no wait past the client's deadline); after an old build's answer of no route
- * (`#noRoute`, which `#route` does not use); or as below. Every other POST or PATCH goes through
+ * (`#noRoute`, which `#route` does not use); or as below. A keyed write goes through
  * `#sendWrite`, under one `Idempotency-Key`, on `writeRetry`'s pacing, and a person's review
  * through Cipher's proxy is such a write too, presenting the approve placeholder in the
  * credential's place on every attempt (`reviewArtifact`, `#throughProxy`). A request whose broker
@@ -3661,6 +3672,34 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "issues", issue, "items"]);
   }
 
+  async getIssueGoal(issue: string): Promise<IssueGoal> {
+    return this.#json("GET", ["api", "v2", "issues", issue, "goal"]);
+  }
+
+  async getSessionGoals(sessionId: string): Promise<SessionGoals> {
+    return this.#json("GET", ["api", "v2", "sessions", sessionId, "goals"]);
+  }
+
+  async startGoal(issue: string, body?: GoalStartInput, key?: string): Promise<IssueGoal> {
+    return this.#write("PUT", ["api", "v2", "issues", issue, "goal"], WRITE_ROWS.goal, body, { key });
+  }
+
+  async stopGoal(issue: string, goalId: string, key?: string): Promise<IssueGoal> {
+    return this.#write("DELETE", ["api", "v2", "issues", issue, "goal"], WRITE_ROWS.goal, undefined, {
+      key,
+      query: { goal_id: goalId },
+    });
+  }
+
+  async recordGoalLocalEnd(goalId: string, body: GoalLocalEndInput): Promise<GoalLocalEnd> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "goals", goalId, "local-ends"],
+      WRITE_ROWS.goalLocalEnd,
+      body
+    );
+  }
+
   async listPlanUpdates(
     issue: string,
     page?: {
@@ -4699,11 +4738,11 @@ export class DispatchClient {
    * after a revoke. It returns the answer, the headers of the presentation that drew it, and every
    * presentation before that one (`SentRequest.earlierPresentations`): the dead token's, where it
    * told the credential, and each waited-out send's, so `#route` checks a 2xx against each.
-   * Keyed POST/PATCH calls go through `#sendWrite` instead. `headers` go out on each presentation
+   * Keyed writes go through `#sendWrite` instead. `headers` go out on each presentation
    * beside the credential's own. `writes` is the classification the request entry decided
    * (`UNKEYED_REQUESTS`), without changing the method sent or the waits `waitsOut` permits.
    *
-   * A PUT, a DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
+   * An unkeyed PUT or DELETE or `sendRoute`'s write (any method but GET, a POST or a PATCH among them) is
    * a write all the same, with no key to ask again under, so the following endings, after which
    * it may have taken effect, are each a `DispatchWriteUnsettledError` of one attempt and no key:
    * Dispatch's own 5xx or 408 (`mayHaveReachedServer`), a 5xx being what it sends when a write
@@ -5049,7 +5088,7 @@ export class DispatchClient {
           presented,
         };
       }
-      // A local refusal before the first POST is not a failed transport attempt to retry.
+      // A local refusal before the first send is not a failed transport attempt to retry.
       if (progress.sent === 0) beforeFirstSend?.();
       const sent = { as: identity, with: presented, at: this.#now() };
       progress.sent += 1;

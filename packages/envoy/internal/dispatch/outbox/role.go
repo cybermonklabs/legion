@@ -239,6 +239,9 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 		return
 	}
 	for _, event := range events {
+		if event.event.Type == "comment.created" && event.routing.goal.kind == "architect_role" {
+			dropDuplicateGoalCommentRole(event, resolved)
+		}
 		// Written into the event's own list: a destination that waits stays in it, marked, so
 		// that it holds its key against the owner's later events, and one a row has taken over
 		// stays in it marked too, sending nothing and holding nothing (destination.waiting,

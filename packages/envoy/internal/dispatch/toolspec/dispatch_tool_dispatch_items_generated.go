@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_items = dispatchToolEntry{
-	next: &tool_dispatch_spec_form,
+	next: &tool_dispatch_goal_start,
 	tool: DispatchTool{
 		Name:        "dispatch_items",
 		Description: "Read an issue's owner items and Legion tasks as JSON. The read includes removed owner items and counts of done and dropped owner items.",

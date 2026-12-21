@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "plan_link": {
+      "type": "string"
+    },
+    "spec": {
+      "$ref": "#/components/schemas/GoalSpec"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "spec",
+    "plan_link"
+  ],
+  "type": "object"
+}

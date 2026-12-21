@@ -1181,6 +1181,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	goalEvent, err := s.queueIssueGoalChange(ctx, tx, ledger, before, after, actor)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if goalEvent != nil {
+		appended = append(appended, goalEvent)
+	}
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {

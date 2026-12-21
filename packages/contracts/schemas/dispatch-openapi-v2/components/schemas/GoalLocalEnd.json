@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "goal_id": {
+      "type": "string"
+    },
+    "host_goal_id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "complete",
+        "drop"
+      ],
+      "type": "string"
+    },
+    "recorded_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "goal_id",
+    "session_id",
+    "kind",
+    "host_goal_id",
+    "recorded_at"
+  ],
+  "type": "object"
+}

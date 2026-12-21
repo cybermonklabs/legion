@@ -307,6 +307,14 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Message withdrawn from the session's queue";
     case "plan.updated":
       return ["Plan check-in: ", event.payload.note];
+    case "goal.started":
+      return "Goal started";
+    case "goal.moved":
+      return "Goal moved";
+    case "goal.ended":
+      return "Goal ended";
+    case "goal.stopped":
+      return "Goal stopped";
     case "ask.opened":
       return ["Ask opened: ", askQuestionProse(event)];
     case "ask.anchor_refreshed":

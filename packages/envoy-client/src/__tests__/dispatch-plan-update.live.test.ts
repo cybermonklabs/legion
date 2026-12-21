@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
-import { EXCHANGE_CLIENT_ID, FORM_SESSION, TOKEN_PATH } from "@legion/cipher-client/wire";
 import { dispatchIssueSubject, legacyAgentSubject } from "@legion/contracts";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -12,6 +10,7 @@ import {
   dispatchCliLive,
   useDispatchCliDirectories,
 } from "../../test/dispatch-cli-live";
+import { startDispatchSessionBroker } from "../../test/dispatch-session-broker";
 import {
   type DispatchStack,
   dispatchStackEnabled,
@@ -66,57 +65,6 @@ function ownerItems(read: IssueItems) {
   );
 }
 
-function startSessionBroker(projectedToken: string, accountToken: string) {
-  const tokens = new Map<string, { jkt: string; session: string }>();
-  return Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
-    async fetch(request) {
-      if (request.method !== "POST") return new Response(null, { status: 405 });
-      const path = new URL(request.url).pathname;
-      const form = new URLSearchParams(await request.text());
-      if (path === TOKEN_PATH) {
-        const session = form.get(FORM_SESSION);
-        const header = request.headers.get("DPoP")?.split(".")[0];
-        if (
-          form.get("subject_token") !== projectedToken ||
-          (session !== SESSION && session !== FOLLOWER) ||
-          !header
-        ) {
-          return new Response(null, { status: 400 });
-        }
-        const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
-        const token = fixtureSecret("broker");
-        tokens.set(token, { session, jkt: await thumbprintOf(jwk) });
-        return Response.json({
-          access_token: token,
-          token_type: "DPoP",
-          issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-          expires_in: 300,
-        });
-      }
-      if (path === "/v1/oauth/introspect") {
-        if (request.headers.get("Authorization") !== `Bearer ${accountToken}`) {
-          return new Response(null, { status: 401 });
-        }
-        const token = tokens.get(form.get("token") ?? "");
-        if (token === undefined) return Response.json({ active: false });
-        return Response.json({
-          ...token,
-          active: true,
-          person: PERSON,
-          project_scope: "named",
-          projects: [PROJECT],
-          scope: "dispatch.write",
-          client_id: EXCHANGE_CLIENT_ID,
-          exp: Math.floor(Date.now() / 1000) + 300,
-        });
-      }
-      return new Response(null, { status: 404 });
-    },
-  });
-}
-
 describe.skipIf(!dispatchStackEnabled)("a plan check-in through the real Dispatch CLI", () => {
   let envoy: EnvoyStack | undefined;
   let stack: DispatchStack | undefined;
@@ -144,8 +92,16 @@ describe.skipIf(!dispatchStackEnabled)("a plan check-in through the real Dispatc
       Bun.write(projectedTokenFile, `${projectedToken}\n`),
       Bun.write(accountTokenFile, `${accountToken}\n`),
     ]);
-    // Dispatch, not the broker stand-in, must verify the CLI's signed proof against its key.
-    broker = startSessionBroker(projectedToken, accountToken);
+    const grant = {
+      person: PERSON,
+      project_scope: "named",
+      projects: [PROJECT],
+      scope: "dispatch.write",
+    };
+    broker = startDispatchSessionBroker(projectedToken, accountToken, {
+      [SESSION]: grant,
+      [FOLLOWER]: grant,
+    });
     envoy = await startEnvoyStack({ work: envoyDirectory });
     stack = await startDispatchStack({
       work: directories.stack,

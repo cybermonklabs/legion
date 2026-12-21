@@ -20,11 +20,13 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
-		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, '')
+		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       coalesce(goal_holder.holder_kind, ''), coalesce(goal_holder.holder_session, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
 		left join issues ai on ai.key = ar.issue_key
+		`+goalHolderJoin+`
 		where e.id = any($1::bigint[])
 		order by e.id
 	`, ids)
@@ -37,7 +39,8 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		var actor, payload []byte
 		err = rows.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant)
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant,
+			&item.routing.goal.kind, &item.routing.goal.session)
 		if err == nil {
 			err = json.Unmarshal(actor, &item.event.Actor)
 		}
@@ -108,6 +111,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolution.resolution, resolution.err = resolveRole(ctx, deps, dest.role)
 				resolution.at = time.Now()
 				resolved[dest.role] = resolution
+			}
+			if dest.goalCommentRole && goalCommentRoleDuplicates(resolution, selected.list, nil) {
+				continue
 			}
 			forward := forwardOf(dest.role, item.item, resolution.resolution, resolution.err, resolution.at)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}

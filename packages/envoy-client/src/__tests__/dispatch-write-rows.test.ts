@@ -178,6 +178,26 @@ const CASES: readonly WriteRowCase[] = [
       }),
   },
   {
+    method: "goal",
+    route: "PUT /api/v2/issues/{key}/goal",
+    call: (client) => client.startGoal("ACME-1", { session_id: "session-rows" }),
+  },
+  {
+    method: "goal",
+    route: "DELETE /api/v2/issues/{key}/goal",
+    call: (client) => client.stopGoal("ACME-1", "goal-1"),
+  },
+  {
+    method: "goalLocalEnd",
+    route: "POST /api/v2/goals/{goal_id}/local-ends",
+    call: (client) =>
+      client.recordGoalLocalEnd("goal-1", {
+        session_id: "session-rows",
+        kind: "drop",
+        host_goal_id: "host-goal-1",
+      }),
+  },
+  {
     method: "recordDeploy",
     route: "POST /api/v1/deploys",
     call: (client) =>

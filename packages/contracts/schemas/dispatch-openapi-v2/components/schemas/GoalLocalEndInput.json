@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "host_goal_id": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "complete",
+        "drop"
+      ],
+      "type": "string"
+    },
+    "session_id": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

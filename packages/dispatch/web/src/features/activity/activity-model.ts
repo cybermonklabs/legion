@@ -303,6 +303,14 @@ function describe(
       return "withdrew a queued message";
     case "plan.updated":
       return "checked in on the plan";
+    case "goal.started":
+      return "started a goal";
+    case "goal.moved":
+      return "moved a goal";
+    case "goal.ended":
+      return "ended a goal";
+    case "goal.stopped":
+      return "stopped a goal";
     case "message.answered":
       return "answered a message";
     case "message.edited":

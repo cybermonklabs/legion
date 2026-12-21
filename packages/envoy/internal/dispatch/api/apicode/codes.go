@@ -527,6 +527,12 @@ var (
 	PlanItemLegion         = both("PLAN_ITEM_LEGION", http.StatusConflict)
 	PlanItemRevision       = both("PLAN_ITEM_REVISION", http.StatusConflict)
 	PlanItemWriter         = both("PLAN_ITEM_WRITER", http.StatusForbidden)
+	GoalInput              = both("GOAL_INPUT", http.StatusBadRequest)
+	GoalChanged            = both("GOAL_CHANGED", http.StatusConflict)
+	GoalSessionBusy        = both("GOAL_SESSION_BUSY", http.StatusConflict)
+	GoalNoArchitect        = both("GOAL_NO_ARCHITECT", http.StatusConflict)
+	GoalHolderForbidden    = both("GOAL_HOLDER_FORBIDDEN", http.StatusForbidden)
+	GoalNotFound           = both("GOAL_NOT_FOUND", http.StatusNotFound)
 	// NULCharacter refuses U+0000, which PostgreSQL cannot store in text or jsonb, in
 	// a decoded API JSON body's strings (including member names), the fields or Markdown file
 	// of a multipart upload, and API path and query parameters. The check does not depend on

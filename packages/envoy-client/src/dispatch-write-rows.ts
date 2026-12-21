@@ -1,5 +1,5 @@
 /**
- * The row of each keyed write of `DispatchClient` (each POST and PATCH): what the method's callers
+ * The row of each keyed write of `DispatchClient`: what the method's callers
  * read of its 2xx answer, which `#writePayload` checks before any caller reads it. Dispatch answers a
  * write's 2xx only after the write committed, so a 2xx that names the call's key back and is not
  * this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure of the call. A 2xx
@@ -282,6 +282,14 @@ export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "nee
 export const WRITE_ROWS = {
   planUpdate: writeObject({
     event: z.looseObject({ id: z.number().int(), seq: z.number().int(), type: z.string() }),
+  }),
+  goal: writeObject({ goal: z.looseObject({ goal_id: z.string() }).nullable() }),
+  goalLocalEnd: writeObject({
+    goal_id: z.string(),
+    session_id: z.string(),
+    kind: z.enum(["complete", "drop"]),
+    host_goal_id: z.string(),
+    recorded_at: z.string(),
   }),
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside

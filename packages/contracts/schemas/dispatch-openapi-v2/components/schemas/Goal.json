@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "end_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "goal_id": {
+      "type": "string"
+    },
+    "holder": {
+      "$ref": "#/components/schemas/GoalHolder"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "objective": {
+      "$ref": "#/components/schemas/GoalObjective"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "started_by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "goal_id",
+    "issue",
+    "holder",
+    "started_by",
+    "started_at",
+    "ended_at",
+    "end_reason",
+    "objective"
+  ],
+  "type": "object"
+}

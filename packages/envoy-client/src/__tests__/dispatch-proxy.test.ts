@@ -38,7 +38,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { bearerCredential } from "../bearer";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
+import { commandName, commandNamePattern } from "../dispatch-command";
 import { DispatchClient } from "../dispatch-http";
 import { brokerStandIns } from "./broker-stand-ins";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -528,9 +528,9 @@ function refusalOf(answer: Answer): { readonly code: string; readonly error: str
 
 /** The `dispatch` commands `text` names, among those the command line has. */
 function namedCommands(text: string): string[] {
-  return [...text.matchAll(/\bdispatch ([a-z][a-z-]*)/g)]
+  return [...text.matchAll(new RegExp(`\\bdispatch (${commandNamePattern(" ")})`, "g"))]
     .map((match) => match[1] ?? "")
-    .filter((word) => COMMANDS.has(word));
+    .filter((command) => COMMANDS.has(command));
 }
 
 /** A JSON object of a JWT's part `index` (0, the header; 1, the claims). */
@@ -2476,7 +2476,7 @@ interface ClientWrite {
   readonly method: string;
   /** The path and the query. */
   readonly target: string;
-  /** Its `Idempotency-Key`; null for a request that carries none, a PUT or a DELETE. */
+  /** Its `Idempotency-Key`; null for an unkeyed request. */
   readonly key: string | null;
 }
 
@@ -2527,12 +2527,12 @@ async function clientWrites(): Promise<ClientWrite[]> {
 }
 
 /**
- * The command that the refusal of each request but a GET of each DispatchClient method names: the
- * `dispatch` command that sends that request (`dispatch-commands/`), or `api` where no named
- * command sends it, since `dispatch api --method` sends it. A method that sends such a request and
- * has no entry fails the walk below, and so does an entry for a method that sends none.
+ * The command that a refusal names for each write DispatchClient sends: a named command,
+ * `api` for an API v1 write with no dedicated command, and null where no CLI command sends it.
+ * A method that sends a write and has no entry fails the walk below, as does an entry for a
+ * method that sends none.
  */
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   // `dispatch issue-update` with --include-children, --unlink-children or --include-parent.
@@ -2578,6 +2578,9 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   fileRoundTrip: "artifact",
   docEdit: "doc-edit",
   postPlanUpdate: "plan-update",
+  startGoal: "goal start",
+  stopGoal: "goal stop",
+  recordGoalLocalEnd: null,
   renameArtifact: "artifact-rename",
   requestApproval: "request-approval",
   planApprove: "plan-approve",
@@ -2648,8 +2651,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    // Each call has its entry (above); "" is no command, so a refusal never matches it.
-    const command = COMMAND_OF[call] ?? "";
+    const command = COMMAND_OF[call];
     // `dispatch api` is named with the method that sends the write, not as the GET it sends alone.
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
@@ -2659,7 +2661,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: [command],
+      commands: command === null ? [] : [command],
       methodNamed: true,
     });
   }

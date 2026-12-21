@@ -72,6 +72,8 @@ type destination struct {
 	waiting       bool
 	heldAsARow    bool
 	forward       *roleForward
+
+	goalCommentRole bool
 }
 
 const ownerTopicKey = "owner"

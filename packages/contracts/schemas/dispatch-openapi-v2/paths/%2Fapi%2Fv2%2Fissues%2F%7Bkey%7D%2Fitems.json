@@ -78,6 +78,20 @@
             "items --issue ACME-1",
             "items --issue ACME-2"
           ]
+        },
+        {
+          "path": "goal read",
+          "bind": [
+            {
+              "in": "path",
+              "name": "key",
+              "flag": "--issue"
+            }
+          ],
+          "examples": [
+            "goal read --issue DSP-1",
+            "goal read --issue DSP-2"
+          ]
         }
       ]
     },

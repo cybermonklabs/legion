@@ -509,6 +509,12 @@ var (
 	PlanItemRunsInLegion    = Condition{"a change names a task whose state comes from Legion"}
 	PlanItemMoved           = Condition{"the item id or revision is no longer current"}
 	PlanItemNotHeld         = Condition{"the caller cannot write the owner item"}
+	GoalInputInvalid        = Condition{"the goal write lacks a valid id, session or local-end fact"}
+	GoalIDChanged           = Condition{"the stop names a goal other than the issue's current goal"}
+	GoalHolderBusy          = Condition{"another active session-held goal already belongs to this session"}
+	GoalArchitectMissing    = Condition{"the Legion issue has no architect role holder"}
+	GoalHolderWrong         = Condition{"the named holder or the reporting session does not hold the goal"}
+	GoalMissing             = Condition{"no visible goal has that id"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
 	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
 	// refuses it, so the transaction writes no event.

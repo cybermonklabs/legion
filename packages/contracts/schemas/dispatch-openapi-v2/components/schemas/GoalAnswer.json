@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "goal": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Goal"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "goal"
+  ],
+  "type": "object"
+}

@@ -271,6 +271,25 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
+    if (rest === "goal") {
+      const issue = segments[3];
+      return response({
+        goal: {
+          goal_id: UUID,
+          issue,
+          holder: { kind: "session", session_id: "session-1" },
+          started_by: { kind: "user", id: "person@example.com" },
+          started_at: AT,
+          ended_at: method === "DELETE" ? AT : null,
+          end_reason: method === "DELETE" ? "stopped" : null,
+          objective: {
+            title: "A goal",
+            spec: { link: `dispatch://${issue}/spec`, version: null },
+            plan_link: `dispatch://${issue}/artifact/plan-md`,
+          },
+        },
+      });
+    }
     if (rest === "items" && method === "GET") {
       return response({
         goal: null,
@@ -603,6 +622,8 @@ const writeCommands = [
   "dispatch_message",
   "dispatch_send_to_agent",
   "dispatch_doc_edit",
+  "dispatch_goal_start",
+  "dispatch_goal_stop",
   "dispatch_request_approval",
   "dispatch_plan_approve",
   "dispatch_review",
@@ -741,6 +762,8 @@ test("every write reports recipients", async () => {
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
+          call.tool === "dispatch_goal_start" ||
+          call.tool === "dispatch_goal_stop" ||
           (call.tool === "dispatch_result" && "project" in call.args)
         ) {
           expect(JSON.parse(result.text), call.tool).toHaveProperty(

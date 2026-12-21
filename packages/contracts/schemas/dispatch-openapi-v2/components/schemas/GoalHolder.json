@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "enum": [
+        "session",
+        "architect_role"
+      ],
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "session_id"
+  ],
+  "type": "object"
+}

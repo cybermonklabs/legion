@@ -601,6 +601,7 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 	}
+	hasArchitect := slices.ContainsFunc(entries, func(holder issueRoleHolderSetEntry) bool { return holder.Role == "architect" })
 	if checkUnchanged {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, shape)
 		if err != nil {
@@ -622,6 +623,12 @@ func putIssueRoleHoldersFrom[A any](
 				}
 				if provenSessions {
 					writeRoleHoldersNotProven(w, r, project, key)
+					return
+				}
+			}
+			if hasArchitect {
+				if err := s.grantArchitectGoalOnRepeatedSet(r.Context(), key, writer.actor); err != nil {
+					s.writeHandlerError(w, r, err)
 					return
 				}
 			}
@@ -735,6 +742,18 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 		changed = append(changed, event)
+	}
+	if hasArchitect {
+		started, err := s.prepareArchitectGoal(r.Context(), tx, issue, writer.actor, false)
+		if err == nil && started != nil {
+			var appended model.Event
+			appended, err = s.appendEvent(r.Context(), tx, *started)
+			changed = append(changed, appended)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

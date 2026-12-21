@@ -528,6 +528,10 @@ func Quiet(e model.Event) bool {
 	if RecordsOnly(e.Type) || e.Type == "message.delivery" || e.Type == "comment.delivery" {
 		return true
 	}
+	switch e.Type {
+	case "goal.started", "goal.moved", "goal.ended", "goal.stopped":
+		return true
+	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
 		if targetedMessage(e.Payload) {
 			return true

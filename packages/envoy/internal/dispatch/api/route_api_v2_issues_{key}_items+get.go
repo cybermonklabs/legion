@@ -13,7 +13,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: issueItems{}},
 		CLI: []cliBinding{{Path: "items", Bind: []cliBind{
 			{cliInput: cliInput{partPath, "key"}, Flag: "--issue"},
-		}, Examples: []string{"items --issue ACME-1", "items --issue ACME-2"}}},
+		}, Examples: []string{"items --issue ACME-1", "items --issue ACME-2"}},
+			{Path: "goal read", Bind: []cliBind{
+				{cliInput: cliInput{partPath, "key"}, Flag: "--issue"},
+			}, Examples: []string{"goal read --issue DSP-1", "goal read --issue DSP-2"}},
+		},
 		Refusals: listRefusals(issueMissingRefusal),
 	}
 })

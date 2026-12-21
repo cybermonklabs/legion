@@ -734,6 +734,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
+	"dispatch_goals": {
+		meets: "dispatch_goals_holder_check and dispatch_goals_end_check",
+		rows: []map[string]string{
+			{"holder_kind": "'session'", "holder_session": "'seed-goal-session'", "ended_at": "null", "end_reason": "null"},
+			{"holder_kind": "'architect_role'", "holder_session": "null", "ended_at": "'2026-01-04 00:00:00+00'", "end_reason": "'issue_done'"},
+		},
+	},
+	"dispatch_goal_local_ends.kind": {meets: "dispatch_goal_local_ends_kind_check, a local complete or drop", literal: "'drop'"},
 	"plan_owner_items": {
 		meets: "plan_owner_items_state_check and plan_owner_items_wait_facts, a timed wait and an open item",
 		rows: []map[string]string{

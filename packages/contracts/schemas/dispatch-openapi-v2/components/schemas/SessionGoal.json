@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "goal": {
+      "$ref": "#/components/schemas/Goal"
+    },
+    "item_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "relation": {
+      "enum": [
+        "holder",
+        "item_holder"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "goal",
+    "relation",
+    "item_ids"
+  ],
+  "type": "object"
+}

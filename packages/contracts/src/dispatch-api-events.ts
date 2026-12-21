@@ -235,6 +235,46 @@ export type DispatchEvent =
       readonly payload: IssueRoleHoldersChangedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "goal.started";
+      readonly payload: {
+        readonly goal_id: string;
+        readonly issue: string;
+        readonly at: string;
+        readonly holder: DispatchV2Components["schemas"]["GoalHolder"];
+        readonly objective: DispatchV2Components["schemas"]["GoalObjective"];
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "goal.moved";
+      readonly payload: {
+        readonly goal_id: string;
+        readonly issue: string;
+        readonly at: string;
+        readonly from: DispatchV2Components["schemas"]["GoalHolder"];
+        readonly to: DispatchV2Components["schemas"]["GoalHolder"];
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "goal.ended";
+      readonly payload: {
+        readonly goal_id: string;
+        readonly issue: string;
+        readonly at: string;
+        readonly end_reason: string;
+        readonly open_item_ids: readonly string[];
+      };
+    })
+  | (DispatchEventBase & {
+      readonly type: "goal.stopped";
+      readonly payload: {
+        readonly goal_id: string;
+        readonly issue: string;
+        readonly at: string;
+        readonly stopped_by: DispatchV2Components["schemas"]["Actor"];
+        readonly open_item_ids: readonly string[];
+      };
+    })
+  | (DispatchEventBase & {
       readonly type: "plan.updated";
       readonly payload: {
         readonly note: string;

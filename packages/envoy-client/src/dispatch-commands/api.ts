@@ -101,6 +101,8 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/plan-updates", commands: ["plan-update"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/goal", commands: ["goal start"] },
+  { method: "DELETE", pattern: "/api/v2/issues/{key}/goal", commands: ["goal stop"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   {
     method: "POST",

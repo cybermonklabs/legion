@@ -124,8 +124,15 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 			return model.Event{}, err
 		}
 		writer.All = role == "architect"
+		if !writer.All {
+			goal, err := readActiveGoal(ctx, tx, issue)
+			if err != nil {
+				return model.Event{}, err
+			}
+			writer.All = goal != nil && goal.Holder.SessionID != nil && *goal.Holder.SessionID == writer.Session
+		}
 	}
-	_, versions, err := selectedItemPlan(ctx, tx, issue)
+	managed, versions, err := selectedItemPlan(ctx, tx, issue)
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -205,10 +212,17 @@ func (s *server) writePlanUpdate(r *http.Request, writer planItemWriter, input p
 	if err != nil {
 		return model.Event{}, err
 	}
+	ended, err := s.maybeEndItemGoal(ctx, tx, issue, managed)
+	if err != nil {
+		return model.Event{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Event{}, err
 	}
 	s.publish(ctx, event)
+	if ended != nil {
+		s.publish(ctx, *ended)
+	}
 	return event, nil
 }
 

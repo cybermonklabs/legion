@@ -41,6 +41,7 @@ import {
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
+import { goalStartCommand, goalStopCommand } from "./goals";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
 import {
   claimCommand,
@@ -227,6 +228,9 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_doc_read: reading(docReadCommand),
   dispatch_plan_update: onSession(planUpdateCommand),
   dispatch_items: onSession(itemsCommand),
+  dispatch_goal_start: { ...onSession(goalStartCommand), hostless: "any session" },
+  dispatch_goal_stop: { ...onSession(goalStopCommand), hostless: "any session" },
+  dispatch_goal_read: { ...onSession(itemsCommand), hostless: "any session" },
   dispatch_spec_form: acting(specFormCommand),
   dispatch_request_approval: acting(requestApprovalCommand),
   dispatch_plan_approve: acting(planApproveCommand),

@@ -2387,6 +2387,10 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     session_id: "planner",
   }),
   "plan.updated": event("plan.updated", { note: "Review started", changes: [] }, { notify: false }),
+  "goal.started": event("goal.started", {}, { notify: false }),
+  "goal.moved": event("goal.moved", {}, { notify: false }),
+  "goal.ended": event("goal.ended", {}, { notify: false }),
+  "goal.stopped": event("goal.stopped", {}, { notify: false }),
   "priority.updated": event(
     "priority.updated",
     { change: "updated", id: "linkage-closure" },

@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "goals": {
+      "items": {
+        "$ref": "#/components/schemas/SessionGoal"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "goals"
+  ],
+  "type": "object"
+}

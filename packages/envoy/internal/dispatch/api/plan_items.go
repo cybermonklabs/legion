@@ -26,7 +26,7 @@ type planItemCounts struct {
 }
 
 type issueItems struct {
-	Goal          *struct{}      `json:"goal"`
+	Goal          *model.Goal    `json:"goal"`
 	Items         []planItem     `json:"items"`
 	Closed        planItemCounts `json:"closed"`
 	LegionManaged bool           `json:"legion_managed"`
@@ -122,6 +122,10 @@ func readIssueItems(ctx context.Context, tx pgx.Tx, issue string) (issueItems, e
 	}
 	if len(latest) != 0 {
 		answer.LatestCheckIn = &latest[0]
+	}
+	answer.Goal, err = readActiveGoal(ctx, tx, issue)
+	if err != nil {
+		return issueItems{}, err
 	}
 	return answer, nil
 }
