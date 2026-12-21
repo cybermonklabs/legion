@@ -60,7 +60,7 @@ theorem case_assessment_replaced :
     (Rules.closeWaitOf f).production = "" := by
   decide
 
-/-- CL-27: an open check row holds when its check is not listed in the answer. -/
+/-- CL-27: no approval and no result cannot answer the open check row. -/
 theorem case_check_reason :
     (Rules.closeWaitOf CheckReason.witness).defects = ["3"] := by
   decide
@@ -80,6 +80,22 @@ def passingC1 : CheckReadAnswer :=
 theorem case_check_reason_answered :
     (Rules.closeWaitOf { clean with read := some ⟨2, ⟨5, 0⟩, "", .decoded passingC1⟩,
                                     defects := [⟨3, DefectKindCheck, "c1", none, none⟩] }).done = true := by
+  decide
+
+/-- The later close in `TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange`: a counted
+read of the approved removal can close, but an unapproved removal or omitted check cannot. -/
+theorem case_approved_check_removal :
+    (Rules.closeWaitOf CheckReason.approvedRemoval).done = true ∧
+    (Rules.closeWaitOf CheckReason.noApprovedVersion).done = false ∧
+    (Rules.closeWaitOf CheckReason.omittedApprovedCheck).defects = ["3"] := by
+  decide
+
+/-- An obsolete result cannot restore a removed check as a defect. The result can still make
+the close wait under the independent rules for results. -/
+theorem case_approved_removal_with_obsolete_result :
+    let check : CheckBlock := ⟨"c9", "obsolete", [], "", [], ⟨"no", "", [], [], ""⟩⟩
+    let facts := CheckReason.withAnswer ⟨[check], none, some ⟨78, [], []⟩, []⟩
+    (Rules.closeWaitOf facts).defects = [] ∧ (Rules.closeWaitOf facts).unread = true := by
   decide
 
 /-! ## The axioms check -/

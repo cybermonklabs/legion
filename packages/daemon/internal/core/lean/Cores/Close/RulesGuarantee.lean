@@ -10,9 +10,9 @@ Guarantee 7b's three statements over `Rules.closeWaitOf`, the judge Go's `record
    (CL-18/20); every check it lists counts and passes; every approved check block stands, and has
    a check in the answer that counts and passes, with no hypothesis on Dispatch (CL-1); every
    production check of the generation but a replaced assessment closed as recorded (CL-24); every
-   open check row names a check the answer lists, counted and passing, and every other open row is
-   a production row while production checking is on (CL-27); no task's passed head is on no merged
-   head (LEGION 2026-12-18 15:49Z); and nothing else holds.
+   open check row has a counted pass or an approved version that does not hold its check, and every
+   other open row is a production row while production checking is on (CL-27); no task's passed
+   head is on no merged head; and nothing else holds.
 2. `ruled_every_agreed_check_passed`: every agreed check passed, with no hypothesis.
 3. `ruled_reads_facts_only`: the judge reads the facts alone, so two issues of the same facts are
    judged alike whatever their status or closer: a person's close is no input, and makes no pass.
@@ -37,6 +37,11 @@ that Dispatch answers yes for. -/
 def Passes (f : Facts) (a : CheckReadAnswer) (c : CheckBlock) : Prop :=
   ∃ x, f.checking.readAtNewestMerge c a = (some x, true) ∧ x.blockID = c.blockID ∧ x.passStands.answer = PassStandsYes
 
+/-- An approved version documents that the check no longer belongs to the agreed set. -/
+def ApprovedWithout (a : CheckReadAnswer) (id : String) : Prop :=
+  ∃ ap, a.approval = some ap ∧ 0 < ap.version ∧
+    ∀ b ∈ ap.approved, b.type = CheckBlockType → b.id ≠ id
+
 /-- Statement 1's conclusion over the ruled facts. -/
 def DoneMeans (f : Facts) : Prop :=
   (∃ r a, f.read = some r ∧ r.failure = "" ∧ r.answer = .decoded a ∧ r.readAt.after f.entered = true ∧
@@ -45,7 +50,8 @@ def DoneMeans (f : Facts) : Prop :=
     (∀ ap ∈ a.approval, ap.version ≠ 0 → ∀ b ∈ ap.approved, b.type = CheckBlockType →
       (∃ n, currentCheck ap.current b.id = some n ∧ sameCheckBlock b n = true) ∧
       ∃ c ∈ a.results, c.blockID = b.id ∧ Passes f a c) ∧
-    (∀ d ∈ f.defects, d.isOpen = true → d.kind = DefectKindCheck → ∃ c ∈ a.results, c.blockID = d.check ∧ Passes f a c)) ∧
+    (∀ d ∈ f.defects, d.isOpen = true → d.kind = DefectKindCheck →
+      (∃ c ∈ a.results, c.blockID = d.check ∧ Passes f a c) ∨ ApprovedWithout a d.check)) ∧
   (f.productionOn = true →
     (∃ c ∈ f.production, f.replaced c = false ∧ c.generation ≠ 0 ∧ c.generation = f.generation ∧
       (Facts.copyCheck c).countsFor f.generation f.merge = true) ∧
@@ -107,6 +113,18 @@ theorem passesAll_some {f : Facts} {a : CheckReadAnswer} {id : String} (h : f.pa
   simp only [List.mem_filter, beq_iff_eq] at hc
   exact ⟨c, hc.1, hc.2⟩
 
+private theorem approvedWithout_evidence {a : CheckReadAnswer} {id : String}
+    (h : Facts.approvedWithout a id = true) : ApprovedWithout a id := by
+  cases hap : a.approval with
+  | none => simp [Facts.approvedWithout, hap] at h
+  | some ap =>
+    simp only [Facts.approvedWithout, hap, Bool.and_eq_true] at h
+    refine ⟨ap, rfl, of_decide_eq_true h.1, ?_⟩
+    intro b hb ht hi
+    have ha : (ap.approved.any fun b => b.type == CheckBlockType && b.id == id) = true :=
+      List.any_eq_true.mpr ⟨b, hb, by simp [ht, hi]⟩
+    simp [ha] at h
+
 theorem ruled_production {f : Facts} (h : f.productionTerm = "") (hon : f.productionOn = true) :
     (∃ c ∈ f.production, f.replaced c = false ∧ c.generation ≠ 0 ∧ c.generation = f.generation ∧
       (Facts.copyCheck c).countsFor f.generation f.merge = true) ∧
@@ -152,9 +170,11 @@ theorem ruled_sound : Sound closeWaitOf := by
       exact ⟨⟨n, hn, hs⟩, c, hc, hid, hpass c hc⟩
     · intro d hd ho hk
       have := answered d hd ho (norequest d hd ho)
-      simp only [Facts.answered, hk, beq_self_eq_true, ite_true] at this
-      obtain ⟨c, hc, hid⟩ := passesAll_some this
-      exact ⟨c, hc, hid, hpass c hc⟩
+      simp only [Facts.answered, hk, beq_self_eq_true, ite_true, Bool.or_eq_true] at this
+      rcases this with hp | hr
+      · obtain ⟨c, hc, hid⟩ := passesAll_some hp
+        exact Or.inl ⟨c, hc, hid, hpass c hc⟩
+      · exact Or.inr (approvedWithout_evidence hr)
     · intro d hd ho
       have := answered d hd ho (norequest d hd ho)
       by_cases hk : d.kind = DefectKindCheck
