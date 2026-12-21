@@ -1684,6 +1684,12 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The row-count check, which the design package's consumer page target also runs.
+exports_files(
+    ["e2e/tools/blob-rows.ts"],
+    visibility = ["//packages/design:__pkg__"],
+)
+
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log
 # fixture in place of `gcloud logging read`, and a stand-in `dispatch` command, so neither reaches
 # past the host. INFRA-7756 (#7089) moves the acceptance targets to //packages/envoy/scripts; these

@@ -22,7 +22,8 @@ bun_script_test(
 )
 
 # The command consumer_browser runs from this directory of the checkout, after the tool wrapper:
-# scripts/consumer-browser.sh, the consumer page's production build in Chromium and WebKit.
+# scripts/consumer-browser.sh, the consumer page's production build in Chromium and WebKit, and
+# after it the row-count check it runs, Dispatch's e2e/tools/blob-rows.ts.
 sh_binary(
     name = "consumer_browser_command",
     testonly = True,
@@ -41,6 +42,7 @@ sh_binary(
         # test-browser job runs around the target, as Dispatch's browser groups hold them, so a
         # change to the browsers or their runtime selects it.
         "//:dispatch_browser_runtime_inputs",
+        "//packages/dispatch:e2e/tools/blob-rows.ts",
     ],
     tags = ["manual"],
 )

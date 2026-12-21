@@ -1,10 +1,12 @@
 /** `bun e2e/tools/blob-rows.ts shard full-shard-<n>` or `bun e2e/tools/blob-rows.ts alone <project>`,
  *  from packages/dispatch: the row-count check of one Dispatch browser target.
  *
- * Who runs it: .github/scripts/dispatch-browser-shard-suite.sh for a shard target, and
+ * Who runs it: .github/scripts/dispatch-browser-shard-suite.sh for a shard target,
  * .github/scripts/dispatch-browser-alone-suite.sh for an alone target, the layout target among
- * them, each after Playwright and after it wrote the row count it printed. Each wrapper fails its
- * target when Playwright failed, whatever this check finds.
+ * them, and packages/design/scripts/consumer-browser.sh for //packages/design:consumer_browser, a
+ * shard target by its tags (design-consumer-shard-1), each after Playwright and after it wrote the
+ * row count it printed. Each caller fails its target when Playwright failed, whatever this check
+ * finds.
  *
  * It reads the files the target owes, under the names ci-ok's browser row reader gives them
  * (`owedFiles`, e2e/tools/dispatch-browser-target-rows.ts), in the target's report directory:

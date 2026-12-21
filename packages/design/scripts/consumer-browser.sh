@@ -5,7 +5,10 @@
 # tags are e2e-lane:design-consumer and e2e-shard:1, named for its identity design-consumer-shard-1,
 # in Bazel's undeclared test outputs: blob-report/report-<identity>.zip, rows/<identity>.txt (its
 # row count), rows/<identity>.seconds (the seconds the run took) and its two row lists,
-# rows/<identity>.selection.jsonl and rows/<identity>.ran.jsonl (scripts/row-lists.ts).
+# rows/<identity>.selection.jsonl and rows/<identity>.ran.jsonl (scripts/row-lists.ts). After the
+# run, Dispatch's row-count check (packages/dispatch/e2e/tools/blob-rows.ts) fails the target where
+# this attempt wrote no blob report or row lists, or where the blob report holds another number of
+# rows than the run printed; Playwright's failure stands whatever that check finds.
 #
 # Run from packages/design, by the target (a test-browser leg, whose image holds the browsers at
 # PLAYWRIGHT_BROWSERS_PATH), or by hand with TEST_UNDECLARED_OUTPUTS_DIR and TEST_TMPDIR set.
@@ -34,5 +37,9 @@ if [ "$status" -eq 0 ] && [ ! -s "$out/rows/$leg.selection.jsonl" ]; then
   echo "::error::$leg selected no rows" >&2
   status=1
 fi
+# The check reads the outputs directory this script writes, not a RUNNER_TEMP a caller may pass.
+rows_status=0
+(cd ../dispatch && env -u RUNNER_TEMP bun e2e/tools/blob-rows.ts shard "$leg") || rows_status=$?
+[ "$status" -ne 0 ] || status=$rows_status
 printf '%s\n' "$SECONDS" > "$out/rows/$leg.seconds"
 exit "$status"
