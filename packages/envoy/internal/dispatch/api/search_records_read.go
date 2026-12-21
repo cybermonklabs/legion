@@ -539,7 +539,7 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 
 // listAt is the element at index of one of a record's lists' arrays, nil past its end and for a
 // record stored before them, whose array is null. The record's insert writes each as long as its
-// kinds, but no check holds that (migration 20261217100546_search_records_result_lists), so a hand
+// kinds, but no check holds that (migration 20261221014712_search_records_result_lists), so a hand
 // repair that sets the kinds alone leaves a record this still reads.
 func listAt[T any](array []*T, index int) *T {
 	if index >= len(array) {
