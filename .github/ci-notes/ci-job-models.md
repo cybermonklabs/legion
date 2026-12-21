@@ -131,7 +131,7 @@ corpus on each run.
 ## Ratchets
 
 - Baseline: each leg's wall time on GitHub, measured by the branch dispatch of the change that adds
-  this job (its Step 5).
+  this job.
 - Safety timeout: 360 minutes for each leg, never raised. The fit rule keeps each leg's worst case,
   with 15 minutes of setup, at or under 80 % of it, and `models validate` fails the pull request that
   grows a leg past that.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const inductiveSource = "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n  val proved = true\n  val strong = true\n  run refusedTest = true\n}\n"
@@ -171,37 +172,34 @@ func TestInductiveStage(t *testing.T) {
 	}
 }
 
-// runsAt reads the fixture's TLC runs at a depth, as the validator and the fit rule read them.
-func runsAt(t *testing.T, f *fixture, depthName string) []tlcRun {
-	t.Helper()
-	m := f.load()
-	model := m.models[0].(object)
-	props := array(model, "properties", func(p object) property {
-		return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"), stage: p.text("stage"), timeout: p.text("timeout"), depths: texts(p, "depths")}
-	})
-	faults := array(model, "faults", func(f object) fault {
-		return fault{name: f.text("name"), violates: f.text("violates"), stage: f.text("stage"), timeout: f.text("timeout"), tests: texts(f, "tests")}
-	})
-	return tlcRuns(model.obj("quint"), model.obj("depths").obj(depthName), props, faults, searchStages)
-}
-
-func TestTLCRunsCountInductiveFaults(t *testing.T) {
+// A run of --stage exhaustive, a Job's, runs the inductive baseline that the TLC searches of an
+// inductive hold's faults read, and each searched fault's TLC run on a tree of its own; a fault
+// with tests runs in the test stage, which the run leaves out.
+func TestWorstCaseCountsInductiveFaults(t *testing.T) {
 	f := inductiveFixture(t)
 	f.model["quint"].(fields)["tests"] = []any{"fixture.qnt"}
-	faults := f.model["faults"].([]fields)
-	for _, name := range []string{"proved-second", "proved-third"} {
-		faults = append(faults, fields{"name": name, "patch": fixturePatch, "violates": "proved"})
+	f.prop(1)["depths"] = []string{"ci"} // bothEntered: no witness run at deep.
+	scripted := fields{"name": "proved-scripted", "patch": fixturePatch, "violates": "proved", "tests": []any{"refusedTest"}}
+	f.model["faults"] = []fields{
+		{"name": "proved-first", "patch": fixturePatch, "violates": "proved"},
+		{"name": "proved-second", "patch": fixturePatch, "violates": "proved"},
+		{"name": "proved-third", "patch": fixturePatch, "violates": "proved"},
+		scripted,
 	}
-	f.model["faults"] = append(faults, fields{"name": "proved-scripted", "patch": fixturePatch, "violates": "proved", "tests": []any{"refusedTest"}})
-	counts := map[string]int{}
-	for _, run := range runsAt(t, f, "deep") {
-		counts[run.kind]++
+	f.depth("deep")["exhaustive"].(fields)["timeouts"] = fields{"hold": "1m", "fault": "10m", "transpile": "100s"}
+	f.depth("deep")["inductive"] = fields{"invariant": "strong", "timeout": "1000s"}
+	worst := func() time.Duration {
+		t.Helper()
+		return WorstCase(f.load().Models()[0], "deep", []string{"exhaustive"}, 1)
 	}
-	// The combined hold run reads the entry's one transpile. A sampled trace settles the witness and
-	// mutex's fault. Each searched fault of proved gets a TLC run on a patched tree of its own; the
-	// scripted one gets none.
-	if want := map[string]int{"hold": 1, "fault": 3, "transpile": 4}; !reflect.DeepEqual(counts, want) {
-		t.Fatalf("TLC runs at deep = %v, want %v", counts, want)
+	// The combined hold run, the three searched faults' runs, the transpiles of the entry and of
+	// each fault's tree, and the inductive baseline.
+	if got, want := worst(), time.Minute+3*10*time.Minute+4*100*time.Second+1000*time.Second; got != want {
+		t.Fatalf("WorstCase = %v, want %v", got, want)
+	}
+	delete(scripted, "tests")
+	if got, want := worst(), time.Minute+4*10*time.Minute+5*100*time.Second+1000*time.Second; got != want {
+		t.Fatalf("WorstCase with the scripted fault searched = %v, want %v, one more fault run and transpile", got, want)
 	}
 }
 

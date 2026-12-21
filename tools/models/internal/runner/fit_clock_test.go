@@ -204,9 +204,9 @@ func fitRun(t *testing.T, m manifest.Model, jobs int) (time.Duration, *fitMeter)
 }
 
 // The fit rule's schedule (manifest.Fit) is a model of this runner. Run on a fake clock with every
-// checker taking its full bound and every search missing, the runner holds the slots at once the
-// model says and no more heap than H(J). Checkers that ask for slots at the same instant are served
-// in goroutine order, which no model fixes; such ties move the runner's end, mostly earlier, so the
+// checker taking its full bound and every search missing, the runner holds the slots and the heaps
+// at once that the model says. Checkers that ask for slots at the same instant are served in
+// goroutine order, which no model fixes; such ties move the runner's end, mostly earlier, so the
 // test holds the end to the model's W(J) plus a one-minute allowance, with no lower bound.
 func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 	models := fitModels(t)
@@ -217,14 +217,14 @@ func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
 		t.Run(fmt.Sprintf("%s/jobs=%d", tc.model.ID, tc.jobs), func(t *testing.T) {
 			fit := manifest.FitAt(tc.model, "deep", "", manifest.HostedRunner, tc.jobs)
 			end, meter := fitRun(t, tc.model, tc.jobs)
-			t.Logf("the runner ended at %.2f minutes, the model's W at %v", end.Minutes(), fit.WorstMinutes)
+			t.Logf("the runner ended at %.2f minutes and held %v GiB of heaps; the model's W is %v and H %v", end.Minutes(), meter.peakHeap, fit.WorstMinutes, fit.HeapGiB)
 			if end.Minutes() > fit.WorstMinutes+1 {
 				t.Errorf("the runner ended at %.2f minutes, more than a minute after the model's %v", end.Minutes(), fit.WorstMinutes)
 			}
 			if want := manifest.PeakSlots(tc.model, "deep", "", tc.jobs); meter.peakSlots != want {
 				t.Errorf("peak slots %d, the model's %d", meter.peakSlots, want)
 			}
-			if meter.peakHeap > fit.HeapGiB {
+			if meter.peakHeap != fit.HeapGiB {
 				t.Errorf("peak heaps %v GiB, the model's %v", meter.peakHeap, fit.HeapGiB)
 			}
 		})
