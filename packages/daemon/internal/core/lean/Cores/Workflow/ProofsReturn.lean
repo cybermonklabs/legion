@@ -913,17 +913,8 @@ theorem returnLacking_eq (st : Stepping) :
     · rw [← returnInput_moved]
     · split <;> rfl
 
-/-- The receipt of a return (`markedReturns`) writes the evidence alone: every other field of its stepping stands. -/
-theorem markedReturns_frame (st : Stepping) (t : Task) (ids : List String) :
-    (markedReturns st t ids).s.tasks = st.s.tasks ∧ (markedReturns st t ids).s.applied = st.s.applied ∧
-      (markedReturns st t ids).s.movedAt = st.s.movedAt ∧ (markedReturns st t ids).s.rows = st.s.rows ∧
-      (markedReturns st t ids).s.runs = st.s.runs ∧ (markedReturns st t ids).s.owed = st.s.owed ∧
-      (markedReturns st t ids).effects = st.effects :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
 /-- The return of the failed inputs, where some input failed, is their returns in turn after the tells of the inputs
-not on main (`toldFor`), and then the receipt of that return on the fail of each input it sent back
-(`markedReturns` of `returnableOf`, which writes the evidence alone). -/
+not on main (`toldFor`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -933,14 +924,12 @@ theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff
     let row := rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role
     let first := failedTells (waitAttestation st ti) t (toldFor st ti)
     (returnAttested st ti carried).2 =
-      markedReturns (returnInputTrace first t row carried (failedFor st ti)).2 t
-        (returnableOf st.s (failedFor st ti)) := by
+      (returnInputTrace first t row carried (failedFor st ti)).2 := by
   obtain ⟨hg, hfe⟩ := returnAttested_guards ha himp hin hf
   unfold returnAttested returnInputs
   simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
   rw [returnInputTrace_loop]
   unfold failedTells
-  refine congrArg (fun x => markedReturns x (st.s.tasks.getD ti default) (returnableOf st.s (failedFor st ti))) ?_
   refine congrArg Id.run (forIn_congr_body _ _ fun id p => ?_)
   by_cases hc : ((!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
@@ -1201,8 +1190,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
         (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
           (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) q →
-      ((markedReturns q (st.s.tasks.getD ti default)
-        (returnableOf st.s (failedFor st ti))).s.tasks.getD (taskIndex st.s.tasks id0).1 default).«at» =
+      (q.s.tasks.getD (taskIndex st.s.tasks id0).1 default).«at» =
         lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id0).1 default) := by
     intro q hq
     have := (hq.2.1 hid0).1
@@ -1315,9 +1303,7 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     rw [failedTells, htids, wids]
   have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
         (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks (failedFor st ti) q →
-      ∃ moots' inputTells rest,
-        (markedReturns q (st.s.tasks.getD ti default) (returnableOf st.s (failedFor st ti))).effects =
-          st.effects ++ moots' ++ inputTells ++ rest ∧
+      ∃ moots' inputTells rest, q.effects = st.effects ++ moots' ++ inputTells ++ rest ∧
         (∀ f ∈ moots', f.kind = EffectMoot) ∧
         inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
           (toldFor st ti)).flatMap Prod.snd ∧
@@ -1329,7 +1315,6 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     intro q hq
     obtain ⟨rest, hr⟩ := hq.2.2.2.2
     refine ⟨moots, tells, rest, ?_, hmoots, hseg, hfirst⟩
-    show q.effects = _
     rw [hr]
     change (failedTells _ _ _).effects ++ rest = _
     rw [failedTells, htells, heff]

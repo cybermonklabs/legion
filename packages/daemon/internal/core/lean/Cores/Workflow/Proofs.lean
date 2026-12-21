@@ -8069,7 +8069,8 @@ place (`LeavesFor`: to another place, each start still owed to it at its own is 
 2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
 moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
 and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
-it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
+it failed (`FailureMark`). Its fail keeps the receipt of that return (`markReturned`,
+`Attestation.returnedFor`). The allocator and the agent waits are left to the effects.
 -/
 def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (s' : State) (effs : List Effect) : Prop :=
@@ -8085,7 +8086,8 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
     ∃ s1 entered,
       Entry L k moved true carried "" default [] s1 (L.effects ++ entered) ∧
       FailureMark (L.effects ++ entered) effs L.effects.length id why ∧
-      ∃ last ws, s' = { s1 with lastEffect := last, agentWaiters := ws })
+      ∃ last ws, s' = { s1 with lastEffect := last, agentWaiters := ws,
+        evidence := markReturned s1.evidence id t.id t.«at» })
 
 /-- The returns of the failed inputs `ids` in turn, from `B` to `R`, at `B`'s time. -/
 def InputReturns (t : Task) (row : Row) (carried : Handoff) :
