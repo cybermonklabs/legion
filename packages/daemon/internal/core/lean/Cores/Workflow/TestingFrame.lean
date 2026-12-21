@@ -61,6 +61,7 @@ structure Keeps (K : Stepping → Prop) (st : Stepping) (ti : Nat) : Prop where
     q.s.tasks = st.s.tasks → (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true →
     (st.s.tasks.getD ti default).wait = "" →
     (0 < rt → returnRefusal q.s.issue (q.s.tasks.getD ti default) (q.s.tasks.getD ti default).«at» Testing rt = "") →
+    onMain (st.s.tasks.getD ti default) = false →
     K q → K (returnWork q ti rt c reason n w)
 
 /-! ## What a standing report says of its task -/
@@ -88,6 +89,17 @@ theorem standing_lt {s : State} {l : List Task} {ti : Nat} (h : (standingTester 
 theorem of_not_not_bool {b : Bool} (h : ¬ (!b) = true) : b = true := by simpa using h
 
 theorem eq_of_not_bne {a b : String} (h : ¬ (a != b) = true) : a = b := by simpa using h
+
+/-- The decision sends back no task on main: `failedOnMain` holds every task on main. -/
+theorem off_of_failedOnMain {st : Stepping} {t : Task} {row : Row} (h : ¬ (failedOnMain st t row).2 = true) :
+    onMain t = false := by
+  cases hm : onMain t
+  · rfl
+  · exact absurd (by simp [failedOnMain, hm]) h
+
+/-- The branch past a fail test that found no fail, and a zero test that found some. -/
+theorem absurd_fails {n : Nat} {P : Prop} (h1 : ¬ n > 0) (h2 : ¬ (n == 0) = true) : P :=
+  absurd (Nat.pos_of_ne_zero fun e => h2 (by simp [e])) h1
 
 /-! ## The writes beside the move -/
 
@@ -172,14 +184,15 @@ theorem moved_moveOn (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.
     (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
 
 theorem moved_returnWork (hS : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true)
-    (hw : (st.s.tasks.getD ti default).wait = "") {R : Stepping} (hR : K R) (hRt : R.s.tasks = st.s.tasks)
-    (row : Row) (entry : Run) (fails : Bool) (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
+    (hw : (st.s.tasks.getD ti default).wait = "") (hm : onMain (st.s.tasks.getD ti default) = false) {R : Stepping}
+    (hR : K R) (hRt : R.s.tasks = st.s.tasks) (row : Row) (entry : Run) (fails : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (w : StepRecord) :
     K (returnWork { settleTesterEvidence R ti row entry fails with
       s.movedAt := (settleTesterEvidence R ti row entry fails).«at» } ti
       (namedReturn (settleTesterEvidence R ti row entry fails).s.issue
         ((settleTesterEvidence R ti row entry fails).s.tasks.getD ti default) row) c reason n w) :=
   hk.returnWork _ _ c reason n w ((settleTesterEvidence_tasks R ti row entry fails).trans hRt) hS hw
-    (namedReturn_pos _ _ _) (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
+    (namedReturn_pos _ _ _) hm (hk.movedAt _ _ (hk.evidence _ row entry fails hRt hR))
 
 open Lean Elab Tactic Meta in
 /-- One write of the testing decision, chosen by the head of the stepping `x` of the goal `K x`, with the section's
@@ -217,6 +230,8 @@ macro "testing_close" : tactic => `(tactic| repeat' (first
   | exact Or.inr (Or.inl rfl)
   | exact Or.inr (Or.inr rfl)
   | rfl
+  | exact off_of_failedOnMain ‹_›
+  | exact absurd_fails ‹_› ‹_›
   | testing_step))
 
 /-- The testing decision keeps every property each of its writes keeps. -/
