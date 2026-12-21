@@ -78,6 +78,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -89,6 +90,9 @@ type capabilityMatrixFamily struct {
 	// private is the private project whose rows the family's fill writes, which the
 	// project-scoped-unseen class's token names; privateTestProject where it is empty.
 	private string
+	// public is the public project whose rows the family's fill writes, which the
+	// project-scoped-restricted class's token names; brokerTestProject where it is empty.
+	public  string
 	options func(t *testing.T) testServerOptions
 	fill    func(t *testing.T, fill capabilityMatrixFill) error
 	cases   []capabilityMatrixCase
@@ -154,31 +158,33 @@ func capabilityMatrixFixture(t *testing.T) storetest.Filled {
 
 // capabilityMatrixClasses are the names of the credential classes the matrix asks as, in the
 // order credentialClasses gives them, and then the family's project-scoped-unseen class
-// (unseenCredentialClass).
+// (unseenCredentialClass) and its project-scoped-restricted class (restrictedCredentialClass).
 var capabilityMatrixClasses = []string{
 	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
 	"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
-	"project-scoped-unseen",
+	"project-scoped-unseen", "project-scoped-restricted",
 }
 
 // capabilityMatrixCase is one call a family asks one tool about, on one state. traced holds the
 // check's transaction to taking no lock: no pg_advisory and no public.owner_lock statement. pod is
 // the person-pod class's want where it is not person-broker's, delegated the delegated class's
-// where it is not the delegation's refusal, and unseen the project-scoped-unseen class's where it
-// is not the project gate's refusal (matrixWantOf).
+// where it is not the delegation's refusal, unseen the project-scoped-unseen class's where it is
+// not the project-scoped class's, and restricted the project-scoped-restricted class's where it is
+// not a reader's refusal of a row it may not read (matrixWantOf).
 type capabilityMatrixCase struct {
-	tool      string
-	state     string
-	targets   map[string]string
-	policy    map[string]any
-	added     map[string]any
-	withheld  map[string]any
-	lookup    map[string]string
-	traced    bool
-	want      func(class credentialClass) matrixWant
-	pod       *matrixWant
-	delegated *matrixWant
-	unseen    *matrixWant
+	tool       string
+	state      string
+	targets    map[string]string
+	policy     map[string]any
+	added      map[string]any
+	withheld   map[string]any
+	lookup     map[string]string
+	traced     bool
+	want       func(class credentialClass) matrixWant
+	pod        *matrixWant
+	delegated  *matrixWant
+	unseen     *matrixWant
+	restricted *matrixWant
 }
 
 // matrixWantOf is each's want of class. A person's pod's token acts for its person as the
@@ -227,8 +233,38 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 		scoped := class
 		scoped.name = "project-scoped"
 		return each.want(scoped)
+	case "project-scoped-restricted":
+		if each.restricted != nil {
+			return *each.restricted
+		}
+		scoped := class
+		scoped.name = "project-scoped"
+		want := each.want(scoped)
+		switch {
+		case want.gap != "", want.verdict == "denied" && (want.code == "PROJECT_SCOPE" || matrixBeforeTheTargets[want.code]):
+			return want
+		case matrixRowsHiddenAtTheGate[each.tool]:
+			return wantDenied("PROJECT_SCOPE")
+		}
+		return wantTargetNotReadable()
 	}
 	return each.want(class)
+}
+
+// matrixBeforeTheTargets are the codes of the layers and rules that refuse a write before its
+// targets are read, in judgeStep's order: the route's OAuth scopes (routeScopeRefusal), the
+// session a token proves (sessionScopeRefusal), and a create's scope, which it checks before it
+// reads the body's project (refuseIssueCreateWithoutScope).
+var matrixBeforeTheTargets = map[string]bool{
+	"OAUTH_SCOPE_REQUIRED": true, "ACTOR_SESSION_MISMATCH": true, "SESSION_SCOPE": true, "ISSUE_CREATE_SCOPE_REQUIRED": true,
+}
+
+// matrixRowsHiddenAtTheGate are the tools whose routes hold a write by a credential that names a
+// project to the rows its caller reads, at the project gate (rowsHiddenByHandler): a row of a
+// project the caller may not read is refused there as an id no row holds.
+var matrixRowsHiddenAtTheGate = map[string]bool{
+	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
+	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
 }
 
 // matrixUnseenTarget is the project-scoped-unseen class's want of a private target on a route
@@ -236,6 +272,11 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 // its list names the target's project (access.CredentialCovers), and the route then finds a row
 // its person does not read.
 var matrixUnseenTarget = wantTargetNotReadable()
+
+// matrixUnseenAllowed is the project-scoped-unseen class's want of a write that a rule holds to
+// its token's list alone (access.CredentialCovers), where the project-scoped class's token lists
+// no private project.
+var matrixUnseenAllowed = wantAllowed()
 
 // unseenCredentialClass is the project-scoped-unseen class on rigs: a broker token naming project,
 // a private project, and acting for unlistedPerson, whom its access list does not name. The list
@@ -252,6 +293,29 @@ func unseenCredentialClass(t *testing.T, project string, rigs ...*brokerTokenRig
 	}
 	return credentialClass{name: "project-scoped-unseen", session: brokerTestSession, request: func(t *testing.T, method, path string, body any) *http.Request {
 		return caller.presenting(t, method, path, "unseen", body)
+	}}
+}
+
+// matrixRestrictedPerson is the project-scoped-restricted class's person, a restricted member.
+const matrixRestrictedPerson = "matrix-restricted@example.com"
+
+// restrictedCredentialClass is the project-scoped-restricted class on rigs: a broker token naming
+// project, a public project, and acting for matrixRestrictedPerson, a restricted member whom its
+// access list does not name. A restricted member sees only the projects that name it
+// (accessrule.PersonSeesProjectSQL), so the person reads none of the project's rows, though the
+// token's list covers it and the project gate lets it through (access.CredentialCovers).
+func restrictedCredentialClass(t *testing.T, project string, rigs ...*brokerTokenRig) credentialClass {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Person, answer.Projects = matrixRestrictedPerson, []string{project}
+	for _, rig := range rigs {
+		seedExec(t, rig.database, "the restricted member", `insert into people (email, member_kind) values ($1, $2)
+			on conflict (email) do update set member_kind = excluded.member_kind`, matrixRestrictedPerson, string(model.MemberRestricted))
+		rig.broker.Says("restricted", answer)
+	}
+	return credentialClass{name: "project-scoped-restricted", session: brokerTestSession, request: func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.presenting(t, method, path, "restricted", body)
 	}}
 }
 
@@ -375,7 +439,12 @@ func newCapabilityMatrixRig(t *testing.T, fill storetest.Filled, family capabili
 	if private == "" {
 		private = privateTestProject
 	}
-	classes := append(credentialClasses(t, issuer, cut, check, call), unseenCredentialClass(t, private, check, call))
+	public := family.public
+	if public == "" {
+		public = brokerTestProject
+	}
+	classes := append(credentialClasses(t, issuer, cut, check, call), unseenCredentialClass(t, private, check, call),
+		restrictedCredentialClass(t, public, check, call))
 	rig := capabilityRig{check: check, call: call, classes: classes}
 	var names []string
 	for _, class := range rig.classes {

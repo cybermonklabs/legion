@@ -75,6 +75,7 @@ const matrixRecordsAssignee = "matrix-records-assignee@example.com"
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "records",
 	private: matrixRecordsPrivate,
+	public:  matrixRecords,
 	options: func(t *testing.T) testServerOptions {
 		return matrixRecordsServers(t, nil)
 	},
@@ -319,7 +320,10 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		want: matrixRecordsWant(wantDenied("UNKNOWN_CHECK"))},
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares",
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, policy: map[string]any{"check": "k1", "verdict": "fail", "commit": headCommit},
-		want: matrixRecordsWant(wantDenied("CHECK_AMBIGUOUS"), map[string]matrixWant{"project-scoped": wantRuleAtCall("CHECK_PROVED_BY_CI")})},
+		want: matrixRecordsWant(wantDenied("CHECK_AMBIGUOUS"), map[string]matrixWant{"project-scoped": wantRuleAtCall("CHECK_PROVED_BY_CI")}),
+		// resolveCheckRows counts a check of each private project its token lists, and the unseen
+		// class's token lists the parent's.
+		unseen: new(wantDenied("CHECK_AMBIGUOUS"))},
 	{tool: "dispatch_result", state: "record",
 		targets: map[string]string{"issue": matrixRecord(matrixResults)},
 		policy:  map[string]any{"check": "k1", "verdict": "pass", "commit": headCommit, "negative_control": "Removed the guard and the test failed."},
@@ -414,7 +418,9 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_lens", state: "project-lens-on-an-author-only-lens",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": lensAddress(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
-		want:    matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor)},
+		want:    matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor),
+		// An author-only lens is its author's alone, and the unseen class's person is not its author.
+		unseen: &matrixUnseenTarget},
 	{tool: "dispatch_lens", state: "author-only",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)},
 		policy:  map[string]any{"on": matrixLensSpec, "kind": "botec", "visibility": graphstore.VisibilityAuthor},

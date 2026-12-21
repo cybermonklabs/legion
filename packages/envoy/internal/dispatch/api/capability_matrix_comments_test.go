@@ -100,6 +100,7 @@ const (
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "comments",
 	private: privateTestProject,
+	public:  matrixComments,
 	fill:    fillCapabilityMatrixComments,
 	cases:   capabilityMatrixCommentsCases,
 })

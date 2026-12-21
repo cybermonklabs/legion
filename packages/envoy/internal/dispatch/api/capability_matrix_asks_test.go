@@ -105,6 +105,7 @@ var (
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "asks",
 	private: matrixAsksPrivate,
+	public:  matrixAsks,
 	fill:    fillCapabilityMatrixAsks,
 	cases:   capabilityMatrixAsksCases,
 })

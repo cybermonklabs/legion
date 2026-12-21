@@ -79,6 +79,7 @@ const matrixWaitingSummary = "The matrix's first summary of what the human appro
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "documents",
 	private: matrixDocumentsPrivate,
+	public:  matrixDocuments,
 	options: func(*testing.T) testServerOptions {
 		return testServerOptions{specRoots: matrixDocumentIssue(matrixDocumentsSpecRoot)}
 	},

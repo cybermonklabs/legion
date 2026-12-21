@@ -66,6 +66,7 @@ const matrixRecipient = "s1"
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "messages",
 	private: matrixMessagesPrivate,
+	public:  matrixMessages,
 	options: func(t *testing.T) testServerOptions {
 		return testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL}
 	},

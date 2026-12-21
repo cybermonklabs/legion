@@ -60,6 +60,7 @@ var matrixStaleToken = "sha256:" + strings.Repeat("0", 64)
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "uploads",
 	private: matrixUploadsPrivate,
+	public:  matrixUploads,
 	fill:    fillCapabilityMatrixUploads,
 	cases:   capabilityMatrixUploadsCases,
 })

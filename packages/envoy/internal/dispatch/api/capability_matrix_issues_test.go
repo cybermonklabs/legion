@@ -75,6 +75,7 @@ const matrixNearCopiedTitle = "Rotate the signing keys of the matrix deployment 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	name:    "issues",
 	private: matrixIssuesPrivate,
+	public:  matrixIssues,
 	options: func(*testing.T) testServerOptions {
 		return testServerOptions{parentStatusRule: true, issueCreateScope: true}
 	},
@@ -296,14 +297,18 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
 	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
 		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
-		want: matrixIssuesWant(wantRuleAtCall("PARENT_STATUS_CONFLICT"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_STATUS_CONFLICT")})},
+		want: matrixIssuesWant(wantRuleAtCall("PARENT_STATUS_CONFLICT"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_STATUS_CONFLICT")}),
+		// The status change plans each child its token's list covers (planStatusChangeUnderLocks),
+		// and the unseen class's token lists the child's project.
+		unseen: new(wantRuleAtCall("PARENT_STATUS_CONFLICT"))},
 	{tool: "dispatch_issue_update", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
-		want: matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")})},
+		want:   matrixIssuesWant(wantRuleAtCall("ISSUE_CYCLE"), map[string]matrixWant{"project-scoped": wantDenied("PARENT_INPUT")}),
+		unseen: new(wantRuleAtCall("ISSUE_CYCLE"))},
 	{tool: "dispatch_issue_update", state: "moved-between-two-issues",
 		targets: map[string]string{"issue": matrixIssue(matrixMoved)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(wantAllowed(), nil)},
@@ -340,7 +345,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want:   matrixCreateWant(wantTargetNotReadable(), nil)},
 	{tool: "dispatch_issue", state: "private-project",
 		policy: map[string]any{"project": matrixIssuesPrivate, "title": "A create in a private project", "force": true},
-		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()}), unseen: &matrixUnseenTarget},
+		want:   matrixCreateWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed()})},
 	{tool: "dispatch_issue", state: "assignee-not-allowed",
 		policy: map[string]any{"project": matrixIssues, "title": "A create for a login nobody allowed", "assignee": "matrix-nobody-allowed", "force": true},
 		want:   matrixCreateWant(wantDenied("ASSIGNEE_NOT_ALLOWED"), nil)},
