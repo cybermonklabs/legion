@@ -39,6 +39,7 @@ go_test(
         "bundle_stale_repository_test.go",
         "credential_test.go",
         "deployment_doc_test.go",
+        "installation_reach_test.go",
         "installation_test.go",
         "lease_settles_test.go",
         "list_installations_test.go",

@@ -164,8 +164,8 @@ func (g *reviewGitHub) creates() []map[string]any {
 // reviewTokens supplies the identity carried by a real review App lease.
 type reviewTokens struct{ handoffTokens }
 
-func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := t.handoffTokens.Token(ctx, role, owner, repositories)
+func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.handoffTokens.Token(ctx, role, owner)
 	lease.Identity.Name = owedReviewApp
 	return lease, err
 }

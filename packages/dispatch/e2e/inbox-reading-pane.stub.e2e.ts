@@ -33,7 +33,7 @@ import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
 
-test("the reading pane shows an anchored question and a question in no document as cards @pr", async ({
+test("the reading pane shows an anchored question and a question in no document as cards", async ({
   page,
   scene,
 }) => {
@@ -54,10 +54,7 @@ test("the reading pane shows an anchored question and a question in no document 
   await expect(plainCard.locator("[data-ask-answer]")).toBeVisible();
 });
 
-test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async ({
-  page,
-  scene,
-}) => {
+test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ page, scene }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -95,7 +92,7 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone", async ({
   page,
   scene,
 }) => {
@@ -217,7 +214,7 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone", async ({
   page,
   scene,
 }) => {

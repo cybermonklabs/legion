@@ -105,6 +105,8 @@ go_test(
 
 # The tests of core_test's //go:build natslive files, in its build with that tag. They build
 # Dispatch and the listener with the host go from their sources (dispatch_listener_go_srcs).
+# resources:memory: its processes held 1,886 MB at once (run 50601219288's test-arm64 (2), its
+# leg's `ci-leg: machine` line at 08:34:43Z), with a tenth more (INFRA-6469).
 # keep
 go_tagged_test(
     name = "core_natslive_test",
@@ -120,5 +122,6 @@ go_tagged_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "resources:memory:2100",
     ],
 )

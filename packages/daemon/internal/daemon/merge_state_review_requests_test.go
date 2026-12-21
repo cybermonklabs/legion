@@ -438,7 +438,7 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 // neverMints is a token source whose every mint fails, as an implement App that cannot mint does.
 type neverMints struct{ appauth.Tokens }
 
-func (neverMints) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (neverMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{}, mintTimedOut(role, owner)
 }
 

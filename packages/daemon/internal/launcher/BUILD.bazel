@@ -219,6 +219,9 @@ go_test(
 )
 
 # The one test the race build cannot run (//go:build !race), in a build without the race detector.
+# Its own tags: launcher_test's, and resources:memory: its processes held 3,169 MB at once (run
+# 50601219288's test-x86_64 (10), its leg's `ci-leg: machine` line at 08:31:23Z), with a tenth
+# more (INFRA-6469).
 # keep
 go_test_part(
     name = "launcher_norace_test",
@@ -228,4 +231,11 @@ go_test_part(
         anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
     ],
     deadline = 900,
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "requires-userns",
+        "resources:memory:3500",
+        "x86_64",
+    ],
 )
