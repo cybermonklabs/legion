@@ -67,9 +67,10 @@ import (
 // Analyzer reports, in the test pass of package api, each rule a write the capability route
 // answers for runs that the route's judge does not reach, each covered route no judge names, each
 // fault of an at-call name or of a stop, each such rule with no state in the verdict matrix, and
-// each write the capability route can make; and, in the pass of the server's main package, each
-// fault of the module-wide checks in the packages the server links besides package api's program
-// (servedPass).
+// each write the capability route can make; in the pass of the server's main package, each fault
+// of the module-wide checks in the packages the server links besides package api's program
+// (servedPass); and in the pass of every package, each statement or call that breaks a fact of
+// the code a stop's reason leans on (factFaults).
 var Analyzer = newAnalyzer(Stops)
 
 func newAnalyzer(table Census) *analysis.Analyzer {
@@ -79,8 +80,8 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 			"or of another 4xx over a stored row, reached from the route's handler or from routeLayers) that the route's judge (declareCapabilityJudge) " +
 			"or judgeStep does not reach and no stop of capabilitycensus.Stops names, each covered route no judge names, each fault of an at-call name " +
 			"(ruleAtCallOf) or a stop, each such rule with no state in a capabilityMatrixStates literal, and each write the capability route's handler " +
-			"or a judge can make; and, in the pass of cmd/dispatch, each fault of the module-wide checks in the packages the server links besides " +
-			"package api's program",
+			"or a judge can make; in the pass of cmd/dispatch, each fault of the module-wide checks in the packages the server links besides " +
+			"package api's program; and in the pass of every package, each statement or call that breaks a fact of the code a stop's reason leans on",
 		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer, sqltext.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
 	}
@@ -117,6 +118,7 @@ const (
 )
 
 func judgePass(pass *analysis.Pass, table Census) error {
+	factFaults(pass, table)
 	switch pass.Pkg.Path() {
 	case serverPath:
 		if slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") }) {
@@ -277,6 +279,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 	faults = append(faults, c.staleBuilt(table.Built)...)
 	faults = append(faults, c.staleSameRead(table.SameRead)...)
 	faults = append(faults, c.staleSiteCode(table.Sites)...)
+	faults = append(faults, c.staleFacts(table)...)
 	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
 }
 

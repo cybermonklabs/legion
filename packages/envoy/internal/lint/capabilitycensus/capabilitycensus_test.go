@@ -171,9 +171,11 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 
 // forwarded is the census of the forwards module: a route stop of keep on one route; one-row
 // stops of pinnedRow's statement, of stalePinned's statement before its edit and of
-// updatedPinned's UPDATE (onerow.go); built-statement stops (built.go); same-read stops of a
-// SELECT, of an UPDATE (sameread.go) and of two statements built at run time (built.go); and site
-// stops that pin the code that builds an upsert, one of them before its edit (built.go).
+// updatedPinned's UPDATE (onerow.go), and of the INSERT ... RETURNING a package outside api reads
+// through a scan helper after a read whose not-found a switch answers (indexer/deploys.go);
+// built-statement stops (built.go); same-read stops of a SELECT, of an UPDATE (sameread.go) and
+// of two statements built at run time (built.go); and site stops that pin the code that builds an
+// upsert, one of them before its edit (built.go).
 var forwarded = Census{
 	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
@@ -190,10 +192,11 @@ var forwarded = Census{
 	},
 	Origins: map[string]string{"call encoding/json.Marshal": "the forwards module marshals a request's text"},
 	OneRow: map[string]map[string]OneRowStop{
-		"api.handedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.pinnedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.stalePinned":   {"f0528dc1d8f1d357": {Reason: withOneRow}},
-		"api.updatedPinned": {"875b7d91512fb180": {Reason: "the key names one row"}},
+		"api.handedRow":        {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.pinnedRow":        {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.stalePinned":      {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.updatedPinned":    {"875b7d91512fb180": {Reason: "the key names one row"}},
+		"indexer.RecordDeploy": {"0154d25375bc98b7": {Reason: oneValuesRow, Insert: "deploys"}},
 	},
 	Built: map[string]map[string]string{
 		"api.builtLimited": {"0000000000000000": "its limit is whatever the request names"},
@@ -353,6 +356,59 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 		handler(steps, 82, "POST /api/v2/forwards/captured-step", "indexer.UsesCaptured", "404 NOT_FOUND; beneath it "+titleStep),
 		handler(steps, 99, "POST /api/v2/forwards/stored-step", "indexer.StoredStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
 			":92 in indexer.newStepper ("+steps+":92) 404 NOT_FOUND"),
+	)
+}
+
+// A route stop's facts hold the module to what its reason reads of the code (testdata/forwards,
+// facts.go): a code pin holds while the code hashes as pinned (addKept, and titleColumn, a
+// declaration), and is a fault after an edit (dropKept) or where the program holds no one function
+// or declaration by its name (noSuchCode); a write of a table the facts name the deleters or the
+// inserters of is a fault outside them (strayKept's insert and its truncate), as is a call of a
+// function they name the callers of (strayKept's keepGate); a delete of a table of
+// Census.Undeleted is a fault anywhere (dropAsk); and a delete of a table named at run time is a
+// fault but in a function Census.UnreadDeletes lists (sweepAny; sweepKept is listed), whose entry
+// pins the code of the function and of what gives the table's name, as a code pin does. The rest
+// of the tree reports what TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt holds it to.
+func TestEachFactAStopLeansOnIsHeld(t *testing.T) {
+	t.Parallel()
+	facts, rows := "internal/dispatch/api/facts.go", "internal/dispatch/api/rows.go"
+	census := forwarded
+	census.Routes = map[string]map[string]RouteStop{
+		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets",
+			Facts: Facts{
+				Code: map[string]string{"api.addKept": "0000000000000000", "api.titleColumn": "0000000000000000", "api.dropKept": "0000000000000000",
+					"api.noSuchCode": "1111111111111111"},
+				Deleters:  map[string][]string{"kept_rows": {"api.dropKept"}},
+				Inserters: map[string][]string{"kept_rows": {"api.addKept"}},
+				Callers:   map[string][]string{"api.keepGate": {"api.addKept", "api.dropKept"}},
+			}}},
+	}
+	census.Undeleted = map[string][]string{"asks": {"route POST /api/v2/forwards/cut api.keep"}}
+	census.UnreadDeletes = map[string]UnreadDelete{"api.sweepKept": {Reason: "its table is one of sweptTables, kept_rows",
+		Code: map[string]string{"api.sweepKept": "0000000000000000", "api.sweptTables": "0000000000000000"}}}
+	var got []string
+	for _, line := range linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, census, "forwards")), linttest.Unmatched, apiTree) {
+		if strings.Contains(line, facts+":") || strings.Contains(line, "pins the code of") {
+			got = append(got, line)
+		}
+	}
+	cut := "the stop of api.keep on POST /api/v2/forwards/cut claims that only "
+	pins := "its stop on POST /api/v2/forwards/cut pins the code of "
+	linttest.Expect(t, got,
+		reported(facts, 22, checkStop, "api.strayKept", "it inserts rows of kept_rows, and "+cut+"api.addKept may insert its rows"),
+		reported(facts, 25, checkStop, "api.strayKept", "it deletes rows of kept_rows, and "+cut+"api.dropKept may delete its rows"),
+		reported(facts, 26, checkStop, "api.strayKept", "it calls api.keepGate, and "+cut+"api.addKept and api.dropKept may call it"),
+		reported(facts, 30, checkStop, "api.dropAsk", "it deletes rows of asks, and route POST /api/v2/forwards/cut api.keep lean on no statement "+
+			"of the module deleting a row of it (Census.Undeleted)"),
+		reported(facts, 42, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweepKept as 0000000000000000, "+
+			"and that code now hashes to "),
+		reported(facts, 42, checkStop, "api.sweepKept", "its entry of Census.UnreadDeletes pins the code of api.sweptTables as 0000000000000000, "+
+			"and that code now hashes to "),
+		reported(facts, 53, checkStop, "api.sweepAny", "it deletes rows of a table it names at run time, which the census cannot read"),
+		reported(rows, 54, checkStop, "api.keep", pins+"api.addKept as 0000000000000000, and that code now hashes to "),
+		reported(rows, 54, checkStop, "api.keep", pins+"api.dropKept as 0000000000000000, and that code now hashes to "),
+		reported(rows, 54, checkStop, "api.keep", pins+"api.noSuchCode, which is no one function or package-level declaration of the program"),
+		reported(rows, 54, checkStop, "api.keep", pins+"api.titleColumn as 0000000000000000, and that code now hashes to "),
 	)
 }
 

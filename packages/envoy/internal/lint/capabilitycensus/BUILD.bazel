@@ -6,6 +6,7 @@ go_library(
         "built.go",
         "capabilitycensus.go",
         "drops.go",
+        "facts.go",
         "funcs.go",
         "held.go",
         "layers.go",

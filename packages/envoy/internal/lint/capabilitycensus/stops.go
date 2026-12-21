@@ -55,6 +55,19 @@ type Census struct {
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
+	// Undeleted are the tables no statement of the module deletes a row of, each with the stops
+	// ("route <METHOD> <pattern> <function>") and the verdict-matrix states ("state <key>") whose
+	// reasons lean on that, as a later read of a row an earlier read found cannot miss it: every
+	// package's pass holds its non-test files to the list (factFaults), and package schemaclaims
+	// holds the migrated schema to deleting none of their rows by a foreign key's delete action, a
+	// trigger or a rule (DeletedTables).
+	Undeleted map[string][]string
+	// UnreadDeletes are the functions of the module that delete or truncate rows of a table they
+	// name at run time, which the census cannot read, by the census's name of the function, each
+	// with why no table it can name is one Stops limits the deletes of and the code that reason
+	// reads (UnreadDelete). While Stops limits a delete, any other such statement fails its
+	// package's pass (unreadDeleteFaults).
+	UnreadDeletes map[string]UnreadDelete
 	// Held pins what each walk, route, writer and at-call stop holds, one line per item:
 	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
 	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
@@ -265,10 +278,11 @@ type ForeignKey struct {
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
 // rule the route's judge names at-call that the step ends at, for a general route stop, which
 // takes no kind; it is empty for any other route stop, whose Kind says what its reason claims, as
-// a walk stop's does.
+// a walk stop's does. Facts are the facts of the code and of the schema its reason leans on.
 type RouteStop struct {
 	Reason, AtCall string
 	Kind           Kind
+	Facts          Facts
 }
 
 // Stops is the census of the server's routes.
@@ -280,6 +294,8 @@ var Stops = Census{
 	Built:           builtStops,
 	SameRead:        sameReadStops,
 	Routes:          routeStops,
+	Undeleted:       undeletedTables,
+	UnreadDeletes:   unreadDeletes,
 	Held:            stopsHeld,
 	Origins:         unreadOrigins,
 	RowIndependent:  rowIndependent,
@@ -291,6 +307,49 @@ var Stops = Census{
 	ThirdParty:      thirdParty,
 	Calls:           depsCalls,
 	Resolution:      resolutionWrites,
+}
+
+// undeletedTables are the tables no statement of the module deletes a row of, with the stops and
+// the verdict-matrix states that lean on it (Census.Undeleted).
+var undeletedTables = map[string][]string{
+	"asks": {"route PATCH /api/v2/issues/{key} api.artifactMetadata", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
+		"state api.server.loadAskOwnerAndScope"},
+	"comments": {"state api.scanComment"},
+	"issues": {"route PATCH /api/v2/issues/{key} docs.Service.ClosedIssueVersions", "route PUT /api/v2/asks/{id}/state docs.Service.SettleCopiesOf",
+		"state POST /api/v2/issues/{key}/comments the function literal at internal/dispatch/api/owner.go:217 in api.pooledOwnerRead",
+		"state api.createParentStatusConflict", "state api.readStatusChange", "state api.scanIssueRow"},
+	"messages": {"state api.scanMessage"},
+}
+
+// unreadDeletes are the functions of the module that delete or truncate rows of a table they name
+// at run time (Census.UnreadDeletes).
+var unreadDeletes = map[string]UnreadDelete{
+	"refs.ItemIndexing.queueBlockRefs": {Reason: "its table is the refs table of an item kind's tables (ItemKind.tables: comment_block_refs, " +
+		"message_block_refs or ask_block_refs), which planItemBlocks gives the indexing",
+		Code: map[string]string{
+			"refs.ItemIndexing.queueBlockRefs": "0000000000000000",
+			"refs.ItemKind.tables":             "0000000000000000",
+			"refs.planItemBlocks":              "0000000000000000",
+		}},
+	"refs.OwedQueue.settleOwedStatement": {Reason: "its table is an owed queue's (OwedQueue.table, unexported), which only the queues package refs " +
+		"declares name: the *_owed tables of the grammar and the forms rebuilds",
+		Code: map[string]string{
+			"refs.OwedQueue.settleOwedStatement": "0000000000000000",
+			"refs.BlockGrammarOwed":              "0000000000000000",
+			"refs.RefsGrammarOwed":               "0000000000000000",
+			"refs.RefsFormsOwed":                 "0000000000000000",
+			"refs.RefsStoreFormsOwed":            "0000000000000000",
+			"refs.RefsResultFormsOwed":           "0000000000000000",
+			"refs.RefsDecisionsFormsOwed":        "0000000000000000",
+			"refs.RefsDecisionsFormsSeedOwed":    "0000000000000000",
+		}},
+	"legionbench.resetConsumers": {Reason: "it truncates the tables of consumerTables the database holds (existingTables), the Legion facts " +
+		"consumer's: issue_facts, issue_filings, issue_facts_cursor, issue_facts_computed and delivery_changes_pending",
+		Code: map[string]string{
+			"legionbench.resetConsumers": "0000000000000000",
+			"legionbench.consumerTables": "0000000000000000",
+			"legionbench.existingTables": "0000000000000000",
+		}},
 }
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
@@ -825,6 +884,7 @@ var oneRowStops = map[string]map[string]OneRowStop{
 	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
 		"a person no join finds reads as null, which fails the Scan with its own error"}},
 	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"delivery.RecordDeploy":           {"364e5bca5f6fb913": {Reason: oneValuesRow, Insert: "deploys"}},
 	"api.server.recordHandoff": {"3338a9160d273af9": {Insert: "handoffs", Reason: "it inserts the one row its SELECT answers and returns it: " +
 		"coalesce(max(version), 0) + 1 over the issue's handoffs of the phase, an aggregate with no GROUP BY, HAVING, LIMIT or ON CONFLICT, " +
 		"which answers one row over no rows too; no trigger or rule of handoffs drops a row"}},
@@ -989,17 +1049,26 @@ func OneRowUpsertTables() []string {
 	return Stops.insertTables(true)
 }
 
-// ForeignKeys are the foreign keys the same-read stops of Stops rest on (SameReadStop.ForeignKeys),
-// each once, sorted, which package schemaclaims holds the migrated schema to.
+// ForeignKeys are the foreign keys the same-read stops and the route stops of Stops rest on
+// (SameReadStop.ForeignKeys, Facts.ForeignKeys), each once, sorted, which package schemaclaims
+// holds the migrated schema to.
 func ForeignKeys() []ForeignKey {
 	var keys []ForeignKey
+	add := func(named []ForeignKey) {
+		for _, key := range named {
+			if !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+	}
 	for _, statements := range Stops.SameRead {
 		for _, stop := range statements {
-			for _, key := range stop.ForeignKeys {
-				if !slices.Contains(keys, key) {
-					keys = append(keys, key)
-				}
-			}
+			add(stop.ForeignKeys)
+		}
+	}
+	for _, stops := range Stops.Routes {
+		for _, stop := range stops {
+			add(stop.Facts.ForeignKeys)
 		}
 	}
 	slices.SortFunc(keys, func(x, y ForeignKey) int {
@@ -1079,6 +1148,24 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.Ledger.CommitReading": {Kind: Holds, Reason: askTransitionCommitReason},
 		"specform.ExtractDocument": {Kind: Holds, Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			specFormParseReason},
+		"docs.Service.SettleCopiesOf": {Kind: Holds, Reason: "the answer's marking of the copies of a block ask owed a settlement: it reads, by the ask's " +
+			"block_artifact_id, which it reads only where set (blockAskDocument), the document, which asks_block_artifact_id_fkey keeps while the ask " +
+			"stands, and no statement deletes an ask; then, under the owner's lock (readAheadOfBlockWrite, lockArtifactOwner), that row again and, for " +
+			"an issue's document, its issue, which artifacts_issue_key_fkey keeps and no statement deletes (Census.Undeleted); and the room's members, " +
+			"whose statement aggregates over pg_stat_activity with no GROUP BY, so it answers one row (roomQueryMembersStatement)",
+			Facts: Facts{
+				Code: map[string]string{
+					"docs.Service.SettleCopiesOf":    "0000000000000000",
+					"docs.blockAskDocument":          "0000000000000000",
+					"docs.readAheadOfBlockWrite":     "0000000000000000",
+					"docs.lockArtifactOwner":         "0000000000000000",
+					"docs.roomQueryMembersStatement": "0000000000000000",
+				},
+				ForeignKeys: []ForeignKey{
+					{Constraint: "asks_block_artifact_id_fkey", Column: "asks.block_artifact_id", Key: "artifacts.id", Nullable: true},
+					{Constraint: "artifacts_issue_key_fkey", Column: "artifacts.issue_key", Key: "issues.key", Nullable: true},
+				},
+			}},
 	},
 	"PUT /api/v2/asks/{id}/followers/{session_id}": {
 		"asks.Follow":            {Kind: Holds, Reason: askFollowReason},
@@ -1287,6 +1374,44 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"which the judge names at-call (docs.Service.WriteIssueAskStates), and the reopen's follow of stored versions; a write that queues none commits no document"},
 	"api.SpecForm.approvedSpecTexts": {Kind: Holds, Reason: reopenSpecFormReadsReason},
 	"api.specFormMarkdown":           {Kind: Holds, Reason: reopenSpecFormReadsReason},
+	"api.artifactMetadata": {Kind: Holds, Reason: "the read of each document a withdrawn approval request names, which a reopen's judgment of the request " +
+		"reads (openRestoredRequests): the one statement that deletes a document's row is its removal's (removeArtifact), which refuses a document any " +
+		"approval request names (artifactIsUntouched), and no statement deletes an ask (Census.Undeleted), so the row stands while the request does",
+		Facts: Facts{
+			Code: map[string]string{
+				"api.artifactMetadata":            "0000000000000000",
+				"api.artifactIsUntouched":         "0000000000000000",
+				"api.server.openRestoredRequests": "0000000000000000",
+				"api.server.removeArtifact":       "0000000000000000",
+			},
+			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
+		}},
+	"docs.Service.ClosedIssueVersions": {Kind: Holds, Reason: "a reopen's read of the issue's documents it lists in its transaction under the issue's owner lock, " +
+		"which its caller takes before it (writeIssueAttempt, prepareRestoration), and of each one's owner and latest version (lockArtifactOwner, " +
+		"latestVersion): a document's row and its versions are deleted only by its removal (removeArtifact, artifactRemovalClears), which takes that " +
+		"lock first (openArtifactWrite); every document's row is inserted with its first version in one transaction (createIssueFrom, and " +
+		"QueueNewArtifact, whose callers CreateDocument and storeArtifact write that version); and no statement deletes an issue (Census.Undeleted), " +
+		"so each listed document has both until the write ends",
+		Facts: Facts{
+			Code: map[string]string{
+				"api.server.writeIssueAttempt":     "0000000000000000",
+				"api.server.prepareRestoration":    "0000000000000000",
+				"docs.Service.ClosedIssueVersions": "0000000000000000",
+				"docs.lockArtifactOwner":           "0000000000000000",
+				"docs.latestVersion":               "0000000000000000",
+				"api.server.removeArtifact":        "0000000000000000",
+				"api.server.openArtifactWrite":     "0000000000000000",
+				"api.server.createIssueFrom":       "0000000000000000",
+				"docs.CreateDocument":              "0000000000000000",
+				"api.server.storeArtifact":         "0000000000000000",
+			},
+			Deleters:  map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": {"api.artifactRemovalClears"}},
+			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact"}},
+			Callers: map[string][]string{
+				"api.artifactRemovalClears": {"api.server.removeArtifact"},
+				"docs.QueueNewArtifact":     {"api.server.storeArtifact", "docs.CreateDocument"},
+			},
+		}},
 	"api.specFormRestoreReason": {Kind: Drops, Reason: "a reopen's judgment of each withdrawn approval request it restores by the form of The Spec (openRestoredRequests): " +
 		"it answers the words of the form's refusal and whether there is one, never the refusal, and a breach leaves the request resolved with those words as its " +
 		"reason while the reopen goes on to answer 200"},

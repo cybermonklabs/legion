@@ -63,6 +63,12 @@ type TextFunc struct {
 	Pieces     []string
 }
 
+// TextHash is the code hash (codeHash) of one declared function of the package that Texts does
+// not keep, by TextName: what a stop that pins the function's code reads it by.
+type TextHash struct {
+	Name, Code string
+}
+
 // TextDeclaration is a package-level constant or variable of a string or an integer type: Name,
 // "<path>.<name>"; Code, the hash of its declaration; Var, whether it is a variable; the text of
 // its declared value; and each string literal of that value (Pieces).
@@ -324,10 +330,11 @@ func codeHash(fset *token.FileSet, node any) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// recordTexts writes Package.Texts, Package.Declarations and Package.Taken: each declared function
-// of the package with a string result, a call TextCalls keeps or a statement Built reads; each
-// package-level constant or variable of a string or an integer type; and each function of the
-// module the package's files name other than as a call's callee.
+// recordTexts writes Package.Texts, Package.Hashes, Package.Declarations and Package.Taken: each
+// declared function of the package with a string result, a call TextCalls keeps or a statement
+// Built reads; the code hash of each other declared function; each package-level constant or
+// variable of a string or an integer type; and each function of the module the package's files
+// name other than as a call's callee.
 func (b *builder) recordTexts() {
 	info := b.pass.TypesInfo
 	for _, file := range b.sources {
@@ -342,11 +349,13 @@ func (b *builder) recordTexts() {
 				sink := NewSink(info, x.Body, fn.Signature())
 				sink.ReadBodies(b.bodyOf)
 				recorded := TextFunc{Name: TextName(fn), Returns: sink.TextReturns(), Calls: sink.TextCalls(), Built: sink.Built(), Sent: sink.SentTexts(b.pos)}
+				code := codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
 				if len(recorded.Returns) == 0 && len(recorded.Calls) == 0 && len(recorded.Built) == 0 && len(recorded.Sent) == 0 {
+					b.pkg.Hashes = append(b.pkg.Hashes, TextHash{Name: recorded.Name, Code: code})
 					continue
 				}
 				recorded.Pieces = Pieces(x.Body)
-				recorded.Code = codeHash(b.pass.Fset, &ast.FuncDecl{Recv: x.Recv, Name: x.Name, Type: x.Type, Body: x.Body})
+				recorded.Code = code
 				b.pkg.Texts = append(b.pkg.Texts, recorded)
 			case *ast.GenDecl:
 				if x.Tok != token.CONST && x.Tok != token.VAR {

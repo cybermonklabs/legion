@@ -233,6 +233,9 @@ type Package struct {
 	// package-level constant or variable of a string or an integer type (recordTexts).
 	Texts        []TextFunc
 	Declarations []TextDeclaration
+	// Hashes is the code hash of each other declared function, which a stop of the capability
+	// census that pins a function's code reads (recordTexts).
+	Hashes []TextHash
 	// Taken is each function of the module, by TextName, that the package's non-test files name
 	// other than as a call's callee: a func value, whose parameters a closure cannot follow.
 	Taken []string
