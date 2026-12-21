@@ -717,13 +717,19 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 
 // ownWindowKey matches the index condition of a read keyed on the owner key of the keyword
 // candidate searchOwnWindowLeg names l, which a plan holding two such reads writes l_1 and l_2:
-// embeddings_window_owner's second key, the window's owner key, equal to an expression of the
-// candidate's id.
+// the second key of an index of ownWindowIndexes, the window's owner key, equal to an expression
+// of the candidate's id.
 var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
+
+// ownWindowIndexes are the indexes a read of one candidate's own windows may go through. The seek
+// index of an owner repair qualifies as embeddings_window_owner does: it is partial on the same
+// window kinds and leads its key with the same two columns, the kind and the owner key, adding the
+// window's id after them.
+var ownWindowIndexes = []string{"embeddings_window_owner", store.EmbeddingsWindowOwnerSeekIndex}
 
 // ownWindowReadProblem is why the read of embeddings at at, which hands up kinds, is not a read of
 // one keyword candidate's own windows, and "" where it is: it hands up document or comment
-// windows alone, of one kind; every index it reads is embeddings_window_owner, keyed on the owner
+// windows alone, of one kind; every index it reads is one of ownWindowIndexes, keyed on the owner
 // key of the row ownWindowKey names; and it runs on the inner side of a nested loop whose other
 // side scans ranked_legs, each list's first $7 rows (searchOwnWindowLegs), so it runs once for
 // each candidate and reads that candidate's windows alone.
@@ -747,8 +753,8 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 		return "it reads through no index"
 	}
 	for _, scan := range keyed {
-		if scan.Index != "embeddings_window_owner" || !ownWindowKey.MatchString(scan.IndexCond) {
-			return fmt.Sprintf("%s is not embeddings_window_owner keyed on a keyword candidate's owner key", scan)
+		if !slices.Contains(ownWindowIndexes, scan.Index) || !ownWindowKey.MatchString(scan.IndexCond) {
+			return fmt.Sprintf("%s is not an index of %v keyed on a keyword candidate's owner key", scan, ownWindowIndexes)
 		}
 	}
 	loop := node.Parent
@@ -782,8 +788,8 @@ const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked wher
 // window but the windows of the documents and comments its keyword arms keep, one candidate's own
 // at a time: in the generic plan a prepared statement settles on and in the plan with the values
 // its caller binds, each scan of embeddings
-// hands up windows of the issue, the ask or the message alone, or is a read of
-// embeddings_window_owner keyed on a keyword candidate's owner key and driven by ranked_legs,
+// hands up windows of the issue, the ask or the message alone, or is a read through an index of
+// ownWindowIndexes keyed on a keyword candidate's owner key and driven by ranked_legs,
 // each list's first $7 rows (presentMeaningReadProblems, ownWindowReadProblem), which the
 // statement's text bounds by pos (searchOwnWindowCandidates). Each plan of a statement whose set
 // ranks documents reads document windows so, and comments comment windows, so the check is never

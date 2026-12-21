@@ -209,7 +209,7 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 // left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
 // meaning place's term, which would lift it above the first, and names no block. The plan of the
-// statement the search runs reads no more comment vectors, through embeddings_window_owner alone,
+// statement the search runs reads no more comment vectors, through ownWindowIndexes alone,
 // than the budget (EXPLAIN ANALYZE, ownWindowRowsRead), with dead versions of the first comment's
 // windows in the index, which an older snapshot still holds: a bitmap read of the index hands
 // those up, and only its heap scan's live rows are rows read. The control is the budget removed,
@@ -285,9 +285,9 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
 	vectors, _, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through embeddings_window_owner alone:\n%s",
-			vectors, through, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
+	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return !slices.Contains(ownWindowIndexes, index) }) {
+		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through %v alone:\n%s",
+			vectors, through, searchOwnWindowCommentWindows, ownWindowIndexes, explaintest.Outline(t, plan))
 	}
 }
 
@@ -376,9 +376,9 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, t.Context(), database, parameters, queryVector(), embedder.Identity())...)
 	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",
-			counted, vectors, through, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
+	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return !slices.Contains(ownWindowIndexes, index) }) {
+		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through %v alone:\n%s",
+			counted, vectors, through, searchOwnWindowCommentWindows+1, ownWindowIndexes, explaintest.Outline(t, plan))
 	}
 }
 
