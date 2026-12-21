@@ -108,6 +108,26 @@ func TestWindowReadyFromGitHubInputs(t *testing.T) {
 	testLegionWindowIgnoresStaleVerification(t)
 }
 
+func TestObservedReviewDenialDoesNotNeedCheckRollups(t *testing.T) {
+	t.Parallel()
+	for _, review := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		t.Run(review, func(t *testing.T) {
+			p := pull(1, issueAt("ACME", 1))
+			o := p.GitHubReadiness
+			o.Review, o.Rules, o.HeadChecks, o.MergeChecks = review, nil, nil, nil
+			got := mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			if got.Ready || got.Reason == "" || got.Unread != "" {
+				t.Fatalf("an explicit GitHub denial with no rollups read as %+v", got)
+			}
+			o.Base = "previous-base"
+			got = mergewindow.WindowReadiness(p, "base", mergewindow.AdmissionProducer{})
+			if got.Ready || got.Unread == "" {
+				t.Fatalf("the same denial read at an old base was not fenced: %+v", got)
+			}
+		})
+	}
+}
+
 func TestWindowReadinessClockUsesOnlyCompleteSweeps(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()

@@ -475,7 +475,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	r := newPartCIGateRig(t)
 	snapshot := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
 	before := len(r.gitHubRequests())
-	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil); err != nil {
+	if _, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, &ciSnapshotEvidence{repo: r.repo, checks: snapshot}, nil, &gateOpenHeads{repo: r.repo, number: 70}); err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
 	afterHead := r.gitHubRequests()

@@ -168,41 +168,17 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 	return mergewindow.BuildSnapshot(in, now), nil
 }
 
-// WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,
-// with no issue ranked yet (SnapshotInput.Issues empty). The issue key (windowIssueKey), its
-// checked time, whether a link's read of it is owed and the selected in-repository stack layer
-// come from that read; this adapter neither rereads a head's issue link nor chooses a different
-// stack branch. A queue stay comes from the same row as the pull request's queue facts, and the
-// merge queue from the last read of it recorded. The approval check is the read's, and each pull
-// request's approval check is read only where the repository is in check mode for it
-// (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, no approval
-// check is read, and a pull request holds none and no mark of one unread (windowPullRequest). Each
-// pull request holds what its base requires of its reviews, and its code owners where that is a
-// code owner's review (windowReviewsOf).
+// WindowSnapshotInput converts the head, observed readiness and queue records. It does
+// not reread issue attribution or choose a different stack branch.
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
-	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
-	var check mergewindow.ApprovalCheck
-	var reviews func(mergewindow.PullRequest, WindowPullRequest) mergewindow.PullRequest
-	if !read.observed {
-		reviews = windowReviewsOf(read)
-	}
+	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, Issues: map[string]mergewindow.IssueFacts{}}
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.GitHubReadinessCompleteAt = r.GitHubReadinessCompleteAt
-		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
-			check = read.ApprovalCheck
-		}
 	}
 	in.PullRequests = make([]mergewindow.SnapshotPullRequest, 0, len(read.PullRequests))
 	for _, p := range read.PullRequests {
-		pull := windowPullRequest(p)
-		if reviews != nil {
-			pull = reviews(pull, p)
-		}
-		if check.Name != "" {
-			pull = withWindowApprovalCheck(pull, p, check)
-		}
-		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		pr := mergewindow.SnapshotPullRequest{PullRequest: windowPullRequest(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
 		switch {
 		case !read.claimsOnly:
 			pr.IssueKey = windowIssueKey(p)
@@ -215,19 +191,6 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 		in.PullRequests = append(in.PullRequests, pr)
 	}
 	return in
-}
-
-// withWindowApprovalCheck is pr, windowPullRequest's answer for p, in a repository in check mode
-// for check: with its approval check as that mode reads it (windowApprovalCheck), GitHub's run of
-// check at its head, or the check unread (mergewindow.UnreadApprovalCheck).
-func withWindowApprovalCheck(pr mergewindow.PullRequest, p WindowPullRequest, check mergewindow.ApprovalCheck) mergewindow.PullRequest {
-	run, unread := windowApprovalCheck(p, check)
-	if unread {
-		pr.Unread = append(slices.Clone(pr.Unread), mergewindow.UnreadApprovalCheck)
-		slices.Sort(pr.Unread)
-	}
-	pr.ApprovalCheck = run
-	return pr
 }
 
 // windowIssueKey is the issue the window ranks p by: the issue its head row names, else, once a
@@ -258,12 +221,8 @@ func dispatchClaimKey(body string) string {
 	return ""
 }
 
-// windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
-// approvals, each with the time it was given, each writer whose latest opinion asks for changes,
-// its facts at the head they were read at (none, and its state unread, where no facts row is),
-// GitHub's mergeable answer and review decision at its head, its check results, and its stack as
-// selected by ReadWindow. Only the selected layer keeps a HeadRef. Review mode holds no
-// approval-check unread mark; withWindowApprovalCheck adds the check-mode evidence separately.
+// windowPullRequest binds the observed readiness to the row's head, queue and stack.
+// StoredHeadRef is the original branch. Only the selected stack layer keeps HeadRef.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{
 		Number: p.Head.Number, Head: p.Head.HeadSHA, StoredHeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef,
@@ -271,25 +230,17 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	if p.SelectedLayer {
 		pr.HeadRef = p.Head.HeadRef
 	}
-	for _, r := range p.Reviews {
-		switch r.State {
-		case "APPROVED":
-			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: r.Reviewer, Commit: r.CommitSHA, ReviewID: r.ReviewID, At: r.SubmittedAt})
-		case "CHANGES_REQUESTED":
-			pr.ChangesRequested = append(pr.ChangesRequested, strings.ToLower(r.Reviewer))
-		}
-	}
 	f := p.Facts
 	if f == nil {
 		pr.Unread = []string{mergewindow.UnreadState}
 		return pr
 	}
 	pr.FactsHead, pr.Queued, pr.QueueHead, pr.ChecksHead, pr.Unread, pr.UnreadCauses = f.HeadSHA, f.Queued, f.QueueHead, f.ChecksHead, f.Unread, f.UnreadCauses
-	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
-		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
-	}
+	pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool {
+		return u == mergewindow.UnreadApprovalCheck || u == mergewindow.UnreadReviews
+	})
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
-	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.StatusContexts
+	pr.Mergeable, pr.SuccessfulChecks, pr.StatusContexts = f.Mergeable, f.SuccessfulChecks, f.StatusContexts
 	pr.GitHubReadiness = f.GitHubReadiness
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
