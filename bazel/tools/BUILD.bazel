@@ -344,12 +344,13 @@ harness_test(
     data = ["bun-checkout.sh"],
 )
 
-# Job test-arm64: the source_tree_tracked tool, tracked-tree.sh, over a copy of a scratch checkout
-# with the listing bazel/tracked-files.sh writes of it: the copy's index holds the checkout's paths
-# with their modes and links, a tracked file a .gitignore ignores among them, a declared file the
-# checkout does not track is untracked, and a file the copy lacks, an empty listing and one cut
-# short are refused; then with-tools.sh runs a stand-in test in such a tree, and fails before it
-# where the tree lacks a tracked file.
+# Job test-arm64: the source_tree_tracked tool, tracked-tree.sh, over a scratch checkout and the
+# listing bazel/tracked-files.sh writes of it: build makes a tree whose index is the checkout's, a
+# tracked file a .gitignore ignores among it, a declared file the checkout does not track
+# untracked, nothing at a link's path, byte-identical twice and read read-only, and refuses a file
+# the declared files lack, an empty listing and one cut short; check fails a tree that holds a link
+# or lacks a tracked file; then with-tools.sh runs a stand-in test in the tree in place, and fails
+# before it where the tree holds a link.
 harness_test(
     name = "tracked_tree_test",
     src = "tracked-tree.test.sh",

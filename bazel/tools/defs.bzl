@@ -127,16 +127,17 @@ TOOLS = {
     # source_tree, the tree made a git repository of one commit (fixed author and date), for a test
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
-    # source_tree, the tree made a git repository whose index holds the paths the checkout's git
-    # index tracks (@tracked_files, bazel/tracked_files.bzl), with their modes and links, and one
-    # commit of it (fixed author and date; bazel/tools/tracked-tree.sh): git ls-files, git grep and
-    # an attribute pathspec read there what they read in the checkout, a declared file git does
-    # not track is untracked, and a tracked path the target does not declare fails the test. For a
-    # check over every file git tracks, which declares //:tree.
+    # Every file of the tree made a git repository whose index holds the paths the checkout's git
+    # index tracks, with their modes (//:tracked_tree, bazel/tracked_tree.bzl), which with-tools.sh
+    # names LEGION_TEST_CHECKOUT, so bazel/sh/checkout.sh runs the test there, in place: git
+    # ls-files, git grep and an attribute pathspec read there what they read in the checkout, a
+    # file git does not track is untracked, and the tree is read-only. One action makes the tree
+    # for every test that holds it. For a check over every file git tracks; it fails before the test
+    # where the tree holds a link or lacks a tracked file (bazel/tools/tracked-tree.sh check).
     "source_tree_tracked": struct(
         env = {"LEGION_SOURCE_TREE": "tracked"},
         files = {
-            "LEGION_TRACKED_FILES": "@tracked_files//:tracked",
+            "LEGION_TRACKED_TREE": "//:tracked_tree",
             "LEGION_TRACKED_TREE_TOOL": "//bazel/tools:tracked-tree.sh",
         },
     ),

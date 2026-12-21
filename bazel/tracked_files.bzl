@@ -12,8 +12,8 @@ A tracked_files repository holds it:
 and one target, :tracked, whose file is listing and whose runfiles hold reason. It holds no object
 id: the tree's bytes are in a check's key already, so the listing changes only where a path is
 added or removed, or changes its mode or the path a link names, and a run whose tracked paths are
-the same reuses the result. The source_tree_tracked tool (bazel/tools/defs.bzl) makes a test's
-declared files a git repository whose index holds these paths, and refuses an empty listing.
+the same reuses the result. A tracked_tree (bazel/tracked_tree.bzl) makes declared files a git
+repository whose index holds these paths, and refuses an empty listing.
 
 Bazel fetches the repository again whenever the index file changes (a git add, rm, commit or
 checkout writes it), which rctx.watch follows, or the reader does, or the workspace's .git appears

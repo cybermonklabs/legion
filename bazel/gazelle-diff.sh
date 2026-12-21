@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The Gazelle diff of //:gazelle_test: the repository's Gazelle (//:gazelle, with the
 # configuration of the root BUILD.bazel) in diff mode over the tree it runs from, which
-# bazel/sh/checkout.sh gives it: the target's declared files, every file of the tree, made a git
-# repository of the paths the checkout tracks (the source_tree_tracked tool). It prints the diff and
+# bazel/sh/checkout.sh gives it: //:tracked_tree, every file of the tree made a git repository of
+# the paths the checkout tracks (the source_tree_tracked tool). It prints the diff and
 # fails when Gazelle would change a BUILD file, or when Gazelle fails, as
 # `bazel run //:gazelle -- -mode=diff` does in the checkout, and then names the command that writes
 # the BUILD files.

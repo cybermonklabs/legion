@@ -50,7 +50,16 @@ if [ -n "${LEGION_GO_PROXY:-}" ]; then
   mkdir -p "$GOMODCACHE" "$GOCACHE" "$GOPATH"
 fi
 
-if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
+if [ "${LEGION_SOURCE_TREE:-}" = tracked ]; then
+  # The source_tree_tracked tool: //:tracked_tree, every file of the tree made a git repository of
+  # the paths the checkout tracks by one action (bazel/tracked_tree.bzl), which the test reads in
+  # place, read-only, as LEGION_TEST_CHECKOUT. tracked-tree.sh check fails here, before the test,
+  # where the tree as the test sees it holds a link (git grep reads none) or lacks a tracked file.
+  tree=$(readlink -f "${LEGION_TRACKED_TREE:?source_tree_tracked names the tree in LEGION_TRACKED_TREE}")
+  bash "${LEGION_TRACKED_TREE_TOOL:?source_tree_tracked names its program in LEGION_TRACKED_TREE_TOOL}" check "$tree"
+  # The tree is an output, which need not be owned by the user the test runs as.
+  export LEGION_TEST_CHECKOUT=$tree GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=$tree
+elif [ -n "${LEGION_SOURCE_TREE:-}" ]; then
   # The source_tree tool: the files this target declares, copied out of the runfiles' main tree as
   # real files (links dereferenced, as bazel/sh/harness.sh copies a harness's tree), the tree a go
   # command builds, lists or vets in place of the live checkout. testcheckout.Find and
@@ -78,13 +87,6 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
       git add -A
       git commit -q --no-verify -m 'the declared files'
     ) || { echo "with-tools.sh: could not make the source tree a git repository" >&2; exit 2; }
-  elif [ "$LEGION_SOURCE_TREE" = tracked ]; then
-    # The source_tree_tracked tool: the same tree as a git repository whose index holds the paths
-    # the checkout's git index tracks, with their modes and links, and one commit of it
-    # (tracked-tree.sh says how), for a check over every file git tracks. It fails here, before
-    # the test, where the tree lacks a file git tracks.
-    bash "${LEGION_TRACKED_TREE_TOOL:?source_tree_tracked names its program in LEGION_TRACKED_TREE_TOOL}" \
-      "${LEGION_TRACKED_FILES:?source_tree_tracked names the tracked paths in LEGION_TRACKED_FILES}" "$tree"
   fi
 fi
 
