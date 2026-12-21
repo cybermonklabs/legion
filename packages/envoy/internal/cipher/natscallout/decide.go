@@ -316,14 +316,17 @@ func operatorNotHeldReason(user string) string {
 // user, the CONNECT user it sent, from a server whose layout step is layout's. Its user service is
 // answered with natsgrant.Operator of the hold row's phase while the row is known, and of released
 // while it is not, so the operator is never refused for the hold's sake and can restore a missing
-// or forged row; under a layout step it sits in the step's CLIENTS, which holds no store, so there a
-// held row gives it prepare's grant, and the held rows go to each store account's operator user. A
-// store account's operator user (natslayout.OperatorUser) is admitted only while the row reads held,
-// and only from a server whose layout step declares that store account, into it, with the held rows
-// of the streams it holds (natsgrant.OperatorHeldIn). The hold's census user is admitted only while
-// the row reads held, with no layout step and at each, into the system account with
-// natsgrant.HoldCensus. Each user is answered under the entry's one name, and expires at expiry or
-// operatorLife after the decision, whichever is first.
+// or forged row; with no layout step, where it sits in the global account every store moves out of
+// at the first hold, a held row also gives it that account's side of those moves
+// (globalSourceRows); under a layout step it sits in the step's CLIENTS, which holds no store, so
+// there a held row gives it prepare's grant, and the held rows go to each store account's operator
+// user. A store account's operator user (natslayout.OperatorUser) is admitted only while the row
+// reads held, and only from a server whose layout step declares that store account, into it, with
+// the held rows of the streams it holds (natsgrant.OperatorHeldIn) and its side of each of the
+// step's moves (moveRows). The hold's census user is admitted only while the row reads held, with no
+// layout step and at each, into the system account with natsgrant.HoldCensus. Each user is answered
+// under the entry's one name, and expires at expiry or operatorLife after the decision, whichever
+// is first.
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
 	held := err == nil && phase == natsgrant.OperatorPhaseHeld
@@ -338,6 +341,13 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 			phase = natsgrant.OperatorPhasePrepare
 		}
 		grant = natsgrant.Operator(phase)
+		if held && layout.Step == natslayout.StepNone {
+			rows, err := globalSourceRows()
+			if err != nil {
+				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+			}
+			grant = withPublish(grant, rows)
+		}
 		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
 	case natscred.HoldCensusUser:
 		if !held {
@@ -349,7 +359,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 		if !held || !declared {
 			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
 		}
-		grant, account = natsgrant.OperatorHeldIn(store.JetStream.Streams), store.Name
+		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
 	}
 	grant, err = scopeGrant(entry, grant)
 	if err != nil {

@@ -224,10 +224,11 @@ func TestTheRequestsTagsChooseThePlacement(t *testing.T) {
 // With no step tag, which the default render carries, the auth service places every client as
 // before any step, in the account BROKER_NATS_ACCOUNT names: a client of each kind config declares,
 // read from config's source, ClickHouse's reader, a session, and the operator in each phase of the
-// hold row with that phase's grant (natsgrant.Operator), held included. Each store account's
-// operator user is refused: no account holds a store without a step. The one exception is the
-// hold's census user, placed in the system account while the hold row reads held and refused
-// otherwise.
+// hold row with that phase's grant (natsgrant.Operator), held included, where its one addition is
+// the source rows of the first hold's moves out of the global account that Operator(held) lacks
+// (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
+// a store without a step. The one exception is the hold's census user, placed in the system account
+// while the hold row reads held and refused otherwise.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
@@ -254,7 +255,7 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 			decision, user, refused := r.placed(t, operatorService)
 			require.Nil(t, refused, "the operator under %s", phase)
 			require.Equal(t, placementAccount, user.Audience, "the operator under %s", phase)
-			require.Equal(t, natsgrant.Operator(phase), decision.Grant, "the operator's grant under %s", phase)
+			require.Equal(t, noTagOperatorGrant(t, phase), decision.Grant, "the operator's grant under %s", phase)
 		}
 	})
 	t.Run("operator-users", func(t *testing.T) {
@@ -320,7 +321,8 @@ func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 // Each store account's operator user, operator-<account word>, is admitted only from a server whose
 // tag names a step that declares its store account, and only while the hold row reads held: into
 // that store account, under the operator entry's one name, with the held operator's rows of the
-// streams that account holds (natsgrant.OperatorHeldIn), and expiring as the operator's user does.
+// streams that account holds and its side of the step's moves (storeOperatorGrant), and expiring
+// as the operator's user does.
 // While the row reads released or prepare, or cannot be read, it is refused operator_user_not_held,
 // and so is a user of another step's store account, and every one with no step tag. A user under
 // the operator prefix that no step declares asks for no entry, and is refused as unlisted.
@@ -360,7 +362,7 @@ func TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld(t *testing.T) {
 				require.Equal(t, r.services[0].Name(), decision.Name, "%s at %s signs the operator entry's name", user, step)
 				declared, ok := layout.Account(account)
 				require.True(t, ok, "%s declares no %s", step, account)
-				require.Equal(t, natsgrant.OperatorHeldIn(declared.JetStream.Streams), decision.Grant, "%s's grant at %s", user, step)
+				require.Equal(t, storeOperatorGrant(layout, declared), decision.Grant, "%s's grant at %s", user, step)
 				require.WithinDuration(t, decided.Add(operatorLife), decision.Expires, time.Second, "%s's user at %s outlives the operator's", user, step)
 			}
 		}
@@ -483,7 +485,8 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 // Under a step, the operator entry's user service sits in CLIENTS, which holds no store, so while
 // the hold row reads held it is answered with the prepare phase's grant and none of the rows only
 // the held phase adds: those go to each store account's operator user. With no step tag, its held
-// grant is the full list (natsgrant.Operator), as before any step.
+// grant is the full list (natsgrant.Operator), as before any step, with the global account's side
+// of the first hold's moves (noTagOperatorGrant).
 func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	t.Parallel()
 	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare)
@@ -504,7 +507,7 @@ func TestTheClientsOperatorHoldsNoHeldRowUnderAStep(t *testing.T) {
 	decision, user, refused := r.placed(t, operatorService)
 	require.Nil(t, refused)
 	require.Equal(t, placementAccount, user.Audience)
-	require.Equal(t, held, decision.Grant, "the operator's held grant with no step tag")
+	require.Equal(t, noTagOperatorGrant(t, natsgrant.OperatorPhaseHeld), decision.Grant, "the operator's held grant with no step tag")
 }
 
 // with is grant with publish and subscribe added to its allow lists.
@@ -673,7 +676,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
 	for _, kind := range kinds {
-		if admitted := admittedServiceGrants(kind, []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare}); len(admitted) > 0 {
+		if admitted := admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare}); len(admitted) > 0 {
 			grants[string(kind)] = admitted
 			occupants[string(kind)] = serviceOccupant(kind)
 		}

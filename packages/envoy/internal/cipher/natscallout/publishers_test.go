@@ -138,8 +138,10 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 const reviewedProject = "PROJ"
 
 // admittedServiceGrants applies scopeGrant and guard, in the configured account, to the service's
-// broadest grant for each kind, and each grant of the operator's hold phases.
-func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
+// broadest grant for each kind, and each grant of the operator's hold phases as a server with no
+// step tag has it answered (noTagOperatorGrant).
+func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
+	t.Helper()
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
@@ -154,7 +156,7 @@ func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.Opera
 	}
 	if kind == config.NATSOperator {
 		for _, phase := range phases {
-			admit(entry, natsgrant.Operator(phase))
+			admit(entry, noTagOperatorGrant(t, phase))
 		}
 		return admitted
 	}
@@ -211,7 +213,7 @@ func TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject(t 
 	}
 	want := map[string]bool{}
 	for _, kind := range kinds {
-		want[string(kind)] = slices.ContainsFunc(admittedServiceGrants(kind, phases), publishesNotifications)
+		want[string(kind)] = slices.ContainsFunc(admittedServiceGrants(t, kind, phases), publishesNotifications)
 	}
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
@@ -272,7 +274,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	var admitted []admittedGrant
 	for _, kind := range kinds {
 		for _, phase := range phases {
-			for _, grant := range admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase}) {
+			for _, grant := range admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase}) {
 				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})
 			}
 			if kind != config.NATSOperator {
@@ -346,7 +348,8 @@ func TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth(t *testing.T) {
 
 // storeOperatorGrants is the grant this service admits each store account's operator user of each
 // declared layout step under a hold, as decideOperator answers it: the held rows of the streams
-// the account holds (natsgrant.OperatorHeldIn), scoped as the operator entry's.
+// the account holds and its side of the step's moves (storeOperatorGrant), scoped as the operator
+// entry's.
 func storeOperatorGrants(t *testing.T) []admittedGrant {
 	t.Helper()
 	entry := config.NATSService{Kind: config.NATSOperator, MachineID: "example-machine", AllProjects: true}
@@ -355,7 +358,7 @@ func storeOperatorGrants(t *testing.T) []admittedGrant {
 		layout, err := natslayout.Declared(natslayout.Step(step), natslayout.Inputs{})
 		require.NoError(t, err)
 		for _, store := range layout.StoreAccounts() {
-			grant, err := scopeGrant(entry, natsgrant.OperatorHeldIn(store.JetStream.Streams))
+			grant, err := scopeGrant(entry, storeOperatorGrant(layout, store))
 			require.NoError(t, err)
 			grants = append(grants, admittedGrant{fmt.Sprintf("%s at %s (held)", natslayout.OperatorUser(store.Name), step), grant})
 		}

@@ -260,6 +260,19 @@ func (l Layout) StoreAccounts() []Account {
 	return stores
 }
 
+// GlobalSourceStores are the stores of the layout's moves out of the global account
+// (SourceGlobal), in the moves' order: those whose source side no declared account holds, so the
+// operator's user with no step, which sits in that account, holds it.
+func (l Layout) GlobalSourceStores() []string {
+	var stores []string
+	for _, m := range l.Moves {
+		if m.From == SourceGlobal {
+			stores = append(stores, m.Store)
+		}
+	}
+	return stores
+}
+
 // AccountWord is the word that names account in its operator user and its reply prefixes:
 // notifications for JETSTREAM, which holds the notification stream, and the account's name in
 // lower case for every other.

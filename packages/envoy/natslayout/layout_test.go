@@ -624,6 +624,26 @@ func TestEachStepDeclaresItsMoves(t *testing.T) {
 	}
 }
 
+// The stores a step moves out of the global account are every store at the first hold, each once
+// and named by its stream, and none at the containment cut, whose moves all leave JETSTREAM; with no
+// layout there are none.
+func TestGlobalSourceStoresAreTheMovesOutOfG(t *testing.T) {
+	t.Parallel()
+	var every []string
+	for stream := range containmentHolders {
+		every = append(every, stream)
+	}
+	require.ElementsMatch(t, every, declared(t, StepFirstHold, Inputs{}).GlobalSourceStores())
+	require.Empty(t, declared(t, StepContainment, Inputs{}).GlobalSourceStores())
+	require.Empty(t, Layout{}.GlobalSourceStores())
+	mixed := Layout{Moves: []Move{
+		{Store: "ENVOY_MAILBOXES", From: SourceGlobal, To: JetStreamAccount},
+		{Store: "KV_envoy_interests", From: JetStreamAccount, To: LegacyAccount},
+		{Store: "KV_envoy_roles", From: SourceGlobal, To: JetStreamAccount},
+	}}
+	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_roles"}, mixed.GlobalSourceStores(), "the stores of the moves out of the global account, in the moves' order")
+}
+
 // A move is refused, naming what is wrong with it, when its store is none the step declares, its
 // destination no account of the step, its source its destination, or its destination the global
 // account, which is only ever a source.

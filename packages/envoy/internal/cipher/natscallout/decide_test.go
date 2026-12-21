@@ -1026,7 +1026,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				decision, err := Decide(t.Context(), deps, holdServices, serviceRequest(raw))
 				require.NoError(t, err, "the operator was refused under %s", row.name)
 				require.Equal(t, operatorName, decision.Name)
-				require.Equal(t, natsgrant.Operator(row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
+				require.Equal(t, noTagOperatorGrant(t, row.phase), decision.Grant, "%s's grant under %s", raw, row.name)
 				require.Equal(t, 1, stub.called()-before, "the operator's decision did not read the row once")
 				want := now.Add(10 * time.Minute)
 				if raw == "short-operator-token" {

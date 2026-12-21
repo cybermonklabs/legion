@@ -1,0 +1,13 @@
+# nats-move-row-outside-hold: the prepare phase's grant, and with it the held one, takes a moved store's source rows, outside the hold.
+# package: ./natsgrant/
+# must fail: TestTheMovedStoreRowsAreHeldOnly
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1411,6 +1411,7 @@
+ // states the residual.
+ func operatorPrepare() []string {
+ 	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
++	publish = append(publish, MoveSourceRows(kvStream+bus.RoleLeasesBucket)...)
+ 	for _, stream := range otherProtectedBuckets() {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+ 	}

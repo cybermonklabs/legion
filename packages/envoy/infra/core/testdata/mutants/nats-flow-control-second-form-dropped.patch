@@ -1,0 +1,13 @@
+# nats-flow-control-second-form-dropped: the deny rule loses the second form, which nats-server writes with js_ack_fc_v2 on.
+# package: ./infra/core/
+# must fail: TestAClientFlowControlPublishMovesNoSourceFloor/flag-on
+--- a/packages/envoy/natsgrant/flow_control.go
++++ b/packages/envoy/natsgrant/flow_control.go
+@@ -16,7 +16,6 @@
+ // (FlowControlDenyForms) or asks OverlapsFlowControlForm.
+ var flowControlForms = [...]string{
+ 	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
+-	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
+ }
+ 
+ // FlowControlDenyForms is a fresh copy of the two flow-control forms every overlapping grant denies.

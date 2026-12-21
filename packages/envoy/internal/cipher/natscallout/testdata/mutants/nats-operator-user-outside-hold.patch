@@ -4,7 +4,7 @@
 # must fail: TestTheStoreAccountsOperatorUserIsAdmittedOnlyWhileHeld/prepare
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -346,7 +346,7 @@
+@@ -356,7 +356,7 @@
  		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
  	default:
  		store, declared := storeAccountOf(layout, user)
@@ -12,4 +12,4 @@
 +		if err != nil || !declared {
  			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
  		}
- 		grant, account = natsgrant.OperatorHeldIn(store.JetStream.Streams), store.Name
+ 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name

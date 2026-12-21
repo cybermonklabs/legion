@@ -5,10 +5,10 @@
 # must fail: TestEachStoreAccountsOperatorUserReachesOnlyItsAccount/jetstream
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -350,6 +350,9 @@
+@@ -360,6 +360,9 @@
  			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
  		}
- 		grant, account = natsgrant.OperatorHeldIn(store.JetStream.Streams), store.Name
+ 		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
 +		if account == natslayout.JetStreamAccount {
 +			account = natslayout.ClientsAccount
 +		}

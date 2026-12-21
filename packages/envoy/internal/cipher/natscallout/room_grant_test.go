@@ -195,7 +195,7 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			allowed, known := want[kind]
 			require.True(t, known, "no room-subject expectation for kind %q", kind)
-			grants := admittedServiceGrants(kind, phases)
+			grants := admittedServiceGrants(t, kind, phases)
 			if allowed {
 				require.NotEmpty(t, grants, "%s has no admitted grant", kind)
 			}

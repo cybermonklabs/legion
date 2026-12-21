@@ -39,6 +39,7 @@ go_test(
         "held_rows_test.go",
         "held_static_test.go",
         "lanes_test.go",
+        "move_rows_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",

@@ -3,8 +3,8 @@
 # must fail: TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS/kick-outside-hold
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -340,7 +340,7 @@
- 		grant = natsgrant.Operator(phase)
+@@ -350,7 +350,7 @@
+ 		}
  		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
  	case natscred.HoldCensusUser:
 -		if !held {

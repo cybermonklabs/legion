@@ -151,7 +151,7 @@ var heldStreams = []string{
 	"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_HOLD_BARRIER", "ENVOY_MEASURE",
 	"KV_envoy_session_consumers", "KV_envoy_interests", "KV_envoy_roles", "KV_envoy_sessions",
 	"KV_envoy_known_sessions", "KV_envoy_ci_state", "KV_legion_agents", "KV_envoy_dpop_proofs",
-	"KV_envoy_webhook_redelivery",
+	"KV_envoy_webhook_redelivery", "KV_envoy_role_leases",
 }
 
 // operatorHeldShared is the plan's list of the held entries that name no stream, which every store

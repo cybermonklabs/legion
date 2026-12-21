@@ -1511,6 +1511,7 @@ func operatorHeld() []string {
 		"notifications.envoy.mailbox.hold.barrier",
 		"notifications.envoy.agentinput.cut",
 		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+		"$KV.envoy_role_leases.accounts.moved",
 	)
 }
 

@@ -1,0 +1,14 @@
+# nats-flow-control-forms-widened: the forms, which both select the grants and write the entries, widen to $JS.FC.>, so every watcher's grant is refused its flow-control answer.
+# package: ./infra/core/
+# must fail: TestAnotherBucketsWatcherKeepsItsFlowControl
+--- a/packages/envoy/natsgrant/flow_control.go
++++ b/packages/envoy/natsgrant/flow_control.go
+@@ -15,7 +15,7 @@
+ // that take the deny and are the entries the deny writes; every other reader takes a copy
+ // (FlowControlDenyForms) or asks OverlapsFlowControlForm.
+ var flowControlForms = [...]string{
+-	jsFlow + kvStream + native.ContextRecordsBucket + ".>",
++	jsFlow + ">",
+ 	jsFlow + "_.*." + kvStream + native.ContextRecordsBucket + ".>",
+ }
+ 

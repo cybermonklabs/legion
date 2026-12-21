@@ -1481,9 +1481,9 @@ func operatorHeld() []string {
 // with released's, the least. Every phase subscribes the operator's own inbox prefix
 // (OperatorInbox) alone, and names only $JS. and OperatorInbox subjects, the session
 // consumers' records' $KV. keys, the copied buckets' $KV. barrier keys and, held, the
-// notification subjects of operatorHeldRows, so NamesSystemSubject is false for each. The server
-// installs a connection's permissions at its authorization, so a process that changes the phase
-// reconnects to be given the new phase's grant.
+// notification subjects and the role-lease key of operatorHeldRows, so NamesSystemSubject is false
+// for each. The server installs a connection's permissions at its authorization, so a process that
+// changes the phase reconnects to be given the new phase's grant.
 //
 // Two residuals of prepare's consumer create on the notification stream, which held keeps. A push
 // consumer whose deliver subject is a protected bucket's key subject stores a foreign message in

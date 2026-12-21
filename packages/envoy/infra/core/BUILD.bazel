@@ -6,6 +6,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
 # gazelle:exclude live_containment_test.go
+# gazelle:exclude live_flow_control_test.go
 # gazelle:exclude live_held_render_test.go
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
@@ -171,6 +172,7 @@ go_test(
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
         "live_containment_test.go",
+        "live_flow_control_test.go",
         "live_held_render_test.go",
         "live_rig_test.go",
         "main_test.go",
