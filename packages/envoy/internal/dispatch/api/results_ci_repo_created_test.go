@@ -51,14 +51,15 @@ type ciRepoCreatedSubject struct {
 // This build, under its own manifest, takes a new version of verification.md that adds
 // ci_repo="acme/widgets" to c1, a write that puts ci_repo into a document that holds none. Then #70
 // of acme/widgets is open at ciEachHeadH1, where go-checks passed, and #9 of acme/infra, which the
-// issue links, is open at ciEachHeadH3, which holds no run of that name. c1 reads pass_stands yes
-// with one subject, #70's head, whose CI read names acme/widgets; the read serves c1's ci_repo as
+// issue links, is open at ciEachHeadH3, which holds no run of that name. GitHub lists each head's
+// runs, and the listener's CI record holds them as GitHub's webhooks deliver them (deliver), so
+// the read has GitHub's runs and the record's suites at both heads. c1 reads pass_stands yes with
+// one subject, #70's head, whose CI read names acme/widgets; the read serves c1's ci_repo as
 // written; and GitHub is asked nothing for #9's head.
 func TestThisBuildWritesAChecksCIRepoAndReadsItAtThatRepositorysHeadsAlone(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := issueInRepository(t, handler, "RESCR", "acme/widgets", "A check whose CI repository this build writes")
 	owner := "/api/v1/issues/" + issue.Key
 	uploadDocument(t, handler, owner, "verification.md", ciEachHeadVerification)
@@ -70,7 +71,9 @@ func TestThisBuildWritesAChecksCIRepoAndReadsItAtThatRepositorysHeadsAlone(t *te
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
 	github.set("acme/widgets", ciEachHeadH1, completedRun(81, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", 70, ciEachHeadH1)
 	github.set("acme/infra", ciEachHeadH3, completedRun(82, "lint", "success"))
+	github.deliver(t, "acme/infra", 9, ciEachHeadH3)
 
 	response := dispatchRequest(t, handler, http.MethodGet, owner+"/results", nil, "alice")
 	if response.Code != http.StatusOK {
