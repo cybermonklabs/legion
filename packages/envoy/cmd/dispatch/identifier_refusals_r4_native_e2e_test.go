@@ -31,13 +31,16 @@ import (
 // r4NativeAttemptSet is what a case observed of one write's attempts; plans, by answer name, the
 // attempts the case's own inputs make B record for that answer's write (WB-1's
 // identifierWToBFixture.AttemptPlans); predicted, by answer name, the write_recipients those
-// inputs predict for it (identifierWToBFixture.Predicted); and roleRoutes, by answer name, the role
-// the case claimed before that answer's write (identifierWToBFixture.RoleRoutes).
+// inputs predict for it (identifierWToBFixture.Predicted); roleRoutes, by answer name, the role
+// the case claimed before that answer's write (identifierWToBFixture.RoleRoutes); and nested, by
+// answer name, the answers whose requests the case sends inside that answer's window
+// (identifierWToBFixture.Nested).
 type r4NativeAttemptSet struct {
 	obs        r4Observation
 	plans      map[string][]identifierWToBPlannedAttempt
 	predicted  map[string]identifierWToBPrediction
 	roleRoutes map[string]identifierWToBRoleRoute
+	nested     map[string][]string
 }
 
 // r4NativePlannedFor is plans as attempts to target: to a role, each names the role and holder,
@@ -585,7 +588,7 @@ func r4NativeAttemptWToB(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConf
 		return cfg
 	}
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
-		c.Fixture.AttemptPlans, c.Fixture.Predicted, c.Fixture.RoleRoutes = b.plans, b.predicted, b.roleRoutes
+		c.Fixture.AttemptPlans, c.Fixture.Predicted, c.Fixture.RoleRoutes, c.Fixture.Nested = b.plans, b.predicted, b.roleRoutes, b.nested
 	})
 }
 
