@@ -198,6 +198,22 @@ func TestNativeVerdictAdmitsWhatCiOkAdmits(t *testing.T) {
 			},
 			reason: "test-x86_64 (12): check ci-step missing",
 		},
+		{
+			name:      "a docker leg GitHub passed whose canary was skipped, beside a failed leg of its job",
+			untouched: "pass",
+			mutate: func(t *testing.T, n *NativeEvidence) {
+				if !n.Selection.Legs["test-arm64"]["1"].Docker {
+					t.Fatal("test-arm64 (1) is no docker leg in the capture")
+				}
+				// test-arm64 (2) fails by its verdict alone, so the job has a leg GitHub failed and
+				// only the missing canary keeps it from admission.
+				failed := jobLeg(t, n, "test-arm64", "2")
+				concludeStep(t, failed, "Judge this leg", "failure")
+				failed.Conclusion = "failure"
+				concludeStep(t, jobLeg(t, n, "test-arm64", "1"), "Check the test Docker's contract", "skipped")
+			},
+			reason: "test-arm64 (1): check ci-step missing",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			n := load(t, redGroup)
