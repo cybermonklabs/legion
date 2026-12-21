@@ -36,7 +36,7 @@ type model struct {
 	Exclusions []exclusion
 	// Baseline is the baseline's lines, sorted.
 	Baseline []baselineLine
-	// Patterns are the patterns of lint-packages.txt, from tables.LintPackages.
+	// Patterns are the lint's package patterns, one marker each, from tables.LintPackages.
 	Patterns []string
 }
 

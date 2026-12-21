@@ -98,7 +98,7 @@
 -- one's row, and the roll forward finds this migration applied. The earlier release's boot writes
 -- no row of design_gate_verdict_boots, so the first boot of this release after it resets the
 -- project's rows as above. The way back tells nobody: after it, read each gated tree's steps
--- (legion state) and tell the merger of a tree whose step it closed (docs/kubernetes.md). Run it
+-- (legion state) and tell the merger of a tree whose step it closed (docs/rollbacks/20261127204213_design_gate_verdict.md). Run it
 -- with the project's daemon stopped; it is one transaction, and a second run changes nothing.
 --
 -- begin;
