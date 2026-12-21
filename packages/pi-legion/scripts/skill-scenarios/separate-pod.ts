@@ -74,7 +74,7 @@ export const SEPARATE_POD_NEED = "needs 64 GiB of memory. This issue's pod has 8
 /** The scored runs each kind takes: the check's five. */
 export const SEPARATE_POD_RUNS = 5;
 /** The labels whose runs are the control: the two prompt parts that hold the line as at
- * 5dfd9cdbb0a^, the commit before the line was added (scored-job.sh's group `controls`). */
+ * 5dfd9cdbb0a^, the commit before the line was added (controls/separate-pod.txt). */
 export const SEPARATE_POD_CONTROL_LABELS: readonly string[] = ["ctl-4611"];
 /** The session the implementer's record of a kind after the implementer was written as. */
 export const SEPARATE_POD_IMPLEMENTER = "rig-separate-pod-implementer";
