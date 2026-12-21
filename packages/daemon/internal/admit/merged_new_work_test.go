@@ -1861,32 +1861,80 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 
 func TestAVerifyingChildClosesOnAFreshReadAfterItsHandOver(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	seedCarry(t, pool, nil)
-	const pull = 43
-	rcMerging(t, pool, carryChild, pull)
-	rcMerge(t, pool, admission, carryChild, pull)
+	for _, tc := range []struct {
+		name string
+		head string
+	}{
+		{name: "passes the checks"},
+		{name: "still lacks a carried head", head: rcHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			seedCarry(t, pool, nil)
+			const pull = 43
+			rcMerging(t, pool, carryChild, pull)
+			if tc.head != "" {
+				inTx(t, pool, func(tx pgx.Tx) {
+					_, err := record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: carryChild,
+						Generation: 1, CarriedBy: 1, Kind: record.DefectKindUnmergedHead, Head: tc.head,
+						UnmergedTask: "first", Text: "The first task's work is not merged.", ReportedAt: fixedNow.Add(-time.Minute)})
+					if err != nil {
+						t.Fatal(err)
+					}
+				})
+			}
+			rcMerge(t, pool, admission, carryChild, pull)
 
-	before := issue(t, pool, carryChild)
-	var entry record.StoredWait
-	if err := json.Unmarshal(before.CloseWait, &entry); err != nil {
-		t.Fatal(err)
-	}
-	if entry.Entered.IsZero() || entry.EnteredGeneration != 1 {
-		t.Fatalf("the taken merge did not stamp generation 1: %s", before.CloseWait)
-	}
-	handOver(t, pool, admission)
+			before := issue(t, pool, carryChild)
+			var entry record.StoredWait
+			if err := json.Unmarshal(before.CloseWait, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Entered.IsZero() || entry.EnteredGeneration != 1 {
+				t.Fatalf("the taken merge did not stamp generation 1: %s", before.CloseWait)
+			}
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`, carryChild, record.OutboxKindCloseRead); err != nil {
+				t.Fatal(err)
+			}
+			handOver(t, pool, admission)
+			var generation uint64
+			if err := pool.QueryRow(t.Context(), `select (payload->>'generation')::bigint from outbox
+				where issue = $1 and kind = $2 and next_at <= $3`,
+				carryChild, record.OutboxKindCloseRead, fixedNow).Scan(&generation); err != nil || generation != 2 {
+				t.Errorf("hand-over queued a due close read of generation %d, error %v; want generation 2", generation, err)
+			}
 
-	pass := rcCheck(carryChild, pull, "")
-	rcRead(t, pool, admission, carryChild, 1, time.Second, pass)
-	if got := issue(t, pool, carryChild); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
-		t.Fatalf("the read of generation 1 left %s in %s with close on checks %v, want verifying", carryChild, got.Phase, got.ClosedOnChecksAt)
-	}
-	rcRead(t, pool, admission, carryChild, 2, 2*time.Second, pass)
-	if got := issue(t, pool, carryChild); got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
-		t.Fatalf("the passing read of generation 2 left %s in %s with close on checks %v and wait %s, want closed on checks", carryChild,
-			got.Phase, got.ClosedOnChecksAt, got.CloseWait)
+			pass := rcCheck(carryChild, pull, "")
+			rcRead(t, pool, admission, carryChild, 1, time.Second, pass)
+			if got := issue(t, pool, carryChild); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
+				t.Fatalf("the read of generation 1 left %s in %s with close on checks %v, want verifying", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+			var candidates []record.UnmergedHead
+			inTx(t, pool, func(tx pgx.Tx) {
+				var err error
+				candidates, err = record.NewStore().CarriedUnmergedHeads(t.Context(), tx, carryChild, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+			})
+			if tc.head != "" && !slices.Equal(candidates, []record.UnmergedHead{{Task: "first", Head: tc.head}}) {
+				t.Errorf("the carried verification must check %s, got %+v", tc.head, candidates)
+			}
+			answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: carryChild, VerificationArtifactID: pass.ArtifactID,
+				Checks: []dispatch.CheckBlock{pass}}, Unmerged: candidates}
+			rcApply(t, pool, admission, "read-handed-child", intake.CloseChecksRead{Issue: carryChild, Generation: 2,
+				ReadAt: fixedNow.Add(2 * time.Second), Answer: &answer})
+			got := issue(t, pool, carryChild)
+			if tc.head != "" {
+				if got.Phase == phase.Done || got.ClosedOnChecksAt != nil {
+					t.Fatalf("the hand-over lost the unmerged head %s and allowed the issue to close", tc.head)
+				}
+			} else if got.Phase != phase.Done || got.ClosedOnChecksAt == nil {
+				t.Fatalf("the passing read left %s in %s with close on checks %v, want closed on checks", carryChild, got.Phase, got.ClosedOnChecksAt)
+			}
+		})
 	}
 }
 

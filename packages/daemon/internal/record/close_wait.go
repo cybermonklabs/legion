@@ -265,16 +265,18 @@ type CheckWait struct {
 // lists it (dispatch.Client.IssueChildren). Approval is the Verification document's newest
 // approval and what it approved, nil where the issue has no Verification document. MergeAncestry
 // is positive directed evidence collected by the daemon, bound to the recorded merge and the
-// selected after_merge basis. Unmerged is each task of the issue's plan in force whose passed head
-// no merged head of the issue's set holds, in plan order, by GitHub's compare (daemon's
-// readUnmergedHeads): the close's facts take it from a read that counts (workflow's closeWaitFrom).
+// selected after_merge basis. Unmerged is each passed or carried head that no merged head of
+// the issue's set holds, once per commit, by GitHub's compare (daemon's readUnmergedHeads).
+// HeldCarriedHeads is the carried heads the same read found in a merge. Only a read that counts
+// can make a missing head a reason for a change or retire a carried reason it proved.
 type CheckReadAnswer struct {
-	Results       dispatch.IssueResults  `json:"results"`
-	AtMergeHead   *dispatch.IssueResults `json:"at_merge_head,omitempty"`
-	Children      []dispatch.IssueChild  `json:"children,omitempty"`
-	Approval      *CheckApproval         `json:"approval,omitempty"`
-	MergeAncestry []MergeAncestry        `json:"merge_ancestry,omitempty"`
-	Unmerged      []UnmergedHead         `json:"unmerged,omitempty"`
+	Results          dispatch.IssueResults  `json:"results"`
+	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
+	Children         []dispatch.IssueChild  `json:"children,omitempty"`
+	Approval         *CheckApproval         `json:"approval,omitempty"`
+	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
+	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
+	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.

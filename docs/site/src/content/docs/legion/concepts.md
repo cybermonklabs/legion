@@ -948,11 +948,11 @@ It stays there until all of these hold:
   it once while it stays missing;
 - its [production check](#the-production-check) of that merge passes, where the project runs one;
 - no issue beneath it is in the workflow, and no open child beneath it;
-- each task of its plan whose work passed is held by a merged pull request of its set: a task's
-  passed head that no merged head holds keeps the issue open, and a next change starts whose input
-  is that head, named to the architect, so the work is never lost by a close; that change's merge
-  must hold the commit itself, since a cherry-pick or a rebase makes another commit, and a commit
-  it does not hold is the input of the change after it;
+- each task's passed commit is held by a merged pull request of the issue's set.
+  Legion gives any missing commit to the architect as an input to the next change.
+  A cherry-pick or a rebase makes another commit and does not count.
+  Each new change carries the missing commit until a fresh read confirms a merge contains it, or a person closes the issue manually.
+  A later change does not have to prove the same commit again, even if it starts from a squash merge;
 - no defect waits, and no next change is open.
 
 An open row of a check's fail stops holding the close once the answer lists that check and every

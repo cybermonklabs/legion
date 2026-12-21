@@ -663,16 +663,27 @@ func TestTheLastNonMergingTaskLeavesTheNextChangeWithItsJudge(t *testing.T) {
 	seedRunAt(t, rig.pool, waitRoot, changeGeneration, testPlace.StepPlace("b"),
 		tester, record.RunEntry{Entry: 1, Task: "Test b."}, rig.now, true)
 
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 	taskMovesRaw(t, rig.pool, rig.engine, waitRoot, "b", TriggerTesterPassed, "")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), "b", record.TaskDone, testPlace)
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
 		t.Errorf("after the last task, the issue stands in %s with change %d open, want testing with change %d open while its check fails",
 			got.Phase, got.NextChange, changeGeneration)
 	}
+	if got := rig.issue(waitRoot); len(got.Running) != 0 {
+		t.Errorf("after the last task, the issue still lists running steps: %+v", got.Running)
+	}
+	notices := noticesOfKind(t, rig.pool, waitRoot, "next-change")
+	if len(notices) != 2 || notices[1].Role != claim.RoleArchitect || !strings.Contains(notices[1].Reason, "finished") {
+		t.Errorf("next-change notices = %+v; want a second notice to the architect after the work finished", notices)
+	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.Phase != phase.Testing || got.NextChange != changeGeneration {
 		t.Fatalf("the read with no result left the issue in %s with change %d open, want testing with change %d open",
 			got.Phase, got.NextChange, changeGeneration)
+	}
+	if notices := noticesOfKind(t, rig.pool, waitRoot, "next-change"); len(notices) != 2 {
+		t.Errorf("the next read repeated the notice about the finished work: %+v", notices)
 	}
 	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	if got := rig.issue(waitRoot); got.NextChange != 0 {

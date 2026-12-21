@@ -172,6 +172,7 @@ func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.I
 
 type closeHeads struct {
 	candidates  []record.UnmergedHead
+	carried     []record.UnmergedHead
 	mergedHeads []string
 }
 
@@ -224,6 +225,7 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 			return err
 		}
 		heads.candidates = append(heads.candidates, carried...)
+		heads.carried = carried
 		sets, err := r.records.PullRequestSetsOf(ctx, tx, issues)
 		if err != nil {
 			return err
@@ -316,76 +318,66 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 		return record.CheckReadAnswer{}, err
 	}
 	answer.MergeAncestry = ancestry
-	if answer.Unmerged, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
+	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
 		return record.CheckReadAnswer{}, err
 	}
 	return answer, nil
 }
 
-// readUnmergedHeads is each of heads' passed heads and held commits (closeHeadsOf) that no merged
-// head holds, in plan order, each commit once, under the first task that names it: a head equal to
-// a merged head is held, and so is one GitHub's compare answers that a merged head holds
-// (ghbranch.Holds), asked through the implement App of the issue's repository as served now. A
-// merged head is the head of a merged pull request, which holds every commit the pull request
-// carried, however it merged. Each head with no merged head is unmerged with no call. A failed
-// compare fails the read, so the outbox reads again on its backoff.
-func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) ([]record.UnmergedHead, error) {
-	var unmerged []record.UnmergedHead
+// The pull request's final head holds its commits even when the base records only a squash commit.
+func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, heads closeHeads) (unmerged []record.UnmergedHead, heldCarried []string, err error) {
 	judged := make(map[string]bool, len(heads.candidates))
-	if len(heads.mergedHeads) == 0 {
-		for _, candidate := range heads.candidates {
-			if !judged[candidate.Head] {
-				judged[candidate.Head] = true
-				unmerged = append(unmerged, candidate)
-			}
-		}
-		return unmerged, nil
-	}
 	var github githubrest.Client
 	var repository ghrepo.Repository
 	var reading context.Context
 	for _, candidate := range heads.candidates {
-		if !commitid.Valid(candidate.Head) {
-			return nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
-		}
-		if judged[candidate.Head] || slices.Contains(heads.mergedHeads, candidate.Head) {
+		if _, seen := judged[candidate.Head]; seen {
 			continue
 		}
-		judged[candidate.Head] = true
-		if reading == nil {
-			if r.tokens == nil {
-				return nil, errors.New("the outbox has no GitHub App token manager")
+		if len(heads.mergedHeads) > 0 && !commitid.Valid(candidate.Head) {
+			return nil, nil, fmt.Errorf("compare the passed head of task %q of %s: the recorded head is not a GitHub commit ID", candidate.Task, issue.Key)
+		}
+		held := slices.Contains(heads.mergedHeads, candidate.Head)
+		if !held && len(heads.mergedHeads) > 0 {
+			if reading == nil {
+				if r.tokens == nil {
+					return nil, nil, errors.New("the outbox has no GitHub App token manager")
+				}
+				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
+				if err != nil {
+					return nil, nil, err
+				}
+				repository = r.repositories.serving(recorded)
+				var cancel context.CancelFunc
+				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
+				defer cancel()
+				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
+					return nil, nil, err
+				}
 			}
-			recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
-			if err != nil {
-				return nil, err
-			}
-			var cancel context.CancelFunc
-			reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
-			defer cancel()
-			repository = r.repositories.serving(recorded)
-			if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
-				return nil, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
+			for _, merged := range heads.mergedHeads {
+				if !commitid.Valid(merged) {
+					return nil, nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
+				}
+				if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
+					return nil, nil, err
+				}
+				if held {
+					break
+				}
 			}
 		}
-		held := false
-		for _, merged := range heads.mergedHeads {
-			if !commitid.Valid(merged) {
-				return nil, fmt.Errorf("compare the merged head of %s: the recorded head is not a GitHub commit ID", issue.Key)
-			}
-			var err error
-			if held, err = ghbranch.Holds(reading, github, repository, merged, candidate.Head); err != nil {
-				return nil, err
-			}
-			if held {
-				break
-			}
-		}
+		judged[candidate.Head] = held
 		if !held {
 			unmerged = append(unmerged, candidate)
 		}
 	}
-	return unmerged, nil
+	for _, carried := range heads.carried {
+		if judged[carried.Head] {
+			heldCarried = append(heldCarried, carried.Head)
+		}
+	}
+	return unmerged, heldCarried, nil
 }
 
 // readMergeAncestry compares only each check's first selected after_merge basis.

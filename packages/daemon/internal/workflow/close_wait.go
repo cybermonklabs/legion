@@ -583,17 +583,22 @@ func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	return stored, err
 }
 
-// StampCarriedVerification keeps the wait but requires a new read after the hand-over.
-func (e *Engine) StampCarriedVerification(issue *record.Issue) error {
+// EnterCarriedVerification keeps the wait but requires a fresh read after hand-over.
+// It queues that read with the new entry so the child need not wait for a periodic read.
+func (e *Engine) EnterCarriedVerification(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	if issue.Phase != phase.Verifying {
 		return nil
 	}
-	wait, err := enteredAt(*issue, e.now())
+	now := e.now()
+	wait, err := enteredAt(*issue, now)
 	if err != nil {
 		return err
 	}
 	wait.Failed = nil
-	return putStoredWait(issue, wait)
+	if err := putStoredWait(issue, wait); err != nil {
+		return err
+	}
+	return e.askCloseReadAt(ctx, tx, *issue, now)
 }
 
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
@@ -714,6 +719,17 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if err != nil || !kept {
 		return intake.Result{}, err
 	}
+	if answer != nil && len(answer.HeldCarriedHeads) > 0 {
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if readCounted(&read, stored, issue.Generation) {
+			if err := e.store.ProveCarriedUnmergedHeads(ctx, tx, issue.Key, issue.Generation, answer.HeldCarriedHeads, read.ReadAt); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
 	if keepsFailure {
 		if err := e.keepFailedRead(ctx, tx, issue, replaced, read.ReadAt); err != nil {
 			return intake.Result{}, err
@@ -721,7 +737,7 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	}
 	if issue.Phase != phase.Verifying {
 		if record.OnNextChange(*issue) {
-			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
+			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil, false)
 		}
 		return intake.Result{}, nil
 	}
@@ -1609,7 +1625,7 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 			return err
 		}
 		if issue.Phase != phase.Verifying {
-			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
+			if err := e.judgeOpenChange(ctx, tx, *issue, nil, false); err != nil {
 				return err
 			}
 			continue

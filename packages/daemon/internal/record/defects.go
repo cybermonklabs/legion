@@ -105,6 +105,12 @@ const defectColumns = `id, issue, generation, kind, text, role, head, check_bloc
 // carried it.
 const openDefect = `withdrawn_at is null and merged_at is null`
 
+// liveUnmergedHead selects a head that still needs proof, whether or not its change has merged.
+const liveUnmergedHead = `kind = 'unmerged_head' and withdrawn_at is null and unmerged_head_proved_at is null`
+
+// pendingUnmergedHeadProof selects a carried head whose merge receipt is not yet proof of containment.
+const pendingUnmergedHeadProof = liveUnmergedHead + ` and merged_at is not null`
+
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
 	switch {
 	case defect.Issue == "":
@@ -123,7 +129,10 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	var id int64
 	if err := tx.QueryRow(ctx, `insert into defects (issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, carried_by,
 		carried_task, unmerged_task)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, $13) returning id`,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::bigint, 0), $12, $13)
+		on conflict (issue, head) where `+liveUnmergedHead+`
+		do update set carried_by = case when defects.merged_at is null then defects.carried_by end, merged_at = null
+		returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
 		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
@@ -153,20 +162,17 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-// CarriedUnmergedHeads lists the commits whose reasons the change of generation carried and marked
-// merged. The close reader checks whether a merge of that generation actually contains each
-// distinct commit; the oldest reason names the task. A later generation's merges need not descend
-// from the commit: its branch starts at the base, and a squash merge leaves no commit of the branch
-// on the base. So a commit the carrying change's merge does not hold is a new reason of that
-// generation (workflow's recordUnmergedReasons), and only that reason's carrying change reads it
-// again.
+// CarriedUnmergedHeads lists distinct commits whose reasons a change carried by generation or
+// earlier and marked merged, but that no counted read has proved and no person has closed over.
+// A later generation's merges need not descend from a proved commit: its branch starts at the
+// base, and a squash merge leaves no commit of the branch on the base.
 func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
 	if generation > maxInt64 {
 		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
 	}
-	rows, err := tx.Query(ctx, `select distinct on (head) head, unmerged_task from defects
-		where issue = $1 and carried_by = $2 and kind = 'unmerged_head' and merged_at is not null and withdrawn_at is null and head <> ''
-		order by head, id`, issue, int64(generation))
+	rows, err := tx.Query(ctx, `select head, unmerged_task from defects
+		where issue = $1 and carried_by <= $2 and `+pendingUnmergedHeadProof+` and head <> ''
+		order by head`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
 	}
@@ -179,6 +185,23 @@ func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue st
 		return nil, fmt.Errorf("read carried task heads of %s: %w", issue, err)
 	}
 	return heads, nil
+}
+
+// ProveCarriedUnmergedHeads retires only the pending heads that a counted read of generation
+// found in a merge. The caller supplies the positive answers, not the absence of a negative one.
+func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
+	if len(heads) == 0 {
+		return nil
+	}
+	if generation > maxInt64 {
+		return fmt.Errorf("record containment of %s's carried heads: generation %d does not fit a bigint", issue, generation)
+	}
+	if _, err := tx.Exec(ctx, `update defects set unmerged_head_proved_at = $4
+		where issue = $1 and carried_by <= $2 and head = any($3) and `+pendingUnmergedHeadProof,
+		issue, int64(generation), heads, at); err != nil {
+		return fmt.Errorf("record containment of %s's carried heads: %w", issue, err)
+	}
+	return nil
 }
 
 func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
@@ -288,6 +311,19 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
+// CarryNextChangeDefects returns the reasons the next generation takes: the selected open
+// defects and every unproved head, even if its previous carrying change has already merged.
+func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error) {
+	if generation == 0 || generation > maxInt64 {
+		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)
+	}
+	return queryDefects(ctx, tx, fmt.Sprintf("carry the next change's defects of %s", issue), `with carried as (
+		update defects set carried_by = $2, carried_task = '', merged_at = null
+		where issue = $1 and ((id = any($3) and `+openDefect+`) or `+liveUnmergedHead+`)
+		returning *
+	) select `+defectColumns+` from carried order by id`, issue, int64(generation), ids)
+}
+
 func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, at time.Time) error {
 	if generation > maxInt64 {
 		return fmt.Errorf("mark the defects of %s merged: generation %d does not fit a bigint", issue, generation)
@@ -301,7 +337,7 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
-		where issue = $1 and `+openDefect+`
+		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
 		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
 		returning id`,
 		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
