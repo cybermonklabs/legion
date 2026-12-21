@@ -47,10 +47,14 @@
 -- heads of a workflow run stored in the last 30 days, never a former head of an open pull request.
 -- Need 10 is of any head. An object that is gone is no need's.
 --
--- Its shared parts are not materialized, and each DISTINCT ON key names the head first, so a reader
--- of one head's needs (cievents.Read's gave-up gap) reads only that head's rows through the
--- record's head indexes: Postgres moves the head filter into a DISTINCT ON subquery only where its
--- keys name every column the filter does (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A
+-- Its shared parts are not materialized, each DISTINCT ON key names the head first, and quiet_heads
+-- leaves the former heads out with not exists, never EXCEPT, so the head filter of a reader of one
+-- head's needs (cievents.Read's gave-up gap) reaches each scan: Postgres moves the filter into a
+-- DISTINCT ON subquery only where its keys name every column the filter does, and into no set
+-- operation that holds EXCEPT, which it then builds whole for each of need 9's three arms: every
+-- open or recently merged head, every merge-group and default-branch push run of 30 days, and every
+-- former head. The record's tables and pull_request_heads are then read through their head indexes,
+-- or by the ids of the head's own rows (TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows). A
 -- suite or a run belongs to one head, so the head in the key changes no row, but for an id stored
 -- under two spellings of a repository name, which gives one row a spelling; the step and the
 -- reader lower the name and keep one.
@@ -181,7 +185,7 @@ with askable as not materialized (
     join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
 ),
 quiet_heads as not materialized (
-    (
+    select q.repo, q.head_sha from (
         select lower(h.repo) as repo, h.head_sha
         from pull_request_heads h
         where h.state = 'open'
@@ -193,11 +197,11 @@ quiet_heads as not materialized (
             and (w.event = 'merge_group' or w.event = 'push')
             and w.first_stored_at > now() - interval '30 days'
             and not w.stub
-    )
-    except
-    select lower(f.repo), f.head_sha
-    from pull_request_former_heads f
-    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+    ) q
+    where not exists (
+        select 1 from pull_request_former_heads f
+        join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
+        where lower(f.repo) = q.repo and f.head_sha = q.head_sha)
 ),
 held_runs as not materialized (
     select r.*
