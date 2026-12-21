@@ -6174,26 +6174,29 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
     });
   }
 
-  test("A10 signed leg requires the session signature and the persisted reply in the resumed request", () => {
+  describe("A10 Claude working cache and signed-thinking replay", () => {
     const evidenceDir = join(dir, "a10-signed-evidence");
     const event = "e1";
     const q = "b2b2b2b2c3c3c3c3";
     const marker = "(question pre-change-scan of run 4242, A10-signed)";
     const text = "The SBOM is missing, SBOM-ZINC-512.";
     const model = "claude-sonnet-5-5";
-    mkdirSync(evidenceDir, { recursive: true });
-    writeFileSync(
-      join(evidenceDir, "inbox.jsonl"),
-      `${JSON.stringify({
-        session: "asker-session",
-        text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
-      })}\n`
-    );
+    beforeAll(() => {
+      mkdirSync(evidenceDir, { recursive: true });
+      writeFileSync(
+        join(evidenceDir, "inbox.jsonl"),
+        `${JSON.stringify({
+          session: "asker-session",
+          text: `In Reply To: ${event}\nMessage:\n${text}\n\n<!-- legion-answer:${q} -->\n\nTopic: notifications.agent.asker-session`,
+        })}\n`
+      );
+    });
     const readLeg = (
       signature: string,
       reply: string,
       answerModel = model,
-      resumedModel = model
+      resumedModel = model,
+      coldWorkingPrefix = false
     ) => {
       const user = { role: "user", content: marker };
       const call = (label: string, model: string, content: object) => ({
@@ -6204,7 +6207,33 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
         request_body: { model, messages: [user, { role: "assistant", content: [content] }] },
       });
       const proxy = [
-        call("daemon-files", answerModel, { type: "thinking", signature }),
+        {
+          ...call("daemon-files", answerModel, {}),
+          request_body: {
+            model: answerModel,
+            messages: [
+              {
+                role: "user",
+                content: coldWorkingPrefix ? "A new working prefix." : "The original working prefix.",
+              },
+              {
+                role: "assistant",
+                content: [
+                  ...(signature === "" ? [] : [{ type: "thinking", signature }]),
+                  { type: "text", text: "I recorded the release decision." },
+                ],
+              },
+              user,
+            ],
+          },
+          response_body: [
+            `data: ${JSON.stringify({
+              type: "message_start",
+              message: { usage: { cache_read_input_tokens: coldWorkingPrefix ? 0 : 1200 } },
+            })}`,
+            "data: {\"type\":\"message_stop\"}",
+          ].join("\n\n"),
+        },
         call("agents", resumedModel, { type: "tool_use", name: "reply", input: { text: reply } }),
       ];
       writeFileSync(
@@ -6213,23 +6242,42 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
       );
       return run(`${rig("a10_model_read")}
 ${rig("proxy_recording_note")}
+${rig("a10_claude_wire_read")}
 ${rig("a10_signed_read")}
 questions_file=${shq(liveQuestions)}
 asker_session=asker-session
 evidence=${shq(evidenceDir)}
-a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)}`).code;
+status=0
+a10_signed_read e1 A10-signed 0 ${shq(conversations.reviewer)} || status=$?
+printf '%s\\n' "$read_said"
+exit "$status"`);
     };
     const sig = "c2lnbmF0dXJlLW9uZS1mb3ItdGhlLXJlcGxheQ==";
-    expect(readLeg(sig, text)).toBe(0);
-    expect(readLeg(`${sig}x`, text)).toBe(1);
-    expect(readLeg(sig, "different answer")).toBe(1);
-    const gatewayModel = `anthropic/${model}`;
-    const wrongModel = "anthropic/claude-opus-4-8";
-    expect(readLeg(sig, text, wrongModel, gatewayModel)).toBe(1);
-    expect(readLeg(sig, text, gatewayModel, wrongModel)).toBe(1);
-    expect(readLeg(sig, text, gatewayModel, model)).toBe(0);
-    expect(readLeg(sig, text, model, gatewayModel)).toBe(0);
-    expect(readLeg(sig, text, gatewayModel, gatewayModel)).toBe(0);
+    test("A10 Claude warm prefix and replay accept a valid answer and same-model resume", () => {
+      expect(readLeg(sig, text).code).toBe(0);
+      expect(readLeg(sig, "different answer").code).toBe(1);
+      const gatewayModel = `anthropic/${model}`;
+      const wrongModel = "anthropic/claude-opus-4-8";
+      expect(readLeg(sig, text, wrongModel, gatewayModel).code).toBe(1);
+      expect(readLeg(sig, text, gatewayModel, wrongModel).code).toBe(1);
+      expect(readLeg(sig, text, gatewayModel, model).code).toBe(0);
+      expect(readLeg(sig, text, model, gatewayModel).code).toBe(0);
+      expect(readLeg(sig, text, gatewayModel, gatewayModel).code).toBe(0);
+    });
+
+    test("A10 Claude valid answer on a cold working prefix fails only the cache assertion", () => {
+      const result = readLeg(sig, text, model, model, true);
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain("working cache no (0 tokens); signed-thinking replay yes");
+    });
+
+    test("A10 Claude removing only the signed-thinking item fails only replay preservation", () => {
+      const result = readLeg("", text);
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain("working cache yes (1200 tokens); signed-thinking replay no");
+    });
   });
 
   test("A19 seeds the review round without the retired phase round counter", () => {
@@ -6724,6 +6772,132 @@ echo "$read_said"`).out;
     });
   });
 
+  describe("A9 reads the original saved exchanges", () => {
+    const originalSession = "session-architect";
+    const entries = [
+      { type: "session", id: originalSession },
+      ...["1", "2"].flatMap((n) => [
+        {
+          type: "message",
+          message: {
+            role: "user",
+            content: [{ type: "text", text: `[Legion question "q${n}"]\nQuestion ${n}?` }],
+          },
+        },
+        {
+          type: "message",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", name: "reply", arguments: { text: `Fact ${n}.` } }],
+          },
+        },
+      ]),
+    ];
+    const saved = (rows: typeof entries) =>
+      run(`${rig("a9_original_exchange_read")}
+a9_original_exchange_read ${shq(rows.map((row) => JSON.stringify(row)).join("\n"))} ${originalSession} q1 q2 'Fact 1.' 'Fact 2.'`)
+        .code;
+
+    for (const [offset, entry] of ["first question", "first answer", "second question", "second answer"].entries()) {
+      const index = offset + 1;
+      test(`A9 exact saved exchanges reject an omitted or duplicated ${entry}`, () => {
+        expect(saved(entries)).toBe(0);
+        expect(saved(entries.filter((_, i) => index !== i))).toBe(1);
+        expect(saved([...entries.slice(0, index), entries[index]!, ...entries.slice(index)])).toBe(1);
+      });
+    }
+
+    test("A9 exact saved exchanges reject a replacement session with the same transcript", () => {
+      expect(saved(entries)).toBe(0);
+      expect(saved([{ type: "session", id: "replacement-session" }, ...entries.slice(1)])).toBe(1);
+    });
+  });
+
+  for (const model of ["architect", "kimi", "gemini"]) {
+    test(`A10 ${model} rejects loss of the summary-only fact without changing the session`, () => {
+      const session = `session-${model}`;
+      const fact = `A10-COMPACT-${model}-test`;
+      const text = `Fixture color code: ${fact}`;
+      const header = JSON.stringify({ type: "session", id: session });
+      const summary = JSON.stringify({ type: "compaction", summary: text });
+      const ordinary = { role: "user", content: "What was the decision?" };
+      const compacted = {
+        role: "user",
+        content: model === "architect" ? [{ type: "text", text }] : text,
+      };
+      const answer = { model, messages: [compacted, ordinary] };
+      const resume = {
+        model,
+        messages: [compacted, ordinary, { role: "assistant", content: fact }],
+      };
+      const check = (log: string, a: object, r: object) =>
+        run(`${rig("a10_summary_fact_read")}
+a10_summary_fact_read ${fact} ${session} ${shq(log)} ${shq(JSON.stringify(a))} ${shq(JSON.stringify(r))}`)
+          .code;
+      const saved = `${header}\n${summary}`;
+      expect(check(saved, answer, resume)).toBe(0);
+      expect(check(header, answer, resume)).toBe(1);
+      expect(check(saved, { ...answer, messages: [ordinary] }, resume)).toBe(1);
+      expect(
+        check(saved, answer, {
+          ...resume,
+          messages: [ordinary, { role: "assistant", content: fact }],
+        })
+      ).toBe(1);
+    });
+  }
+
+  test("A14 raw provider usage rejects an omitted earlier call or cache-write charge", () => {
+    const stream = (input: number, output: number, cacheWrite: number, cacheRead: number) =>
+      [
+        {
+          type: "message_start",
+          message: {
+            usage: {
+              input_tokens: input,
+              cache_creation_input_tokens: cacheWrite,
+              cache_read_input_tokens: cacheRead,
+            },
+          },
+        },
+        { type: "message_delta", usage: { output_tokens: output } },
+      ]
+        .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+        .join("");
+    const calls = [
+      { mode: "stand-in", status: 200, response_body: stream(10, 20, 80, 5) },
+      { mode: "stand-in", status: 200, response_body: stream(3, 15, 0, 11) },
+    ];
+    const line = {
+      model: "anthropic/fixture",
+      calls: 2,
+      fault: "",
+      inputTokens: 13,
+      outputTokens: 35,
+      cacheWriteTokens: 80,
+      cacheReadTokens: 16,
+      costUSD: (13 * 5 + 35 * 25 + 80 * 6.25 + 16 * 0.5) / 1e6,
+    };
+    const prices = {
+      "anthropic/fixture": { input: 5, output: 25, cache_write: 6.25, cache_read: 0.5 },
+    };
+    const check = (cost: typeof line) =>
+      run(`${rig("a14_recorded_usage_read")}
+model_prices=${shq(JSON.stringify(prices))}
+a14_recorded_usage_read ${shq(JSON.stringify(calls))} ${shq(JSON.stringify(cost))}`).code;
+    expect(check(line)).toBe(0);
+    expect(check({
+      ...line,
+      calls: 1,
+      inputTokens: 3,
+      outputTokens: 15,
+      cacheWriteTokens: 0,
+      cacheReadTokens: 11,
+      costUSD: (3 * 5 + 15 * 25 + 11 * 0.5) / 1e6,
+    })).toBe(1);
+    expect(check({ ...line, costUSD: line.costUSD - (80 * 6.25) / 1e6 })).toBe(1);
+  });
+
   // A12's legs: the fault passed on, and exactly one reply to the question on the asker's topic,
   // the daemon's own, naming the fault in the sentence it gives it under the leg's bound and saying
   // it passed the question on. A model's cut-off reply posted in its place, or a late one beside it,
@@ -6823,6 +6997,61 @@ echo "$read_said"`).out;
         ])
       ).toMatch(/^failed/);
     });
+
+    for (const fault of Object.keys(sentences)) {
+      test(`A12 ${fault} rejects generic fault text with the same delivery`, () => {
+        expect(leg(`cause-good-${fault}`, fault, [daemonReply(fault)])).toMatch(/^held/);
+        const generic = reply(
+          "I could not answer. I passed your question to the Legion controller.\n\n<!-- legion-answer:a12a12a12a12 -->"
+        );
+        const out = leg(`cause-generic-${fault}`, fault, [generic]);
+        expect(out).toMatch(/^failed/);
+        expect(out).toContain("replies to event-a12 on the asker's topic: 1 (want one)");
+        expect(out).toContain("passed to the controller: yes");
+      });
+
+      test(`A12 ${fault} rejects a model post, a wrong controller asker and a wake`, () => {
+        expect(leg(`model-post-${fault}`, fault, [daemonReply(fault), modelReply])).toMatch(
+          /^failed/
+        );
+        const row = {
+          id: `q-${fault}`,
+          asker: "session:asker-session",
+          reason: fault,
+          ref: "envoy:event-a12",
+        };
+        const log = logLine({
+          msg: "answers: question passed to the controller",
+          question: row.id,
+          reason: fault,
+        });
+        const wake = logLine({
+          msg: "answers: the question goes to the released agent through its wake",
+          question: row.id,
+        });
+        const route = (asker: string, lines: string) =>
+          run(`${rig("a12_ordinary_route_read")}
+asker_session=asker-session
+a12_ordinary_route_read ${fault} ${row.id} event-a12 ${shq(JSON.stringify({ questionsForController: [{ ...row, asker }] }))} ${shq(lines)}`)
+            .code;
+        expect(route(row.asker, log)).toBe(0);
+        expect(route("session:wrong-session", log)).toBe(1);
+        expect(route(row.asker, `${log}\n${wake}`)).toBe(1);
+
+        const delivered = (session: string) => {
+          const event = { kind: "agent-question", reason: fault, question: row };
+          const inbox = JSON.stringify([
+            { session, text: `Message:\n${JSON.stringify(event)}\n\nTopic: notifications.agent.${session}` },
+          ]);
+          return run(`${rig("a12_controller_delivery_read")}
+asker_session=asker-session
+a12_controller_delivery_read ${fault} ${row.id} event-a12 controller-session ${shq(inbox)}`)
+            .code;
+        };
+        expect(delivered("controller-session")).toBe(0);
+        expect(delivered("wrong-recipient")).toBe(1);
+      });
+    }
 
     test("fails on an inbox the run never recorded and on one that holds nothing, read now or handed", () => {
       expect(leg("missing", "length", null)).toMatch(/^failed/);
