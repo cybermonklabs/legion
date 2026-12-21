@@ -89,6 +89,7 @@ go packages/envoy/internal/dispatch/docs ^TestTargetSelectorsKeepTheCIOwnedRules
 go packages/envoy/internal/dispatch/docs ^TestCIConfigurationReaderProjectionPreservesStoredText$ packages/envoy/internal/dispatch/docs/ci_target_test.go
 go packages/envoy/internal/dispatch/docs ^TestCIConfigurationRefusalNamesItsOffendingAttribute$ packages/envoy/internal/dispatch/docs/ci_target_test.go
 go packages/envoy/internal/dispatch/citarget ^TestTargetOutcomes$ packages/envoy/internal/dispatch/citarget/outcome_test.go
+go packages/envoy/internal/dispatch/citarget ^TestAnEmptyReachedIsACompleteSelection$ packages/envoy/internal/dispatch/citarget/outcome_test.go
 go packages/envoy/internal/dispatch/citarget ^TestFailuresAttemptsExternalAndFinalShards$ packages/envoy/internal/dispatch/citarget/outcome_test.go
 go packages/envoy/internal/dispatch/citarget ^TestNewestSelectionDecidesAtAHead$ packages/envoy/internal/dispatch/citarget/outcome_test.go
 go packages/envoy/internal/dispatch/citarget ^TestOverflowMarksGiveNoPassButKeepFailures$ packages/envoy/internal/dispatch/citarget/outcome_test.go

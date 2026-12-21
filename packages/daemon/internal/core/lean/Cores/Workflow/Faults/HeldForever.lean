@@ -112,7 +112,7 @@ move, and the plant answers with nothing and leaves `a` none; at the merged head
 `a` to place 3. -/
 theorem controls :
     HasNextMove (step held mergeEvent).1 "a" 2 ∧ ¬ HasNextMove (mergedForever held mergeEvent).1 "a" 2 ∧
-      ((step held mergeEvent).2.getD 0 default).owe.reason = mergedWords ∧ (mergedForever held mergeEvent).2 = [] ∧
+      ((step held mergeEvent).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧ (mergedForever held mergeEvent).2 = [] ∧
       HasNextMove (step held closeEvent).1 "a" 2 ∧ ¬ HasNextMove (closedForever held closeEvent).1 "a" 2 ∧
       ((step held closeEvent).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
       (closedForever held closeEvent).2 = [] ∧
