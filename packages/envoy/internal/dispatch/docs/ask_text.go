@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -56,7 +55,7 @@ type AskedText struct {
 // nothing, and the cached rendering is served as it is where no ask block of it holds a
 // server-owned attribute. A document a room of this process holds at its latest version is served
 // that version's text without a rendering (storedText) where that text holds no ask block's
-// opener (holdsAskOpener); any other is read through the room, and where the history the room
+// opener (pmdoc.HoldsWaitingOpener); any other is read through the room, and where the history the room
 // stands behind does not decode, the version's text is read back into a tree and served from it
 // (storedAskedText) rather than failing the read.
 func (s *Service) TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error) {
@@ -208,7 +207,7 @@ func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBloc
 			return askedRead{err: err}
 		}
 		if served {
-			if !holdsAskOpener(markdown) {
+			if !pmdoc.HoldsWaitingOpener(markdown) {
 				// kept for one release: stored-ask-state
 				return askedRead{served: &AskedText{Markdown: markdown, Kept: markdown, Token: token}}
 			}
@@ -311,18 +310,6 @@ func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) 
 	return documentMarkdown(keptTree)
 }
 
-// askOpenerMark is the last colon of a typed block's fence, its type name, and the opening
-// brace of its attributes. The colon keeps a name from matching the suffix of another name.
-func askOpenerMark(typeName string) string { return ":" + typeName + "{" }
-
-// holdsAskOpener reports whether markdown might hold a waiting type's opening line. A match
-// elsewhere, such as in a code block or a sentence, also sends the text through the parser.
-func holdsAskOpener(markdown string) bool {
-	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
-		return strings.Contains(markdown, askOpenerMark(name))
-	})
-}
-
 // storedAskedText is askedText for stored, the markdown and the token of the document's latest
 // version, which a room of this process holds, where the history the room stands behind does not
 // decode (unloadable, the read's error): the version's markdown read back into a tree
@@ -339,7 +326,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 
 // VersionAskedText is markdown, the text of a version of document artifactID, as the text routes
 // serve a document (TextWithAsks, or KeptText where kept), with its blocks beside it when
-// withBlocks. A markdown that holds no ask block's opener (holdsAskOpener) is served without
+// withBlocks. A markdown that holds no ask block's opener (pmdoc.HoldsWaitingOpener) is served without
 // blocks as it is stored, with no parse, as askedText serves such a document. Every other read
 // reads the markdown back into a tree (pmdoc.ParseRendering) once, with each CR LF and each lone
 // carriage return read as a line feed (pmdoc.LineFeeds), as VersionRenderingBlocks reads a
@@ -358,7 +345,7 @@ func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored
 // statement reads the asks as the shadows give them at the cut, so each ask reads its answer as
 // the ask's newest state event at the cut carries it.
 func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error) {
-	if !withBlocks && !holdsAskOpener(markdown) {
+	if !withBlocks && !pmdoc.HoldsWaitingOpener(markdown) {
 		// kept for one release: stored-ask-state
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}

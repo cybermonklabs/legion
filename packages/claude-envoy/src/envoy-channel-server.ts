@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises"
 import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   MOVED_ACCEPTED_SEND_REPLY,
   ROLE_TOPIC_PREFIX,
@@ -1657,12 +1658,19 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   /** Deregisters a session this server has stopped heartbeating: its own at shutdown, and the
    *  pre-`/clear` id a handoff leaves behind, once that session's registration has settled or
    *  `settleFor` has passed. The DELETE carries this process's client instance id, so the
-   *  listener removes only a record this instance's registration wrote. */
-  const deregister = async (sessionID: string, settleFor = settleMs): Promise<void> => {
+   *  listener removes only a record this instance's registration wrote. A `timeoutMs` makes it
+   *  one attempt, the call's last (`unregisterSession`), so a trade still unanswered at shutdown
+   *  does not hold it past the pane's kill grace. */
+  const deregister = async (
+    sessionID: string,
+    settleFor = settleMs,
+    timeoutMs?: number,
+  ): Promise<void> => {
     if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
     await options.client.unregisterSession({
       sessionID,
       clientInstanceID: options.clientInstanceID,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
     })
   }
 
@@ -3274,7 +3282,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
             )
             return false
           })
-          if (!retain) await deregister(identity.id, Math.max(0, settleBy - Date.now()))
+          if (!retain) {
+            await deregister(
+              identity.id,
+              Math.max(0, settleBy - Date.now()),
+              LISTENER_CALL_TIMEOUT_MS,
+            )
+          }
         })
         .then(
           () => undefined,

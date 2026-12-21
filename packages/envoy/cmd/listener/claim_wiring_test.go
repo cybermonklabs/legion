@@ -39,6 +39,32 @@ func TestSessionEntryFromSubscribe_DefaultsHostEmpty(t *testing.T) {
 	}
 }
 
+// A session pod's launch names the machine a person finds it under (envoy-client's
+// ENVOY_MACHINE_LABEL), which is neither where its process runs (Host) nor the listener that
+// routes it (MachineID). The registration's machine_label reaches the entry trimmed, as a person
+// typed it, and leaves both of the others as they were.
+func TestSessionEntryFromSubscribe_CarriesTheMachineLabelTrimmed(t *testing.T) {
+	t.Parallel()
+	var body listenerwire.SubscribeRequest
+	if err := json.Unmarshal([]byte(`{"session_id":"ses_pod","host":"example-pod-a","machine_label":" example-devpods\n"}`), &body); err != nil {
+		t.Fatalf("decode subscribe body: %v", err)
+	}
+	got := sessionEntryFromSubscribe(body, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
+
+	if got.MachineLabel != "example-devpods" || got.Host != "example-pod-a" || got.MachineID != "example-listener" {
+		t.Fatalf("entry = %+v, want machine label example-devpods, host example-pod-a and machine id example-listener", got)
+	}
+}
+
+func TestSessionEntryFromSubscribe_DefaultsTheMachineLabelEmpty(t *testing.T) {
+	t.Parallel()
+	got := sessionEntryFromSubscribe(listenerwire.SubscribeRequest{SessionID: "ses_box", Host: "example-box"}, "example-listener", sessionDeliveryOutcome{}, nil, session.SessionEntry{})
+
+	if got.MachineLabel != "" {
+		t.Fatalf("expected no machine label for a registration without one, got %+v", got)
+	}
+}
+
 // A registration carries where its session sits in tmux, and the whole place must reach the
 // entry: Dispatch draws a machine's panes from what the entry holds and from nothing else, so a
 // member lost here is a pane drawn wrong.

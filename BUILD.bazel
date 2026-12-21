@@ -12,11 +12,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
-# Every build tag of the repository's own Go files but the platforms', so each tagged file is in
-# the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,leancopy,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
+# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -892,6 +888,7 @@ filegroup(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
         "//packages/envoy/internal/cipher/appops:all_files",
         "//packages/envoy/internal/cipher/approval:all_files",
+        "//packages/envoy/internal/cipher/approvalload:all_files",
         "//packages/envoy/internal/cipher/awssdk:all_files",
         "//packages/envoy/internal/cipher/ciphertest:all_files",
         "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
@@ -931,6 +928,7 @@ filegroup(
         "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
+        "//packages/envoy/internal/cipher/policyrev:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
         "//packages/envoy/internal/cipher/projectrepos:all_files",
@@ -1227,6 +1225,7 @@ filegroup(
         "//packages/envoy/internal/mcpbridge:all_files",
         "//packages/envoy/internal/measurebounds:all_files",
         "//packages/envoy/internal/measurebounds/census:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/metrics:all_files",
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
@@ -1427,8 +1426,8 @@ exports_files(
 )
 
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts read, and fixturegit's pin of jj, which every test that
-# runs the pinned jj reads.
+# list the harnesses of .github/scripts and the formal-model steps' installers read, and
+# fixturegit's pin of jj, which every test that runs the pinned jj reads.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1437,6 +1436,7 @@ exports_files(
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
+        "//packages/envoy/modelreplay/fixturelock:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
 )

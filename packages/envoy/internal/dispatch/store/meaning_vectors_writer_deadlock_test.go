@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -100,12 +99,9 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 					_ = rewrite.Rollback(context.Background())
 				}
 				embedErr := testwait.Receive(t, "the deadlock victim", committed)
-				var pgErr *pgconn.PgError
-				deadlock := errors.As(rewriteErr, &pgErr) && pgErr.Code == "40P01"
-				pgErr = nil
-				deadlock = deadlock || errors.As(embedErr, &pgErr) && pgErr.Code == "40P01"
+				deadlock := ReadSQLState(rewriteErr).Is(pgerrcode.DeadlockDetected) || ReadSQLState(embedErr).Is(pgerrcode.DeadlockDetected)
 				if !deadlock {
-					t.Fatalf("control: rewrite=%v embed=%v; want deadlock 40P01", rewriteErr, embedErr)
+					t.Fatalf("control: rewrite=%v embed=%v; want deadlock SQLSTATE %s", rewriteErr, embedErr, pgerrcode.DeadlockDetected)
 				}
 				t.Logf("exclusive writer control: rewrite=%v; embed=%v", rewriteErr, embedErr)
 				return

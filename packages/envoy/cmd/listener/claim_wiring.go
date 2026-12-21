@@ -28,6 +28,7 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		entry.Capabilities = append([]string{}, body.Capabilities...)
 	}
 	entry.SelfSubscribed, entry.Host, entry.TmuxPlace = body.SelfSubscribed, body.Host, body.TmuxPlace
+	entry.MachineLabel = strings.TrimSpace(body.MachineLabel)
 	entry.Plugin, entry.PluginVersion = strings.TrimSpace(body.Plugin), strings.TrimSpace(body.PluginVersion)
 	entry.ClientInstanceID, entry.Projects = strings.TrimSpace(body.ClientInstanceID), projects
 	entry.Delivery, entry.Epoch, entry.ConsumerStart = "", "", 0

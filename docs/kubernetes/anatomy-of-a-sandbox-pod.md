@@ -3,6 +3,7 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
 implementer, tester, reviewer, merger) and each role of the deployment's `roles`:
@@ -224,9 +225,8 @@ volume at `/legion`.
 Each role's Secret, `<sandbox>-<role>-boot`, holds that role's launcher token and its gh bundle:
 for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, `prepush-repositories`, the deployment's trusted list the root holds as `prepush-repositories.txt`, and `github-default`, the directory the issue's repository routes to.
 A directory names a GitHub owner, and the bundle holds no repository directory.
-The bundle holds one directory per owner that a repository of the role's claim is of and that the role's App is installed on: the claim's repositories are the issue's repository and those of its issue's recorded pull requests, and for an architect those of every live issue of its tree and their pull requests.
-It holds one more per owner a configured rename moved a repository away from while the project serves the name it moved to, where a repository of the claim is of the owner it moved to, and one for the issue's recorded owner, less every directory GitHub refuses the role's App a lease for: an owner whose installation GitHub answers for as not installed, suspended, granted none of the permissions a lease asks for, or refusing those permissions is left out of that role's bundle, said once on the daemon's stderr, where the directory of the role's own repository refused fails its launch instead.
-An owner that no repository of the claim is of gets no directory, though the role's App is installed on it.
+The bundle holds one directory per owner the role's App is installed on, plus configured rename aliases and the issue's recorded owner.
+An owner whose mint GitHub definitively refuses is left out, unless it is the issue's default owner, whose refusal fails the launch.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
@@ -234,9 +234,9 @@ Every directory's token is the role's own App's, the App it acts as on the issue
 It is the implement App's for the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation.
 It is the review App's for every other role, `acceptance`, a role of `roles` with no `github_app` and each role of a plan of another type or of none among them.
 A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
-Each one is a lease of the installation of the owner its directory is named for, naming the claim's repositories of that owner, minted at the role's own permissions — the implement App's write set, the review App's review set — cut to what that owner's installation is granted (below).
-No directory holds a reading lease of another owner, and each token reaches only the repositories it names: GitHub refuses it a write to any other repository of the installation (`403`) and a read of another private one (`404`), while public data stays readable.
-A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of each repository of its claim on an owner whose directory the bundle holds, as far as that owner's installation grants: a token is read-only where it grants reads alone, and an owner the bundle leaves out is minted no new token, so any token it held expires within the hour.
+Each token is a lease of its owner's installation, minted at the role's permissions and cut to what that installation grants.
+It reaches every repository the installation holds.
+A directory the bundle leaves out receives no new token, so any token it held expires within the hour.
 In an issue pod each role sees the directories of its own bundle, as the projection below says.
 `GH_CONFIG_DIR` names the directory the issue's repository routes to: its recorded owner's, or, for a repository a configured rename moved, the directory of the owner it moved to.
 Which repository the issue names decides that default and nothing else.
@@ -259,19 +259,15 @@ each role gets a config home of its own at `~/.config`, a copy of the shared one
 the copy holds a `.legion-config-home-complete` file once whole, and one without it is made again), with any mount under the shared config home bound back on top.
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
-A pod's gh projection names the directories of its creation, so a directory a role's bundle gains after that — an owner the claim gains a repository of, or an account the role's App is installed on since — reaches the issue's next pod.
-Each role's gh volume projects the directories of its own bundle, which its own Secret holds: the roles of the pod run as two Apps, unless the project's `github_apps.one_app_for_both_roles` runs them as one, each App's installations answering for themselves, and an architect's bundle names the repositories of its whole tree where a phase role's names its issue's, so no role loses an owner another role of the pod lacks (`gitHubBundles`, `packages/daemon/internal/runtime/sandbox/relaunch.go`).
-The drift check reads each role's projection against the directories of the issue's own repository that both role Apps' bundles hold (`appauth.GitHubDirs`), and compares one way, so a directory of a further repository of the claim is never what a pod is replaced for.
-A repository of a new owner that a claim records after the pod's creation — a pull request linked on the issue in another account's repository, or a child of the architect's tree on another account — is in that role's Secret from the next refresh and in no pod: the pod keeps running without that owner's directory, it opens no update round, and the issue's next pod, made after the pod's idle release, projects the new owner's directory ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A pod projects the directories its role bundles held at creation.
+A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
+The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
-A repository the claim gains under an owner the pod already projects is no drift either: the pod keeps running, and the refresh writes that owner's directory a token that names the new repository too, within the refresher's minute.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
-An install gives a role a directory only where a repository of the role's claim is of the account.
-An account that installs the implement App gets a directory with that App's write token in the Secret of each role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) and whose claim names a repository of the account, from the next bundle the daemon builds, and an install of the review App gives each other such role's Secret that App's token the same way, and the controller's its read-only one where a live issue of the project is on a repository of the account.
-Once a live issue of the project is on a repository of the account, the account's name joins the owners that each later launch of that App's roles is told in its `Legion addressing` line.
-An issue pod keeps running without the account's directory, as said above, and until that pod ends, at its idle release for one, the new directory is in its roles' Secrets and in no pod.
-The controller's pod runs the review App alone and no round covers it: after the review App's install on an account a live issue's repository is of, it is replaced at its next launch.
+An install gives the roles of that App its token for the account, and the controller gets the review App's read-only token.
+The account joins the owners later launches are told in their addressing.
+An issue pod that lacks the account's projected directory keeps running until replaced; the controller's pod picks up its new directory at its next launch.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the account, and a running pod keeps the directory, whose token the refresh writes no more.
 The one exception is the account that holds the role's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for that role succeeds and the refresh keeps writing the role's Secret, that directory holding a token GitHub would no longer mint.
@@ -391,7 +387,7 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | variable | value | renderer |
 | :--- | :--- | :--- |
 | `PATH` | `/opt/legion/bin` first, then the image's own | `podPath`, `manifest.go` |
-| `GH_CONFIG_DIR` | `/var/run/legion/gh/<owner>`, the issue's repository's owner's directory in the role's gh bundle, whose token names the claim's repositories of that owner | `ghAgentEnv`, `podkind.go` |
+| `GH_CONFIG_DIR` | `/var/run/legion/gh/<owner>`, the issue's repository's owner's directory in the role's gh bundle | `ghAgentEnv`, `podkind.go` |
 | `LEGION_GRANT_FILE` | the runtime sets it in no container: the `legion` tool mints the grants for its own daemon calls in-process | — |
 | `LEGION_STATE_DIR` | `/var/run/legion/state` | `StateDir`, `names.go`; `manifest.go` |
 | `LEGION_CREDENTIAL_HELPER` | the runtime sets it in no container | — |
@@ -409,7 +405,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 `<owner>`, `<repo>`, `<key-lower>` and `<generation>` are the pod's own:
 the owner and repository of the issue's repository, the issue key in lower case, and the role's generation counter.
 The daemon-launched controller's container differs:
-of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout (`controllerPod.agentEnv`, `podkind.go`), and none of the reviewer's three, and its `GH_CONFIG_DIR` is its bundle's first owner's directory, because its launch names no repository: the default is then the bundle's first directory, sorted, which is usually an owner the review App is installed on whose lease the mint answered for, though a configured rename also puts the pair's `from` owner in the bundle as an alias directory, and such a name can sort first and be taken, and the bundle is one read-only directory per owner that App is installed on that a repository of the project's live issues is of, its token naming those repositories, with no directory for a repository (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
+of these sixteen names its agent carries no `LEGION_WORKSPACE`, because it is told no tree, issue or checkout.
+Its `GH_CONFIG_DIR` is the first directory of its read-only bundle, sorted, including any configured rename alias (`appauth.ControllerCredential` and `bundleDefault`, `credential.go`);
 [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller) has the rest of it.
 
 The token behind `DISPATCH_TOKEN_FILE` is the daemon's own, not the role's.
@@ -449,7 +446,7 @@ What the broker can already issue is [The Dispatch identity the broker can issue
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and Dispatch already accepts one, as that section says.
 
 Every role is told `LEGION_GH_OWNERS_DIR=/var/run/legion/gh`, the bundle's root (its own, bound there in its namespaces), `GH_CONFIG_DIR` at the issue's repository's owner's directory under it (the table above), and `LEGION_GH_PATH=/usr/local/bin/gh`, the image's real gh.
-The root holds at most one directory per owner account that a repository of the role's claim is of and that the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and two files of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files), and `prepush-repositories.txt`, the deployment's trusted list (below).
+The root holds at most one directory per owner account the role's App is installed on, since an owner other than the one the issue's repository routes to whose lease GitHub definitively refuses (its installation suspended, granted none of the role's permissions, or the permissions refused) gets none, while a refusal of that owner's lease fails the whole bundle (`mintBundle` and `leaveOutReason`, `internal/appauth/credential.go`), and two files of its own: `renames.txt`, the configured renames the project's pairs resolve to, which both wrappers route a moved repository by and read from there and from nowhere else (`ghconfig.PairsFile`; the role Secret's `github-renames` key, projected like the gh files), and `prepush-repositories.txt`, the deployment's trusted list (below).
 
 `prepush-repositories.txt` is `prepush_repositories` of the daemon's `legion.yaml`: the repositories a push from the pod runs the push step for, one URL a line (`ghconfig.PrepushRepositoriesFile`; the role Secret's `prepush-repositories` key, projected like the gh files).
 With no key the list is empty, as `prepush_repositories: []` is, so no repository is trusted and no push runs the push step.
@@ -535,7 +532,8 @@ Set `exchange_audience` only as [Operator configuration](operator-configuration.
 The worker image's Oh My Pi must also take `--session-id`, as the Oh My Pi that this release's `.omp-pin` names does.
 The daemon already holds each session id to the claim of its project that first recorded it (t-e-54) and registers no session another of its claims holds.
 That closes a direct mint only: the roles of one issue are no boundary against code a sibling plants in another role's process, which then runs with that role's key as it runs with that role's tokens ([Trust model](trust-model-the-provisioning-token.md#trust-model-the-provisioning-token) lists what a plant reaches).
-Through the helper, every git a role runs, the setup command's ([Configuration](configuration.md#configuration)) and an agent's own clone of another repository included, answers `https://github.com/<owner>/…` from the role's own files when `<owner>` is an owner the role's gh files hold a directory for, an owner of a repository of its claim, and GitHub takes that token only for the claim's repositories it names;
+Through the helper, every git a role runs uses the role's own token for an owner its gh bundle holds.
+That token reaches the repositories the owner's installation holds;
 git in the issue clone asks the same helper it asked before, and every other host is left to the configuration files.
 The `legion` in the helper resolves on the PATH of whichever process runs git.
 `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set to the empty string, which gh ignores, so no value the image or an operator's rc file leaves in the environment outranks the files.
@@ -753,6 +751,64 @@ Its launcher's command then adds `--microvm`, and, where the deployment sets `ru
 
 The image probe runs as a Sandbox of its own, `legion-probe-<project>-<digest12>`, with `shutdownPolicy: Delete`, its one container carrying the probe's own fixed reservation
 — 500m and 1Gi, over a 5Gi disk bound and a 1Gi disk request (`probeReservation`, `internal/daemon/kubernetes.go`), none of an issue pod's, since `legion probe-image` starts one Oh My Pi at a time and runs no lane, and a probe sized as an issue pod could keep the daemon from booting on a full pool ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes), [Issue sizing](issue-sizing-one-reservation-per-pod.md#issue-sizing-one-reservation-per-pod)).
+
+## The gateway-class mark
+
+Legion marks pods that qualify for the model gateway's high priority class with the pod-template label `legion.dev/gateway-class: high`, fenced by the decimal counter annotation `legion.dev/gateway-class-seq` (`labelGatewayClass`, `gatewayClassSeqAnnotation`, `internal/runtime/sandbox/names.go`).
+
+**Which pods carry the label.**
+
+- Each project's controller pod (`controller: daemon`) always carries `legion.dev/gateway-class: high`, under gVisor and in a microVM alike.
+
+- Each issue pod carries `legion.dev/gateway-class: high` while this daemon's record of its issue resolves to P0, own or inherited (`record.Issue.StartsNow`, `internal/record/priority.go`): Dispatch's resolved priority where Dispatch sent one, else the issue's own priority.
+  A present `resolved_priority: null` is no priority and is not high.
+  When the issue no longer resolves to P0, the daemon removes the label so the pod carries no label of that key.
+  An issue with no record of this daemon's project — such as an operator's spawn or a key another project records — carries no label of that key.
+
+- No other pod of the daemon, such as a repository cache pod or the image probe pod, carries `legion.dev/gateway-class`.
+  If one is labelled out of band, the daemon's boot removes the label and counter annotation in place.
+
+**Pod template alone, updated in place.**
+Both `legion.dev/gateway-class` and `legion.dev/gateway-class-seq` sit on `spec.podTemplate.metadata` alone (`podTemplate`, `manifest.go`), never on the Sandbox's own labels or annotations, its Secrets or any volume claim template.
+Agent Sandbox copies pod-template labels and annotations onto the running pod in place and removes them when they leave the template, so every mark update happens in place without replacing any pod, Sandbox or volume and without restarting any container.
+No reading of drift reads either key ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+
+**When the mark changes.**
+The daemon keeps the mark in step in three places:
+
+- At each pod start, before the Sandbox is set `Running`, so the pod is created with the mark the record holds at the launch's last read of the record before that write.
+
+- Within 30 seconds of each change of an issue record's resolved priority — including inherited-only priority changes — on its own outbox lane (`gateway_class`, `LaneGatewayClass`), which waits behind no lifecycle work or project pause and starts before the boot's listing, so a change the listing itself commits is written while the rest of the listing runs.
+
+- Within 2 minutes of each daemon start (`/readyz` 200), when the boot lists the project's Sandboxes through the API server and queues a write for every difference, including pods an earlier release started, out-of-band template edits and marked Sandboxes with no record.
+
+**The fencing counter (`legion.dev/gateway-class-seq`).**
+Every issue pod template and controller pod template the daemon writes carries `legion.dev/gateway-class-seq` as a decimal integer:
+`1` or more for a recorded issue (`issues.gateway_class_seq`, monotonic per record), `0` for an issue Sandbox that maps to no record of this project, and the running daemon's boot id (`RecordBoot` / `RecordWorkflowBoot`) for the controller's pod so each boot writes a higher counter than any earlier boot.
+A template with no such annotation (a pod an earlier release made) reads as `-1`, below every counter a daemon write carries.
+Every patch tests the Sandbox's UID and the counter it read (or `resourceVersion` when the template carries no counter), so a write from an older read never overwrites a newer mark.
+The record's counter rises on each class change (`PutStanding`) and whenever a writer sees a template whose counter is above the record's or whose label disagrees with the record at the same counter (`RaiseGatewayClass`), such as an out-of-band edit or a template counter kept across a rollback and roll forward.
+For a Sandbox with no record that carries the label, the writer removes the label and the counter annotation together, testing UID, counter where present and `resourceVersion`.
+The annotation is internal to the daemon's fencing and appears in no daemon API answer or contract.
+
+**Pods are never patched directly.**
+The daemon's Role grants `get`, `list` and `watch` on pods and no `patch` ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)), so the daemon patches only Sandbox pod templates and relies on Agent Sandbox to copy template labels onto pods.
+At each start, the boot also lists the project's pods and logs one warning line (`sandbox runtime: a pod's gateway-class label differs from its Sandbox template's; the daemon writes no pod, and Agent Sandbox copies the template's label onto it`) for any pod whose own `legion.dev/gateway-class` label differs from its Sandbox template's, naming the pod, its Sandbox and both labels, without writing to the pod.
+
+**Removing the marks at a rollback.**
+An earlier daemon does not keep the gateway-class mark.
+To remove `legion.dev/gateway-class` and `legion.dev/gateway-class-seq` in place from every Sandbox pod template of a project with no pod replacement, run one merge patch per Sandbox setting both keys to `null`:
+
+```sh
+kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>' -o name |
+while read -r name; do
+  kubectl -n <namespace> patch "$name" --type merge -p '{"spec":{"podTemplate":{"metadata":{"labels":{"legion.dev/gateway-class":null},"annotations":{"legion.dev/gateway-class-seq":null}}}}}'
+done
+```
+
+A roll forward puts the marks back at its boot without needing any manual step.
+Where templates kept their counters across a rollback and roll forward (so every record starts at `1` again, below those kept counters), the boot queues a write for each such Sandbox whose run raises the record's counter past the template's so the mark follows the record again.
+To roll back the store migration as well, run the way back in the last paragraph of the header of `packages/daemon/internal/store/migrations/20261204093820_gateway_class.up.sql` in its place among [the ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), with every daemon of the database stopped ([Rolling back the release that marks controller and P0 issue pods for the model gateway](../rollbacks/20261204093820_gateway_class.md#rolling-back-the-release-that-marks-controller-and-p0-issue-pods-for-the-model-gateway)).
 
 ## Provision step times
 

@@ -182,8 +182,10 @@ func sessionConsumerCalls() []string {
 }
 
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
-// (listenerGrant), then the session consumers' calls (sessionConsumerCalls). Last come the session
-// consumers' selection bucket's leader read and key writes (KVRecordStore of
+// (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
+// generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
+// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls).
+// Last come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates. ListenerHost, WebhookListener and WebhookListenerHost hold these calls too.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
@@ -195,6 +197,7 @@ func sessionConsumerCalls() []string {
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	return grant
@@ -336,6 +339,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // rewrites the sentinel; an edge listener's sweep does not (cmd/listener's sessionConsumerSweep).
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
+// Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
+// so it retires no merge-state record.
 //
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
@@ -406,8 +411,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     notification stream's own consumers.
 //   - Today's agent, relay and resume subjects name no project, so it can publish on any
 //     session's, and a consumer on any filter reads any stored message.
-//   - Its KV calls write every record of the seven buckets of bus.ListenerBuckets: interests,
-//     roles, sessions, known sessions, Legion agents, CI state and DPoP proofs. Its selection
+//   - Its KV calls write every record of the eight buckets of bus.ListenerBuckets: interests,
+//     roles, sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. Its selection
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode: no reach past the consumer
 //     calls above, which already create, update and delete any session's consumer.
@@ -430,6 +435,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
+	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")

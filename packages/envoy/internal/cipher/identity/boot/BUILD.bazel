@@ -39,6 +39,7 @@ go_test(
         "open_test.go",
         "person_pods_test.go",
         "refusal_text_test.go",
+        "servicebindings_test.go",
         "stored_principals_test.go",
     ],
     # BOUNDARY runs in boot_boundary_test below.

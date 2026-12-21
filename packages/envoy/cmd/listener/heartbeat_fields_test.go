@@ -156,6 +156,7 @@ func fieldsRowConsumer(t *testing.T) {
 		stored func(session.SessionEntry) bool
 	}{
 		"host":            {"fields-host-2", func(e session.SessionEntry) bool { return e.Host == "fields-host-2" }},
+		"machine_label":   {"fields-machine-2", func(e session.SessionEntry) bool { return e.MachineLabel == "fields-machine-2" }},
 		"tmux_place":      {place("%2"), func(e session.SessionEntry) bool { return e.TmuxPlace != nil && e.TmuxPlace.PaneID == "%2" }},
 		"self_subscribed": {false, func(e session.SessionEntry) bool { return !e.SelfSubscribed }},
 		"plugin":          {"@example/fields-plugin", func(e session.SessionEntry) bool { return e.Plugin == "@example/fields-plugin" }},

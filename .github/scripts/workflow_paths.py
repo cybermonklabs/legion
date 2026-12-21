@@ -10,9 +10,11 @@ what a Docker build's context holds: a `.dockerignore` read
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
-check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
-check, running
-`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
+check-image-trigger-paths.sh, check-image-build-inputs.sh and check-go-work-sum.sh import it from
+the repository they check, running
+`PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3` from
+that repository's root, which keeps the caller's PYTHONPATH, where a Bazel target's declared
+PyYAML is (bazel/tools/defs.bzl).
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
 script leads back to.
 """

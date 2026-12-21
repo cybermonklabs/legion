@@ -7,12 +7,16 @@
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
 # list warning on a pull request's event and a review's and failing on the merge queue's, a
 # push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the packed Pi plugins' audited upstream
-# matches (six compound-engineering files in Pi Legion's tree, copied from the installed package,
-# and the NATS client's 62 compiled bytes in Pi Envoy's bundle) passing only as audited, while a
-# changed byte, a copy elsewhere, another match, a term, another rule and a path are refused; and
-# a pull request's text through check-pr-text.sh, a stranger's login never printed.
+# committed rules on every event and refusing a list it was handed; a terms run
+# (PRIVATE_NAME_RULES=terms) applying the list alone, refusing an empty list on every event and a
+# public-only run; a scan of another tree (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the
+# packed Pi plugins' audited upstream matches (six compound-engineering files in Pi Legion's tree,
+# copied from the installed package, and the NATS client's 62 compiled bytes in Pi Envoy's bundle)
+# passing only as audited, while a changed byte, a copy elsewhere, another match, a term, another
+# rule and a path are refused; a pull request's text through check-pr-text.sh, list-only
+# (PR_TEXT_LIST_ONLY=yes) too, a stranger's login never printed; and private-names-text-rules.sh,
+# which chooses whether private-names.yaml's text step is list-only, over local repositories and a
+# stand-in gh.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
@@ -854,6 +858,71 @@ run_check_as merge_group - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
+# run_list_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_RULES=terms, as
+# check-pr-text.sh runs the check in private-names.yaml's text step on an edit of a pull request's
+# title or body.
+run_list_only() {
+  export PRIVATE_NAME_RULES=terms
+  run_check_as "$@"
+  unset PRIVATE_NAME_RULES
+}
+list_only_unset='^::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or empty'
+
+echo "case: a terms run applies the deployment's list alone"
+root=$(fixture terms-list-only)
+{
+  printf 'the %s repository\n' "$repo"
+  printf 'As %s Labs found.\n' "$company_proper"
+  printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix"
+} > "$root/docs/notes.md"
+mkdir -p "$root/docs/$key-7"
+printf 'clean text\n' > "$root/docs/$key-7/runbook.md"
+git -C "$root" add docs
+run_list_only pull_request_target "$planted_terms" "$root"
+check "the rules this script spells are not applied: a tree only they refuse passes" "$(is "$status" 0)"
+check "reports no finding" "$(is "$(contains "$out" 'finding(s)')" false)"
+check "says how many terms it read" "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$')"
+printf 'Ask the %s team.\n' "${planted^}" >> "$root/docs/notes.md"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "a term in the same tree: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:4: names a term')"
+check "names no line or path of the rules this script spells" \
+  "$(is "$(contains "$out" 'names the private deployment repository'):$(contains "$out" 'names the company'):$(contains "$out" 'names a private internal host')" false:false:false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+
+echo "case: a terms run with no list fails with exit 2 on every event, before it scans"
+root=$(fixture terms-list-only-unset)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+for event in pull_request_target pull_request -; do
+  run_list_only "$event" - "$root"
+  check "${event/#-/no event}, unset: exits 2" "$(is "$status" 2)"
+  check "${event/#-/no event}, unset: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+done
+run_list_only pull_request "" "$root"
+check "an empty list: exits 2" "$(is "$status" 2)"
+run_list_only pull_request "$(printf '\n \n\t')" "$root"
+check "a list of blank lines: exits 2" "$(is "$status" 2)"
+check "and scans nothing" "$(is "$(contains "$out" 'finding(s)\|no file or path names')" false)"
+
+echo "case: a terms run refuses PRIVATE_NAME_PUBLIC_ONLY=yes, before it scans, and prints no term"
+root=$(fixture terms-list-only-public)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+run_list_only merge_group - "$root"
+check "public-only with no list: exits 2" "$(is "$status" 2)"
+check "says the two modes exclude each other" \
+  "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes')"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "public-only with the list: exits 2" "$(is "$status" 2)"
+check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+unset PRIVATE_NAME_PUBLIC_ONLY
+export PRIVATE_NAME_RULES=some
+run_check_as pull_request_target "$planted_terms" "$root"
+unset PRIVATE_NAME_RULES
+check "PRIVATE_NAME_RULES other than all or terms: exits 2" "$(is "$status" 2)"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all or terms')"
+
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
 # private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
@@ -952,6 +1021,188 @@ GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
 check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
+
+echo "case: a pull request's text in a list-only run: the list alone, no title rule, and its receipt"
+list_only_body=$(printf 'As %s Labs found.\nRefs LEGION-7' "$company_proper")
+write_pr_text "Keep the inbox order" "$list_only_body" "fix: keep the order" "fix/$key-7"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a title that is no conventional commit subject, and a body and branch only the rules the script spells refuse, pass" \
+  "$(is "$status" 0)"
+check "says nothing of the title rule" "$(is "$(contains "$out" 'conventional commit subject')" false)"
+check "names no line of the rules the script spells" "$(is "$(contains "$out" 'names the')" false)"
+check "its receipt names the list-only mode, rule 4 alone, #7 at the event's head and updated_at" \
+  "$(receipt_is "$out" list-only '["4"]' 2026-12-18T09:30:00Z)"
+write_pr_text "fix(dispatch): keep the inbox order [skip ci]" "Refs LEGION-7" "fix: keep the order" "fix/$key-7"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a title holding a CI skip marker passes, the title rule being pr-title.yaml's" "$(is "$status" 0)"
+check "says nothing of the skip marker" "$(is "$(contains "$out" 'CI skip marker')" false)"
+check "its receipt names rule 4 alone" "$(receipt_is "$out" list-only '["4"]' 2026-12-18T09:30:00Z)"
+GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run over the same title fails" "$(is "$status" 1)"
+check "  naming the skip marker" "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+write_pr_text "Keep the inbox order" "$(printf '%s\nThe %s runbook says so.' "$list_only_body" "$planted")" "fix: keep the order"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY=yes run_pr_text
+check "a body naming a term fails" "$(is "$status" 1)"
+check "names the body's line" "$(contains "$out" 'body:3: names a term')"
+check "does not print the term" "$(is "$(names_planted "$out")" false)"
+clean_pr
+for event in pull_request_target pull_request; do
+  GITHUB_EVENT_NAME=$event PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+  check "$event, list-only with no list: exits 2" "$(is "$status" 2)"
+  check "$event, list-only with no list: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+done
+GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_PUBLIC_ONLY=yes PR_TEXT_LIST_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "list-only and public-only: exits 2" "$(is "$status" 2)"
+check "and reads nothing from GitHub" "$(is "$(wc -l < "$work/calls")" 0)"
+PR_TEXT_LIST_ONLY=maybe run_pr_text
+check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
+  "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
+
+echo "case: private-names.yaml's text step is list-only only where the head keeps the check's four files and GitHub runs its pull_request workflows"
+# private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
+# pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
+# case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
+# it; and a stand-in gh answers the two reads, GitHub's compare of main's commit with the head (its
+# merge_base_commit, from $rules_dir/merge-base) and the pull request's mergeable state (from
+# $rules_dir/mergeable), each refused while $rules_dir/<read>-refused exists, and logs each call.
+rules_dir="$work/text-rules"
+rules_src="$rules_dir/src"
+rules_remote="$rules_dir/remote/example/repo"
+rules_paths=(.github/workflows/pr-title.yaml .github/scripts/check-pr-text.sh .github/scripts/check-private-names.sh
+  .github/scripts/gh-read.sh)
+rules_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=Dev -c user.email=dev@example.com "$@"
+}
+mkdir -p "$rules_src" "$rules_dir/bin" "$rules_dir/remote/example"
+rules_git -C "$rules_src" init -q -b main
+for path in "${rules_paths[@]}" docs/notes.md; do
+  mkdir -p "$rules_src/${path%/*}"
+  printf '# %s as main has it\n' "$path" > "$rules_src/$path"
+done
+rules_git -C "$rules_src" add -A
+rules_git -C "$rules_src" commit -q -m "main: the check"
+rules_base=$(rules_git -C "$rules_src" rev-parse main)
+rules_git clone -q --bare "$rules_src" "$rules_remote"
+rules_git -C "$rules_remote" config uploadpack.allowFilter true
+rules_git -C "$rules_remote" config uploadpack.allowAnySHA1InWant true
+echo MERGEABLE > "$rules_dir/mergeable"
+cat > "$rules_dir/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# One line a call, a multi-line GraphQL query's newlines read as blanks.
+call="$*"
+printf '%s\n' "${call//$'\n'/ }" >> "$RULES_DIR/calls"
+filter=${!#}
+case "$1 $2" in
+  "api repos/example/repo/compare/"*)
+    [ ! -e "$RULES_DIR/compare-refused" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    jq -n --arg sha "$(< "$RULES_DIR/merge-base")" '{merge_base_commit: {sha: $sha}}' | jq -r "$filter" ;;
+  "api graphql")
+    [ ! -e "$RULES_DIR/mergeable-refused" ] || { echo "gh: Something went wrong" >&2; exit 1; }
+    jq -n --arg state "$(< "$RULES_DIR/mergeable")" '{data: {repository: {pullRequest: {mergeable: $state}}}}' |
+      jq -r "$filter" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 3 ;;
+esac
+GH
+chmod +x "$rules_dir/bin/gh"
+# rules_case <from> <message> <edit>: a head branched from <from>, with <edit> run in its tree and
+# committed with <message>, pushed beside main as refs/pull/7/head and checked out at depth 1; the
+# event names it, and the merge base the stand-in answers is git's own.
+rules_case() {
+  rules_git -C "$rules_src" checkout -q -f -B head "$1"
+  (cd "$rules_src" && eval "$3")
+  rules_git -C "$rules_src" add -A
+  rules_git -C "$rules_src" commit -q --allow-empty -m "$2"
+  rules_head=$(rules_git -C "$rules_src" rev-parse HEAD)
+  rules_git -C "$rules_src" push -q --force "$rules_remote" main HEAD:refs/pull/7/head
+  rules_git -C "$rules_src" merge-base main HEAD > "$rules_dir/merge-base"
+  jq -n --arg head "$rules_head" '{pull_request: {number: 7, head: {sha: $head}}}' > "$rules_dir/event.json"
+  rm -rf "$rules_dir/head"
+  rules_git init -q "$rules_dir/head"
+  rules_git -C "$rules_dir/head" fetch -q --depth 1 --no-tags "file://$rules_remote" refs/pull/7/head
+  rules_git -C "$rules_dir/head" checkout -q --detach FETCH_HEAD
+}
+# run_text_rules: the script as private-names.yaml's step runs it, from main's commit, over the
+# head's checkout; sets `out`, `status` and `decision`, the list_only it wrote to GITHUB_OUTPUT.
+run_text_rules() {
+  : > "$rules_dir/calls"
+  : > "$rules_dir/output"
+  set +e
+  out=$(GITHUB_EVENT_PATH="$rules_dir/event.json" GITHUB_REPOSITORY=example/repo \
+    GITHUB_SHA="$(rules_git -C "$rules_src" rev-parse main)" GITHUB_SERVER_URL="file://$rules_dir/remote" \
+    GITHUB_OUTPUT="$rules_dir/output" GH_TOKEN=stand-in RULES_DIR="$rules_dir" GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_CONFIG_NOSYSTEM=1 PATH="$rules_dir/bin:$PATH" "$script_dir/private-names-text-rules.sh" "$rules_dir/head" 2>&1)
+  status=$?
+  set -e
+  decision=$(sed -n 's/^list_only=//p' "$rules_dir/output")
+}
+rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
+run_text_rules
+check "the four files as at the merge base, mergeable, no skip annotation: list-only" "$(is "$status:$decision" 0:yes)"
+check "reads GitHub's compare of main's commit with the event's head" \
+  "$(contains "$(< "$rules_dir/calls")" "^api repos/example/repo/compare/$(rules_git -C "$rules_src" rev-parse main)\.\.\.$rules_head")"
+check "reads #7's mergeable state" "$(contains "$(< "$rules_dir/calls")" '^api graphql .*number=7')"
+check "says the text step applies the list alone" "$(contains "$out" 'the text step applies the list alone$')"
+# A stacked pull request retargeted to main and retitled in one edit.
+jq '.changes = {base: {ref: {from: "feature"}}, title: {from: "fix: the old title"}}' "$rules_dir/event.json" \
+  > "$rules_dir/event-base.json"
+mv "$rules_dir/event-base.json" "$rules_dir/event.json"
+run_text_rules
+check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
+  "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
+for path in "${rules_paths[@]}"; do
+  rules_case main "fix: change the check" "printf 'weaker\n' >> $path"
+  run_text_rules
+  check "${path##*/} changed: every rule" "$(is "$status:$decision" 0:no)"
+  check "${path##*/} changed: names it" "$(contains "$out" "changes $path against its merge base")"
+done
+rules_case main "fix: change a mode" 'chmod +x .github/scripts/gh-read.sh'
+run_text_rules
+check "gh-read.sh's mode changed, its blob the same: every rule, naming it" \
+  "$(is "$decision:$(contains "$out" 'changes .github/scripts/gh-read.sh against')" no:true)"
+# The link leads to a copy of main's own text, so only the entry, a link's, differs.
+rules_case main "fix: link the check" 'mv .github/scripts/check-pr-text.sh docs/check-pr-text.sh &&
+  ln -s ../../docs/check-pr-text.sh .github/scripts/check-pr-text.sh'
+run_text_rules
+check "check-pr-text.sh a symlink to a copy of main's text: every rule, naming it" \
+  "$(is "$decision:$(contains "$out" 'changes .github/scripts/check-pr-text.sh against')" no:true)"
+rules_case main "fix: drop the check" 'rm .github/scripts/check-private-names.sh'
+run_text_rules
+check "check-private-names.sh deleted: every rule, naming it" \
+  "$(is "$decision:$(contains "$out" 'changes .github/scripts/check-private-names.sh against')" no:true)"
+rules_git -C "$rules_src" checkout -q -f main
+printf 'a newer check\n' >> "$rules_src/.github/scripts/check-pr-text.sh"
+rules_git -C "$rules_src" commit -q -a -m "main: a newer check"
+rules_case "$rules_base" "fix: keep the order" 'printf "more\n" >> docs/notes.md'
+run_text_rules
+check "a head behind main, which changed check-pr-text.sh since, that changes none of the four: list-only" \
+  "$(is "$status:$decision" 0:yes)"
+for state in CONFLICTING UNKNOWN; do
+  echo "$state" > "$rules_dir/mergeable"
+  run_text_rules
+  check "mergeable $state: every rule, naming the state" "$(is "$decision:$(contains "$out" "reads #7 as $state")" no:true)"
+done
+echo MERGEABLE > "$rules_dir/mergeable"
+touch "$rules_dir/mergeable-refused"
+run_text_rules
+rm "$rules_dir/mergeable-refused"
+check "a mergeable read refused: every rule" "$(is "$status:$decision" 0:no)"
+rules_case main "fix: keep the order [skip ci]" 'printf "more\n" >> docs/notes.md'
+run_text_rules
+check "a head commit's [skip ci]: every rule, naming it" "$(is "$decision:$(contains "$out" 'holds \[skip ci\]')" no:true)"
+rules_case main $'fix: keep the order\n\n\nskip-checks: true' 'printf "more\n" >> docs/notes.md'
+run_text_rules
+check "a head commit's skip-checks trailer: every rule, naming it" \
+  "$(is "$decision:$(contains "$out" 'holds skip-checks: true')" no:true)"
+rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
+touch "$rules_dir/compare-refused"
+run_text_rules
+rm "$rules_dir/compare-refused"
+check "GitHub's compare refused: every rule, and nothing more is read" \
+  "$(is "$status:$decision:$(contains "$(< "$rules_dir/calls")" '^api graphql')" 0:no:false)"
+printf '%040d\n' 7 > "$rules_dir/merge-base"
+run_text_rules
+check "a merge base the fetch cannot bring: every rule, saying so" \
+  "$(is "$status:$decision:$(contains "$out" 'could not be fetched')" 0:no:true)"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it
