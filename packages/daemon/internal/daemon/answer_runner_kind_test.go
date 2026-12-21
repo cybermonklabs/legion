@@ -25,8 +25,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -68,7 +71,78 @@ func runAnswerKindDaemon(ctx context.Context, file string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	return run(ctx, cfg, log, overrides{
 		githubAPI: gh.URL, workflowTokens: idleRigAppTokens{&workflowTokenRecorder{}},
+		supervising: func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			go answerKindRules(ctx, cfg.StateDir, sup, log)
+		},
 	})
+}
+
+// answerKindRules is the fixture's way to raise the daemon's own rule resume, not an operator
+// or controller resume. Requests arrive atomically through a file in the scratch daemon pod.
+func answerKindRules(ctx context.Context, dir string, sup *supervisor, log *slog.Logger) {
+	request := filepath.Join(dir, "answer-kind-rule-request")
+	response := filepath.Join(dir, "answer-kind-rule-response")
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		raw, err := os.ReadFile(request)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			log.Error("kind rule fixture cannot read request", "err", err)
+			return
+		}
+		if err := os.Remove(request); err != nil {
+			log.Error("kind rule fixture cannot consume request", "err", err)
+			return
+		}
+		var call struct {
+			ID     string      `json:"id"`
+			Claim  claim.Token `json:"claim"`
+			Action string      `json:"action"`
+		}
+		if err := json.Unmarshal(raw, &call); err != nil {
+			log.Error("kind rule fixture cannot decode request", "err", err)
+			return
+		}
+		machine, ok := sup.Machine(call.Claim)
+		var result string
+		switch {
+		case !ok:
+			result = "unknown claim"
+		case call.Action == "suspend":
+			err = machine.Handle(ctx, supervise.RequestSuspend{Claim: call.Claim, By: supervise.SuspendedByDaemon, Reason: "answer runner Kind fixture"})
+			if errors.Is(err, supervise.ErrSuspendHeld) {
+				err = nil // The script still waits for the claim to publish suspended.
+			}
+		case call.Action == "resume":
+			err = machine.Handle(ctx, supervise.RequestRuleResume{Claim: call.Claim, Reason: "answer runner Kind fixture"})
+		default:
+			result = "unknown rule action"
+		}
+		if err != nil {
+			result = err.Error()
+		}
+		data, err := json.Marshal(map[string]string{"id": call.ID, "error": result})
+		if err != nil {
+			log.Error("kind rule fixture cannot encode response", "err", err)
+			return
+		}
+		if err := os.WriteFile(response+".tmp", data, 0o600); err != nil {
+			log.Error("kind rule fixture cannot write response", "err", err)
+			return
+		}
+		if err := os.Rename(response+".tmp", response); err != nil {
+			log.Error("kind rule fixture cannot publish response", "err", err)
+			return
+		}
+	}
 }
 
 func answerKindGitHub(stateDir string) http.Handler {
@@ -166,7 +240,7 @@ const answerKindWarm = "A27 seed turn complete."
 
 // Each answer carries its own marker. The most recent marked user message is the question,
 // not a marker that remains in the resumed session from a previous batch.
-var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after|watch|cancel|blocked)-[1-4]\b`)
+var answerKindMarker = regexp.MustCompile(`\bA27-(four|oom|after|watch|cancel|blocked|fenceprobe)-[1-4]\b`)
 
 type answerKindRequest struct {
 	Model    string `json:"model"`

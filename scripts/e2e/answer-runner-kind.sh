@@ -734,6 +734,20 @@ runner_match_exit() {
   [[ $actual_ticks != "$ticks" ]]
 }
 
+post_kind_rule() {
+  local body
+  body=$(jq -cn --arg id "$1" --arg action "$2" --arg token "$3" '{id:$id,action:$action,claim:$token}')
+  exec_in daemon sh -ec '
+    printf "%s\n" "$2" >"$1/answer-kind-rule-request.tmp"
+    mv "$1/answer-kind-rule-request.tmp" "$1/answer-kind-rule-request"
+  ' sh "$state_dir" "$body"
+}
+read_kind_rule() {
+  local id=$1 file=$2
+  exec_in daemon cat "$state_dir/answer-kind-rule-response" >"$file" 2>/dev/null &&
+    jq -e --arg id "$id" '.id == $id and (.error | type) == "string"' "$file" >/dev/null
+}
+
 if [ "$control" = 0 ]; then
   begin runner-child-before-resume
   cancel_session=${sessions[0]}
@@ -792,7 +806,9 @@ if [ "$control" = 0 ]; then
     ($exit | length) == 1 and ($launch | length) == 1 and $exit[0] < $launch[0]
   ' "$evidence/cancel-daemon.log" >/dev/null || fail 'the exact runner frame was missing or did not precede the matching worker launch'
   runner_match_exit "$cancel_child" "$cancel_ticks" || fail 'the kernel still reports the same child after resume'
-  claims suspend --claim "$cancel_token" >/dev/null
+  post_kind_rule suspend-for-oom suspend "$cancel_token"
+  await 60 'the rule to stop the resumed claim' read_kind_rule suspend-for-oom "$evidence/suspend-for-oom.json"
+  jq -e '.error == ""' "$evidence/suspend-for-oom.json" >/dev/null || fail 'the fixture suspension failed'
   await 60 'the resumed claim to stop again' four_stopped
   await 120 'the resumed session to leave the listener' registry_gone "$cancel_session"
   pass
@@ -1070,6 +1086,46 @@ if [ "$control" = 0 ]; then
   start_endpoint_watch
   await 15 'a ready endpoint in the Service watch (see endpoint-watch-errors.log)' \
     jq -ne 'any(inputs; .endpoint_ready == true)' "$endpoint_events" >/dev/null
+
+  oom_child=$(exec_in runner cat "$answer_volume/oom-child")
+  [[ $oom_child =~ ^[1-9][0-9]*$ ]] || fail 'the OOM fixture did not identify its actual child'
+  read -r oom_child_state oom_child_ticks <<<"$(runner_child_stat "$oom_child")"
+  [[ $oom_child_state =~ ^[A-Za-z]$ && $oom_child_ticks =~ ^[1-9][0-9]*$ ]] ||
+    fail 'the OOM child has no kernel start identity'
+  exec_in runner sh -ec 'kill -STOP "$1"' sh "$oom_child"
+  k logs "$pod" -c daemon >"$evidence/before-oom-cancel.log"
+  oom_cancel_offset=$(wc -l <"$evidence/before-oom-cancel.log")
+  post_kind_rule oom-resume resume "$cancel_token"
+  oom_cancel_pending() {
+    k logs "$pod" -c daemon | tail -n "+$((oom_cancel_offset + 1))" >"$evidence/oom-cancel.log" &&
+      jq -es --arg s "$cancel_session" 'any(.[]; .msg == "answers: stopping runner child" and .session == $s)' \
+        "$evidence/oom-cancel.log" >/dev/null
+  }
+  await 15 'the actual OOM claim to request cancellation by rule' oom_cancel_pending
+
+  # Freeze the runner's own PID in the node namespace before triggering the kernel OOM.
+  # Its stopped child cannot exit voluntarily, and the runner cannot Wait or send a frame.
+  # This also prevents the userspace memory watch from preempting this separate kernel leg.
+  oom_runner_id=$(pod_status | jq -er '.status.initContainerStatuses[] | select(.name == "runner") | .containerID')
+  [[ $oom_runner_id =~ ^containerd://[[:xdigit:]]+$ ]] || fail 'the live runner has no containerd identity'
+  docker exec "$kind_node" sh -ec '
+    pid=$(crictl inspect -o go-template --template "{{.info.pid}}" "$1")
+    case $pid in ""|*[!0-9]*|0|1) exit 1;; esac
+    kill -STOP "$pid"
+    n=0
+    while :; do
+      IFS= read -r line <"/proc/$pid/stat"
+      state=${line##*) }
+      [ "${state%% *}" != T ] || break
+      n=$((n + 1))
+      [ "$n" -lt 50 ] || exit 1
+      sleep .02
+    done
+    printf "%s %s\n" "$1" "$pid"
+  ' sh "${oom_runner_id#containerd://}" >"$evidence/oom-frozen-runner.txt"
+  [ "$(runner_child_stat "$oom_child")" = "T $oom_child_ticks" ] ||
+    fail 'the exact OOM child was not still held when the runner was frozen'
+  printf '%s %s %s\n' "$cancel_token" "$oom_child" "$oom_child_ticks" >"$evidence/oom-held-child.txt"
 fi
 note "triggering cgroup OOM in $target: Python touches each page of anonymous mappings up to 5Gi"
 # Keep the pressure bounded. Use the same command with and without the sidecar.
@@ -1155,6 +1211,9 @@ report_service_ready
 pass
 
 begin faults-and-controller
+await 60 'the in-flight rule resume to fail for missing exit evidence' read_kind_rule oom-resume "$evidence/oom-resume.json"
+jq -e '.error | contains("the answer runner did not prove its Oh My Pi child exited")' "$evidence/oom-resume.json" >/dev/null ||
+  fail 'the control did not lose the runner frame during an actual cancellation'
 await 60 'the four original questions passed to the controller' \
   inspect_controller oom 4 "$evidence/daemon-state.json" runner_exit_unknown
 for token in "${tokens[@]}"; do
@@ -1175,6 +1234,7 @@ after_claim_state() {
     'any(.claims[]; .issue == $issue and .state == $state and .pending == null and (.session | length > 0))' >/dev/null
 }
 after_sessions=()
+after_tokens=()
 for n in 1 2; do
   after_issue=$(dispatch_human POST issues "{\"project\":\"A27\",\"title\":\"Unrelated recovery session $n\",\"force\":true}" | jq -er .key)
   prepare_workspace "$after_issue"
@@ -1185,6 +1245,7 @@ for n in 1 2; do
   after_token=$(jq -er .token <<<"$after_row")
   after_session=$(jq -er .session <<<"$after_row")
   after_sessions+=("$after_session")
+  after_tokens+=("$after_token")
   printf '%s\t%s\n' "$after_token" "$after_session" >>"$evidence/unrelated-claims.tsv"
   claims suspend --claim "$after_token" >/dev/null
   await 60 'the unrelated claim to stop' after_claim_state "$after_issue" suspended
@@ -1214,6 +1275,11 @@ if claims resume --claim "$uncertain_token" >"$evidence/fenced-restart-resume.ou
 fi
 grep -Fq 'the answer runner did not prove its Oh My Pi child exited' "$evidence/fenced-restart-resume.err" ||
   fail "resume failed for a reason other than the persisted fence on $uncertain_token"
+post_kind_rule fenced-after-restart resume "$uncertain_token"
+await 30 'the daemon rule to refuse the fenced claim after restart' \
+  read_kind_rule fenced-after-restart "$evidence/fenced-rule-after-restart.json"
+jq -e '.error | contains("the answer runner did not prove its Oh My Pi child exited")' "$evidence/fenced-rule-after-restart.json" >/dev/null ||
+  fail 'the automatic decision did not reach the persisted fence'
 claim_rows | jq -e --arg token "$uncertain_token" --arg session "$uncertain_session" \
   'any(.claims[]; .token == $token and .session == $session and .state == "suspended")' >/dev/null ||
   fail "the uncertain claim $uncertain_token did not stay stopped"
@@ -1247,6 +1313,55 @@ for n in {1..4}; do
     "$evidence/replies.json" >/dev/null || fail "$id posted a reply before or after the controller received it"
 done
 note 'each killed answer went only to the controller; both unrelated claims answered after daemon restart'
+pass
+
+begin negative-control-blanket-fence
+# Plant exactly one extra reservation of the same type in the disposable PostgreSQL store.
+# The first unrelated claim must pass its new question on without a model call; the second
+# supplies the live positive control in the same batch, against the real daemon and runner.
+pg_exec -d legion -qAt -v "source=$uncertain_token" -v "target=${after_tokens[0]}" <<'SQL' >"$evidence/blanket-fence-injected.txt"
+INSERT INTO answer_runner_writes (claim_token)
+SELECT :'target' FROM answer_runner_writes WHERE claim_token = :'source'
+RETURNING claim_token;
+SQL
+[[ $(<"$evidence/blanket-fence-injected.txt") == "${after_tokens[0]}" ]] || fail 'did not plant the extra fence'
+ask_batch fenceprobe 2
+await 60 'the unrelated but fenced question to pass on' \
+  inspect_controller fenceprobe 1 "$evidence/blanket-fence-controller.json" runner_exit_unknown
+assert_reply A27-fenceprobe-2 'Answered A27-fenceprobe-2'
+request "$model/calls" >"$evidence/blanket-fence-calls.json"
+jq -e 'has("A27-fenceprobe-1") | not' "$evidence/blanket-fence-calls.json" >/dev/null ||
+  fail 'the extra fence did not block the unrelated model call'
+pg_exec -d legion -qAt -v "target=${after_tokens[0]}" <<'SQL' >"$evidence/blanket-fence-removed.txt"
+DELETE FROM answer_runner_writes WHERE claim_token = :'target' RETURNING claim_token;
+SQL
+[[ $(<"$evidence/blanket-fence-removed.txt") == "${after_tokens[0]}" ]] || fail 'did not remove the injected fence'
+pass
+
+begin negative-control-auto-resume
+# Last, deliberately bypass only the real unresolved claim's reservation. Repeat the same
+# automatic event that was refused above, and require an actual launch of its recorded session.
+pg_exec -d legion -qAt -v "target=$uncertain_token" <<'SQL' >"$evidence/auto-resume-fence-removed.txt"
+DELETE FROM answer_runner_writes WHERE claim_token = :'target' RETURNING claim_token;
+SQL
+[[ $(<"$evidence/auto-resume-fence-removed.txt") == "$uncertain_token" ]] || fail 'did not bypass the exact persisted fence'
+k logs "$pod" -c daemon >"$evidence/auto-resume-before.log"
+auto_resume_offset=$(wc -l <"$evidence/auto-resume-before.log")
+post_kind_rule bypass-fence resume "$uncertain_token"
+await 60 'the same automatic decision to pass with its reservation bypassed' \
+  read_kind_rule bypass-fence "$evidence/auto-resume-result.json"
+jq -e '.error == ""' "$evidence/auto-resume-result.json" >/dev/null ||
+  fail 'the automatic event encountered a different refusal'
+auto_resume_launched() {
+  k logs "$pod" -c daemon | tail -n "+$((auto_resume_offset + 1))" >"$evidence/auto-resume-daemon.log" &&
+    jq -es --arg c "$uncertain_token" \
+      'any(.[]; .msg == "supervise: launched" and .claim == $c and .resumed == true)' \
+      "$evidence/auto-resume-daemon.log" >/dev/null
+}
+await 60 'an actual resume of the exact claim after bypassing its reservation' auto_resume_launched
+claim_rows | jq -e --arg token "$uncertain_token" --arg session "$uncertain_session" \
+  'any(.claims[]; .token == $token and .session == $session and .state != "suspended")' >/dev/null ||
+  fail 'the bypass control did not resume the exact recorded session'
 pass
 
 begin disk-peaks

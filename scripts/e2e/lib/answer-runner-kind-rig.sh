@@ -74,10 +74,12 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export default function (pi) {
   pi.on("before_agent_start", (event) => {
-    if (/\bA27-cancel-1\b/.test(event.prompt)) {
-      writeFileSync("/run/legion-answers/cancel-child.tmp", `${process.pid}\n`);
-      renameSync("/run/legion-answers/cancel-child.tmp", "/run/legion-answers/cancel-child");
-      return;
+    const witness = /\bA27-cancel-1\b/.test(event.prompt) ? "cancel" :
+      /\bA27-oom-1\b/.test(event.prompt) ? "oom" : "";
+    if (witness) {
+      const file = `/run/legion-answers/${witness}-child`;
+      writeFileSync(`${file}.tmp`, `${process.pid}\n`);
+      renameSync(`${file}.tmp`, file);
     }
     if (!/\bA27-watch-1\b/.test(event.prompt)) return;
     const root = "/run/legion-answers";
