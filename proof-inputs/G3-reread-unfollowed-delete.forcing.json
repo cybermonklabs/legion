@@ -1,0 +1,3 @@
+{
+  "internal/kvwatch/kvwatch.go": "G3-reread-unfollowed-delete--kvwatch.go.patch"
+}

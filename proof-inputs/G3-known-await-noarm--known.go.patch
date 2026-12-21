@@ -1,0 +1,35 @@
+--- a/internal/session/known.go
++++ b/internal/session/known.go
+@@ -1,6 +1,7 @@
+ package session
+ 
+ import (
++	"os"
+ 	"bytes"
+ 	"cmp"
+ 	"context"
+@@ -22,6 +23,14 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ )
++
++// forcingG3Once prints the G3-known-await-noarm forcing's marker once, the first time the forcing
++// runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-known-await-noarm") })
++}
+ 
+ // KnownSessionRetention is how long a session stays known after the last write of its record: a
+ // registration, an interest change, a clean stop, or the sweep's touch of the record of a session
+@@ -736,7 +745,8 @@
+ 		// of it. The retry went on without this wait and may have retired before the watch ended,
+ 		// so a watch that ended arms it again, and its next attempt moves the watcher that ended
+ 		// (attemptRepair); after a stop it arms nothing (armRepair).
+-		s.armRepair(s.retryFirst)
++		// G3-known-await-noarm: a watch that ended before its first read arms no retry.
++		forcingG3Fired()
+ 		return
+ 	}
+ 	s.logger().Info("the known-session bucket is open; this listener writes and reads the 30-day records from now on",

@@ -1,0 +1,42 @@
+--- a/nats.go
++++ b/nats.go
+@@ -658,4 +658,7 @@
+ 	Statistics
+ 	mu sync.RWMutex
++	// forcingKnownReconnect gates this connection's first error processing for
++	// F-known-reconnect. It is taken before nc.mu and never while nc.mu is held.
++	forcingKnownReconnect sync.Once
+ 	// Opts holds the configuration of the Conn.
+ 	// Modifying the configuration of a running Conn is a race.
+@@ -3648,7 +3651,31 @@
++// F-known-reconnect (forced-run.sh): forcingKnownReconnectStarted is closed when the
++// test's own wait for RECONNECTING begins (testwait's overlay calls
++// ForcingKnownReconnectWaitStarted), and forcingKnownReconnectFired prints the marker once.
++var (
++	forcingKnownReconnectStarted = make(chan struct{})
++	forcingKnownReconnectStart   sync.Once
++	forcingKnownReconnectFired   sync.Once
++)
++
++// ForcingKnownReconnectWaitStarted opens the F-known-reconnect latch. It exists only
++// in the forcing's private copy of this module.
++func ForcingKnownReconnectWaitStarted() {
++	forcingKnownReconnectStart.Do(func() { close(forcingKnownReconnectStarted) })
++}
++
+ // processOpErr handles errors from reading or parsing the protocol.
+ // The lock should not be held entering this function. If forceReconnect
+ // is true, the first reconnect attempt will bypass the configured
+ // ReconnectWait; subsequent attempts still obey the normal backoff.
+ func (nc *Conn) processOpErr(err error, forceReconnect bool) bool {
++	// Every caller enters unlocked, so nothing here holds nc.mu: Status and IsConnected read the
++	// unchanged status, CONNECTED, until the real changeConnStatus(RECONNECTING) below runs.
++	if nc.Opts.Name == "TestAKnownBucketOpenWhileNATSReconnectsFailsByName" {
++		nc.forcingKnownReconnect.Do(func() {
++			<-forcingKnownReconnectStarted
++			forcingKnownReconnectFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: F-known-reconnect") })
++			time.Sleep(11 * time.Second)
++		})
++	}
+ 	nc.mu.Lock()
+ 	defer nc.mu.Unlock()

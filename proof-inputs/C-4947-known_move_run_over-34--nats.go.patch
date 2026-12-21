@@ -1,0 +1,42 @@
+--- a/nats.go
++++ b/nats.go
+@@ -658,4 +658,7 @@
+ 	Statistics
+ 	mu sync.RWMutex
++	// forcingKnownMoveRunOver gates this connection's first error processing for
++	// C-4947-known_move_run_over-34. It is taken before nc.mu and never while nc.mu is held.
++	forcingKnownMoveRunOver sync.Once
+ 	// Opts holds the configuration of the Conn.
+ 	// Modifying the configuration of a running Conn is a race.
+@@ -3648,7 +3651,31 @@
++// C-4947-known_move_run_over-34 (forced-run.sh): forcingKnownMoveRunOverStarted is closed when the
++// reconnecting subtest's own wait for RECONNECTING begins (testwait's overlay calls
++// ForcingKnownMoveRunOverWaitStarted), and forcingKnownMoveRunOverFired prints the marker once.
++var (
++	forcingKnownMoveRunOverStarted = make(chan struct{})
++	forcingKnownMoveRunOverStart   sync.Once
++	forcingKnownMoveRunOverFired   sync.Once
++)
++
++// ForcingKnownMoveRunOverWaitStarted opens the C-4947-known_move_run_over-34 latch. It exists only
++// in the forcing's private copy of this module.
++func ForcingKnownMoveRunOverWaitStarted() {
++	forcingKnownMoveRunOverStart.Do(func() { close(forcingKnownMoveRunOverStarted) })
++}
++
+ // processOpErr handles errors from reading or parsing the protocol.
+ // The lock should not be held entering this function. If forceReconnect
+ // is true, the first reconnect attempt will bypass the configured
+ // ReconnectWait; subsequent attempts still obey the normal backoff.
+ func (nc *Conn) processOpErr(err error, forceReconnect bool) bool {
++	// Every caller enters unlocked, so nothing here holds nc.mu: Status and IsConnected read the
++	// unchanged status, CONNECTED, until the real changeConnStatus(RECONNECTING) below runs.
++	if nc.Opts.Name == "TestAMoveWhoseRunIsOverArmsNoRetry/the_connection_is_reconnecting_and_the_context_is_live" {
++		nc.forcingKnownMoveRunOver.Do(func() {
++			<-forcingKnownMoveRunOverStarted
++			forcingKnownMoveRunOverFired.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-known_move_run_over-34") })
++			time.Sleep(11 * time.Second)
++		})
++	}
+ 	nc.mu.Lock()
+ 	defer nc.mu.Unlock()

@@ -1,0 +1,38 @@
+--- a/internal/session/delete.go
++++ b/internal/session/delete.go
+@@ -9,8 +9,11 @@
+ import (
+ 	"context"
+ 	"errors"
++	"flag"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -167,6 +170,8 @@
+ // leader holds the stopping instance's own entry; or an entry a heartbeat replaced, whose
+ // revision the bucket refuses at every attempt that reads the copy again. A keep the leader's
+ // record confirms is answered; a record the leader's read admits is deleted at its revision.
++var forcingReplicatedDeletes int
++
+ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
+ 	// The handle and the fence are read together before the bucket calls, as Delete reads them:
+ 	// the fence is the bucket's this handle reaches only when the read under way began in its
+@@ -231,6 +236,14 @@
+ 			return kept, nil
+ 		}
+ 		deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
++			if run := flag.Lookup("test.run"); run != nil && run.Value.String() == "^TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace$" && sessionID == "ses_replicated_delete_if" {
++				forcingReplicatedDeletes++
++				if forcingReplicatedDeletes == 2 {
++					fmt.Fprintln(os.Stderr, "FORCING FIRED: P-replicated-input-ttl")
++					time.Sleep(15 * time.Second)
++					return revision, nil
++				}
++			}
+ 			return kv.DeleteAt(ctx, sessionID, revision)
+ 		})
+ 		if !answered {

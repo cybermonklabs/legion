@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "I3-362-START-NEW-A--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-362-START-NEW-A--response-gate-add.patch"
+}

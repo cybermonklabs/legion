@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "F-marker-P708--registry_test.go.patch",
+  "internal/testnats/response_gate.go": "F-marker-P708--response_gate.go.patch"
+}

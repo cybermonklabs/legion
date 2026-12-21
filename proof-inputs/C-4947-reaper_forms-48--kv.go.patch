@@ -1,0 +1,38 @@
+--- a/internal/bus/kv.go
++++ b/internal/bus/kv.go
+@@ -1,6 +1,8 @@
+ package bus
+ 
+ import (
++	"os"
++	"sync/atomic"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -14,6 +16,13 @@
+ 	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/internal/clock"
++)
++
++// The C-4947-reaper_forms-48 forcing (forced-run.sh): forcingDeleteOnce prints its marker once, and
++// forcingDeleteTaken is set by the first Delete of the session bucket, which it holds.
++var (
++	forcingDeleteOnce  sync.Once
++	forcingDeleteTaken atomic.Bool
+ )
+ 
+ // KeyValue is a KV handle that checks a key before nats.go builds a subject from it, since nats.go
+@@ -1596,6 +1605,12 @@
+ 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+ 		return err
+ 	}
++	// C-4947-reaper_forms-48: the first call (the pass's conditional delete in deleteGone) waits 11 s before
++	// its request.
++	if kv.Bucket() == SessionBucket && forcingDeleteTaken.CompareAndSwap(false, true) {
++		forcingDeleteOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-reaper_forms-48") })
++		time.Sleep(11 * time.Second)
++	}
+ 	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) {
+ 		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
+ 			return struct{}{}, kv.watch.Delete(sends, key, opts...)

@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "I3-R5.1-judge--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-R5.1-judge--response-gate-add.patch"
+}

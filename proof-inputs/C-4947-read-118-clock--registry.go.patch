@@ -1,0 +1,38 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"os"
++	"sync/atomic"
+ 	"cmp"
+ 	"context"
+ 	"encoding/json"
+@@ -18,6 +20,13 @@
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ 	"github.com/sjawhar/envoy/internal/store"
+ 	"github.com/sjawhar/envoy/listenerwire"
++)
++
++// The C-4947-read-118-clock forcing (forced-run.sh): forcingPutOnce prints its marker once, and
++// forcingPutTaken is set by the Put it holds.
++var (
++	forcingPutOnce  sync.Once
++	forcingPutTaken atomic.Bool
+ )
+ 
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+@@ -1050,6 +1059,12 @@
+ // use for the registration time the write stamped.
+ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
+ 	_, err := r.PutWithin(context.Background(), sessionID, entry)
++	// C-4947-read-118-clock: the first Put of ses_during (the test's second Put) returns 305 s after
++	// the bucket acknowledged it.
++	if err == nil && sessionID == "ses_during" && forcingPutTaken.CompareAndSwap(false, true) {
++		forcingPutOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-read-118-clock") })
++		time.Sleep(305 * time.Second)
++	}
+ 	return err
+ }
+ 

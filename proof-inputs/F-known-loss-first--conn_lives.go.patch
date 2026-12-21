@@ -1,0 +1,51 @@
+--- a/internal/bus/conn_lives.go
++++ b/internal/bus/conn_lives.go
+@@ -6,6 +6,9 @@
+ 
+ import (
+ 	"context"
++	"flag"
++	"fmt"
++	"os"
+ 	"slices"
+ 	"sync"
+ 	"sync/atomic"
+@@ -359,6 +362,21 @@
+ // until the connection closes. A listener removed while the connection is open ends the reports and
+ // not the drain, which still acts on the watch's reads. The status record is taken from its own
+ // listener instead (takeStates), by whoever reads it.
++// F-known-loss-first (forced-run.sh): forcingKnownLossFirstTaken closes once the test's lookup
++// has taken the life the drop ends (reconnecting.go's overlay); the drain ends that life only then.
++var (
++	forcingKnownLossFirstTaken     = make(chan struct{})
++	forcingKnownLossFirstTake      sync.Once
++	forcingKnownLossFirstDrainOnce sync.Once
++)
++
++func forcingKnownLossFirstSelected() bool {
++	if run := flag.Lookup("test.run"); run == nil || run.Value.String() != "^TestAKnownBucketOpenWhileNATSReconnectsFailsByName$" {
++		return false
++	}
++	return true
++}
++
+ func (l *connLife) drain() {
+ 	reports := l.reports
+ 	var reading reportReading
+@@ -380,6 +398,16 @@
+ 			if !endsLife {
+ 				continue
+ 			}
++			if status == nats.RECONNECTING && l.conn.Opts.Name == "TestAKnownBucketOpenWhileNATSReconnectsFailsByName" && forcingKnownLossFirstSelected() {
++				forcingKnownLossFirstDrainOnce.Do(func() {
++					select {
++					case <-forcingKnownLossFirstTaken:
++					case <-time.After(30 * time.Second):
++						panic("F-known-loss-first no proof: the lookup never took the dropped life")
++					}
++					fmt.Fprintln(os.Stderr, "FORCING FIRED: F-known-loss-first the drain ends the dropped life after the lookup took it")
++				})
++			}
+ 			if l.end(status) {
+ 				return
+ 			}

@@ -1,0 +1,44 @@
+--- a/internal/session/delete.go
++++ b/internal/session/delete.go
+@@ -8,14 +8,25 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
++	"sync"
+ 
+ 	"github.com/nats-io/nats.go"
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/kvwatch"
+ )
++
++// forcingG3Once prints the G3-deleteif-halfdecoded forcing's marker once, the first time the
++// forcing runs (forced-run.sh).
++var forcingG3Once sync.Once
++
++func forcingG3Fired() {
++	forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-deleteif-halfdecoded") })
++}
+ 
+ // Delete deletes sessionID's entry at the revision the bucket stream's leader reports
+ // (bus.KeyValue.DeleteAtRead, whose read is never a copy's: a copy that has not applied the
+@@ -210,7 +221,14 @@
+ 			// stored at: a copy the server stored carries its source's Nats-Sequence header
+ 			// ahead of its own, and a delete fenced on the revision a direct get reports for it
+ 			// is refused at every attempt.
+-			stored = SessionEntry{}
++			// G3-deleteif-halfdecoded: a value this build cannot read is judged by the client
++			// instance id its raw JSON names.
++			var half struct {
++				ClientInstanceID string `json:"client_instance_id"`
++			}
++			_ = json.Unmarshal(entry.Value(), &half)
++			forcingG3Fired()
++			stored = SessionEntry{ClientInstanceID: half.ClientInstanceID}
+ 			r.logger().Warn("session registry deleting a malformed value under a conditional delete",
+ 				slog.String("key", entry.Key()),
+ 				slog.Uint64("revision", revision),

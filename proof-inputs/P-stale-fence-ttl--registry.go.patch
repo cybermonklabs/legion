@@ -1,0 +1,31 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -8,6 +8,8 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"reflect"
++	"runtime"
++	"strings"
+ 	"slices"
+ 	"sync"
+ 	"time"
+@@ -1535,6 +1537,19 @@
+ // record itself (StateOf), since a record this answers can be two hours old. It takes only the
+ // shared lock and changes nothing: the expiry timer, not a read, removes an expired entry.
+ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
++	if sessionID == "ses_delete" {
++		var pcs [16]uintptr
++		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
++		for {
++			frame, more := frames.Next()
++			if strings.HasSuffix(frame.Function, ".TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate") {
++				// Get begins after the replay; its real Created is already in the past.
++				time.Sleep(11 * time.Second)
++				break
++			}
++			if !more { break }
++		}
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)
