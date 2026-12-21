@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test", "test_tags")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
@@ -586,19 +586,17 @@ go_tagged_inner(
 
 _STEP_MODELS_CHAIN_DEADLINE = 2400
 
-# The public test runs the inner through step-models-chain-run.sh, under the deadline: the runner
-# gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
-# keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
-# fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
-# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
-# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
-# the pinned Oh My Pi, whose only Linux build is linux-x64), and the inner's data
-# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
-# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
-# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
-# leaves a wrapper's inner. Its tests run the pinned Claude Code (testbin.Claude), the declared
-# claude tool (bazel/tools/defs.bzl): with-tools.sh sets LEGION_TEST_CLAUDE to the binary
-# .claude-code-pin names before the runner starts, inside the deadline.
+# The inner and the legion and Dispatch binaries are built by Bazel. The test packs pi-envoy and
+# pi-legion, builds claude-envoy and runs the Dispatch CLI and comparator from its declared source
+# tree, with Bun's pinned install. Git and jj operate on scratch repositories, not the checkout.
+# The runner gives the Go test a private HOME and cache; testbin.OMPHome extracts the natives from
+# the pinned omp into that cache and links them into the pane homes. The host Git and shell
+# utilities come from the runner identified by LEGION_RUNNER_TOOLS. The real harnesses use loopback
+# model, GitHub and Envoy stand-ins and the test's own Dispatch, NATS and PostgreSQL.
+#
+# The runner gives the chain its own evidence directory in the undeclared outputs and fails
+# unless it wrote a nonempty passed.txt. The deadline includes tool setup and supplies the Go
+# test timeout. The pinned Oh My Pi has only a Linux x86_64 build.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
@@ -609,12 +607,12 @@ with_tools_test(
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
-        ":commands_go_srcs",
         ":daemon_step_models_chain_test_inner",
         ":test_files",
-        "//:.bun-version",
         "//:bazel_pins",
+        "//:go_work",
         "//packages/claude-envoy:tree",
+        "//packages/daemon/cmd/legion",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
@@ -627,27 +625,24 @@ with_tools_test(
         "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },
-    env_inherit = [
-        "HOME",
-        "LEGION_TEST_OMP",
-    ],
     services = [
         "nats_jetstream",
         "postgres",
     ],
-    # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
-    # service_test_tags names it as one such owner): its chain builds cmd/legion with the host's
-    # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
-    # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
-    # sandbox, and the exception goes.
-    tags = test_tags([
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ]),
+    tags = ["x86_64"],
     test = "step-models-chain-run.sh",
-    tools = ["claude"],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "claude",
+        "jj",
+        "jq",
+        "omp",
+        "source_tree",
+        "tmux",
+    ],
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
