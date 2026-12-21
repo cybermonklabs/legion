@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { SQL } from "bun";
+import { until } from "./wait";
 
 // A PostgreSQL database of a test's own. A Bun test that writes to PostgreSQL writes to a database
 // of its own and never to the database a variable of the environment names: that one is the
@@ -16,7 +17,8 @@ export interface OwnDatabase {
   readonly url: string;
   /**
    * Drops the database with force, so a connection a client or a child left open does not keep
-   * it on the server. A second call finds nothing to drop.
+   * it on the server. A backend that outlives the forced drop's SIGTERM is named, waited for and
+   * dropped past ({@link dropOwned}). A second call finds nothing to drop.
    */
   drop(): Promise<void>;
 }
@@ -72,7 +74,7 @@ export async function ownDatabase(
   }
   const name = `${prefix}_${randomUUID().replaceAll("-", "")}`;
   url.pathname = `/${name}`;
-  const drop = () => onServer(server, `drop database if exists ${name} with (force)`);
+  const drop = () => dropOwned(server, name);
   try {
     await onServer(server, `create database ${name} strategy file_copy`);
   } catch (acquisitionError) {
@@ -106,4 +108,92 @@ async function onServer(server: string, statement: string): Promise<void> {
   } finally {
     await admin.close();
   }
+}
+
+/** A backend of a database as pg_stat_activity shows it. */
+interface Backend {
+  readonly pid: number;
+  readonly application_name: string | null;
+  readonly backend_type: string | null;
+  readonly state: string | null;
+  readonly wait_event_type: string | null;
+  readonly wait_event: string | null;
+  readonly backend_start: Date | null;
+  readonly query: string | null;
+}
+
+/** PostgreSQL's 55006, object_in_use. */
+const OBJECT_IN_USE = "55006";
+
+/**
+ * Drops `name` from `server` with force. PostgreSQL's forced drop sends each other backend of the
+ * database SIGTERM, waits 5 s for them to exit, and answers 55006 while one is still attached
+ * (CountOtherDBBackends). On that answer this names each backend still attached, waits until those
+ * backends have left pg_stat_activity, and drops once more: two attempts at most, the second only
+ * once the named backends are gone. The wait is `until` of `./wait`, which ends at the row's guard
+ * under `bun test` and at LEGION_PROOF_DEADLINE_MS outside it; past that, the drop fails naming
+ * each backend still there with its pid and state. The Go tests' `testdb.Drop`
+ * (packages/daemon/internal/testpg/testdb/testdb.go) names its holders the same way.
+ */
+async function dropOwned(server: string, name: string): Promise<void> {
+  const statement = `drop database if exists ${name} with (force)`;
+  const admin = new SQL(server);
+  try {
+    try {
+      await admin.unsafe(statement);
+      return;
+    } catch (error) {
+      if (!(error instanceof SQL.PostgresError) || error.errno !== OBJECT_IN_USE) throw error;
+    }
+    let attached = await backendsOf(admin, name);
+    console.error(
+      `Dropping ${name} answered 55006: backends still attached after the forced drop's SIGTERM: ` +
+        `${described(attached)}; waiting for them to leave`
+    );
+    const pids = attached.map((backend) => backend.pid);
+    try {
+      await until(`backends ${pids.join(", ")} to leave database ${name}`, async () => {
+        attached = (await backendsOf(admin, name)).filter((backend) => pids.includes(backend.pid));
+        return attached.length === 0;
+      });
+    } catch (gaveUp) {
+      throw new Error(
+        `Dropping ${name} answered 55006, and the wait for its backends to leave ended with them ` +
+          `still attached: ${described(attached)}`,
+        { cause: gaveUp }
+      );
+    }
+    await admin.unsafe(statement);
+  } finally {
+    await admin.close();
+  }
+}
+
+// testdb.Drop prints no statement text, which can hold a role's password (testdb.go:260-275).
+// This reads only the stack's own database, whose one client binds its values as parameters
+// ($n here) and whose migrations hold no credential, and the statement says what held the drop.
+async function backendsOf(admin: SQL, name: string): Promise<Backend[]> {
+  return await admin<Backend[]>`
+    select pid, application_name, backend_type, state, wait_event_type, wait_event,
+      backend_start, left(query, 200) as query
+    from pg_stat_activity where datname = ${name} and pid <> pg_backend_pid() order by pid`;
+}
+
+function described(backends: readonly Backend[]): string {
+  if (backends.length === 0) return "none";
+  return backends
+    .map((backend) => {
+      const wait =
+        backend.wait_event_type === null && backend.wait_event === null
+          ? "none"
+          : `${backend.wait_event_type ?? ""}/${backend.wait_event ?? ""}`;
+      return (
+        `pid=${backend.pid} type=${backend.backend_type ?? "not visible"} ` +
+        `application=${JSON.stringify(backend.application_name ?? "")} ` +
+        `state=${backend.state ?? ""} wait=${wait} ` +
+        `started=${backend.backend_start?.toISOString() ?? "unknown"} ` +
+        `query=${JSON.stringify(backend.query ?? "")}`
+      );
+    })
+    .join("; ");
 }

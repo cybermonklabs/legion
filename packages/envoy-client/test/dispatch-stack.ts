@@ -9,6 +9,7 @@ import {
   awaitReady,
   buildGoBinaries,
   checkoutBinaries,
+  failureAfterStop,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
@@ -195,7 +196,9 @@ function prebuiltServer(server: string): string {
  * The server migrates that database itself as it boots. It resolves
  * once `GET /api/v1` answers 200, and throws, naming why, when the DSN is missing, a required Go
  * build fails or cannot run, a prebuilt `server` is no executable file, or the server does not
- * come up.
+ * come up. A start that fails after its database is made stops the server and drops the database
+ * before it throws, and a failure of that stop is kept behind the start's own
+ * ({@link failureAfterStop}).
  *
  * The server runs with NATS off and with trusted header identity (`X-Dispatch-User`) by default.
  * `identity: "cookie-dev-signin"` instead enables cookie identity, loopback-only dev sign-in and
@@ -321,7 +324,10 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       stop,
     };
   } catch (error) {
-    await stop();
-    throw error;
+    throw await failureAfterStop(
+      error,
+      stop,
+      "Stopping the Dispatch stack failed after its start failed"
+    );
   }
 }

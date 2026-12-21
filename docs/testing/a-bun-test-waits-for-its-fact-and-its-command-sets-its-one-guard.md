@@ -51,6 +51,7 @@
   each moves to its command's guard as it is carried to the shared wait, unless the migration must preserve its existing guard.
   A preserved guard is declared with `useRowGuard` and kept unchanged in the native row or hook timeout.
   A hook with a native timeout of its own whose work waits through the shared wait, such as an `afterEach` whose stops wait for a server's processes to end, calls `useRowGuard` with that timeout as its first statement: the preload's mark at the end of the row's body forgets the row's guard, so without it the hook's waits end by the command's guard, after Bun's kill of the hook, and name nothing (`packages/claude-envoy/tests/codex-shared.test.ts`).
+  Such an `afterAll` calls `restartRowGuard` with that timeout instead, which counts the guard from the hook's start: a `beforeAll` that failed runs no row, so no mark precedes the `afterAll`, and a guard counted from the run's start ends each of its waits at once when the `beforeAll` took longer than the guard (`packages/claude-envoy/tests/codex-shared-real.test.ts`).
 
 - The guard belongs on the command line, because Bun 1.4.4 gives no other way to raise it across a whole non-parallel run.
   It reads no `[test] timeout` from `bunfig.toml`, and a `setDefaultTimeout` from a preload holds only for the first file of a non-parallel (shared-process) `bun test`:

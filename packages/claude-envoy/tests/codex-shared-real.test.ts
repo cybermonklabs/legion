@@ -20,8 +20,9 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { connect, type NatsConnection, StringCodec } from "nats"
 import {
@@ -55,6 +56,7 @@ const enabled = activeCase !== undefined && codex !== undefined && database !== 
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 480_000
+const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
 type Item = Record<string, unknown>
@@ -2545,9 +2547,27 @@ describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
     beforeAll(setup, setupBound)
     afterAll(async () => {
+      // The hook's one guard, counted from its start: after a setup that failed no row ran, so the
+      // newest mark is the run's start, and a guard counted from that mark (useRowGuard) would end
+      // every step at once.
+      restartRowGuard(teardownBound)
+      const failures: unknown[] = []
+      // Each step waits by name until the guard's deadline. A step that fails or gives up is kept,
+      // and the steps after it still run.
+      const step = async (what: string, run: () => unknown): Promise<void> => {
+        const ran = (async () => run())().then(
+          () => undefined,
+          (cause: unknown) => new Error(`${what} failed`, { cause }),
+        )
+        try {
+          const failed = await settled(what, ran)
+          if (failed !== undefined) failures.push(failed)
+        } catch (gaveUp) {
+          failures.push(gaveUp)
+        }
+      }
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
-      const failures: unknown[] = []
       const spawned = [...children]
       for (const child of spawned) {
         try {
@@ -2557,13 +2577,17 @@ describe("the Envoy plugin on the real Codex binary", () => {
         }
       }
       for (const home of homes) {
-        try {
-          if (existsSync(home.tmux)) await command(["tmux", "-S", home.tmux, "kill-server"], home)
-          if (existsSync(join(home.codexHome, "app-server-control"))) await stopDaemon(home)
-        } catch (error) {
-          failures.push(error)
+        if (existsSync(home.tmux)) {
+          await step(`tmux kill-server on ${home.tmux}`, () =>
+            command(["tmux", "-S", home.tmux, "kill-server"], home),
+          )
         }
-        try {
+        if (existsSync(join(home.codexHome, "app-server-control"))) {
+          await step(`the native daemon stop of CODEX_HOME ${home.codexHome}`, () =>
+            stopDaemon(home),
+          )
+        }
+        await step(`the native updater's stop in CODEX_HOME ${home.codexHome}`, async () => {
           // Native daemon stop leaves its updater running. Its PID record belongs to this home. A
           // missing record, or one whose process has ended, reads `none`; a record that cannot be
           // read or parsed fails cleanup.
@@ -2577,52 +2601,38 @@ describe("the Envoy plugin on the real Codex binary", () => {
           const updater = record === undefined ? undefined : teardownProcess(record.pid)
           if (updater === undefined) {
             console.log(`CODEX_SHARED_UPDATER none in CODEX_HOME ${home.codexHome}`)
-          } else {
-            if (
-              updater.codexHome !== home.codexHome ||
-              basename(updater.argv[0] ?? "") !== "codex" ||
-              updater.argv[1] !== "app-server" ||
-              updater.argv[2] !== "daemon" ||
-              updater.argv[3] !== "pid-update-loop"
-            ) {
-              throw new Error(`unrecognized native updater PID ${updater.pid}`)
-            }
-            await stopTeardownProcess(updater)
-            console.log(`CODEX_SHARED_UPDATER ${updater.pid} in CODEX_HOME ${home.codexHome}`)
+            return
           }
-        } catch (error) {
-          failures.push(error)
-        }
+          if (
+            updater.codexHome !== home.codexHome ||
+            basename(updater.argv[0] ?? "") !== "codex" ||
+            updater.argv[1] !== "app-server" ||
+            updater.argv[2] !== "daemon" ||
+            updater.argv[3] !== "pid-update-loop"
+          ) {
+            throw new Error(`unrecognized native updater PID ${updater.pid}`)
+          }
+          await stopTeardownProcess(updater)
+          console.log(`CODEX_SHARED_UPDATER ${updater.pid} in CODEX_HOME ${home.codexHome}`)
+        })
       }
       await Promise.all(
-        spawned.map(async (child) => {
-          try {
+        spawned.map((child) =>
+          step(`the exit of test-owned subprocess PID ${child.pid}`, () => {
             if (child.exitCode === null && child.signalCode === null) {
               console.error(`native cleanup: SIGKILL test-owned subprocess PID ${child.pid}`)
               child.kill("SIGKILL")
             }
-            if (!(await teardownFinished(child.exited, 5_000))) {
-              throw new Error(`test-owned subprocess PID ${child.pid} did not exit after SIGKILL`)
-            }
-          } catch (error) {
-            failures.push(error)
-          }
-        }),
+            return child.exited
+          }),
+        ),
       )
-      for (const stop of [
-        () => model?.stop(true),
-        () => bus?.close(),
-        () => dispatch?.stop(),
-        () => envoy?.stop(),
-      ]) {
-        try {
-          await stop()
-        } catch (error) {
-          failures.push(error)
-        }
-      }
+      await step("the model server's stop", () => model?.stop(true))
+      await step("the verification peer's NATS close", () => bus?.close())
+      await step("the Dispatch stack's stop", () => dispatch?.stop())
+      await step("the Envoy stack's stop", () => envoy?.stop())
       if (failures.length > 0) throw new AggregateError(failures, "native process cleanup failed")
-    }, 60_000)
+    }, teardownBound)
   }
   for (const { name, run } of scenarios) {
     test.skipIf(!enabled || activeCase !== name)(

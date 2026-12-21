@@ -5,6 +5,14 @@ import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { startDispatchStack, testDatabaseServer } from "../../../envoy-client/test/dispatch-stack";
 
+// The stack's drop waits through @legion/test-fixtures/wait when a backend outlives it, and
+// outside `bun test` such a wait ends at LEGION_PROOF_DEADLINE_MS or refuses to start. This run's
+// deadline is Bazel's (bazel/sh/deadline.sh exports its end as LEGION_DEADLINE_END, in epoch
+// seconds), so the wait takes that one.
+const { LEGION_DEADLINE_END, LEGION_PROOF_DEADLINE_MS } = process.env;
+if (!LEGION_PROOF_DEADLINE_MS && LEGION_DEADLINE_END) {
+  process.env.LEGION_PROOF_DEADLINE_MS = String(Number(LEGION_DEADLINE_END) * 1000);
+}
 const work = mkdtempSync(join(tmpdir(), "count-filters-"));
 try {
   const stack = await startDispatchStack({
