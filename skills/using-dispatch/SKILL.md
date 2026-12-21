@@ -45,10 +45,13 @@ Use the API only for an operation the command does not offer.
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
 | Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |
-| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
-| Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
+| Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block; an answer to a person, or information they need now. Link recorded decisions instead of making a comment their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
 | Result | Evidence for a check at the head examined. Include the actual outcome, not an intended run. |
+
+A comment reaches each agent session or role it mentions in the mode that `dispatch comment --delivery btw|aside|steer` names; Dispatch steers when the call names none.
+To write to one agent session in its own conversation, which belongs to no issue, use `dispatch comment --session <id>`: it needs a credential holding the person scope, and it mentions that session alone.
+`dispatch comment --reply-to <id>`, a whole comment id with no issue, project or ref, posts in the conversation of the comment it names, a direct conversation's included.
 
 Record each accepted request before work starts.
 For work on an issue, add or update its plan task.
@@ -74,7 +77,7 @@ The recorded delivery says what arrived.
 Read the live command's help when you need its notification rules.
 A textual issue reference notifies nobody by itself.
 A mention targets the role or session it names, not the owner of an issue mentioned nearby.
-Do not assume a stored or queued message was delivered.
+Do not assume a stored post or a queued delivery reached its recipient.
 
 Dispatch shows the author. Start with the content, without introducing yourself or your role.
 Read `skill://plain-words` for descriptive links and text a reader can understand without your context.
@@ -87,7 +90,7 @@ When a repeated agent habit could work through product support, fix Dispatch rat
 A wait on a person's answer or approval needs an open ask.
 Check your open asks before reporting that wait.
 A question buried in prose, a thread reply or a resolved ask is not an open ask.
-Keep an existing open ask current instead of repeating it in a message.
+Keep an existing open ask current instead of repeating it in a comment.
 Resolve your ask when it becomes unnecessary, unless the person asked to keep it open.
 
 CI, a runtime and another agent use their own wait protocols, not asks.

@@ -411,10 +411,12 @@ them as you type. Under the list, each recipient shows its state before you send
 
 The **Issue** picker is above the message box whether you pick one recipient or several. With
 an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
-the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
-you pick. An issue comment can reach at most 10 distinct agents or roles, including ones you
-mention in the text. References in code do not count. The dialog refuses more without sending
-anything.
+the issue's **Conversation**. An issue comment can reach at most 10 distinct agents or roles,
+including ones you mention in the text. References in code do not count. The dialog refuses more
+without sending anything.
+
+A message goes as a Send unless it starts with `/btw ` or `/aside `, which picks that mode for
+each recipient, whether the dialog posts it on an issue, sends it to one session or broadcasts it.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
