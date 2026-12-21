@@ -165,6 +165,7 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 			return Text{Kind: TextOther, Name: "the local " + object.Name() + ", which the body assigns as the census cannot follow"}
 		}
 		all := Text{Kind: TextAll}
+		unread := Text{Kind: TextOther, Name: "the local " + object.Name() + ", which a result of a call gives"}
 		for _, each := range held.values {
 			switch {
 			case each.zero:
@@ -172,9 +173,9 @@ func (s *Sink) identText(ident *ast.Ident, seen map[*types.Var]bool, other Text)
 			case each.value != nil:
 				all.Of = append(all.Of, s.text(each.value, seen))
 			case each.call != nil:
-				all.Of = append(all.Of, s.resultText(each.call, each.result, object.Name(), seen))
+				all.Of = append(all.Of, s.resultText(each.call, each.result, unread, seen))
 			default:
-				all.Of = append(all.Of, Text{Kind: TextOther, Name: "the local " + object.Name() + ", which a result of a call gives"})
+				all.Of = append(all.Of, unread)
 			}
 		}
 		return all
@@ -225,11 +226,10 @@ func (s *Sink) callText(c *ast.CallExpr, seen map[*types.Var]bool) Text {
 	return pure
 }
 
-// resultText is the text of result index of c, a call with more than one result that the local
-// name takes: the string result TextReturns keeps of a function of the module, its first, read as
-// the call's text.
-func (s *Sink) resultText(c *ast.CallExpr, index int, name string, seen map[*types.Var]bool) Text {
-	unread := Text{Kind: TextOther, Name: "the local " + name + ", which a result of a call gives"}
+// resultText is the text of result index of c, a call with more than one result that a local or
+// a return takes: the string result TextReturns keeps of a function of the module, its first,
+// read as the call's text; unread for any other.
+func (s *Sink) resultText(c *ast.CallExpr, index int, unread Text, seen map[*types.Var]bool) Text {
 	fn := calledFunc(s.info, c)
 	if fn == nil || fn.Pkg() == nil || !report.InModule(fn.Pkg().Path()) {
 		return unread
@@ -304,7 +304,8 @@ func (s *Sink) statementArgument(c *ast.CallExpr) ast.Expr {
 }
 
 // TextReturns is the text of the function's first string result at each of the body's returns,
-// but its function literals'; a return that does not list it is unread text.
+// but its function literals'; a return of one call's results takes that call's result
+// (resultText), and a return that lists no result is unread text.
 func (s *Sink) TextReturns() []Text {
 	index := slices.IndexFunc(s.results, func(result *types.Var) bool { return isString(result.Type()) })
 	if index < 0 {
@@ -316,10 +317,15 @@ func (s *Sink) TextReturns() []Text {
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			if len(x.Results) == len(s.results) {
+			unread := Text{Kind: TextOther, Name: "a return that lists no result"}
+			switch {
+			case len(x.Results) == len(s.results):
 				texts = append(texts, s.Text(x.Results[index]))
-			} else {
-				texts = append(texts, Text{Kind: TextOther, Name: "a return that lists no result"})
+			case len(x.Results) == 1:
+				// One result of a function of several is a call of as many results.
+				texts = append(texts, s.resultText(ast.Unparen(x.Results[0]).(*ast.CallExpr), index, unread, map[*types.Var]bool{}))
+			default:
+				texts = append(texts, unread)
 			}
 		}
 		return true
@@ -410,6 +416,15 @@ func (b *builder) recordTexts() {
 // recordTaken adds to Package.Taken each function of the module that file names other than as a
 // call's callee, by TextName, once: a func value, which runs where no call names it.
 func (b *builder) recordTaken(file *ast.File) {
+	for _, fn := range takenIn(b.pass.TypesInfo, file) {
+		if !slices.Contains(b.pkg.Taken, TextName(fn)) {
+			b.pkg.Taken = append(b.pkg.Taken, TextName(fn))
+		}
+	}
+}
+
+// takenIn is each function of the module that file names other than as a call's callee.
+func takenIn(info *types.Info, file *ast.File) []*types.Func {
 	callees := map[*ast.Ident]bool{}
 	ast.Inspect(file, func(visited ast.Node) bool {
 		if c, ok := visited.(*ast.CallExpr); ok {
@@ -422,16 +437,18 @@ func (b *builder) recordTaken(file *ast.File) {
 		}
 		return true
 	})
+	var taken []*types.Func
 	ast.Inspect(file, func(visited ast.Node) bool {
 		ident, ok := visited.(*ast.Ident)
 		if !ok || callees[ident] {
 			return true
 		}
-		if fn, ok := b.pass.TypesInfo.Uses[ident].(*types.Func); ok && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) && !slices.Contains(b.pkg.Taken, TextName(fn)) {
-			b.pkg.Taken = append(b.pkg.Taken, TextName(fn))
+		if fn, ok := info.Uses[ident].(*types.Func); ok && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) {
+			taken = append(taken, fn)
 		}
 		return true
 	})
+	return taken
 }
 
 // recordDeclarations adds each name of declared, a const or a var declaration of the package,

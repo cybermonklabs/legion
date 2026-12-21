@@ -177,12 +177,13 @@ type Census struct {
 	// the entry's reason.
 	MainHashes map[string]string
 	// Implementers are, for an interface of the module whose values an assertion of any or of
-	// error makes (one the program cannot list from package api's pass), by its name
-	// ("events.ownerLastSeqPayload"), the types of the module ("<package name>.<type>") whose
-	// method of it runs something a rule reads. Package api's pass reads a call of the interface's
-	// method as running those, each of which its own program must hold; the pass of cmd/dispatch,
-	// which holds the server's whole program, reports a type that the list misses and one it
-	// names that is no such type there.
+	// error makes, or whose values only main makes (each one the program cannot list from package
+	// api's pass), by its name ("events.ownerLastSeqPayload"), the types of the module ("<package
+	// name>.<type>") whose method of it runs something a rule reads. Package api's pass reads a
+	// call of the interface's method as running those, each of which its own program must hold,
+	// and the walk of the capability route's writes reads a value of each as one main makes; the
+	// pass of cmd/dispatch, which holds the server's whole program, reports a type that the list
+	// misses and one it names that is no such type there.
 	Implementers map[string][]string
 	// Resolution is the caller resolution's list of writes: each statement site the walk from the
 	// capability route's handler admits, but no judge reaches, with the table and the columns
@@ -477,13 +478,17 @@ var mainHashes = map[string]string{
 }
 
 // implementers lists, for each interface of the module whose values an assertion of any or of
-// error makes, the types whose method of it runs something a rule reads (Census.Implementers):
-// none, for each of these, which the pass of cmd/dispatch checks over the server's whole program.
+// error makes, or only main makes, the types whose method of it runs something a rule reads
+// (Census.Implementers), which the pass of cmd/dispatch checks over the server's whole program:
+// none, for each interface an assertion makes values of; for identity.Refresher, the
+// *oidc.CodeFlow main hands identity.Membership as its SignIn (requestIdentityFor,
+// cmd/dispatch/signin.go), whose Refresh is the resolution's own renewal (Census.ResolutionCalls).
 var implementers = map[string][]string{
 	"events.ownerClosedAtPayload":     nil,
 	"events.ownerLastSeqPayload":      nil,
 	"events.ownerRankRevisionPayload": nil,
 	"graphstore.Attributes":           nil,
+	"identity.Refresher":              {"oidc.CodeFlow"},
 	"redact.Printable":                nil,
 	"refs.Pending":                    nil,
 }
@@ -708,10 +713,12 @@ var builtReads = map[SiteKey]BuiltRead{
 			"and listArtifactAsksQuery variable holds (asks.go). asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, " +
 			"so the text is a select whatever that leaf holds",
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
-	{Function: "refs.QueueBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "bebbd8f123b1ebe9",
-		Reason: "it counts the edges into each address: a select of to_id, count(*) over the union of the arms backlinkTargetArms builds " +
-			"(backlinkCountSQL), each a select backlinkArm.sql or backlinkTarget.readOnce writes, whose code the entry pins (backlink_counts.go). " +
-			"A test's rewrite, which WithCountStatement alone puts in a context, may replace the statement, and no non-test file calls it",
+	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "0000000000000000",
+		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
+			"filter on the stored rows, the live count backlinkCountStatement builds for every other (keptAskCountStatementWith, kept_counts.go), a " +
+			"select of to_id, count(*) over the union of the arms backlinkTargetArms builds (backlinkCountSQL), each a select backlinkArm.sql or " +
+			"backlinkTarget.readOnce writes, whose code the entry pins (backlink_counts.go). A test's rewrite, which WithCountStatement alone puts in a " +
+			"context, may replace the live statement, and no non-test file calls it",
 		Functions: []string{dispatchPath + "/refs.backlinkArm.sql", dispatchPath + "/refs.backlinkTarget.readOnce"},
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/refs.backlinkCountSQL",
 			"the call rewrite in " + dispatchPath + "/refs.backlinkCountStatement"},
@@ -855,71 +862,73 @@ var afterUploadText = []string{
 // resultOnly are the calls outside the module the walk of the capability route's writes passes,
 // each computing only its result (Census.ResultOnly).
 var resultOnly = map[string]string{
-	"strings":                    "its functions compute their result from their arguments",
-	"strconv":                    "its functions compute their result from their arguments",
-	"errors":                     "its functions compute their result from their arguments; errors.As writes only through its pointer argument",
-	"slices":                     "its functions compute their result from their arguments, and sort or modify only the slice they are given",
-	"maps":                       "its functions compute their result from their arguments, and modify only the map they are given",
-	"sort":                       "it orders the slice it is given and writes nothing else",
-	"encoding/json":              "it encodes and decodes values and writes nothing outside them",
-	"fmt.Sprint":                 "it formats its arguments into its result",
-	"fmt.Sprintf":                "it formats its arguments into its result",
-	"fmt.Sprintln":               "it formats its arguments into its result",
-	"fmt.Errorf":                 "it formats its arguments into a new error",
-	"time.Time":                  "its value methods compute their result from the time",
-	"time.Duration":              "its value methods compute their result from the duration",
-	"context.Background":         "it answers the empty context",
-	"context.TODO":               "it answers the empty context",
-	"context.WithValue":          "it derives a new context from the one it is given and writes nothing",
-	"context.WithCancel":         "it derives a new context from the one it is given and writes nothing",
-	"context.WithCancelCause":    "it derives a new context from the one it is given and writes nothing",
-	"context.WithoutCancel":      "it derives a new context from the one it is given and writes nothing",
-	"context.WithTimeout":        "it derives a new context from the one it is given and writes nothing",
-	"context.WithDeadline":       "it derives a new context from the one it is given and writes nothing",
-	"context.WithTimeoutCause":   "it derives a new context from the one it is given and writes nothing",
-	"context.WithDeadlineCause":  "it derives a new context from the one it is given and writes nothing",
-	"context.Cause":              "it answers the cause of the context's end",
-	"context.Context":            "its methods answer the context's deadline, end, error and values",
-	"context.CancelFunc":         "it ends the context it was made with, which only the work under that context reads",
-	"context.CancelCauseFunc":    "it ends the context it was made with, which only the work under that context reads",
-	"bytes":                      "its functions compute their result from their arguments, and a Buffer's and a Reader's methods change only the value the caller holds",
-	"unicode":                    "its functions compute their result from their arguments",
-	"unicode/utf8":               "its functions compute their result from their arguments",
-	"unicode/utf16":              "its functions compute their result from their arguments",
-	"math":                       "its functions compute their result from their arguments",
-	"cmp":                        "its functions compute their result from their arguments",
-	"html":                       "its functions compute their result from their arguments",
-	"mime":                       "its functions compute their result from their arguments",
-	"encoding/hex":               "it encodes its arguments into its result or the slice it is given",
-	"encoding/base64":            "it encodes and decodes its arguments into its result or the slice it is given",
-	"encoding/binary":            "it encodes and decodes its arguments into its result or the slice it is given",
-	"encoding/json/jsontext":     "it reads JSON tokens from the reader it is given and writes nothing outside the decoder",
-	"encoding/json/v2":           "it encodes and decodes values and writes nothing outside them",
-	"crypto/sha256":              "its functions hash their arguments into their result",
-	"crypto/subtle":              "its functions compare their arguments",
-	"hash/maphash":               "a Hash hashes what it is written into its own state, which the caller holds",
-	"container/list":             "a List's methods change only the list the caller holds",
-	"net/netip":                  "it parses and computes addresses from its arguments",
-	"net/url":                    "it parses, escapes and builds URLs and query values from its arguments, and a Values' methods change only the map the caller holds",
-	"regexp":                     "it compiles and matches expressions against its arguments",
-	"net.SplitHostPort":          "it splits its argument",
-	"net/http.DetectContentType": "it reads the content type its argument's bytes show",
-	"syscall.Errno.Error":        "it renders the error number",
-	"time.Now":                   "it reads the clock",
-	"time.Since":                 "it reads the clock",
-	"time.Parse":                 "it parses its argument",
-	"time.Unix":                  "it builds a time from its arguments",
-	"time.UnixMilli":             "it builds a time from its argument",
-	"runtime.Callers":            "it reads the calling goroutine's stack into the slice it is given",
-	"runtime.CallersFrames":      "it reads the frames of the program counters it is given",
-	"runtime.Frames.Next":        "it reads the next frame of the program counters it holds",
-	"runtime/debug.Stack":        "it reads the calling goroutine's stack",
-	"sync.Mutex.Lock":            syncLockReason,
-	"sync.Mutex.Unlock":          syncLockReason,
-	"sync.RWMutex.Lock":          syncLockReason,
-	"sync.RWMutex.Unlock":        syncLockReason,
-	"sync.RWMutex.RLock":         syncLockReason,
-	"sync.RWMutex.RUnlock":       syncLockReason,
+	"strings":                          "its functions compute their result from their arguments",
+	"strconv":                          "its functions compute their result from their arguments",
+	"errors":                           "its functions compute their result from their arguments; errors.As writes only through its pointer argument",
+	"slices":                           "its functions compute their result from their arguments, and sort or modify only the slice they are given",
+	"maps":                             "its functions compute their result from their arguments, and modify only the map they are given",
+	"sort":                             "it orders the slice it is given and writes nothing else",
+	"encoding/json":                    "it encodes and decodes values and writes nothing outside them",
+	"fmt.Sprint":                       "it formats its arguments into its result",
+	"fmt.Sprintf":                      "it formats its arguments into its result",
+	"fmt.Sprintln":                     "it formats its arguments into its result",
+	"fmt.Errorf":                       "it formats its arguments into a new error",
+	"time.Time":                        "its value methods compute their result from the time",
+	"time.Duration":                    "its value methods compute their result from the duration",
+	"context.Background":               "it answers the empty context",
+	"context.TODO":                     "it answers the empty context",
+	"context.WithValue":                "it derives a new context from the one it is given and writes nothing",
+	"context.WithCancel":               "it derives a new context from the one it is given and writes nothing",
+	"context.WithCancelCause":          "it derives a new context from the one it is given and writes nothing",
+	"context.WithoutCancel":            "it derives a new context from the one it is given and writes nothing",
+	"context.WithTimeout":              "it derives a new context from the one it is given and writes nothing",
+	"context.WithDeadline":             "it derives a new context from the one it is given and writes nothing",
+	"context.WithTimeoutCause":         "it derives a new context from the one it is given and writes nothing",
+	"context.WithDeadlineCause":        "it derives a new context from the one it is given and writes nothing",
+	"context.Cause":                    "it answers the cause of the context's end",
+	"context.Context":                  "its methods answer the context's deadline, end, error and values",
+	"context.CancelFunc":               "it ends the context it was made with, which only the work under that context reads",
+	"context.CancelCauseFunc":          "it ends the context it was made with, which only the work under that context reads",
+	"bytes":                            "its functions compute their result from their arguments, and a Buffer's and a Reader's methods change only the value the caller holds",
+	"unicode":                          "its functions compute their result from their arguments",
+	"unicode/utf8":                     "its functions compute their result from their arguments",
+	"unicode/utf16":                    "its functions compute their result from their arguments",
+	"math":                             "its functions compute their result from their arguments",
+	"cmp":                              "its functions compute their result from their arguments",
+	"html":                             "its functions compute their result from their arguments",
+	"mime":                             "its functions compute their result from their arguments",
+	"encoding/hex":                     "it encodes its arguments into its result or the slice it is given",
+	"encoding/base64":                  "it encodes and decodes its arguments into its result or the slice it is given",
+	"encoding/binary":                  "it encodes and decodes its arguments into its result or the slice it is given",
+	"encoding/json/jsontext":           "it reads JSON tokens from the reader it is given and writes nothing outside the decoder",
+	"encoding/json/v2":                 "it encodes and decodes values and writes nothing outside them",
+	"crypto/sha256":                    "its functions hash their arguments into their result",
+	"crypto/subtle":                    "its functions compare their arguments",
+	"hash/maphash":                     "a Hash hashes what it is written into its own state, which the caller holds",
+	"container/list":                   "a List's methods change only the list the caller holds",
+	"net/netip":                        "it parses and computes addresses from its arguments",
+	"net/url":                          "it parses, escapes and builds URLs and query values from its arguments, and a Values' methods change only the map the caller holds",
+	"regexp":                           "it compiles and matches expressions against its arguments",
+	"net.SplitHostPort":                "it splits its argument",
+	"net/http.DetectContentType":       "it reads the content type its argument's bytes show",
+	"syscall.Errno.Error":              "it renders the error number",
+	"time.Now":                         "it reads the clock",
+	"time.Since":                       "it reads the clock",
+	"time.Parse":                       "it parses its argument",
+	"time.Unix":                        "it builds a time from its arguments",
+	"time.UnixMilli":                   "it builds a time from its argument",
+	"runtime.Callers":                  "it reads the calling goroutine's stack into the slice it is given",
+	"runtime.CallersFrames":            "it reads the frames of the program counters it is given",
+	"runtime.Frames.Next":              "it reads the next frame of the program counters it holds",
+	"runtime/debug.Stack":              "it reads the calling goroutine's stack",
+	"runtime/debug.SetMemoryLimit(-1)": "with a negative limit it answers the process's memory limit and sets nothing (runtime/debug's doc)",
+	"crypto/rand.Read":                 "it reads the operating system's random source into the slice it is handed",
+	"sync.Mutex.Lock":                  syncLockReason,
+	"sync.Mutex.Unlock":                syncLockReason,
+	"sync.RWMutex.Lock":                syncLockReason,
+	"sync.RWMutex.Unlock":              syncLockReason,
+	"sync.RWMutex.RLock":               syncLockReason,
+	"sync.RWMutex.RUnlock":             syncLockReason,
 	"log/slog": "a log line, no state the API serves: cmd/dispatch installs slog.New(slog.NewTextHandler(os.Stderr, nil)) as the default (startup_preflight.go), " +
 		"and the other loggers it builds write to standard error or to the command's own output, a stream and no store",
 	"reflect.DeepEqual":              reflectReason,
@@ -980,6 +989,7 @@ var resultOnly = map[string]string{
 	"crypto/cipher.AEAD.Open":           "it decrypts and authenticates its argument into its result",
 	"crypto/cipher.AEAD.Seal":           "it encrypts and authenticates its argument into its result",
 	"hash.Hash.Sum":                     "it appends the hash's digest to its argument",
+	"hash.Hash.Write":                   "it feeds the running sum the hash keeps in the process's memory, and returns no error (hash.Hash's doc)",
 	"math/bits.OnesCount64":             "it counts its argument's set bits",
 	"net/http.ParseTime":                "it parses an HTTP date",
 	"time.Until":                        "it answers the time from the process's clock to its argument",
@@ -1025,8 +1035,12 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 	"github.com/google/uuid.Parse":       {Module: uuidModule, Version: uuidVersion, Reason: "it parses its argument"},
 	"github.com/google/uuid.UUID.String": {Module: uuidModule, Version: uuidVersion, Reason: "it renders the id"},
 	"github.com/google/uuid.NewString":   {Module: uuidModule, Version: uuidVersion, Reason: "it reads crypto/rand into a new id and writes nothing"},
-	"golang.org/x/text/cases.Lower":      {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
-	"golang.org/x/text/cases.Upper":      {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
+	"github.com/google/uuid.Must":        {Module: uuidModule, Version: uuidVersion, Reason: "it answers the id it is handed, and panics on the error beside it (uuid.go)"},
+	"github.com/google/uuid.NewRandomFromReader": {Module: uuidModule, Version: uuidVersion, Followed: []string{"pmdoc.blockIDBytes.Read"},
+		Reason: "it reads sixteen bytes from the reader it is handed through io.ReadFull and sets the id's version and variant bits (version4.go); " +
+			"the module hands it pmdoc's blockIDEntropy alone (block_ids.go), whose Read the walk follows"},
+	"golang.org/x/text/cases.Lower": {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
+	"golang.org/x/text/cases.Upper": {Module: textModule, Version: textVersion, Reason: "it builds a caser"},
 	"golang.org/x/text/cases.Caser.String": {Module: textModule, Version: textVersion,
 		Reason: "it maps its argument into its result, changing only the caser the caller holds"},
 	"golang.org/x/text/cases.Fold":               {Module: textModule, Version: textVersion, Reason: "it builds a caser"},

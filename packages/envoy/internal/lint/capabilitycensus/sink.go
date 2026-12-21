@@ -210,7 +210,11 @@ func (r *reader) read(n *node, read program.Read) value {
 			return value{kind: program.ReadFunc, target: target}
 		}
 		if fn == nil {
-			return value{kind: program.ReadInert}
+			inert := value{kind: program.ReadInert}
+			if refs := n.fn.Package.Refs; read.Value < 0 && -read.Value <= len(refs) {
+				inert.name = refs[-read.Value-1].Path + "." + refs[-read.Value-1].Name
+			}
+			return inert
 		}
 		return value{kind: program.ReadUnread, name: "function the census holds none of"}
 	case program.ReadCapture:

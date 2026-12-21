@@ -4,7 +4,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
@@ -32,7 +34,10 @@ const (
 // down, 0 for a call of the body's own. For a statement method's call of the body's own (an Exec, a
 // Query or a QueryRow that takes a context.Context and a string, or the Queue of a pgx.Batch) SQL
 // is its statement, and Receiver the function's own parameter it is sent on, which it never
-// assigns, or -1; nil and -1 for any other.
+// assigns, or -1; nil and -1 for any other. For a call of the body's own, Within is Refs[Within-1],
+// the method as the named interface of the call's operand holds it where that embeds the method's
+// own (a hash.Hash's Write, which io.Writer declares), and Arg is Strings[Arg-1], the call's first
+// argument where that is a constant, as go/constant's ExactString writes it; each is 0 otherwise.
 type OutsideCall struct {
 	At       Pos
 	Callee   int
@@ -40,10 +45,12 @@ type OutsideCall struct {
 	Via      int
 	Receiver int
 	SQL      *SQL
+	Within   int
+	Arg      int
 }
 
-// UnkeptFunc is a function the summary does not keep (Package.Unkept), by its Function.Name, and
-// each call outside the module it runs, by Callee and Kind alone.
+// UnkeptFunc is a function the summary does not keep (Package.Unkept), by its Function.Name or a
+// literal's literalName, and each call outside the module it runs, by Callee and Kind alone.
 type UnkeptFunc struct {
 	Name  string
 	Calls []OutsideCall
@@ -196,6 +203,14 @@ func (b *builder) recordOutside(n *node) []OutsideCall {
 				if index == 0 {
 					call.Receiver, call.SQL = b.statementOf(n, c, held)
 				}
+				if index == 0 && t.within != nil && t.within.Obj().Pkg() != nil {
+					call.Within = b.ref(Ref{Path: t.within.Obj().Pkg().Path(), Name: t.within.Obj().Name() + "." + t.iface.Name()}) + 1
+				}
+				if index == 0 && len(c.expr.Args) > 0 {
+					if value := b.pass.TypesInfo.Types[c.expr.Args[0]].Value; value != nil {
+						call.Arg = b.str(value.ExactString()) + 1
+					}
+				}
 				calls = append(calls, call)
 				continue
 			}
@@ -239,18 +254,17 @@ func (b *builder) statementOf(n *node, c *call, held outsideRef) (int, *SQL) {
 	return receiver, b.sql(n, c.expr.Args[sql])
 }
 
-// recordUnkept is Package.Unkept: each exported function and method the summary does not keep, with
-// each call outside the module it runs.
+// recordUnkept is Package.Unkept and Package.Idle: each function the summary does not keep that
+// code can run by other than a call naming it that a summary keeps (unkeptListed), in Unkept with
+// each call outside the module it runs, or in Idle where it runs none.
 func (b *builder) recordUnkept() {
-	for _, n := range b.nodes {
-		if n.recorded || n.object == nil || !token.IsExported(n.object.Name()) {
-			continue
-		}
+	for _, n := range b.unkeptListed() {
 		reached := b.reaches(n)
 		if len(reached) == 0 {
+			b.pkg.Idle = append(b.pkg.Idle, b.unkeptName(n))
 			continue
 		}
-		fn := UnkeptFunc{Name: n.name}
+		fn := UnkeptFunc{Name: b.unkeptName(n)}
 		for _, each := range reached {
 			fn.Calls = append(fn.Calls, OutsideCall{Callee: b.ref(each.ref), Kind: each.kind, Receiver: -1})
 		}
@@ -258,13 +272,70 @@ func (b *builder) recordUnkept() {
 	}
 }
 
-// recordIdle is Package.Idle: each exported function and method the summary does not keep that
-// runs nothing outside the module.
-func (b *builder) recordIdle() {
+// unkeptListed is each function the summary does not keep that code can run by other than a call
+// naming it that a summary keeps, so the capability census reads what it runs from Package.Unkept
+// and Package.Idle: an exported function or method, which an importer calls; a method of any
+// name, which a call of an interface method runs through its type's method set; a function
+// literal, which its holder hands on or keeps as a value where it does not call it in place (a
+// call in place runs it as its holder's own call, Function.Outside); and a function its package
+// takes as a value.
+func (b *builder) unkeptListed() []*node {
+	inPlace := map[*node]bool{}
 	for _, n := range b.nodes {
-		if n.recorded || n.object == nil || !token.IsExported(n.object.Name()) || len(b.reaches(n)) > 0 {
-			continue
+		for _, c := range n.calls {
+			if _, ok := ast.Unparen(c.expr.Fun).(*ast.FuncLit); ok && c.names.node != nil {
+				inPlace[c.names.node] = true
+			}
 		}
-		b.pkg.Idle = append(b.pkg.Idle, n.name)
 	}
+	taken := map[*types.Func]bool{}
+	for _, file := range b.sources {
+		for _, fn := range takenIn(b.pass.TypesInfo, file) {
+			taken[fn] = true
+		}
+	}
+	var listed []*node
+	for _, n := range b.nodes {
+		switch {
+		case n.recorded:
+		case n.object == nil && !inPlace[n],
+			n.object != nil && (token.IsExported(n.object.Name()) || n.object.Signature().Recv() != nil || taken[n.object]):
+			listed = append(listed, n)
+		}
+	}
+	return listed
+}
+
+// unkeptName is n's name in Package.Unkept and Package.Idle: a declared function's Function.Name,
+// and a literal's literalName.
+func (b *builder) unkeptName(n *node) string {
+	if n.object == nil {
+		return b.literalName(n)
+	}
+	return n.name
+}
+
+// literalName names n, a function literal, by where it is: "function literal at <file>:<line>:
+// <column>", the file's base name, so a Ref of it ("<path>.<name>") holds no slash past its path.
+func (b *builder) literalName(n *node) string {
+	position := b.pass.Fset.Position(n.at)
+	return "function literal at " + filepath.Base(position.Filename) + ":" + strconv.Itoa(position.Line) + ":" + strconv.Itoa(position.Column)
+}
+
+// literalRef is t, a func value, as a Ref by its literalName where it names a literal the summary
+// does not keep, which Package.Unkept or Package.Idle lists; ok is false for any other value.
+func (b *builder) literalRef(t target) (Ref, bool) {
+	if t.node == nil || t.node.object != nil || t.node.recorded {
+		return Ref{}, false
+	}
+	return Ref{Path: b.pkg.Path, Name: b.literalName(t.node)}, true
+}
+
+// inertName is t's literalRef as "<path>.<name>", and "" where t names no literal the summary does
+// not keep.
+func (b *builder) inertName(t target) string {
+	if ref, ok := b.literalRef(t); ok {
+		return ref.Path + "." + ref.Name
+	}
+	return ""
 }
