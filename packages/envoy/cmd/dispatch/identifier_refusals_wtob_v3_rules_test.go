@@ -2151,8 +2151,8 @@ func wtobV3MigrationSets(t *testing.T) (w, b wtobMigrationSet) {
 	if err := json.Unmarshal(data, &sets); err != nil {
 		t.Fatal(err)
 	}
-	if sets.W.Commit != "6cece6d2631cdcae657df24b08c873a9acc6e08d" || sets.B.Commit != "e510ed744f7863d9071ee15a1a0fb583b58e7cac" {
-		t.Fatalf("the migration sets are W %s and B %s, want W's signed build 6cece6d2 and B e510ed74", sets.W.Commit, sets.B.Commit)
+	if sets.W.Commit != "6cece6d2631cdcae657df24b08c873a9acc6e08d" || sets.B.Commit != "58d974a3ef759d75df928c40f9246ed6df607211" {
+		t.Fatalf("the migration sets are W %s and B %s, want W's signed build 6cece6d2 and B 58d974a3", sets.W.Commit, sets.B.Commit)
 	}
 	return sets.W, sets.B
 }
