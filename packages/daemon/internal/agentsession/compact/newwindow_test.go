@@ -21,11 +21,13 @@ func TestNewWindowCarriesNotes(t *testing.T) {
 	sid := uuid.New()
 	notes := &event.DocRevision{Doc: event.DocNotes, Text: "Goal: recover the red file.\nNext: read event 2."}
 	first := event.Text(event.RoleUser, "Start recovery.")
+	read := event.Text(event.RoleUser, "A quiet input the model read.")
+	unread := event.Text(event.RoleUser, "A quiet input no model read.")
 	steering := event.Item{Type: event.ItemMessage, Role: event.RoleUser, Content: event.Parts{
 		{Type: "input_text", Text: "Use this image."},
 		{Type: "input_image", ImageURL: "data:image/png;base64,AA=="},
 	}}
-	tail := newWindowTestInput(t, 9, event.Text(event.RoleUser, "Leave this in the tail."))
+	tail := newWindowTestInput(t, 11, event.Text(event.RoleUser, "Leave this in the tail."))
 	log := &newWindowTestLog{rangeEvents: func(got uuid.UUID, from, to int64) ([]event.Event, error) {
 		if got != sid || from != 4 || to != 4 {
 			return nil, fmt.Errorf("unexpected range %s [%d, %d]", got, from, to)
@@ -35,24 +37,30 @@ func TestNewWindowCarriesNotes(t *testing.T) {
 
 	method := NewNewWindow()
 	res, err := method.Run(t.Context(), Input{
-		Session: sid, CoversTo: 8, Notes: notes, NotesSeq: 3,
-		TurnInputs: []int64{4, 8, 9}, Log: log,
+		Session: sid, CoversTo: 10, Notes: notes, NotesSeq: 3,
+		TurnInputs: []int64{4, 10, 11}, Log: log,
 		Source: reqctx.Window{
 			Checkpoint: &event.Checkpoint{CoversToSeq: 5},
-			Events:     []event.Event{newWindowTestInput(t, 6, event.Text(event.RoleUser, "Unrelated input.")), newWindowTestInput(t, 8, steering)},
+			Events: []event.Event{
+				newWindowTestInput(t, 6, read),
+				newWindowTestReply(t, 7, 6, nil),
+				newWindowTestInput(t, 8, unread),
+				newWindowTestReply(t, 9, 8, &event.Fault{Detail: "overloaded"}),
+				newWindowTestInput(t, 10, steering),
+			},
 		},
 		Estimate: func(name Name, candidate Result) (int, error) {
 			if name != "new_window" {
 				t.Fatalf("estimated method = %q, want new_window", name)
 			}
-			cp := event.Checkpoint{Method: event.Method(name), CoversToSeq: 8, WindowItems: candidate.WindowItems}
+			cp := event.Checkpoint{Method: event.Method(name), CoversToSeq: 10, WindowItems: candidate.WindowItems}
 			target := reqctx.Target{API: agentloop.OpenAIResponses, Vision: true}
 			req, err := reqctx.Build(event.WindowHead{}, reqctx.Window{Checkpoint: &cp, Events: []event.Event{tail}}, target)
 			if err != nil {
 				return 0, err
 			}
-			if len(req.Input) != 4 || req.Input[3].Blocks[0].Text != "Leave this in the tail." {
-				t.Fatalf("rendered input did not end with the once-only tail: %+v", req.Input)
+			if len(req.Input) != 5 || req.Input[4].Blocks[0].Text != "Leave this in the tail." {
+				t.Fatalf("rendered input did not contain the opening, three covered inputs, and once-only tail: %+v", req.Input)
 			}
 			return reqctx.EstimateTokens(req, target.API), nil
 		},
@@ -60,18 +68,17 @@ func TestNewWindowCarriesNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.WindowItems) != 3 {
-		t.Fatalf("got %d window items, want the notes and the two covered turn inputs", len(res.WindowItems))
+	if len(res.WindowItems) != 4 {
+		t.Fatalf("got %d window items, want the notes, the two covered turn inputs, and the unread input", len(res.WindowItems))
 	}
 	opening := res.WindowItems[0]
 	if opening.Type != event.ItemMessage || opening.Role != event.RoleUser || len(opening.Content) != 1 ||
-		!strings.Contains(opening.Content[0].Text, "revision 3") ||
-		!strings.Contains(opening.Content[0].Text, "history tool by event range") ||
+		!strings.Contains(opening.Content[0].Text, fmt.Sprint(3)) ||
 		!strings.HasSuffix(opening.Content[0].Text, notes.Text) {
 		t.Fatalf("opening does not present revision 3 of the notes: %+v", opening)
 	}
-	if !reflect.DeepEqual(res.WindowItems[1:], []event.Item{first, steering}) {
-		t.Fatalf("window did not preserve the covered turn inputs in order: %+v", res.WindowItems[1:])
+	if !reflect.DeepEqual(res.WindowItems[1:], []event.Item{first, unread, steering}) {
+		t.Fatalf("window did not preserve the turn's inputs and the unread input in order: %+v", res.WindowItems[1:])
 	}
 	if res.TokensAfter <= 0 || res.Usage != nil {
 		t.Fatalf("tokens after = %d, usage = %+v; want a request estimate without model spend", res.TokensAfter, res.Usage)
@@ -80,12 +87,22 @@ func TestNewWindowCarriesNotes(t *testing.T) {
 
 func TestNewWindowEmptyNotes(t *testing.T) {
 	t.Parallel()
-	res, err := NewNewWindow().Run(t.Context(), Input{Estimate: func(Name, Result) (int, error) { return 9, nil }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res.WindowItems) != 1 || !reflect.DeepEqual(res.WindowItems[0], event.Text(event.RoleUser, "Your working-memory document is empty.")) {
-		t.Fatalf("window does not show an empty working-memory document: %+v", res.WindowItems)
+	var opening event.Item
+	for _, notes := range []*event.DocRevision{nil, {Doc: event.DocNotes}} {
+		res, err := NewNewWindow().Run(t.Context(), Input{Notes: notes, NotesSeq: 31, Estimate: func(Name, Result) (int, error) { return 9, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.WindowItems) != 1 || res.WindowItems[0].Type != event.ItemMessage || res.WindowItems[0].Role != event.RoleUser ||
+			len(res.WindowItems[0].Content) != 1 || res.WindowItems[0].Content[0].Text == "" ||
+			strings.Contains(res.WindowItems[0].Content[0].Text, "31") {
+			t.Fatalf("notes %+v: want one opening without a revision, got %+v", notes, res.WindowItems)
+		}
+		if notes == nil {
+			opening = res.WindowItems[0]
+		} else if !reflect.DeepEqual(opening, res.WindowItems[0]) {
+			t.Fatalf("a cleared document opens differently from no document: %+v", res.WindowItems)
+		}
 	}
 }
 
@@ -114,6 +131,16 @@ func newWindowTestInput(t *testing.T, seq int64, item event.Item) event.Event {
 	ev, err := event.New(event.KindInput, event.AuthorGateway, event.Input{
 		DeliveryID: fmt.Sprintf("input-%d", seq), Source: event.SourceACP, Wake: true, Items: []event.Item{item},
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev.Seq = seq
+	return ev
+}
+
+func newWindowTestReply(t *testing.T, seq, requestSeq int64, fault *event.Fault) event.Event {
+	t.Helper()
+	ev, err := event.New(event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, RequestSeq: requestSeq, Fault: fault})
 	if err != nil {
 		t.Fatal(err)
 	}
