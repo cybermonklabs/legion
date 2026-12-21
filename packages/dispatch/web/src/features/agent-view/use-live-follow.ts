@@ -589,11 +589,11 @@ export function useLiveFollow({
    * session writes above a waiting Send does: the viewport has no browser anchoring, so nothing
    * else stops their text moving by that row's height. Only while the box stands where the place
    * was taken, since a box anywhere else is the reader's own scroll, which this must not undo;
-   * and never while that scroll may still be moving the page, which an engine that animates it
-   * ends at the first write of the page's (`theReaderIsScrolling`). Its end takes the place
-   * afresh where it left them. A turn that is gone is left alone: only a rebuild may send the
-   * reader to the live end. While `holdLine` has holds out, what is held is the reader's line
-   * instead.
+   * and not while a scroll of the reader's may still be moving the page, which an engine that
+   * animates it ends at the first write of the page's (`theReaderIsScrolling`): what grew
+   * meanwhile is held when it ends, against the place held then, which each scroll of this box
+   * takes afresh. A turn that is gone is left alone: only a rebuild may send the reader to the
+   * live end. While `holdLine` has holds out, what is held is the reader's line instead.
    */
   const holdPlace = useCallback(
     (element: HTMLElement) => {
@@ -826,20 +826,7 @@ export function useLiveFollow({
     };
     element.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
-    // The reader's own scroll is over (`holdPlace` writes nothing while it may still be moving):
-    // one that moved them leaves the place where it left them, and what grew meanwhile is theirs;
-    // one that scrolled nothing moved nobody, and what grew is answered against the place held
-    // before it.
-    const stopWatching = watchTheReadersScroll((scrolled) => {
-      if (!scrolled) {
-        holdPlace(element);
-        return;
-      }
-      if (following.current || !inFront.current) return;
-      remember(rememberTurn(element));
-      heldAt.current = element.scrollTop;
-      takeLine(element);
-    });
+    const stopWatching = watchTheReadersScroll(() => holdPlace(element));
     return () => {
       sizes.disconnect();
       rows.disconnect();
@@ -848,7 +835,7 @@ export function useLiveFollow({
       stopWatching();
       resizeWatcher.current = null;
     };
-  }, [holdPlace, moveToLiveEnd, observe, remember, settleRebuild, takeLine, viewport]);
+  }, [holdPlace, moveToLiveEnd, observe, settleRebuild, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an

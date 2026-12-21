@@ -39,7 +39,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards and the agent live view's turns, so a card far from the screen holds its work the same way in both.
 
-- The reader's own scroll: `features/doc/readers-scroll.ts`, one rule for the document's place keeper and the agent live view's, so neither writes a correction of the reader's place while their scroll may still be moving the page, which WebKit's animated wheel scroll ends at the first write.
+- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer for every keeper of the reader's place (the document's, the Inbox answer's, the agent live view's) to whether the reader has moved on, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
