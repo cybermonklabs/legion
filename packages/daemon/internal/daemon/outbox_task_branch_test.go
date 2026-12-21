@@ -360,8 +360,8 @@ func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
 	reuseTaskRef(t, true, false)
 }
 
-// A stale conditional update must not erase a push after registration. A ref with a
-// kept tip still moves (the new-base test); repeating the start must not tell the architect twice.
+// A push before preparation must not be reset, even if its commits are independent
+// of the proposed start. The new-base test controls that a kept, unchanged ref can still move.
 func TestAReaddedTaskStartsOnCommitsPushedAfterRegistration(t *testing.T) {
 	t.Parallel()
 	rig, _, _ := joinedTaskForReuse(t)
@@ -383,18 +383,13 @@ func TestAReaddedTaskStartsOnCommitsPushedAfterRegistration(t *testing.T) {
 	}
 	pushed := rig.github.Commit(t, branch, map[string]string{"new.txt": "belongs to the new task\n"}, "pushed after registration")
 	var updates atomic.Int32
-	serveTaskRefReuse(t, rig, false, func(before, after string) {
-		updates.Add(1)
-		if before != old || after != base {
-			t.Errorf("conditional update from %s to %s, want registration's %s to %s", before, after, old, base)
-		}
-	})
+	serveTaskRefReuse(t, rig, false, func(_, _ string) { updates.Add(1) })
 	var logged bytes.Buffer
 	rig.runner.log = slog.New(slog.NewTextHandler(&logged, nil))
 
 	rig.run(t, "d")
-	if got := updates.Load(); got != 1 {
-		t.Fatalf("conditional writes on first start = %d, want one from the checked head", got)
+	if got := updates.Load(); got != 0 {
+		t.Fatalf("conditional writes after a pre-start push = %d, want none", got)
 	}
 	if facts := handler.facts(); !slices.ContainsFunc(facts, func(fact intake.Fact) bool {
 		joined, ok := fact.(intake.TaskJoined)
@@ -412,6 +407,81 @@ func TestAReaddedTaskStartsOnCommitsPushedAfterRegistration(t *testing.T) {
 	rig.requireRefKeptNotice(t, branch, pushed)
 	if !strings.Contains(logged.String(), "level=WARN") || !strings.Contains(logged.String(), branch) || !strings.Contains(logged.String(), pushed) {
 		t.Fatalf("log = %q, want a warning naming %s and %s", logged.String(), branch, pushed)
+	}
+}
+
+// Even a tip already in the proposed start belongs to the new task if it arrives
+// before preparation or during the conditional write. The same checked tip without
+// a push still moves, without a notice.
+func TestAReaddedTaskMovesOnlyFromTheHeadCheckedAtRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		pushBefore  bool
+		pushDuring  bool
+		wantUpdates int32
+	}{
+		{name: "a push before preparation", pushBefore: true},
+		{name: "a push during the conditional write", pushDuring: true, wantUpdates: 1},
+		{name: "unchanged registered tip", wantUpdates: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _, _ := joinedTaskForReuse(t)
+			branch := rig.branch(t, "d")
+			old := rig.github.Head(t, branch)
+			git := fixturegit.Isolated(t, t.TempDir())
+			dir := rig.github.Dir()
+			git.Run(dir, "git", "update-ref", "refs/heads/main", old)
+			pushed := rig.github.Commit(t, "main", map[string]string{"shared.txt": "already on main\n"}, "also pushed to d")
+			base := rig.github.Commit(t, "main", map[string]string{"base.txt": "new base\n"}, "advance main again")
+			if !slices.Equal(rig.parents(t, base), []string{pushed}) {
+				t.Fatal("the proposed start must already hold the pushed tip")
+			}
+
+			readdJoinedTask(t, rig, branch, nil)
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.KeepReaddedRefs(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "d",
+					map[string]record.ReaddedRef{branch: {Head: old, Start: base}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pushBefore {
+				git.Run(dir, "git", "update-ref", "refs/heads/"+branch, pushed, old)
+			}
+			var updates atomic.Int32
+			serveTaskRefReuse(t, rig, false, func(before, after string) {
+				first := updates.Add(1) == 1
+				if before != old || after != base {
+					t.Errorf("conditional write from %s to %s, want from %s to %s", before, after, old, base)
+				}
+				if tc.pushDuring && first {
+					if _, err := git.Try(dir, "git", "update-ref", "refs/heads/"+branch, pushed, old); err != nil {
+						t.Errorf("push during the conditional write: %v", err)
+					}
+				}
+			})
+			var logged bytes.Buffer
+			rig.runner.log = slog.New(slog.NewTextHandler(&logged, nil))
+			rig.run(t, "d")
+			rig.run(t, "d")
+			if got := updates.Load(); got != tc.wantUpdates {
+				t.Errorf("conditional writes = %d, want %d", got, tc.wantUpdates)
+			}
+			want := base
+			if tc.pushBefore || tc.pushDuring {
+				want = pushed
+				rig.requireRefKeptNotice(t, branch, pushed)
+				if !strings.Contains(logged.String(), "level=WARN") || !strings.Contains(logged.String(), "tip="+pushed) {
+					t.Errorf("log = %q, want a warning naming the observed tip %s", logged.String(), pushed)
+				}
+			} else if notices := rig.refKeptNotices(t); len(notices) != 0 {
+				t.Errorf("an unchanged registered tip sent notices: %q", notices)
+			}
+			if got := rig.github.Head(t, branch); got != want {
+				t.Errorf("%s stands at %s, want %s", branch, got, want)
+			}
+		})
 	}
 }
 

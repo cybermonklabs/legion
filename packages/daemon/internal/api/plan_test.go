@@ -34,20 +34,26 @@ import (
 )
 
 // A re-add can have no recorded work and still leave an independent commit on GitHub.
-// The same ref at the default head is taken; a failed head read is not absence.
+// A squash into the default branch or a recorded next-change head keeps that work.
+// A merge into a different base does not, and a failed head read is not absence.
 func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209.a"
-	base, extra := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	base, extra, integrate := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	for _, tc := range []struct {
-		name   string
-		tip    string
-		status int
-		reason string
+		name       string
+		tip        string
+		status     int
+		reason     string
+		mergedBase string
+		nextHead   string
 	}{
 		{name: "already kept", tip: base},
 		{name: "no earlier ref", status: http.StatusNotFound},
 		{name: "out of band commit", tip: extra, reason: extra},
+		{name: "earlier pull request squash-merged into main", tip: extra, mergedBase: "main"},
+		{name: "earlier pull request merged into another base", tip: extra, mergedBase: "release", reason: extra},
+		{name: "recorded next-change merge holds the tip", tip: extra, nextHead: integrate},
 		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable, reason: "retry register_plan"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +62,13 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 			h := w.h
 			w.givesWithSlug()
 			h.handoffs.givePlan(childDoc, 2, taskBlock("b", "implementer reviewer"))
+			if tc.nextHead != "" {
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutNextChangeStart(ctx, tx, "LEGION-209", record.Merge{Number: 42, Base: "main", Head: tc.nextHead})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var headReads atomic.Int32
 			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -70,8 +83,16 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, base)
 				case strings.HasSuffix(r.URL.Path, "/compare/"+base+"..."+extra):
 					_, _ = fmt.Fprintf(w, `{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":%q,"parents":[{"sha":%q}]}]}`, extra, base)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+extra+"..."+base):
+					_, _ = fmt.Fprint(w, `{"status":"diverged"}`)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+extra+"..."+integrate) && tc.nextHead == integrate:
+					_, _ = fmt.Fprint(w, `{"status":"ahead"}`)
 				case strings.HasSuffix(r.URL.Path, "/pulls"):
-					_, _ = fmt.Fprint(w, `[]`)
+					if tc.mergedBase == "" {
+						_, _ = fmt.Fprint(w, `[]`)
+					} else {
+						_, _ = fmt.Fprintf(w, `[{"number":7,"state":"closed","merged":true,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}}}]`, branch, tc.tip, tc.mergedBase)
+					}
 				default:
 					githubtest.Unexpected(t, w, r)
 				}
