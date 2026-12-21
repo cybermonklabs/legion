@@ -674,18 +674,20 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
     return (false, st)
   let head := row.testedHead
   if head == "" then
-    if cause == causeReport then
-      return (false, tellTestingWait st t row { waitsFor := WaitsForTestedHead, record := row.record })
+    if cause == testingCauseReport then
+      return (false, tellTestingBoundOnce st t row entry { waitsFor := WaitsForTestedHead, record := row.record })
     return (false, st)
   let (former, observed) := formerHead t row head
   let owesRead := former != "" && !observed && !st.s.leavesCI
   let move := testingMoveOf st.s t row head
   let mut st := st
-  if owesRead && (cause == causeReport || cause == CauseHeadMove) then
+  if owesRead && (cause == testingCauseReport || cause == CauseHeadMove) then
     st := (emit st { (default : Effect) with kind := EffectReadTestedHead, wait := testingWaitOf t row entry head }).2
   if move.waitsFor != "" then
-    if cause == causeReport then
-      st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := testingWaitOf t row entry head }).2
+    if cause == testingCauseReport then
+      let w := testingWaitOf t row entry head
+      st := (emit st { (default : Effect) with kind := EffectWaitBound, wait := w }).2
+      st := { st with s.waitBounds := st.s.waitBounds ++ [w] }
     return (false, testingWaits st t row entry cause move)
   if move.failing.length > 0 then
     let (failed, main) := failedOnMain st t row
@@ -703,10 +705,13 @@ def decideTesting (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping
   return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
     worked)
 
-/-- Go's `testingEvent` (`testing.go`): the end of a read and a wait's bound act only on the task their wait names,
-while that wait's report still stands; attestations settle only where a decision moved a task. -/
+/-- Go's `testingEvent` (`testing.go`): a wait's bound first drops that wait from the pending bounds, whatever it then
+decides; the end of a read and a wait's bound act only on the task their wait names, while that wait's report still
+stands; attestations settle only where a decision moved a task. -/
 def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
+  if e.cause == CauseWaitBound then
+    st := { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) }
   let mut moved := false
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
@@ -886,7 +891,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if stands == Testing && statesRecord then
-      st := (decideTesting st ti causeReport).2
+      st := (decideTesting st ti testingCauseReport).2
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

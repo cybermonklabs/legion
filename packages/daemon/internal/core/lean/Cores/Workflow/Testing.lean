@@ -17,7 +17,7 @@ def reasonNoResult : String := "no_result"
 def reasonReadFailed : String := "read_failed"
 
 /-- Go's `causeReport`: the cause of the decision the tester's report makes itself. -/
-def causeReport : String := "report"
+def testingCauseReport : String := "report"
 
 def ToldTestingOnMain : String := "testing-failure-on-main"
 def ToldTestingBound : String := "testing-wait-bound"
@@ -202,19 +202,22 @@ def tellTestingWait (st : Stepping) (t : Task) (row : Row) (move : TestingMove) 
 def testingReportKey (s : State) (t : Task) (row : Row) (entry : Run) : String :=
   s!"{s.issue}:{s.generation}:{t.id}:{entry.entry}:{row.completed}"
 
-/-- Go's `testingWaits`: the bound tells once per report (`ToldTestingBound`). -/
+/-- Go's `tellTestingBoundOnce`: the tell of the wait's bound, or the tell at a report that has no tested head, which
+stands in for it, once per report (`ToldTestingBound`). -/
+def tellTestingBoundOnce (st : Stepping) (t : Task) (row : Row) (entry : Run) (move : TestingMove) : Stepping :=
+  let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row entry }
+  if st.s.told.contains told then st
+  else tellTestingWait { st with s.told := putTold st.s.told told } t row move
+
+/-- Go's `testingWaits`. -/
 def testingWaits (st : Stepping) (t : Task) (row : Row) (entry : Run) (cause : String) (move : TestingMove) :
     Stepping :=
-  if cause == causeReport then tellTestingWait st t row move
+  if cause == testingCauseReport then tellTestingWait st t row move
   else if cause == CauseHeadUnread && move.waitsFor == WaitsForHead then
     tellTestingWait st t row { move with waitsFor := WaitsForHeadUnread }
   else if cause == CauseWaitBound then
-    let told : Told := { kind := ToldTestingBound, key := testingReportKey st.s t row entry }
-    if st.s.told.contains told then st
-    else
-      let st := { st with s.told := putTold st.s.told told }
-      if move.waitsFor == WaitsForFence then tellTestingWait st t row { move with waitsFor := WaitsForFenceUnmet }
-      else tellTestingWait st t row { move with bound := true }
+    if move.waitsFor == WaitsForFence then tellTestingBoundOnce st t row entry { move with waitsFor := WaitsForFenceUnmet }
+    else tellTestingBoundOnce st t row entry { move with bound := true }
   else st
 
 /-- Go's `failedOnMain`: a fail of the check states sends back only work already on main, the task's own (no failed

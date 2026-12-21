@@ -262,10 +262,10 @@ decision's words its reason, its notice naming head and each failing check. -/
 def actOn (st : Stepping) (ti : Nat) (cause : String) (t : Task) (row : Row) (entry : Run) (move : TestingMove) :
     Bool × Stepping :=
   let head := row.testedHead
-  let read := if OwesRead st.s t row head ∧ (cause = causeReport ∨ cause = CauseHeadMove) then
+  let read := if OwesRead st.s t row head ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove) then
       asked st EffectReadTestedHead (testingWaitOf t row entry head) else st
   if move.waitsFor ≠ "" then
-    (false, testingWaits (if cause = causeReport then asked read EffectWaitBound (testingWaitOf t row entry head)
+    (false, testingWaits (if cause = testingCauseReport then asked read EffectWaitBound (testingWaitOf t row entry head)
       else read) t row entry cause move)
   else if move.failing ≠ [] ∧ FailsOnMain st.s t row then
     (false, tellTestingOnMain read t row entry move (mainNames st.s t row))
@@ -284,7 +284,7 @@ def decision (st : Stepping) (ti : Nat) (cause : String) : Bool × Stepping :=
   let row := reportRow st.s t
   if ¬ Waits st.s t then (false, st)
   else if row.testedHead = "" then
-    (false, if cause = causeReport then
+    (false, if cause = testingCauseReport then
       tellTestingWait st t row { waitsFor := WaitsForTestedHead, record := row.record } else st)
   else actOn st ti cause t row (reportRun st.s t) (ruleMove st.s t row row.testedHead)
 
@@ -353,7 +353,7 @@ def ReportAsksBound (decideFn : Stepping → Nat → String → Bool × Stepping
     (reportRow st.s (st.s.tasks.getD ti default)).testedHead ≠ "" →
     (ruleMove st.s (st.s.tasks.getD ti default) (reportRow st.s (st.s.tasks.getD ti default))
       (reportRow st.s (st.s.tasks.getD ti default)).testedHead).waitsFor ≠ "" →
-    ∃ e ∈ (decideFn st ti causeReport).2.effects, e.kind = EffectWaitBound ∧
+    ∃ e ∈ (decideFn st ti testingCauseReport).2.effects, e.kind = EffectWaitBound ∧
       e.wait.task = (st.s.tasks.getD ti default).id ∧
       e.wait.entry = (reportRun st.s (st.s.tasks.getD ti default)).entry ∧
       e.wait.completed = (reportRow st.s (st.s.tasks.getD ti default)).completed ∧
@@ -498,10 +498,10 @@ theorem owes_eq (s : State) (t : Task) (row : Row) (head : String) :
 
 theorem readOwed_eq (s : State) (t : Task) (row : Row) (head cause : String) :
     (former t head != "" && !decide (Observed t row head) && !s.leavesCI &&
-      (cause == causeReport || cause == CauseHeadMove)) =
-      decide (OwesRead s t row head ∧ (cause = causeReport ∨ cause = CauseHeadMove)) := by
+      (cause == testingCauseReport || cause == CauseHeadMove)) =
+      decide (OwesRead s t row head ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove)) := by
   rw [owes_eq]
-  by_cases h : OwesRead s t row head <;> by_cases h3 : cause = causeReport <;>
+  by_cases h : OwesRead s t row head <;> by_cases h3 : cause = testingCauseReport <;>
     by_cases h4 : cause = CauseHeadMove <;> simp [h, h3, h4]
 
 /-- The copy's move is the rule's: `testingMoveOf` decides as `ruleMove` does. -/
@@ -540,14 +540,14 @@ theorem testing_rule : TestingRule decideTesting := by
   generalize hrow : reportRow st.s t = row
   generalize hent : reportRun st.s t = entry
   by_cases hH : row.testedHead = ""
-  · by_cases hc : cause = causeReport
+  · by_cases hc : cause = testingCauseReport
     · simp only [hH, hc, beq_self_eq_true, ↓reduceIte]; rfl
     · simp only [hH, hc, beq_self_eq_true, beq_iff_eq, ↓reduceIte]; rfl
   simp only [hH, beq_iff_eq, ↓reduceIte, formerHead_eq, testingMoveOf_rule, readOwed_eq, decide_eq_true_eq]
   generalize ruleMove st.s t row row.testedHead = move
   unfold actOn asked
   simp only [failedOnMain_emit]
-  by_cases hR : OwesRead st.s t row row.testedHead ∧ (cause = causeReport ∨ cause = CauseHeadMove)
+  by_cases hR : OwesRead st.s t row row.testedHead ∧ (cause = testingCauseReport ∨ cause = CauseHeadMove)
   all_goals first | simp only [hR, and_self, ↓reduceIte] | simp only [hR, ↓reduceIte]
   all_goals
     by_cases hw : move.waitsFor = ""
@@ -558,7 +558,7 @@ theorem testing_rule : TestingRule decideTesting := by
       · cases hfl : move.failing <;> simp [failedOnMain_snd, hm] <;> rfl
     · have hb : (move.waitsFor != "") = true := by simpa using hw
       simp only [hb, hw, ne_eq, not_false_eq_true, ↓reduceIte]
-      by_cases hc : cause = causeReport
+      by_cases hc : cause = testingCauseReport
       · simp only [hc, ↓reduceIte]; rfl
       · simp only [hc, ↓reduceIte]; rfl
 
@@ -656,7 +656,7 @@ theorem testingWaits_shape (st : Stepping) (t : Task) (row : Row) (entry : Run) 
       testingWaits st t row entry cause m =
         { st with s := { st.s with told, lastEffect := le }, effects := st.effects ++ extra } := by
   unfold testingWaits
-  by_cases h1 : (cause == causeReport) = true
+  by_cases h1 : (cause == testingCauseReport) = true
   · simp only [h1, ↓reduceIte]
     exact ⟨st.s.told, _, _, rfl⟩
   by_cases h2 : (cause == CauseHeadUnread && m.waitsFor == WaitsForHead) = true
@@ -706,7 +706,7 @@ theorem mem_put_self {α : Type} [Inhabited α] (l : List α) (v : α) (cmp : α
 theorem testingWaits_bound_twice (st : Stepping) (t : Task) (row : Row) (entry : Run) (m : TestingMove) :
     testingWaits (testingWaits st t row entry CauseWaitBound m) t row entry CauseWaitBound m =
       testingWaits st t row entry CauseWaitBound m := by
-  have h1 : (CauseWaitBound == causeReport) = false := by decide
+  have h1 : (CauseWaitBound == testingCauseReport) = false := by decide
   have h2 : (CauseWaitBound == CauseHeadUnread && m.waitsFor == WaitsForHead) = false := by
     simp only [Bool.and_eq_false_iff]; left; decide
   have h3 : (CauseWaitBound == CauseWaitBound) = true := by decide
@@ -741,7 +741,7 @@ theorem fence_unmet_moves_nothing : FenceUnmetMovesNothing decideTesting := by
   generalize hrow : reportRow st.s t = row at hf ⊢
   by_cases hH : row.testedHead = ""
   · simp only [hH, ↓reduceIte]
-    by_cases hc : cause = causeReport
+    by_cases hc : cause = testingCauseReport
     · simp only [hc, ↓reduceIte]
       exact ⟨trivial, rfl⟩
     · simp only [hc, ↓reduceIte]
@@ -802,7 +802,7 @@ theorem report_asks_bound : ReportAsksBound decideTesting := by
   simp only [hw, ne_eq, not_false_eq_true, ↓reduceIte]
   obtain ⟨e, he, hk, hwt⟩ := mem_asked
     (if OwesRead st.s t (reportRow st.s t) (reportRow st.s t).testedHead ∧
-        (causeReport = causeReport ∨ causeReport = CauseHeadMove) then
+        (testingCauseReport = testingCauseReport ∨ testingCauseReport = CauseHeadMove) then
       asked st EffectReadTestedHead (testingWaitOf t (reportRow st.s t) (reportRun st.s t) (reportRow st.s t).testedHead)
     else st) EffectWaitBound (testingWaitOf t (reportRow st.s t) (reportRun st.s t) (reportRow st.s t).testedHead)
   refine ⟨e, ?_, hk, ?_, ?_, ?_, ?_, ?_⟩
@@ -812,7 +812,7 @@ theorem report_asks_bound : ReportAsksBound decideTesting := by
 
 theorem bound_told_once : BoundToldOnce decideTesting := by
   intro st ti hW hH hw
-  have hc1 : ¬ (CauseWaitBound = causeReport) := by decide
+  have hc1 : ¬ (CauseWaitBound = testingCauseReport) := by decide
   have first : ∀ (q : Stepping), q.s.tasks = st.s.tasks → Waits q.s (st.s.tasks.getD ti default) →
       reportRow q.s (st.s.tasks.getD ti default) = reportRow st.s (st.s.tasks.getD ti default) →
       reportRun q.s (st.s.tasks.getD ti default) = reportRun st.s (st.s.tasks.getD ti default) →

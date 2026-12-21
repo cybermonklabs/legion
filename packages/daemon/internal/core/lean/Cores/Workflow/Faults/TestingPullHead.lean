@@ -24,15 +24,15 @@ def atTested : List TestedStates := [entry "h1" false ["unit"] [yes "unit"]]
 
 /-- The copy holds `a` in testing with or without the states at `h9`; the plant moves it on only with them. -/
 theorem controls :
-    (decideTesting pullHeadPasses 0 causeReport).1 = false ∧
-    (decideTesting { pullHeadPasses with s.tested := atTested } 0 causeReport).1 = false ∧
-    (plant pullHeadPasses 0 causeReport).1 = true ∧
-    (plant { pullHeadPasses with s.tested := atTested } 0 causeReport).1 = false := by
+    (decideTesting pullHeadPasses 0 testingCauseReport).1 = false ∧
+    (decideTesting { pullHeadPasses with s.tested := atTested } 0 testingCauseReport).1 = false ∧
+    (plant pullHeadPasses 0 testingCauseReport).1 = true ∧
+    (plant { pullHeadPasses with s.tested := atTested } 0 testingCauseReport).1 = false := by
   decide +kernel
 
 theorem refutes : ¬ TestedHeadOnly plant := by
   intro h
-  have := h pullHeadPasses 0 causeReport atTested (by decide +kernel)
+  have := h pullHeadPasses 0 testingCauseReport atTested (by decide +kernel)
   revert this
   decide +kernel
 
