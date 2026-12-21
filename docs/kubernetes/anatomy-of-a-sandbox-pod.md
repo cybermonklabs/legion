@@ -18,7 +18,8 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    [The repository cache](the-repository-cache.md#the-repository-cache)), checks each pack and its index against the
    checksums git wrote into them and that every object the refs reach is there, then fetches the
    GitHub delta with the one-shot credential.
-   Where no cache serves the repository, it fetches from GitHub directly.
+   Where no cache serves the repository, it builds the clone from that fetch alone.
+   The fetch keeps any Git URL routing the operator supplied in the init container's environment.
    In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>` and the
    colocated jj workspace on the issue volume.
 
@@ -474,9 +475,12 @@ In a checkout whose one gh-resolved line is `remote.origin.gh-resolved base`, on
 The helper reads such a repository from GitHub once (`GET /repos/<owner>/<name>` through `/usr/bin/curl`, within 10 s), with the token of the directory `GH_CONFIG_DIR` names where that is a directory of the bundle, and answers a fork with the token it would answer for the fork's `parent`, or else for its `source`, where the bundle holds that owner's directory, and every other repository of such an owner with nothing.
 That is how a role pushes a commit to the branch of an outside contributor's pull request from a fork in a personal account: the helper answers the token of the repository the fork was made from, which is usually the base of its pull requests, and GitHub decides which branch of the fork that token may update.
 The issue clone names it as its `credential.helper`: `workspace-init provision` is passed it as `--credential-helper '!legion git-credential'`.
-Every role is also told it outside any clone, among nine git configuration entries git reads after every configuration file, the clone's own `.git/config` among them (`gitConfigPairs`, `manifest.go`):
-`GIT_CONFIG_COUNT=9`, `credential.https://github.com.helper` reset to empty and then set to `!legion git-credential`, `credential.https://github.com.useHttpPath=true`, `core.fsmonitor` set to empty, `core.hooksPath=/dev/null`, and the four pack settings `core.packedGitWindowSize=32m`, `core.packedGitLimit=256m`, `pack.windowMemory=64m` and `core.deltaBaseCacheLimit=64m` (`packWindowConfig`, `internal/workspace/config.go`).
-The reviewer receives those same nine pairs, with no reviewer-only `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` or extra forced pairs.
+The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`) and appends the nine settings Legion supplies to every role.
+These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
+The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
+When the container has an include, a push to Legion's named GitHub origin still goes directly to GitHub so the pre-push checks can identify the destination.
+Git does not apply this rule to an explicit `remote.<name>.pushurl`.
+`legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
 Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
 Tmux shared clones keep Git's automatic maintenance for every role.
@@ -485,8 +489,7 @@ These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n
 
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
-The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
-The git of the verified review reader, and of the reviewer's fill of its launch commits, reads neither the image's `/etc/gitconfig` nor these entries nor the workspace's Git configuration, so it carries the four itself as `-c` arguments (`isolatedGit`, `internal/workspace/fetch.go`), with Git metadata of its own.
+Provisioning and the reviewer's fill of its recorded commits keep the container's pairs, but do not depend on them for pack limits: they carry the four limits as `-c` arguments because they do not read the worker image's Git system configuration.
 Every Kubernetes issue clone and every host clone of the tmux runtime takes them in its `.git/config`, where they only bound git's pack windows.
 A role's own `-c` still overrides one of them for its command, and the entries win over a deployment image's own `/etc/gitconfig`.
 A role that runs when the release lands keeps its five pairs until its next generation: the entries travel in the role's start command, and a role the daemon adopts again is not relaunched for a change of them.

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Workspace provisioning, review fetches and Kubernetes role launches preserve the Git configuration supplied by the operator's container environment.
+  Provisioning still isolates its one-shot credential from helpers configured on disk.
+  Pushes to Legion's named GitHub origin still go directly to GitHub so the pre-push checks identify the repository.
+time: 2026-12-21T06:51:21Z
+custom:
+    Issue: INFRA-9378

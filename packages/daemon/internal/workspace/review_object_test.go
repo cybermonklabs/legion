@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -610,6 +611,36 @@ func TestAPodReviewersFetchReachesTheRecordedRepositoryUnderItsBase(t *testing.T
 	err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, missing, "http://git.example.test")
 	if err == nil || !strings.HasPrefix(err.Error(), GitBaseURLVariable+" ") || !strings.Contains(err.Error(), "must be an https:// URL") || len(run.fetches) != 0 {
 		t.Fatalf("prepare under an http base = %v after %d fetches, want a refusal naming %s and no fetch", err, len(run.fetches), GitBaseURLVariable)
+	}
+}
+
+func TestAPodReviewersFetchKeepsPodGitRoute(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	remote := localBareRemote(t)
+	base := f.fixture.Run(remote, f.git, "rev-parse", "main")
+	f.fixture.Run(f.ws.Clone, f.git, "fetch", remote, "main")
+	f.checkout(base)
+	head := pushRemoteBranch(t, remote, "review-head", "notes.txt")
+	cache := fixturegit.NewHTTPOrigin(t, remote, f.ws.Repo.String(), testInstallationToken)
+	bin := t.TempDir()
+	if err := execfile.Write(filepath.Join(bin, "legion"), []byte(`#!/bin/sh
+[ "$1 $2" = 'git-credential get' ] || exit 0
+cat >/dev/null
+printf 'username=x-access-token\npassword=%s\n' "$FIXTURE_GIT_TOKEN"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := merge(f.fixture.Env, []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"FIXTURE_GIT_TOKEN=" + testInstallationToken, "no_proxy=127.0.0.1",
+		"https_proxy=http://127.0.0.1:1",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + writeGitRoute(t, cache)})
+	run := NewRunnerIn(procgroup.NoReaper, env, CommandTimeout, map[string]string{"git": f.git})
+	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.Presented(); len(got) == 0 || slices.ContainsFunc(got, func(password string) bool { return password != testInstallationToken }) {
+		t.Errorf("cache received %d credentials, want the review role's credential", len(got))
 	}
 }
 
