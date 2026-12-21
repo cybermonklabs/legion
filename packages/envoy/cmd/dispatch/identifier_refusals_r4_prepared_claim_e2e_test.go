@@ -363,12 +363,17 @@ func r4PreparedClaimRoutePrefix(name string) string {
 	return parts[0] + "|" + parts[1]
 }
 
+// r4PreparedClaimRowTable is the name a route's read of the claimed issue's row goes under after
+// the route's prefix. It ends with the table it reads, so the row's values take their sources from
+// that issues row (r4PreparedSourceCatalog.observeTables), its times among them.
+const r4PreparedClaimRowTable = "|claim_row|issues"
+
 // r4PreparedClaimRowHolder is the holder id the issue's stored claim row named right after the
 // route's first answer: the fact a contended refusal's text names, read from the database rather
 // than from the answer under comparison.
 func r4PreparedClaimRowHolder(t *testing.T, obs *r4Observation, routePrefix string) string {
 	t.Helper()
-	rows := obs.Tables[routePrefix+"|claim_row"]
+	rows := obs.Tables[routePrefix+r4PreparedClaimRowTable]
 	if len(rows) != 1 {
 		t.Fatalf("%s: %d stored claim rows read after the answer, want 1", routePrefix, len(rows))
 	}
@@ -390,7 +395,7 @@ func r4PreparedClaimedAt(at time.Time) string {
 // route's first answer, the time an issue-claimed refusal names (r4PreparedClaimedAt).
 func r4PreparedClaimRowTime(t *testing.T, obs *r4Observation, routePrefix string) time.Time {
 	t.Helper()
-	rows := obs.Tables[routePrefix+"|claim_row"]
+	rows := obs.Tables[routePrefix+r4PreparedClaimRowTable]
 	if len(rows) != 1 {
 		t.Fatalf("%s: %d stored claim rows read after the answer, want 1", routePrefix, len(rows))
 	}
@@ -500,7 +505,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				if ans.status != wantStatus || ans.code() != wantCode {
 					t.Fatalf("%s %s %s %s: status=%d code=%s, want %d %s", role.Name, kind, variant.name, route.name, ans.status, ans.code(), wantStatus, wantCode)
 				}
-				claimRows := r4PreparedObserveRows(t, obs, prefix+"|claim_row", []string{"key"}, stack, `
+				claimRows := r4PreparedObserveRows(t, obs, prefix+r4PreparedClaimRowTable, []string{"key"}, stack, `
 					select row_to_json(i)::text from issues i where key = $1`, issueKey)
 				if len(claimRows) != 1 {
 					t.Fatalf("%s %s: read %d stored claim rows, want 1", role.Name, prefix, len(claimRows))
@@ -512,7 +517,7 @@ func r4PreparedClaimTitle(t *testing.T, h *identifierRefusalsHarness, kind, sour
 				if !ok {
 					t.Fatalf("%s %s: stored claim has no issues.claimed_at source", role.Name, prefix)
 				}
-				r4PreparedRememberSource(obs, r4TableLocation(prefix+"|claim_row", "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
+				r4PreparedRememberSource(obs, r4TableLocation(prefix+r4PreparedClaimRowTable, "key="+issueKey, "claimed_at").canonicalPath(), claimTime)
 				if wantStatus == http.StatusConflict {
 					r4PreparedRememberSource(obs, "answer:"+prefix+":$.claim.at", claimTime)
 				}

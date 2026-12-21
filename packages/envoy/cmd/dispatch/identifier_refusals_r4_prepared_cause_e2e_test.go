@@ -779,14 +779,15 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	var copied []r4TablePermission
 	var sources []r4EffectCopySource
 	for _, mode := range modes {
+		prefix := string(mode) + "|"
 		if r4PreparedCausePrepared(mode) {
-			prefix := string(mode) + "|"
 			permitted = append(permitted,
 				r4PreparedLineFeedsAt("P09-cause", r4TableLocation(prefix+"github_read_attempts", key, "cause")),
 				r4PreparedLineFeedsAt("P09-cause-healthz", r4JSONLocation(prefix+"healthz", "$.github."+string(family)+".cause")))
 			permissions, copies := r4PreparedCauseCopies(*left, *hObs, prefix+"github_read_attempts", key)
 			copied, sources = append(copied, permissions...), append(sources, copies...)
 		}
+		permitted = append(permitted, r4PreparedOtherCausesLineFeeds(*left, prefix+"healthz", family)...)
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: copied}
 	r4AddEffectCopies(t, &bToH, *left, *hObs, sources, r4EventPayloadError)
@@ -831,6 +832,64 @@ func r4PreparedCauseRejectedView(t *testing.T, b, h *r4Observation, hWritten map
 		}
 	}
 	return &view
+}
+
+// r4PreparedOtherCausesLineFeeds permits P09 at the cause of each GitHub read other than family
+// that left's /healthz answer name reports holding a lone CR: the stand-in fails every read the
+// stack's start and passes make, not only family's, so another read's stored cause can hold one in
+// the same answer, and H writes it as LF there as in family's.
+func r4PreparedOtherCausesLineFeeds(left r4Observation, answer string, family githubreads.Read) []r4PermittedTransform {
+	body, err := decodeStrictJSON(left.Answers[answer].Body)
+	if err != nil {
+		return nil
+	}
+	reads, _ := identifierJSONPathValue(body, "$.github")
+	members, _ := reads.(map[string]any)
+	var out []r4PermittedTransform
+	for _, read := range slices.Sorted(maps.Keys(members)) {
+		if read == string(family) {
+			continue
+		}
+		path := "$.github." + read + ".cause"
+		cause, _ := identifierJSONPathValue(body, path)
+		if text, ok := cause.(string); ok && r4StringHoldsLoneCR(text) {
+			out = append(out, r4PreparedLineFeedsAt("P09-cause-healthz", r4JSONLocation(answer, path)))
+		}
+	}
+	return out
+}
+
+// TestPreparedOtherCausesLineFeedsPermitEachLoneCRCause holds the P09 permissions at a /healthz's
+// other reads (r4PreparedOtherCausesLineFeeds): they name each cause of a read other than the case's
+// that holds a lone CR, and no other; H holding that cause with its lone CR as LF compares equal,
+// and H keeping the lone CR, or changing anything else of it, differs.
+func TestPreparedOtherCausesLineFeedsPermitEachLoneCRCause(t *testing.T) {
+	healthz := func(redelivery string) []byte {
+		return []byte(fmt.Sprintf(`{"github":{"ci_reconcile":{"cause":"ci\rcut"},"webhook_redelivery":{"cause":%q},"delivery_reconcile":{"cause":"clean"}}}`, redelivery))
+	}
+	observe := func(role string, body []byte) r4Observation {
+		obs := r4PreparedNewObservation(role)
+		obs.Answers["cut|healthz"] = identifierObservedAnswer{Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: body}
+		return *obs
+	}
+	b := observe("B", healthz("hook\rcut"))
+	permits := r4PreparedOtherCausesLineFeeds(b, "cut|healthz", githubreads.CIReconcile)
+	if len(permits) != 1 || permits[0].Location.Path != "$.github.webhook_redelivery.cause" {
+		t.Fatalf("permissions %+v, want the one at $.github.webhook_redelivery.cause", permits)
+	}
+	for name, c := range map[string]struct {
+		cause string
+		equal bool
+	}{
+		"lone-cr-as-lf":  {"hook\ncut", true},
+		"lone-cr-kept":   {"hook\rcut", false},
+		"another-change": {"hook\ncuT", false},
+	} {
+		res := compareR4BToH(b, observe("H", healthz(c.cause)), r4Control(r4ComparisonConfig{Permitted: permits}))
+		if res.Equal != c.equal {
+			t.Errorf("%s: equal=%t, want %t: %v", name, res.Equal, c.equal, res.Differences)
+		}
+	}
 }
 
 // r4PreparedCauseLastError is the delivery settings' last_error, which the delivery reconcile's
