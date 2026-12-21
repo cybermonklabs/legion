@@ -13,6 +13,7 @@ go_library(
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/toolargs",
         "//packages/envoy/agentloop",
         "@com_github_google_uuid//:uuid",
     ],

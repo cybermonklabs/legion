@@ -369,9 +369,9 @@ func (s *session) newWindowHead() event.WindowHead {
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. The registry snapshot must succeed
-// before retrying executor requests. A call that ran in a former driver and has no result is
-// missing too: nobody can say how far it got.
+// call whose executor the log no longer knows is missing. If the executor registry read fails,
+// resume returns its error without retrying any executor request. A call that ran in a former
+// driver and has no result is missing too: nobody can say how far it got.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {

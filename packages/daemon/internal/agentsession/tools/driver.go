@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 type taskArgs struct {
@@ -18,7 +19,7 @@ type taskArgs struct {
 	Detached bool     `json:"detached"`
 }
 
-func (a taskArgs) missing() string {
+func (a taskArgs) Missing() string {
 	return firstOf(when(a.Agent == "", "agent"), when(a.Task == "", "task"))
 }
 
@@ -26,7 +27,7 @@ type notesArgs struct {
 	Text *string `json:"text"`
 }
 
-func (a notesArgs) missing() string { return when(a.Text == nil, "text") }
+func (a notesArgs) Missing() string { return when(a.Text == nil, "text") }
 
 type historyArgs struct {
 	FromSeq   int64  `json:"from_seq"`
@@ -36,7 +37,7 @@ type historyArgs struct {
 	ToChunk   int    `json:"to_chunk"`
 }
 
-func (a historyArgs) missing() string {
+func (a historyArgs) Missing() string {
 	if a.CallID != "" {
 		return when(a.ToChunk <= a.FromChunk, "to_chunk past from_chunk")
 	}
@@ -95,7 +96,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 	}
 	switch name {
 	case Task:
-		a, err := decode[taskArgs](args)
+		a, err := toolargs.Decode[taskArgs](args)
 		if err != nil {
 			return refuse(err)
 		}
@@ -112,7 +113,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		}
 		return event.TextResult(fmt.Sprintf("Started the subagent %s (agent %s). Its final message wakes this session when it ends.", id, a.Agent), false), nil
 	case Notes:
-		a, err := decode[notesArgs](args)
+		a, err := toolargs.Decode[notesArgs](args)
 		if err != nil {
 			return refuse(err)
 		}
@@ -121,7 +122,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		}
 		return event.TextResult(fmt.Sprintf("Saved the notes document (%d bytes).", len(*a.Text)), false), nil
 	case History:
-		a, err := decode[historyArgs](args)
+		a, err := toolargs.Decode[historyArgs](args)
 		if err != nil {
 			return refuse(err)
 		}

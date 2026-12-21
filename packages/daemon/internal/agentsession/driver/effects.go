@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,6 +170,16 @@ func (s *session) afterFailedRun(call core.CallID, runErr error) error {
 	}
 	rec, err := s.reconcileOnce(s.workspace.ExecutorID, open)
 	if err != nil {
+		if s.ctx().Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			// A committed cancel fences a late start even when the executor has not said
+			// whether the Run reached it. Do not wait out the lease to read that cancel.
+			if catchErr := s.catchUp(); catchErr != nil {
+				return catchErr
+			}
+			if s.state.Cancel != core.CancelNone {
+				return nil
+			}
+		}
 		return fmt.Errorf("reconcile the open calls after call %s's run failed (%v): %w", call, runErr, err)
 	}
 	return s.settle(rec)
