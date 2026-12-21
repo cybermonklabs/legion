@@ -1500,11 +1500,11 @@ func (r *intakeRig) logRecords(msg string) []map[string]any {
 // durable's ack floor - can be in place a moment before the line is.
 func (r *intakeRig) awaitLogRecords(msg string, want int) []map[string]any {
 	r.t.Helper()
-	return testwait.UntilChanged(r.t, fmt.Sprintf("the rig's intakes to log %d %q lines", want, msg), func() ([]map[string]any, bool, <-chan struct{}) {
-		changed := r.changes.next()
-		records := r.logRecords(msg)
-		return records, len(records) >= want, changed
-	})
+	return testwait.Until(r.t, fmt.Sprintf("the rig's intakes to log at least %d %q lines (the last read is the ones logged)", want, msg),
+		func() ([]map[string]any, bool) {
+			records := r.logRecords(msg)
+			return records, len(records) >= want
+		})
 }
 
 // awaitStartingRead waits for the take-over's whole read of project's daemon, and fails unless it
