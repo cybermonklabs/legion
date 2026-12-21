@@ -11,14 +11,16 @@ import (
 )
 
 // The executor acts for the current attempt of a task's join and for nothing else: the row of join
-// attempt 1 of task d, run after a start again of d queued attempt 2, writes no ref, makes no
-// merge, applies no fact, and finishes without a retry. The control is a row of the current
-// attempt, which acts.
+// attempt 1 of task d, run after a start again of d queued attempt 2, or after a re-admission
+// carried d's run to the issue's next generation, writes no ref, makes no merge, applies no fact,
+// and finishes without a retry. The control is a row of the current attempt, which acts.
 //
 // The fault it catches is a row that joins for a task that no longer waits for that join, which
-// writes the join branch's ref and applies an end the task's own attempt never had (its control:
-// the executor without its check of the task, under which the fake GitHub records the ref write of
-// d's join branch and the row applies a fact).
+// writes the join branch's ref and applies an end the task's own attempt never had (its controls:
+// the executor without its check of the task's attempt, under which the first case's row writes the
+// ref of d's join branch and applies a fact; and without its check of the generation, under which
+// the second case's row does, since task d still waits for attempt 1 at the generation the issue
+// left).
 func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -28,6 +30,9 @@ func TestAnObsoleteJoinRowActsOnNothing(t *testing.T) {
 		{"a start again of d queued attempt 2", func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 			_, err := rig.records.WaitForJoin(ctx, tx, taskBranchIssue.Key, taskBranchIssue.Generation, "d", time.Now())
 			return err
+		}},
+		{"a re-admission carried d's run to the next generation", func(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
+			return readmitted(ctx, rig, tx, true)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
