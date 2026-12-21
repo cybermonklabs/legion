@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  Dispatch stores task attestations separately for each pull request and returns the
+  repository and pull request number with its read head. A write without a pull
+  request still works and is returned without one.
+time: 2026-12-21T10:28:19Z
+custom:
+    Issue: INFRA-3570

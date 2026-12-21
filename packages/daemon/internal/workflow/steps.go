@@ -366,8 +366,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	}
 	var write record.StepRecord
 	place := step.place.TaskPlace()
-	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
-		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
+	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now, Entry: entry,
+		PullRequestRead: !pull.legacy, PullRequest: pull.row, AttestationPulls: pull.attestationPulls,
+		Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
 			if head != "" {
@@ -1059,7 +1060,9 @@ func (e *Engine) startAgainAt(ctx context.Context, tx pgx.Tx, issue record.Issue
 	// A retro can outlive the plan's standing. The run supplies its own typed task identity.
 	s := TaskScope{issue: issue, taskID: run.Ref.Task(), run: run.Ref}
 	step := standing{place: run.Ref.Place(), role: stepRole(run.Kept.Role), typ: plan.Type(run.Kept.Type)}
-	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, decidedPull(pull)); err != nil {
+	selection := decidedPull(pull)
+	selection.attestationPulls = run.AttestationPulls
+	if err := e.startStep(ctx, tx, &s, step, run.Claim, run.Entry, selection); err != nil {
 		return record.StepRef{}, err
 	}
 	return s.run, nil

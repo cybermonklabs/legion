@@ -918,6 +918,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		told = r.recordDropped(row, "plan", value.ID, cause)
 	case record.AttestationRecord:
 		key := fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place)
+		if value.Repo != "" {
+			key = fmt.Sprintf("%s/%s/%d", key, value.Repo, value.PullRequest)
+		}
 		// With no step record, there is no *dispatch.Error for the shared log helper to read.
 		if errors.Is(cause, errAttestationNoStep) {
 			told = func() {
@@ -2733,6 +2736,7 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
 		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
 			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
+			Repo: payload.Repo, PullRequest: payload.PullRequest,
 			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}

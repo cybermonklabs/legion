@@ -189,6 +189,9 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
+	if s.walk.Place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)) > 0 {
+		pull.attestationPulls = snapshotAttestationPulls(pull.row, at.linkedPullRows)
+	}
 	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err

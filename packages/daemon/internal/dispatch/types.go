@@ -351,15 +351,14 @@ type PlanAttester struct {
 	Place int    `json:"place"`
 }
 
-// AttestationWrite is the body of an attestation's write, as Dispatch's route takes it, the actor
-// and the key aside: the attesting run's step record id, that run's entry and join attempt, the
-// attested task's head the step read, the head it read it at, its verdict (pass, fail or read) and
-// the handoff its completion named, left out for none. It mirrors the record's own
-// AttestationRecord.
+// AttestationWrite carries the attesting run's verdict. The actor and route parameters are
+// separate; the plan block IDs and any named pull request further scope the verdict.
 type AttestationWrite struct {
 	Step            string `json:"step"`
 	TaskBlockID     string `json:"task_block_id,omitempty"`
 	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Repo            string `json:"repo,omitempty"`
+	PullRequest     int    `json:"pull_request,omitempty"`
 	Entry           int64  `json:"entry"`
 	Attempt         int    `json:"attempt"`
 	SourceHead      string `json:"source_head"`
@@ -368,8 +367,7 @@ type AttestationWrite struct {
 	Report          string `json:"report,omitempty"`
 }
 
-// AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested
-// task, the attesting task and the place of the attesting step in that task.
+// AttestationKey is the portion of the key encoded in the Dispatch route.
 type AttestationKey struct {
 	Generation     uint64
 	Task, Attester string

@@ -447,12 +447,9 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		if err != nil {
 			return "", err
 		}
-		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
-		if err != nil {
+		if err := e.renderPullRequests(ctx, tx, s, &at, read.row); err != nil {
 			return "", err
 		}
-		at.pull = pull
-		at.links = links
 		return resumeText(s.issue, at), nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())

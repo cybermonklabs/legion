@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -686,6 +687,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
 				value.Generation, value.Task, value.Attester, value.Place)
 		}
+		if err := validateAttestationPullRequest(value.Repo, value.PullRequest); err != nil {
+			return err
+		}
 		if value.Step != "" {
 			if _, err := uuid.Parse(value.Step); err != nil {
 				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
@@ -874,4 +878,15 @@ func worksCheck(role claim.Role) bool {
 func plainArchitectWake(value SuperviseRequest) bool {
 	return value.Op == "start" && value.Role == claim.RoleArchitect && value.WakeKind != "" && value.Phase == "" &&
 		value.Entry == 0 && value.CheckLook == 0 && !value.News && !value.NeedsSlot
+}
+
+func validateAttestationPullRequest(repo string, number int) error {
+	if repo == "" && number == 0 {
+		return nil
+	}
+	if number < 1 || repo != strings.ToLower(repo) {
+		return fmt.Errorf("an attestation names a pull request by lowercase repository and positive number; it names %q#%d", repo, number)
+	}
+	_, err := ghrepo.Parse("attestation repo", repo)
+	return err
 }

@@ -2642,3 +2642,64 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 		})
 	}
 }
+
+func TestAttestationOutboxAcceptsLegacyAndCompletePullRequestKeys(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, pull string
+		want       bool
+	}{
+		{"legacy", "", true},
+		{"named", `,"repo":"acme/tool","pull_request":12`, true},
+		{"only repo", `,"repo":"acme/tool"`, false},
+		{"only number", `,"pull_request":12`, false},
+		{"negative number", `,"repo":"acme/tool","pull_request":-1`, false},
+		{"not an owner/name", `,"repo":"acme/tool/other","pull_request":12`, false},
+		{"not canonical", `,"repo":"Acme/Tool","pull_request":12`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeOutboxPayload(OutboxRow{
+				Issue: "LEGION-208", Kind: OutboxKindAttestationRecord,
+				Payload: json.RawMessage(`{"generation":1,"task":"work","attester":"work","place":2,"entry":1,
+					"attempt":0,"source_head":"1111111111111111111111111111111111111111",
+					"read_head":"2222222222222222222222222222222222222222","verdict":"pass"` + tc.pull + `}`),
+			})
+			if (err == nil) != tc.want {
+				t.Fatalf("decode = %v, want accepted=%t", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAttestationOutboxOrdersVerdictsWithinAPullRequest(t *testing.T) {
+	t.Parallel()
+	st, records := migratedStore(t), NewStore()
+	ctx := t.Context()
+	now := time.Date(2026, 12, 21, 10, 28, 19, 0, time.UTC)
+	base := `{"generation":1,"task":"work","attester":"work","place":2,"entry":1,
+		"attempt":0,"source_head":"1111111111111111111111111111111111111111",
+		"read_head":"2222222222222222222222222222222222222222","verdict":"pass"`
+	inTx(t, st, func(tx pgx.Tx) {
+		put := func(pull string, due time.Time) int64 {
+			t.Helper()
+			var id int64
+			must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				values ('attestation_record', 'LEGION-208', $1::jsonb, 0, $2, '') returning id`, base+pull+`}`, due).Scan(&id))
+			return id
+		}
+		const a = `,"repo":"acme/first","pull_request":12`
+		head := put(a, now.Add(time.Hour))
+		later := put(a, now)
+		independent := put(`,"repo":"acme/second","pull_request":12`, now)
+		if got, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneKinds(LaneRecord), now); err != nil ||
+			len(got) != 1 || got[0].ID != independent {
+			t.Fatalf("due while an earlier verdict backs off = %+v, %v; want only the other pull request's row %d", got, err, independent)
+		}
+		_, err := tx.Exec(ctx, `delete from outbox where id in ($1, $2)`, head, independent)
+		must(t, err)
+		if got, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", LaneKinds(LaneRecord), now); err != nil ||
+			len(got) != 1 || got[0].ID != later {
+			t.Fatalf("due after the earlier verdict was delivered = %+v, %v; want row %d", got, err, later)
+		}
+	})
+}

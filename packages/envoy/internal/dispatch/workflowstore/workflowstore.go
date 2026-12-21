@@ -29,10 +29,9 @@
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
-// made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task. A newer attempt replaces the
-// fact only within the same pair of task identities (PutAttestation); a read uses the registered
-// plan of each generation to select the current evidence (IssueAttestations).
+// made it (Step.MadeBy), which tells the two apart. A testing or review step's attestation can
+// replace a verdict only for the same task identities and pull request, if named (PutAttestation).
+// Reads use the registered plan of each generation to select the current evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.

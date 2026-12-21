@@ -157,3 +157,61 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 		t.Errorf("with a down file that drops b, the walk ran %v and failed with %v, want it to run %v and fail nothing", ran, failures, want)
 	}
 }
+
+func TestAttestationPullRequestMigrationRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openTestStore(t)
+	insert := func(id, attributes string) error {
+		_, err := db.Pool.Exec(ctx, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('attestation', $1, 'attestation', 'project', 'live', $2::jsonb, now(), '{}', 0)`, id, attributes)
+		return err
+	}
+	checkConstraint := func(id string) {
+		t.Helper()
+		for i, attributes := range []string{
+			`{"repo":"acme/tool"}`,
+			`{"pull_request":12}`,
+			`{"repo":"Acme/Tool","pull_request":12}`,
+			`{"repo":"acme/tool","pull_request":0}`,
+		} {
+			err := insert(fmt.Sprintf("%s-%d", id, i), attributes)
+			if pgErr, ok := err.(interface{ SQLState() string }); !ok || pgErr.SQLState() != "23514" {
+				t.Fatalf("%s accepted or misclassified incomplete pull request %s: %v, want a check violation", id, attributes, err)
+			}
+		}
+	}
+	checkConstraint("first up")
+	legacy := `{"issue":"LEG-1","task":"work"}`
+	named := `{"issue":"LEG-1","task":"work","repo":"acme/tool","pull_request":12}`
+	for id, attributes := range map[string]string{"legacy": legacy, "named": named} {
+		if err := insert(id, attributes); err != nil {
+			t.Fatalf("insert %s attestation: %v", id, err)
+		}
+	}
+
+	const migration = "migrations/20261221101432_attestation_pull_request.down.sql"
+	down, err := fs.ReadFile(migrationFiles, migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, string(down), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("take the migration back: %v", err)
+	}
+	if err := insert("rollback", `{"repo":"acme/tool"}`); err != nil {
+		t.Fatalf("the rollback did not remove the check: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from workflow_nodes where kind = 'attestation' and id = 'rollback'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("reapply the migration: %v", err)
+	}
+	checkConstraint("second up")
+	for id, want := range map[string]string{"legacy": legacy, "named": named} {
+		var same bool
+		if err := db.Pool.QueryRow(ctx, `select attributes = $2::jsonb from workflow_nodes where kind = 'attestation' and id = $1`, id, want).Scan(&same); err != nil || !same {
+			t.Fatalf("%s attestation changed after rollback and reapply: matches=%t err=%v", id, same, err)
+		}
+	}
+}

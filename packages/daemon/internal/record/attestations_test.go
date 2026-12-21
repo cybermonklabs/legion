@@ -113,11 +113,12 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 		steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: role, Type: plan.Type(typ)})
 		putPlan(t, tx, v, tasks, steps)
 	}
-	startRole := func(tx pgx.Tx, task TaskID, role, id string) Run {
+	startRole := func(tx pgx.Tx, task TaskID, role, id, head string) Run {
 		t.Helper()
 		run, err := records.StartRun(ctx, tx, task, place, RunStart{
 			Claim: claim.Token("legion-legion-legion-208-" + role), StartedAt: planGivenAt,
 			Entry: RunEntry{Entry: 8}, Record: func(StepRef) StepRecord { return StepRecord{ID: id, Role: role} },
+			AttestationPulls: []AttestationPull{{Repo: "acme/widgets", Number: 42, Head: head}},
 		})
 		must(t, err)
 		return run
@@ -127,7 +128,7 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 		must(t, writeIssue(ctx, tx, records, issue))
 		keepPlan(tx, 1, "tester", "testing")
 		task := taskOf(t, tx, planIssue, gen, "c").ID
-		before := startRole(tx, task, "tester", oldStep)
+		before := startRole(tx, task, "tester", oldStep, "tester-launch-head")
 		evidence := Attestation{Issue: planIssue, Generation: gen, Task: "a",
 			Attester: "c", Position: 1, Entry: 8, Attempt: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
 		must(t, records.PutAttestation(ctx, tx, evidence))
@@ -147,7 +148,7 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 		if upgraded != oldStep {
 			t.Fatalf("identifying the legacy task changed the tester's step from %q to %q", oldStep, upgraded)
 		}
-		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep)
+		after := startRole(tx, taskOf(t, tx, planIssue, gen, "c").ID, "reviewer", newStep, "reviewer-launch-head")
 		if before.Entry != after.Entry || before.Ref.Position() != after.Ref.Position() || before.Kept.ID == after.Kept.ID || before.Role == after.Role {
 			t.Fatalf("did not create a role-local entry collision: before %+v, after %+v", before, after)
 		}
@@ -159,11 +160,15 @@ func TestAttestationReplayKeepsTheStepThatActuallyReported(t *testing.T) {
 			{"carry", func() { must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true)) }},
 		} {
 			replay.queue()
-			var step, targetBlock, attesterBlock string
-			must(t, tx.QueryRow(ctx, `select payload->>'step', payload->>'task_block_id', payload->>'attester_block_id'
-				from outbox where kind = $1`, string(OutboxKindAttestationRecord)).Scan(&step, &targetBlock, &attesterBlock))
-			if step != oldStep || targetBlock != planIssue+"/plan-md#a@1" || attesterBlock != planIssue+"/plan-md#c@1" {
-				t.Errorf("%s sent %q for (%q, %q), want the tester's step for the unchanged task identities", replay.name, step, targetBlock, attesterBlock)
+			var step, targetBlock, attesterBlock, repo, head string
+			var number int
+			must(t, tx.QueryRow(ctx, `select payload->>'step', payload->>'task_block_id', payload->>'attester_block_id',
+				payload->>'repo', (payload->>'pull_request')::int, payload->>'read_head' from outbox where kind = $1`,
+				string(OutboxKindAttestationRecord)).Scan(&step, &targetBlock, &attesterBlock, &repo, &number, &head))
+			if step != oldStep || targetBlock != planIssue+"/plan-md#a@1" || attesterBlock != planIssue+"/plan-md#c@1" ||
+				repo != "acme/widgets" || number != 42 || head != "tester-launch-head" {
+				t.Errorf("%s sent step %q for (%q, %q) at %s#%d head %q; want the original tester's step and launch head",
+					replay.name, step, targetBlock, attesterBlock, repo, number, head)
 			}
 			_, err := tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
 			must(t, err)

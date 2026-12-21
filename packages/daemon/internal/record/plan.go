@@ -1655,7 +1655,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			return fmt.Errorf("%s: %w", describe, err)
 		}
 		for _, a := range carriedEvidence {
-			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+			if _, err := s.queueAttestationRecords(ctx, tx, a); err != nil {
 				return fmt.Errorf("%s: %w", describe, err)
 			}
 		}

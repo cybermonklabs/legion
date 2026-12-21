@@ -394,23 +394,44 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
 	noteRecordWrite(ctx)
-	return s.queueAttestationRecord(ctx, tx, a)
+	_, err = s.queueAttestationRecords(ctx, tx, a)
+	return err
 }
 
-func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
+func (s *Postgres) queueAttestationRecords(ctx context.Context, tx pgx.Tx, a Attestation) (int, error) {
 	var due time.Time
-	err := tx.QueryRow(ctx, `select now()`).Scan(&due)
+	var pulls []AttestationPull
+	err := tx.QueryRow(ctx, `select now(), (select attestation_pulls from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and place = $3 and entry = $4
+			and generation <= $5 and record->>'id' = nullif($6, ''))`,
+		a.Issue, a.Attester, a.Position, a.Entry, int64(a.Generation), a.Step).Scan(&due, &pulls)
 	if err != nil {
-		return fmt.Errorf("read the queue time of the attestation of %s: %w", a.Issue, err)
+		return 0, fmt.Errorf("read the launch of attestation step %q for task %s of %s: %w", a.Step, a.Task, a.Issue, err)
 	}
 	payload := AttestationRecord{
 		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: a.Step, Entry: a.Entry,
 		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
 		Attempt: a.Attempt, SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report,
 	}
-	row, err := NewOutboxRow(a.Issue, payload, due.UTC())
+	if pulls == nil {
+		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, payload, due); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+	for _, pull := range pulls {
+		payload.Repo, payload.PullRequest, payload.ReadHead = pull.Repo, pull.Number, pull.Head
+		if err := s.enqueueAttestationRecord(ctx, tx, a.Issue, payload, due); err != nil {
+			return 0, err
+		}
+	}
+	return len(pulls), nil
+}
+
+func (s *Postgres) enqueueAttestationRecord(ctx context.Context, tx pgx.Tx, issue string, payload AttestationRecord, due time.Time) error {
+	row, err := NewOutboxRow(issue, payload, due.UTC())
 	if err != nil {
-		return fmt.Errorf("queue the attestation of task %s by %s step %d of %s: %w", a.Task, a.Attester, a.Position, a.Issue, err)
+		return fmt.Errorf("queue the attestation of task %s by %s step %d of %s: %w", payload.Task, payload.Attester, payload.Place, issue, err)
 	}
 	return s.Enqueue(ctx, tx, row)
 }
@@ -454,22 +475,15 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	}
 	rows.Close()
 	for _, a := range publish {
-		if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+		if _, err := s.queueAttestationRecords(ctx, tx, a); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// QueueOpenAttestations queues the write onto Dispatch (queueAttestationRecord) of each attestation
-// an open issue of project holds at its current generation, an issue whose phase is not done, that
-// no queued attestation_record row of the same key already writes, and answers how many it queued.
-// The boot runs it (workflowRuntime.openUncountedRuns): an earlier release wrote task_attestations
-// and queued no record, and this release queues one only on a change of a row (PutAttestation) or
-// a carry (CarryPlan), so without it such an attestation would reach Dispatch only when its step
-// ran again. A key whose row is still queued gets nothing more: that row goes out before any later
-// one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
-// Dispatch takes as the fact it holds and appends nothing for.
+// QueueOpenAttestations replays current attestations of open issues. A pending row of an
+// attestation means its batch was already queued, so boot must not append another copy.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
 			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
@@ -495,12 +509,15 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
 	}
+	queued := 0
 	for _, a := range open {
-		if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+		rows, err := s.queueAttestationRecords(ctx, tx, a)
+		if err != nil {
 			return 0, err
 		}
+		queued += rows
 	}
-	return len(open), nil
+	return queued, nil
 }
 
 func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error) {

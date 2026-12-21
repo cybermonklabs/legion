@@ -71,11 +71,19 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 			return err
 		}
 	}
+	work += attestationPullLineForRun(entry, issue.Generation)
 	sent, err := e.withBaseMergeRun(ctx, tx, issue, s.workPhase(), work)
 	if err != nil {
 		return err
 	}
 	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
+}
+
+func attestationPullLineForRun(run record.Run, generation uint64) string {
+	if run.Ref.Generation() != generation {
+		return ""
+	}
+	return attestationPullLine(run.AttestationPulls)
 }
 
 // SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim
@@ -146,6 +154,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows); err != nil {
 			return err
 		}
+		work += attestationPullLineForRun(run, s.issue.Generation)
 		// The resume task of the reviewer, and of a review step of a role of the deployment or of
 		// the plan, names its round at the phase the task stands at, reviewing where the reviewer's
 		// step runs at a join (TaskScope.reviewOpen).

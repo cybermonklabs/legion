@@ -24,6 +24,8 @@ type attestationInput struct {
 	ReadHead        *string      `json:"read_head" required:"true"`
 	Verdict         *string      `json:"verdict" enum:"pass,fail,read" required:"true"`
 	Report          *string      `json:"report"`
+	Repo            *string      `json:"repo"`
+	PullRequest     *int         `json:"pull_request"`
 }
 
 func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {
@@ -50,10 +52,17 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	if err != nil {
 		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", r.PathValue("place"))
 	}
+	if (input.Repo == nil) != (input.PullRequest == nil) {
+		return workflowstore.AttestationWrite{}, errors.New("repo and pull_request must be stated together or not at all")
+	}
+	var pull *workflowstore.StepPullRequest
+	if input.Repo != nil {
+		pull = &workflowstore.StepPullRequest{Repo: *input.Repo, Number: *input.PullRequest}
+	}
 	return workflowstore.AttestationWrite{
 		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),
 		TaskBlockID: input.TaskBlockID, AttesterBlockID: input.AttesterBlockID,
-		Place: place, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
+		Place: place, PullRequest: pull, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
 		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: deref(input.Report),
 	}, nil
 }

@@ -305,23 +305,10 @@ type PlanAttester struct {
 
 func (PlanRecord) OutboxKind() OutboxKind { return OutboxKindPlanRecord }
 
-// AttestationRecord is one write of an attestation of the issue onto Dispatch (PUT
-// /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}): the verdict the step
-// at Place of task Attester gave in the plan's Generation on the work of Task, as task_attestations
-// holds it (Attestation), queued in the transaction of each write of that row (PutAttestation, and
-// CarryPlan's copy of a run's attestations to its next generation). The row's issue column is the
-// issue. TaskBlockID and AttesterBlockID scope the verdict to the registered plan blocks. Step
-// names the run captured with the verdict; a legacy verdict of no identifiable run cannot be
-// published. Entry and Attempt are that run's entry and join attempt,
-// SourceHead the head of Task the step read, ReadHead the head it read it at, Verdict pass, fail or
-// read, and Report the handoff its completion named, "" for none. Dispatch replaces the
-// attestation's fact with a write whose attempt and entry are not below the ones it holds, as
-// task_attestations does, and an equal pair replaces, so the outbox sends one attestation's rows in
-// the order they were made (outboxInOrder). The release before holds the kind in no lane and
-// leaves such a row alone, but it still writes task_attestations and queues no record of them, so
-// a row left in place would send Dispatch a stale fact at the roll forward: the way back in
-// docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md deletes each
-// queued row of the kind.
+// AttestationRecord carries a verdict to Dispatch. A change to the verdict and its queued writes
+// commit together. The block IDs scope the verdict to the registered plan blocks. A named pull
+// request further scopes it; a legacy verdict with no recorded read omits both pull request
+// fields. A verdict without an identifiable step record cannot be published.
 type AttestationRecord struct {
 	Generation      uint64 `json:"generation"`
 	Task            string `json:"task"`
@@ -330,6 +317,8 @@ type AttestationRecord struct {
 	AttesterBlockID string `json:"attester_block_id,omitempty"`
 	Place           int    `json:"place"`
 	Step            string `json:"step"`
+	Repo            string `json:"repo,omitempty"`
+	PullRequest     int    `json:"pull_request,omitempty"`
 	Entry           int64  `json:"entry"`
 	Attempt         int    `json:"attempt"`
 	SourceHead      string `json:"source_head"`

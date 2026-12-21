@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  A testing or review run records the head of each pull request it reads at launch.
+  The daemon publishes a separate attestation for each recorded pull request and
+  never uses a later head for that write.
+time: 2026-12-21T10:28:19Z
+custom:
+    Issue: INFRA-3570

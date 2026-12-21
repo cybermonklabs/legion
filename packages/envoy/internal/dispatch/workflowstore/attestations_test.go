@@ -43,7 +43,8 @@ func putAttestation(t *testing.T, pool *store.Pool, write AttestationWrite, at t
 	t.Helper()
 	written, err := tryPutAttestation(pool, write, at)
 	if err != nil {
-		t.Fatalf("write attestation of %s by %s on %s: %v", write.Task, write.Attester, write.Issue, err)
+		id := AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest)
+		t.Fatalf("write attestation %s: %v", id, err)
 	}
 	return written
 }
@@ -66,10 +67,10 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 // attestationOf is write as the read answers it, written by the daemon at at.
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
-		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID),
+		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest),
 		Issue: write.Issue, TaskBlockID: write.TaskBlockID, AttesterBlockID: write.AttesterBlockID,
 		Project: write.Project, Generation: write.Generation, Task: write.Task, Attester: write.Attester,
-		Place: write.Place, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
+		Place: write.Place, PullRequest: write.PullRequest, Step: write.Step, Entry: write.Entry, Attempt: write.Attempt,
 		SourceHead: write.SourceHead, ReadHead: write.ReadHead, Verdict: write.Verdict, Report: write.Report,
 		Writer: daemon, WrittenAt: at,
 	}
@@ -140,7 +141,7 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 }
 
 func TestAttestationKeysKeepLegacyAndDistinguishBlockIDPairs(t *testing.T) {
-	legacy := AttestationID("LEG-1", 1, "a", "c", 1, "", "")
+	legacy := AttestationID("LEG-1", 1, "a", "c", 1, "", "", nil)
 	if legacy != "LEG-1/1/a/c/1" {
 		t.Fatalf("legacy key = %q, want LEG-1/1/a/c/1", legacy)
 	}
@@ -149,11 +150,19 @@ func TestAttestationKeysKeepLegacyAndDistinguishBlockIDPairs(t *testing.T) {
 		{"a/attester:b", "c"}, {"a", "b/attester:c"}, {"a%2Fattester:b", "c"},
 		{"", "a"}, {"a", ""},
 	} {
-		id := AttestationID("LEG-1", 1, "a", "c", 1, pair[0], pair[1])
+		id := AttestationID("LEG-1", 1, "a", "c", 1, pair[0], pair[1], nil)
 		if seen[id] {
 			t.Fatalf("block ID pair %q reused key %q", pair, id)
 		}
 		seen[id] = true
+	}
+	const scoped = "LEG-1/1/a/c/1/task:a%2Fb/attester:c-id"
+	if got := AttestationID("LEG-1", 1, "a", "c", 1, "a/b", "c-id", nil); got != scoped {
+		t.Fatalf("block-scoped key = %q, want %q", got, scoped)
+	}
+	pull := &StepPullRequest{Repo: "AcMe/WidGets", Number: 12}
+	if got, want := AttestationID("LEG-1", 1, "a", "c", 1, "a/b", "c-id", pull), scoped+"/acme/widgets/12"; got != want {
+		t.Fatalf("named block-scoped key = %q, want %q", got, want)
 	}
 }
 
@@ -198,6 +207,63 @@ func TestAttestationVisibilityUsesTheRegisteredPlanOfItsGeneration(t *testing.T)
 	putAttestation(t, pool, otherGeneration, minute(6))
 	putPlan(t, pool, defaultPlan(uuid.NewString(), legacy.Issue, otherGeneration.Generation), minute(7))
 	assertVisible(attestationOf(scoped, minute(1)), attestationOf(otherGeneration, minute(6)))
+
+	named := scoped
+	named.PullRequest = &StepPullRequest{Repo: "acme/widgets", Number: 12}
+	putAttestation(t, pool, named, minute(8))
+	wrongTarget.PullRequest, wrongAttester.PullRequest = named.PullRequest, named.PullRequest
+	wrongTarget.Verdict, wrongAttester.Verdict = VerdictPass, VerdictRead
+	putAttestation(t, pool, wrongTarget, minute(9))
+	putAttestation(t, pool, wrongAttester, minute(10))
+	assertVisible(attestationOf(scoped, minute(1)), attestationOf(named, minute(8)), attestationOf(otherGeneration, minute(6)))
+}
+
+func TestANamedAttestationOrdersWritesByTimeThenAttemptThenEntry(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	named := testerOfA(uuid.NewString())
+	named.PullRequest = &StepPullRequest{Repo: "AcMe/WidGets", Number: 12}
+	normalized := &StepPullRequest{Repo: "acme/widgets", Number: 12}
+	var kept AttestationWrite
+	var want Attestation
+	for _, tc := range []struct {
+		name           string
+		minute         int
+		attempt, entry int64
+		head           string
+		wins           bool
+	}{
+		{"first write", 2, 4, 6, "1", true},
+		{"older write with a higher attempt and entry", 1, 9, 9, "2", false},
+		{"same time, higher attempt despite lower entry", 2, 5, 2, "3", true},
+		{"same time, lower attempt despite higher entry", 2, 4, 8, "4", false},
+		{"same time and attempt, higher entry", 2, 5, 7, "5", true},
+		{"same time and attempt, lower entry", 2, 5, 6, "6", false},
+		{"same time, attempt and entry with a different fact", 2, 5, 7, "7", true},
+		{"later time despite lower attempt and entry", 3, 1, 1, "8", true},
+	} {
+		write := named
+		write.Attempt, write.Entry, write.ReadHead = tc.attempt, tc.entry, commitOf(tc.head)
+		at := minute(tc.minute)
+		if tc.wins {
+			kept = write
+			kept.PullRequest = normalized
+			want = attestationOf(kept, at)
+		}
+		if got := putAttestation(t, pool, write, at); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: answered %+v, want %+v for %+v", tc.name, got, want, *normalized)
+		}
+	}
+
+	before := wholeLog(t, pool)
+	if got := putAttestation(t, pool, kept, minute(4)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("retrying the winning fact answered %+v, want %+v", got, want)
+	}
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, before) {
+		t.Fatalf("retrying the winning fact appended %d tuples, want none", len(after)-len(before))
+	}
+	if got := issueAttestations(t, pool, named.Issue); !reflect.DeepEqual(got, []Attestation{want}) {
+		t.Fatalf("read lists %+v, want one record for %+v with head %s", got, *normalized, want.ReadHead)
+	}
 }
 
 // Each field of an attestation is held to its form, and a write outside it is refused naming the

@@ -2,10 +2,13 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,6 +20,115 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestAnAttestationKeepsEachPullRequestsLaunchHead(t *testing.T) {
+	t.Parallel()
+	t.Run("first run", func(t *testing.T) {
+		t.Parallel()
+		checkAttestationLaunchHeads(t, false)
+	})
+	t.Run("after a profile split", func(t *testing.T) {
+		t.Parallel()
+		checkAttestationLaunchHeads(t, true)
+	})
+}
+
+func checkAttestationLaunchHeads(t *testing.T, split bool) {
+	t.Helper()
+	const (
+		task       = "c"
+		ownHead    = "1111111111111111111111111111111111111111"
+		linkedHead = "2222222222222222222222222222222222222222"
+		movedHead  = "3333333333333333333333333333333333333333"
+	)
+	f := newAttestationFixture(t, planTask{id: task, steps: []string{"implementer", "tester", "reviewer"},
+		agents: []claim.Agent{"impl-c", "test-c", "rev-c"}, state: record.TaskRunning, place: stepPlace(1)})
+	key := f.issue.Key
+	own := f.pulls[task]
+	own.HeadSHA = ownHead
+	seedPR(t, f.pool, own)
+
+	linked := intake.PullRequestLink{Repo: "acme/widgets", Number: own.Number}
+	apply := applyFactsRaw(t, f.pool, f.engine)
+	draft := intake.PullRequestLink{Repo: linked.Repo, Number: linked.Number + 1}
+	unread := intake.PullRequestLink{Repo: linked.Repo, Number: linked.Number + 2}
+	mustTake(t, "link the second repository's pull requests", apply("link", linkEvent(t, f.pool, key, "", 2, linked, draft, unread)))
+	read := linkRead(key, linked.Repo, linked.Number, record.PullRequestOpen, "fix/widgets")
+	read.HeadSHA, read.HeadRepo, read.UpdatedAt = linkedHead, "Acme/Widgets", stepClock.Add(-time.Second)
+	mustTake(t, "read the linked pull request", apply("link-read", read))
+	draftRead := linkRead(key, draft.Repo, draft.Number, record.PullRequestOpen, "fix/draft")
+	draftRead.HeadSHA, draftRead.Draft, draftRead.UpdatedAt = "4444444444444444444444444444444444444444", true, read.UpdatedAt
+	mustTake(t, "read the draft for information only", apply("draft-read", draftRead))
+
+	deliverStart(t, f.pool, key, task, claim.RoleImplementer)
+	implemented := completedBy(t, key, claim.RoleImplementer, "impl-c", task, "")
+	implemented.Commit = ownHead
+	mustTake(t, "complete implementation", apply("implemented", implemented))
+	start := deliverStart(t, f.pool, key, task, claim.RoleTester)
+	line := fmt.Sprintf("Attest only these pull request heads: %s#%d at %s; %s#%d at %s.",
+		own.Repo, own.Number, ownHead, linked.Repo, linked.Number, linkedHead)
+	if !strings.Contains(start.Task, line) || !strings.Contains(start.Task, fmt.Sprintf("%s#%d (linked on the issue; a draft", draft.Repo, draft.Number)) {
+		t.Fatalf("the tester's work = %q, want the launch selection %q and the draft named outside it", start.Task, line)
+	}
+	run := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
+	if run.Entry.Entry == 0 || run.Kept.ID == "" {
+		t.Fatalf("tester launch has no entry or step record: entry %d, record %q", run.Entry.Entry, run.Kept.ID)
+	}
+	launchPulls := []record.AttestationPull{
+		{Repo: own.Repo, Number: own.Number, Head: ownHead},
+		{Repo: linked.Repo, Number: linked.Number, Head: linkedHead},
+	}
+	if !slices.Equal(run.AttestationPulls, launchPulls) {
+		t.Fatalf("tester launch snapshot = %+v, want %+v", run.AttestationPulls, launchPulls)
+	}
+
+	mustTake(t, "move the linked pull request after launch", apply("linked-synchronized", intake.PullRequestSynchronized{
+		Repo: linked.Repo, Number: linked.Number, Branch: read.Branch,
+		Before: linkedHead, HeadSHA: movedHead, UpdatedAt: stepClock.Add(time.Second),
+	}))
+	if pr := storedPullRequest(t, f.pool, linked.Repo, linked.Number); pr == nil || pr.HeadSHA != movedHead {
+		t.Fatalf("live linked pull request = %+v, want head %s", pr, movedHead)
+	}
+	if split {
+		var ref record.StepRef
+		onTask(t, f.pool, f.engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			var err error
+			ref, err = f.engine.startAgainAt(ctx, tx, s.issue, run, StepEnd{Result: ResultStopped})
+			return err
+		})
+		next := taskRoleRun(t, f.pool, f.engine, key, task, claim.RoleTester)
+		if next.Ref != ref || next.Ref == run.Ref || next.Entry.Entry != run.Entry.Entry || !slices.Equal(next.AttestationPulls, launchPulls) {
+			t.Fatalf("tester profile split = run %v, entry %d, snapshot %+v; want new run %v at entry %d with %+v",
+				next.Ref, next.Entry.Entry, next.AttestationPulls, ref, run.Entry.Entry, launchPulls)
+		}
+		run = next
+	}
+	tested := completedBy(t, key, claim.RoleTester, "test-c", task, "pass")
+	tested.Commit, tested.Entry = ownHead, run.Entry.Entry
+	mustTake(t, "complete testing", apply("tested", tested))
+
+	type payload struct {
+		Repo        string `json:"repo"`
+		PullRequest int    `json:"pull_request"`
+		ReadHead    string `json:"read_head"`
+		Step        string `json:"step"`
+		Entry       int64  `json:"entry"`
+	}
+	rows := issueOutboxOf(t, f.pool, key, string(record.OutboxKindAttestationRecord))
+	got := make([]payload, len(rows))
+	for i, row := range rows {
+		if err := json.Unmarshal(row.payload, &got[i]); err != nil {
+			t.Fatalf("decode attestation payload %s: %v", row.payload, err)
+		}
+	}
+	want := []payload{
+		{Repo: own.Repo, PullRequest: own.Number, ReadHead: ownHead, Step: run.Kept.ID, Entry: run.Entry.Entry},
+		{Repo: linked.Repo, PullRequest: linked.Number, ReadHead: linkedHead, Step: run.Kept.ID, Entry: run.Entry.Entry},
+	}
+	if len(got) != len(want) || !slices.Contains(got, want[0]) || !slices.Contains(got, want[1]) {
+		t.Fatalf("attestation_record outbox has %d payloads %+v; want two with their launch heads: %+v", len(got), got, want)
+	}
+}
 
 func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *testing.T) {
 	t.Parallel()
