@@ -818,16 +818,18 @@ const (
 // must end its statement with SQLSTATE 57014 on a connection that stays whole, so the search runs
 // its capped pass, and never let the transaction's transaction_timeout, searchTransactionMargin past
 // that bound, end the session first with 25P04, whatever the round trips before the statement and
-// its description took. The test holds what both passes read, waits until the capped pass waits on
-// it in a transaction begun after the exact pass's bound could end, and releases it: of the present
-// search_items, whose bm25 read has no description; at a cut an index of search_text_versions,
-// which a statement locks in its planning, not in its parse, so the cut's statement is described
-// before it waits, and its own timer starts after that description's round trip, as in production.
-// Holding that table would stop the description itself, under a timer of its own that starts
-// before that round trip. The capped pass then answers its issue with a total marked as a lower
-// bound, or, where it ran out of its own bound, as it can on a loaded machine, 503 SEARCH_TIMEOUT
-// from a statement its bound ended with 57014; the test logs which. No answer is 500, and no
-// statement on the server's store ends in 25P04.
+// its description took. The test holds what both passes read, waits until the exact pass's
+// statement has ended with 57014, and then until the capped pass waits on the hold, and releases
+// it: of the present search_items, whose bm25 read has no description; at a cut an index of
+// search_text_versions, which a statement locks in its planning, not in its parse, so the cut's
+// statement is described before it waits, and its own timer starts after that description's round
+// trip, as in production. Holding that table would stop the description itself, under a timer of
+// its own that starts before that round trip. The exact pass's end is read from its 57014 rather
+// than from its wait on the hold, which at a cut lasts only the 0.3 s its round trips leave of its
+// bound, too short for a poll on a loaded machine to be sure to see. The capped pass then answers
+// its issue with a total marked as a lower bound, or, where it ran out of its own bound, as it can
+// on a loaded machine, 503 SEARCH_TIMEOUT from a statement its bound ended with 57014; the test
+// logs which. No answer is 500, and no statement on the server's store ends in 25P04.
 func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -870,12 +872,9 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			request := searchAs(target, "alice", "")
 			go func() { answered <- serveSearch(w.handler, request) }()
-			exact := awaitWaitingSearchAfter(t, raw, answered, began, "the exact pass")
-			awaitWaitingSearchAfter(t, raw, answered, exact.Add(w.served.searchExactRead), "the capped pass")
+			awaitEndedWith(t, ends, answered, "57014", "the exact pass's statement")
+			awaitWaitingSearchAfter(t, raw, answered, began, "the capped pass")
 			capped := ends.mark()
-			if exactEnds := ends.since(0); !endedWith(exactEnds, "57014") {
-				t.Errorf("the exact pass's statements ended with %q before the capped pass began, want its bound's 57014", exactEnds)
-			}
 			release()
 			response := awaitResponse(t, answered)
 			switch response.Code {
@@ -915,8 +914,9 @@ func TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip(
 // the bound, and the search would answer 500. The exact pass, under exactBound, which leaves the
 // capped pass's settings texts of their own, ends by its bound while the test holds an index of
 // search_text_versions, as in TestASearchWhoseExactPassRunsOutAnswersItsCappedPassAtProductionsRoundTrip,
-// until the capped pass waits on it. The search answers 200, or 503 SEARCH_TIMEOUT from a statement
-// of the capped pass its bound ended with 57014; never 500, and no statement ends in 25P04.
+// until, after the exact pass's 57014, the capped pass waits on it. The search answers 200, or 503
+// SEARCH_TIMEOUT from a statement of the capped pass its bound ended with 57014; never 500, and no
+// statement ends in 25P04.
 func TestACappedPassAtACutStartsNoWindowStepItsPageStatementCouldNotFollow(t *testing.T) {
 	t.Parallel()
 	const (
@@ -949,12 +949,9 @@ func TestACappedPassAtACutStartsNoWindowStepItsPageStatementCouldNotFollow(t *te
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	request := searchAs(target, "alice", "")
 	go func() { answered <- serveSearch(w.handler, request) }()
-	exact := awaitWaitingSearchAfter(t, raw, answered, began, "the exact pass")
-	awaitWaitingSearchAfter(t, raw, answered, exact.Add(exactBound), "the capped pass")
+	awaitEndedWith(t, ends, answered, "57014", "the exact pass's statement")
+	awaitWaitingSearchAfter(t, raw, answered, began, "the capped pass")
 	capped := ends.mark()
-	if exactEnds := ends.since(0); !endedWith(exactEnds, "57014") {
-		t.Errorf("the exact pass's statements ended with %q before the capped pass began, want its bound's 57014", exactEnds)
-	}
 	release()
 	response := awaitResponse(t, answered)
 	switch response.Code {
@@ -1111,6 +1108,21 @@ func (e *statementEnds) since(mark int) []string {
 // endedWith is whether one of ends is SQLSTATE code.
 func endedWith(ends []string, code string) bool {
 	return slices.ContainsFunc(ends, func(ended string) bool { return strings.HasPrefix(ended, code+" ") })
+}
+
+// awaitEndedWith waits until a statement e traces has ended with SQLSTATE code, and fails t where
+// the search, whose answer comes on answered, answers first. e keeps an end once pgx has read it,
+// after the statement's backend stopped waiting and before the search sends its next statement.
+func awaitEndedWith(t *testing.T, e *statementEnds, answered <-chan *httptest.ResponseRecorder, code, what string) {
+	t.Helper()
+	testwait.Until(t, what+" to end with SQLSTATE "+code, func() (string, bool) {
+		select {
+		case response := <-answered:
+			t.Fatalf("the search answered %d %s before %s ended with %s", response.Code, response.Body.String(), what, code)
+		default:
+		}
+		return e.String(), endedWith(e.since(0), code)
+	})
 }
 
 func (e *statementEnds) String() string {
