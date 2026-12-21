@@ -1221,9 +1221,11 @@ files and configuration that its servers will use:
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
 3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
-   ([Health check](#health-check)). A step-on server runs no migration and no release pass, and
-   makes no `text_trees` partition before it is ready: its first store at its version makes a
-   missing one, and the display tree fill, which it starts once it is ready, repairs a pending one.
+   ([Health check](#health-check)). A step-on server runs no migration and no release pass, and no
+   `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
+   version makes a missing partition whenever that store comes, which for a row-writing background
+   loop can be before the server is ready, and the display tree fill, which it starts once it is
+   ready, repairs a pending one.
    It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
    dist has no `index.html`, before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run

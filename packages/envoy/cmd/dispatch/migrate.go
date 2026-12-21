@@ -75,9 +75,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return err
 	}
 	// This build's display-tree partition is made before its pods serve, since a step-on process runs
-	// no DDL before it is ready. A failure only logs: a step-off boot tries again, and a step-on
-	// process's first store at the version makes a missing partition and its display tree fill
-	// repairs a pending one, both once it is ready.
+	// no ensure at boot. A failure only logs: a step-off boot tries again, and in a step-on
+	// process the first store at the version makes a missing partition, whenever that store comes,
+	// and the display tree fill, once the process is ready, repairs a pending one.
 	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
 	}

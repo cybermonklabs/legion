@@ -114,9 +114,10 @@ func (startup *startupState) openDatabase() {
 	// newer build's retention left it detach-pending. A lock timeout, or another process's repair, is
 	// tried again for textTreePartitionBootWindow; past that, or on any other error, the boot logs it
 	// and serves: the first store at this version makes a missing partition, and the display tree
-	// fill repairs a pending one before its first store. A step-on process runs no DDL before it is
-	// ready: `envoy-dispatch migrate` made the partition, and where its ensure failed, that first
-	// store and the fill do the same after readiness.
+	// fill repairs a pending one before its first store. A step-on process runs no ensure at boot:
+	// `envoy-dispatch migrate` made the partition, and where its ensure failed, the first store
+	// at this version makes it, whenever that store comes (a row-writing loop's can come before the
+	// readiness gate opens), and the fill, started once the gate has opened, repairs a pending one.
 	if !boot.MigrateStep {
 		if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
 			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())

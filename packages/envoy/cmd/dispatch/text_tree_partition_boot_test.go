@@ -390,10 +390,10 @@ func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, en
 }
 
 // A step-on process boots, with the display tree fill off, over a database `envoy-dispatch migrate`
-// prepared whose text_trees holds no partition of its version. It runs no DDL before it is ready, so
-// it reaches /readyz 200 with the partition still absent, the public catalog unchanged and no DDL
-// recorded, and the first display tree it stores, a comment's, makes the partition
-// (store.InsertTextTrees' ensure).
+// prepared whose text_trees holds no partition of its version. It runs no partition ensure of its
+// own, and nothing in this test stores a tree before it is ready, so it reaches /readyz 200 with
+// the partition still absent, the public catalog unchanged and no DDL recorded, and the first
+// display tree it stores, a comment's, makes the partition (store.InsertTextTrees' ensure).
 func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
