@@ -45,6 +45,7 @@ func TestADetachEndsItsConfirmationFlushAtTheBoundOnItsDetachClock(t *testing.T)
 	}
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
+	pullsGetOnlyDeliveries(t, consumers)
 	detachClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 	consumers.detachClock = detachClock
 	flushed := make(chan SessionPullFlushEnd, 1)

@@ -216,7 +216,7 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
 	// Not parallel: the background install must return within 1 s on the wall clock during the held handshake.
-	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
+	hold := testnats.StartHandshakeHold(t, unauthenticatedServer(t))
 	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond), nats.Timeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)

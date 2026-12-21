@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markerSubscriber subscribes to subject on a connection of its own to the test's server, straight
+// markerSubscriber subscribes to subject on a connection of its own to the server at uri, straight
 // rather than through any relay.
-func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg) {
+func markerSubscriber(t *testing.T, uri, subject string) (*nats.Conn, chan *nats.Msg) {
 	t.Helper()
-	subscriber := testnats.Connect(t, testnats.URL(t))
+	subscriber := testnats.Connect(t, uri)
 	received := make(chan *nats.Msg, 16)
 	if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 		t.Fatalf("subscribe to the marker: %v", err)
@@ -108,7 +108,7 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 		}
 		t.Run(name, func(t *testing.T) {
 			relay := testnats.StartStallRelay(t, testnats.URL(t))
-			subscriber, received := markerSubscriber(t, subject)
+			subscriber, received := markerSubscriber(t, testnats.URL(t), subject)
 			client, err := ConnectOwningStream([]string{relay.URL()}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
@@ -145,8 +145,9 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	t.Parallel()
 	const subject = "testbus.write-failed.marker"
 	marker := []byte("write-failed-marker")
-	relay := testnats.StartStallRelay(t, testnats.URL(t))
-	subscriber, received := markerSubscriber(t, subject)
+	server := unauthenticatedServer(t)
+	relay := testnats.StartStallRelay(t, server)
+	subscriber, received := markerSubscriber(t, server, subject)
 	dialer := newSeverableDialer((&net.Dialer{}).DialContext)
 	gaveUp := make(chan struct{}, 1)
 	conn, err := nats.Connect(relay.URL(),

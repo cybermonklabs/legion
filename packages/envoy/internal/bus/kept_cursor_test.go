@@ -146,7 +146,10 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if read.Written.Before(before) || read.Written.After(time.Now()) {
 		t.Fatalf("the stream stored the cursor at %s, want a time within the write: the claim's age is measured from it", read.Written)
 	}
-	if !read.Cursor.ClaimOutstanding(read.Written, time.Now) {
+	// The claim's age is read at the moment the stream stored it: on the wall clock it is also the
+	// time the row's own write and read took, which a late answer can carry past
+	// KeptRoleClaimWindow with nothing wrong.
+	if !read.Cursor.ClaimOutstanding(read.Written, func() time.Time { return read.Written }) {
 		t.Fatal("the claim just written is not outstanding, want the lane held by the walk that wrote it")
 	}
 

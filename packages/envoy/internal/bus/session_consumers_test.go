@@ -373,6 +373,24 @@ func pastTheDeadline(t *testing.T) time.Duration {
 	return time.Until(deadline) + time.Hour
 }
 
+// pullsGetOnlyDeliveries has every pull consumers starts from then on draw nothing but deliveries
+// while the test binary runs. Its request waits at the server past the deadline (pullExpires,
+// twice pastTheDeadline), so no 408 ends it, and its idle heartbeat comes no sooner than the
+// deadline (pullHeartbeat, pastTheDeadline: nats-server refuses a heartbeat over half the expiry,
+// consumer.go:4159-4161 of v2.15.4), so no 100 comes either. It is for a row that counts what its
+// pull holds exactly: what receive queued (waitForQueued), which takes in every status but a
+// heartbeat, the 408 among them, or what nats.go holds for the inbox while receive is held
+// (Subscription.Pending), which counts a status as much as a delivery. nats.go shows an async
+// subscription's messages to nobody but its handler, so only a server that sends the inbox nothing
+// else makes either a count of deliveries. It suits only a row that asserts nothing a status
+// drives, such as a pull's stall (ErrSessionPullStalled), its next request after an expiry or a
+// waiting request the expiry retires: none of them comes while the test binary runs.
+func pullsGetOnlyDeliveries(t *testing.T, consumers *SessionConsumers) {
+	t.Helper()
+	consumers.pullHeartbeat = pastTheDeadline(t)
+	consumers.pullExpires = 2 * consumers.pullHeartbeat
+}
+
 // consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
 // (rowWait), whatever request wait the client was built with: a read with no deadline of its
 // own waits the client's confirmedWait, which is the bus's 10 s on a client built without one. A
@@ -1881,6 +1899,7 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	ctx := testwait.Context(t)
 	const session = "ses_released"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1933,7 +1952,10 @@ func TestReleaseReturnsTheMessagesThePullHoldsUnread(t *testing.T) {
 
 // waitForQueued waits for pull to hold want messages its caller has not read, which is the state
 // Release gives them back from. The server reporting them delivered is a moment ahead of it: the
-// pull's inbox subscription queues each message when nats.go hands it over.
+// pull's inbox subscription queues each message when nats.go hands it over. receive queues every
+// status but a heartbeat, so a caller's pull draws no 408 before the wait (pullsGetOnlyDeliveries,
+// or a pullExpires past the deadline): an expiry's 408 queued beside the messages would keep the
+// count past want until the give-up.
 func waitForQueued(t *testing.T, pull *SessionPull, want int) {
 	t.Helper()
 	waitUntil(t, fmt.Sprintf("the pull of consumer %s to hold %d messages unread", pull.name, want), func() (bool, string) {
@@ -1973,6 +1995,7 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 		t.Fatalf("connect a session consumers connection of this row's own: %v", err)
 	}
 	t.Cleanup(mine.Close)
+	pullsGetOnlyDeliveries(t, mine)
 	var pull *SessionPull
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		pull, err = mine.Pull(ctx, session, fixedName(t, session))
@@ -1980,8 +2003,8 @@ func TestAHandOverOnAClosedConnectionReportsTheDrainAndTheNaksThatFailed(t *test
 	}); err != nil {
 		t.Fatalf("pull %s: %v", session, err)
 	}
-	// The first Next sends the pull request, which asks for a whole batch, and reads the first
-	// of the three messages the server delivers for it; the other two are queued in the pull,
+	// Pull sent the pull request, which asks for a whole batch, so the server delivers all three
+	// messages for it: the first Next reads the first, and the other two are queued in the pull,
 	// which is what Release has to return.
 	next(t, pull)
 	waitForQueued(t, pull, 2)
@@ -2033,6 +2056,8 @@ func TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound(t *testing.T) 
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	pullsGetOnlyDeliveries(t, consumers)
 	const session = "ses_stuck"
 	agent := contracts.LegacyAgentSubject(session)
 	ctx := testwait.Context(t)
@@ -2121,6 +2146,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	t.Cleanup(consumers.Close)
 	consumers.ackWait = pastTheDeadline(t)
 	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	flushes := &detachFlushes{}
 	consumers.SetFlushObserver(flushes.add)
 	drainBegun := make(chan struct{}, 1)
@@ -2202,11 +2228,16 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 // Release must return both messages, its Detach having sent no flush. The next pull is then
 // delivered both, each as a second delivery, by Release's naks: the consumers' ack wait ends after
 // the test binary's deadline (pastTheDeadline, checked by requireAckWait), so no ack wait delivers
-// them again while the row runs.
+// them again while the row runs. The row calls no Next before the Release, so the pull sends one
+// request, at Pull, and the publishes reach the pull only on it, and its wait counts what nats.go
+// holds for the inbox: that request draws deliveries alone while the row runs
+// (pullsGetOnlyDeliveries), since one that expired before the publishes would leave the server
+// nothing to deliver them on, and a status held behind receive would count as a delivery.
 func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	holdDetachClock(t, consumers)
+	pullsGetOnlyDeliveries(t, consumers)
 	first, cancelFirst := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { cancelFirst(nil) })
 	flushes := &detachFlushes{}

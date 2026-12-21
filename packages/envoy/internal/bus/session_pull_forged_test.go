@@ -114,6 +114,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	// and nothing but the row moves it.
 	pullClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	consumers.pullClock = pullClock
+	consumers.pullExpires = pastTheDeadline(t)
 	ctx := testwait.Context(t)
 	const session = "ses_inboxed"
 	agent := contracts.LegacyAgentSubject(session)
@@ -136,7 +137,9 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	// sessionPullHeartbeat), so a Next that found its queue empty would end ErrSessionPullStalled.
 	// The row then waits until the pull holds the stored message (waitForQueued) before it calls
 	// Next, so take returns it from the queue; its arrival marks the pull heard at the clock's
-	// present again.
+	// present again. The pull's request waits at the server past the deadline (pullExpires), so no
+	// 408 joins the stored message in that count, while its heartbeat stays the bus's, so that the
+	// minute is past the stall.
 	forgeThenStore := func(reply, body string, moved bool) {
 		t.Helper()
 		forger.publish(t, wait, pull.inbox, reply, "forged")

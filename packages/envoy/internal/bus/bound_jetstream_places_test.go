@@ -233,7 +233,7 @@ func TestAFirstWatchedRequestWhoseWatchIsTakenAfterTheDropIsLostAtTheDrop(t *tes
 			t.Cleanup(proxy.Restore)
 			// Runs first, so a row that fails while the goroutine is held lets it go before the close.
 			t.Cleanup(letGo)
-			arrived := jetStreamPlaceArrivals(t, subject)
+			arrived := jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 			conn := client.Connection()
 			if follows := followsOf(conn); follows != 1 {
 				t.Fatalf("control: the client's install followed its connection %d times before its first watched request, want 1", follows)
@@ -341,7 +341,7 @@ type jetStreamPlaceAnswer struct {
 func jetStreamPlaceClient(t *testing.T, subject string) (*Client, *testnats.Proxy, <-chan struct{}) {
 	t.Helper()
 	client, proxy := jetStreamPlaceProxied(t)
-	return client, proxy, jetStreamPlaceArrivals(t, subject)
+	return client, proxy, jetStreamPlaceArrivals(t, testnats.URL(t), subject)
 }
 
 // jetStreamPlaceProxied is a client owning the stream through a proxy of its own to the test's
@@ -359,11 +359,11 @@ func jetStreamPlaceProxied(t *testing.T) (*Client, *testnats.Proxy) {
 	return client, proxy
 }
 
-// jetStreamPlaceArrivals reports each request on subject that reaches the test's server from the
-// moment it returns, as a second connection directly to the server receives it.
-func jetStreamPlaceArrivals(t *testing.T, subject string) <-chan struct{} {
+// jetStreamPlaceArrivals reports each request on subject that reaches the server at uri from the
+// moment it returns, as a second connection directly to that server receives it.
+func jetStreamPlaceArrivals(t *testing.T, uri, subject string) <-chan struct{} {
 	t.Helper()
-	observer := testnats.Connect(t, testnats.URL(t))
+	observer := testnats.Connect(t, uri)
 	arrived := make(chan struct{}, 1)
 	if _, err := observer.Subscribe(subject, func(*nats.Msg) {
 		select {
