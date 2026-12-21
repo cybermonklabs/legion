@@ -16,8 +16,9 @@ emit the copy's effects, then a moot of owed work the copy keeps beside a forged
 
 Both met all twenty-one statements of `AccWf.Transport.AllC5` at af57033c8b83. The settle statement `SettlePassesAt`
 (`SettlePasses.lean`) refuses both: at every input with distinct task ids and every event of kind `Settle`, whatever
-its other fields, its four passes fix a step function's answer as the copy's (`settle_fixed`): the attestation pass by
-`settled_determines`, the run end and the joins by their equations, and the release pass by `heldReleased_unique`,
+its other fields, its passes fix a step function's answer as the copy's (`settle_fixed`): the release of the waits for
+a verifying by its equation, the attestation settle as the copy's (`AttestationsRepeated.is_the_copy`), the run end and
+the joins by their equations, and the release pass by `heldReleased_unique`,
 whose `ReleaseOne` states each release whole: a task not held at its retro left, a hold that still holds it told
 (`HoldTold`), or its place entered (`entry_unique`). `refutes_join_running` and `refutes_owe_retro` are the
 refutations; `joinsRunning_withdraws` and `owesRetro_withdraws` are their controls: the copy keeps the work the plant
@@ -86,9 +87,14 @@ theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : 
 kind `Settle`, whatever its other fields: it is the copy's. -/
 theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event) (he : e.kind = EventSettle)
     (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s e he hN
-  obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
-  have hAA : A' = A := (hA'.is_the_copy hN).trans (hA.is_the_copy hN).symm
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hfo⟩ := hf s e he hN
+  obtain ⟨R', A', B', C', D', hR0', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
+  rw [show R = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0] at hA
+  rw [show R' = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0'] at hA'
+  have hNR : ((releaseVerifying { s, effects := [], «at» := e.«at» }).s.tasks.map (·.id)).Nodup := by
+    rw [releaseVerifying_ids]
+    exact hN
+  have hAA : A' = A := (hA'.is_the_copy hNR).trans (hA.is_the_copy hNR).symm
   subst hAA
   have hB1 : B = _ := hB
   have hB2 : B' = _ := hB'
