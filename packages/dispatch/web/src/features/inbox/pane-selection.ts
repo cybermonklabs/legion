@@ -1,12 +1,5 @@
-import {
-  type RefObject,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
@@ -297,7 +290,6 @@ export function usePaneSelection({
   const stepOnEntry = picked.entry === historyEntry.key;
   const abandonedStep = picked.entry !== undefined && !stepOnEntry;
   const selectedId = abandonedStep ? filter.item : picked.id;
-  const deferredId = useDeferredValue(selectedId);
   const setSelectedId = (id: string | undefined) =>
     setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
   const selectedNow = useRef<string | undefined>(undefined);
@@ -447,7 +439,41 @@ export function usePaneSelection({
    *  the selection. Below it, a row the column picked by itself is no row the reader opened:
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
-  const paneId = columns && stepOnEntry ? deferredId : openId;
+  const shownPane = useRef<string | undefined>(undefined);
+  const paneId = columns && stepOnEntry ? shownPane.current : openId;
+  useLayoutEffect(() => {
+    shownPane.current = paneId;
+  }, [paneId]);
+  useLayoutEffect(() => {
+    if (!columns || !stepOnEntry || selectedId === paneId) return;
+    // The highlight already committed. Land its pane without waiting behind background renders.
+    const promote = () => {
+      flushSync(() => {
+        setPicked((current) => (current === picked ? { id: current.id } : current));
+      });
+    };
+    const scheduler = (
+      window as Window & {
+        scheduler?: {
+          postTask(
+            task: () => void,
+            options: { priority: "user-blocking"; signal: AbortSignal }
+          ): Promise<void>;
+        };
+      }
+    ).scheduler;
+    if (scheduler === undefined) {
+      const timer = window.setTimeout(promote, 0);
+      return () => window.clearTimeout(timer);
+    }
+    const cancellation = new AbortController();
+    void scheduler
+      .postTask(promote, { priority: "user-blocking", signal: cancellation.signal })
+      .catch((error: unknown) => {
+        if (!cancellation.signal.aborted) reportError(error);
+      });
+    return () => cancellation.abort();
+  }, [columns, paneId, picked, selectedId, stepOnEntry]);
   /** Whether the bar's hand-off acts on the row shown rather than on the row holding the focus:
    *  beside the column, and below it while a reading view is open. */
   const onShownRow = (): boolean => pane && (columns || openId !== undefined);

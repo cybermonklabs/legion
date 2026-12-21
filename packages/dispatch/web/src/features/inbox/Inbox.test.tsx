@@ -10424,6 +10424,17 @@ test("a burst selects its landing before the pane and address change", async () 
     mockIssueReads(),
   ];
   const { unmount } = renderInbox("/?item=ask-a");
+  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: Array<{ run: () => void; priority: string; signal: AbortSignal }> = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (run: () => void, options: { priority: string; signal: AbortSignal }) => {
+        posted.push({ run, ...options });
+        return Promise.resolve();
+      },
+    },
+  });
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByTestId("ask-ask-a");
@@ -10435,13 +10446,30 @@ test("a burst selects its landing before the pane and address change", async () 
       expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
       expect(address()).toBe("/?item=ask-a");
     });
+    const landing = posted[0];
+    expect(posted).toHaveLength(1);
+    expect(landing?.priority).toBe("user-blocking");
+    // The next key changes the highlight and makes the superseded pane task ineligible.
+    expect(landing?.signal.aborted).toBe(false);
+    act(() => {
+      flushSync(() => fireEvent.keyDown(document.body, { key: "k" }));
+      expect(selectedIds()).toEqual(["ask-b"]);
+      expect(landing?.signal.aborted).toBe(true);
+      landing?.run();
+      expect(address()).toBe("/?item=ask-a");
+      expect(pane.getByTestId("ask-ask-a")).toBeTruthy();
+    });
+    expect(posted).toHaveLength(2);
+    act(() => posted[1]?.run());
     await waitFor(() =>
-      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-c")).toBeTruthy()
+      expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy()
     );
-    expect(address()).toBe("/?item=ask-c");
+    expect(address()).toBe("/?item=ask-b");
     expect(document.body).toHaveFocus();
   } finally {
     unmount();
+    if (savedScheduler === undefined) Reflect.deleteProperty(window, "scheduler");
+    else Object.defineProperty(window, "scheduler", savedScheduler);
     narrow();
     for (const mock of mocks) mock.mockRestore();
   }
@@ -10589,6 +10617,13 @@ test.each([false, true])(
 test.each([
   ["1", true],
   ["1", false],
+  ["2", false],
+  ["3", false],
+  ["4", false],
+  ["5", false],
+  ["6", false],
+  ["7", false],
+  ["8", false],
   ["9", false],
   ["n", true],
   ["n", false],
