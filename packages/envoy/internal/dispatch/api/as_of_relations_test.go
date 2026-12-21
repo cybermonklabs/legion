@@ -262,10 +262,13 @@ func (p *relationProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data p
 func (p *relationProbe) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // probeRead sends target as caller, with a fresh proof, on a context that carries read, and
-// keeps the answer.
+// keeps the answer. It asks for display trees (Dispatch-Trees: 1), so a read reaches the stored
+// trees it reads at the cut (displayTreeReader.storedTrees), which a read that asks for none never
+// reads.
 func probeRead(t *testing.T, rig *asOfRig, caller asOfReader, target string, read asOfProbeRead) asOfAnswer {
 	t.Helper()
 	request := rig.key.presenting(t, http.MethodGet, target, caller.token, nil)
+	request.Header.Set(displayTreesHeader, "1")
 	request = request.WithContext(context.WithValue(request.Context(), probedRead{}, read))
 	response := rig.serve(request)
 	return asOfAnswer{status: response.Code, header: response.Header().Clone(), body: bytes.Clone(response.Body.Bytes())}
@@ -330,8 +333,8 @@ const asOfStatementLength = 600
 // unlistedScan is the start of rule 2's failure of a statement that the store bound under the cut
 // and that scans relation outside the shadows, though no shadow reads it and no list names it.
 func unlistedScan(relation string) string {
-	return "a statement that the store bound under the cut scans " + relation + " outside the shadows, which no shadow reads " +
-		"and neither asof.MachineryTables nor asof.CutReadTables lists"
+	return "a statement that the store bound under the cut scans " + relation + " outside the shadows, which no shadow reads, " +
+		"neither asof.MachineryTables nor asof.CutReadTables lists, and pg_partition_tree gives for no table they list"
 }
 
 // reportFailures fails t once for each failure of the relation inventory, in order, with each read
@@ -356,16 +359,19 @@ func reportFailures(t *testing.T, failures map[string][]string) {
 //     reads the table by its bare name. The caller lookup, the gate and asOfGate's read of now()
 //     go through the probe too, because they run on the context of the read.
 //  2. Each statement that the store bound under the cut reads outside the shadows only a base
-//     table that the shadows read, or a table that asof.MachineryTables or asof.CutReadTables
-//     lists: decision 2 admits those tables and no other table with no shadow. The test plans
-//     each such statement with its arguments (EXPLAIN (FORMAT JSON, VERBOSE)) with each shadow
-//     made materialized, so PostgreSQL plans each shadow as a subplan of its own ("CTE <table>"),
-//     and holds each relation that the plan scans outside those subplans. So a table with no
-//     shadow that a statement names with its schema (public.route_roster) fails too. A shadowed
-//     table that a statement names with its schema is a base table that the shadows read: the
-//     reads of the present log that decide what changed after the cut name public.events
-//     (asof.AsksWordingUnknownStatement), and the keyword relation reads the present deleted_at
-//     of a post from public.comments and public.messages (decision 14).
+//     table that the shadows read, a table that asof.MachineryTables or asof.CutReadTables lists,
+//     or a partition that pg_partition_tree gives for a listed table that no shadow reads (the
+//     plan of a read of text_trees scans its partition text_trees_v<N>): decision 2 admits those
+//     tables and no other table with no shadow, and a table is a partition by the catalog, never
+//     by its name. The test plans each such statement with its arguments (EXPLAIN (FORMAT JSON,
+//     VERBOSE)) with each shadow made materialized, so PostgreSQL plans each shadow as a subplan
+//     of its own ("CTE <table>"), and holds each relation that the plan scans outside those
+//     subplans. So a table with no shadow that a statement names with its schema
+//     (public.route_roster) fails too. A shadowed table that a statement names with its schema is
+//     a base table that the shadows read: the reads of the present log that decide what changed
+//     after the cut name public.events (asof.AsksWordingUnknownStatement), and the keyword
+//     relation reads the present deleted_at of a post from public.comments and public.messages
+//     (decision 14).
 //
 // Each read must be served as the harness serves it at the cut (servedAtTheCut), so that no read
 // passes because it stopped before its statements ran. A document removed after the cut answers
@@ -384,7 +390,10 @@ func reportFailures(t *testing.T, failures map[string][]string) {
 // that neither list names. It reads it under a route of its own, which is no row of
 // asOfEqualityRows, so TestEveryAnswersRouteHasAnEqualityRow still holds the rows to the routes
 // that answer as_of. Rule 2 must report that read, naming the table and the route, and the read
-// must fail the test in no other way.
+// must fail the test in no other way. The subtest planted_undeclared_partition_read does the same
+// with a planted partitioned table, public.asof_planted_partitioned, whose one partition is named
+// public.text_trees_planted as a partition of text_trees would be: rule 2 must report the scan of
+// that partition by its name, since neither list names its parent.
 //
 // The test's log names, for each row's route, each shadowed table whose shadow a statement of the
 // row bound at the cut, over every read of the row: one line for each route, sorted, as
@@ -433,7 +442,8 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	}
 
 	// outside is each relation that a bound statement may scan outside the shadows: each base
-	// table that a shadow reads, and each table of the two lists.
+	// table that a shadow reads, each table of the two lists, and each partition of a listed table
+	// that admitPartitions adds.
 	outside := map[string]bool{}
 	for table := range shadowed {
 		bound, err := asof.Bind("select * from "+table, cut)
@@ -446,11 +456,39 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 		}
 		maps.Copy(outside, scans)
 	}
-	for name := range asof.CutReadTables {
+	// listed is each table of the two lists that no shadow reads. A shadowed table's partitions
+	// stay out of outside: rule 1 holds a shadowed table to its shadow, and no shadowed table is
+	// partitioned.
+	var listed []string
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(asof.CutReadTables)), slices.Collect(maps.Keys(asof.MachineryTables))) {
 		outside["public."+name] = true
+		if !shadowed[name] {
+			listed = append(listed, name)
+		}
 	}
-	for name := range asof.MachineryTables {
-		outside["public."+name] = true
+	// admitPartitions adds to outside each partition, at any depth, that pg_partition_tree gives
+	// for a table of listed. inspect runs it before each inspection, since a store makes the
+	// partition of its version of text_trees when it first stores at that version
+	// (store.InsertTextTrees), which a read can do between two inspections.
+	admitPartitions := func() error {
+		rows, err := database.Pool.Query(t.Context(), `
+			select n.nspname || '.' || c.relname
+			  from unnest($1::text[]) as listed (name)
+			 cross join lateral pg_partition_tree(to_regclass('public.' || listed.name)) as tree
+			  join pg_class c on c.oid = tree.relid
+			  join pg_namespace n on n.oid = c.relnamespace
+			 where tree.level > 0`, listed)
+		if err != nil {
+			return err
+		}
+		partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, partition := range partitions {
+			outside[partition] = true
+		}
+		return nil
 	}
 
 	// plantedTable is the planted projection: a table of public that no shadow reads and neither
@@ -458,6 +496,16 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	const plantedTable = "public.asof_planted_projection"
 	if _, err := database.Pool.Exec(t.Context(), "create table "+plantedTable+" (issue_key text, note text)"); err != nil {
 		t.Fatalf("make the planted projection %s: %v", plantedTable, err)
+	}
+	// plantedPartition is the one partition of a planted partitioned projection that no shadow
+	// reads and neither list names. Its name begins as a partition of text_trees would, so a guard
+	// that admitted a partition by its name rather than by pg_partition_tree would admit it.
+	const plantedPartition = "public.text_trees_planted"
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table public.asof_planted_partitioned (issue_key text, note text) partition by list (issue_key);
+		create table `+plantedPartition+` partition of public.asof_planted_partitioned default
+	`); err != nil {
+		t.Fatalf("make the planted partitioned projection and its partition %s: %v", plantedPartition, err)
 	}
 
 	// plans is the plan of each statement that the store bound under the cut, by its materialized
@@ -475,6 +523,9 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 			if reads := failures[failure]; !slices.Contains(reads, read.String()) {
 				failures[failure] = append(reads, read.String())
 			}
+		}
+		if err := admitPartitions(); err != nil {
+			failures["read the partitions of the listed tables from the catalog: "+err.Error()] = []string{"the test's own read"}
 		}
 		recorded += len(statements)
 		for _, statement := range statements {
@@ -567,29 +618,34 @@ func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
 	_, _, failures = inspect(probe.take())
 	reportFailures(t, failures)
 
-	// The planted read reads the planted projection at the cut, on the rig's pool, under a route
-	// of its own. The guard must report it, naming the table and the route, and the read fails the
-	// test in no other way.
-	t.Run("planted_undeclared_projection_read", func(t *testing.T) {
-		planted := asOfProbeRead{route: "GET /api/v1/_planted/projection", caller: "planted", target: "/api/v1/_planted/projection"}
-		ctx := asof.WithCut(context.WithValue(t.Context(), probedRead{}, planted), cut)
-		if _, err := rig.database.Pool.Exec(ctx, `select p.note from asof_planted_projection p join issues i on i.key = p.issue_key`); err != nil {
-			t.Fatalf("%s: the planted read at the cut: %v", planted, err)
-		}
-		_, _, failures := inspect(probe.take())
-		reported := ""
-		for failure, reads := range failures {
-			if strings.HasPrefix(failure, unlistedScan(plantedTable)+": ") && slices.Contains(reads, planted.String()) {
-				reported = failure
+	// Each planted read reads a planted relation at the cut, on the rig's pool, under the planted
+	// route. The guard must report it, naming the relation it scans and the route, and the read
+	// fails the test in no other way.
+	planted := asOfProbeRead{route: "GET /api/v1/_planted/projection", caller: "planted", target: "/api/v1/_planted/projection"}
+	for _, plant := range []struct{ name, statement, scanned string }{
+		{"planted_undeclared_projection_read", `select p.note from asof_planted_projection p join issues i on i.key = p.issue_key`, plantedTable},
+		{"planted_undeclared_partition_read", `select p.note from asof_planted_partitioned p join issues i on i.key = p.issue_key`, plantedPartition},
+	} {
+		t.Run(plant.name, func(t *testing.T) {
+			ctx := asof.WithCut(context.WithValue(t.Context(), probedRead{}, planted), cut)
+			if _, err := rig.database.Pool.Exec(ctx, plant.statement); err != nil {
+				t.Fatalf("%s: the planted read at the cut: %v", planted, err)
 			}
-		}
-		if reported == "" {
-			t.Errorf("the guard reported no statement of %s that scans %s, which no shadow reads and neither asof.MachineryTables nor asof.CutReadTables lists",
-				planted, plantedTable)
-		}
-		delete(failures, reported)
-		reportFailures(t, failures)
-	})
+			_, _, failures := inspect(probe.take())
+			reported := ""
+			for failure, reads := range failures {
+				if strings.HasPrefix(failure, unlistedScan(plant.scanned)+": ") && slices.Contains(reads, planted.String()) {
+					reported = failure
+				}
+			}
+			if reported == "" {
+				t.Errorf("the guard reported no statement of %s that scans %s, which no shadow reads, neither list names and is no partition of a listed table",
+					planted, plant.scanned)
+			}
+			delete(failures, reported)
+			reportFailures(t, failures)
+		})
+	}
 
 	seen := make([]string, 0, len(scannedOutside))
 	for _, relation := range slices.Sorted(maps.Keys(scannedOutside)) {
