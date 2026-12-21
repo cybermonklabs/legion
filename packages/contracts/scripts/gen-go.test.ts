@@ -55,7 +55,6 @@ const generated = [
   ),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
 ];
-const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
 
@@ -127,23 +126,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.
-  // `--check` compares a fresh render with the committed file and never writes it, so a constant
-  // changed in TypeScript without regenerating fails here instead of being rewritten in place.
-  test("the committed Go contract is what the generator emits, without a question schema", async () => {
-    const process = Bun.spawn(["bun", generator, "--check"], {
-      cwd: repoRoot,
-      stderr: "pipe",
-      stdout: "pipe",
-    });
-    const stderr = await new Response(process.stderr).text();
-    const exitCode = await process.exited;
-
-    expect(stderr).toBe("");
-    expect(exitCode).toBe(0);
-
-    expect(await Bun.file(questionSchema).exists()).toBe(false);
-  }, 120_000);
-
   // Each file the generator writes is checked, so a hand-edit of any of them fails CI naming the
   // file it found stale rather than passing because a sibling file still matches. The hand-edit
   // lands on a copy under GEN_GO_CHECK_ROOT, never on the tracked file this workspace shares.
