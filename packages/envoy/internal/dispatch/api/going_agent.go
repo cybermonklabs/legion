@@ -353,6 +353,16 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
 	}
+	if run.Continues != nil {
+		turns, refusal := a.priorWorkerTurns(ctx, run, caller)
+		if refusal != nil {
+			return nil, a.finishRefusedClaim(ctx, run, refusal)
+		}
+		if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
+			return nil, a.finishRefusedClaim(ctx, run, refusal)
+		}
+		claimed.Turns = turns
+	}
 	return claimed, nil
 }
 
@@ -402,6 +412,14 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 	}
 	step := goingrun.NewStep{Number: req.Step, Kind: req.Kind, Body: req.Body, Note: req.Note, Whole: whole, Frames: goingFrames(req.Frames)}
 	if slices.ContainsFunc(req.Frames, func(f agentwire.Frame) bool { return f.Name == goingReplyFrame }) {
+		var prose struct {
+			Used *agentwire.Budget `json:"sourced_prose_used"`
+		}
+		if req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil {
+			if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
+				return agentwire.StepAnswer{}, refusal
+			}
+		}
 		caller, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken})
 		if refusal != nil {
 			return agentwire.StepAnswer{}, refusal
@@ -421,8 +439,18 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	if len(req.Frames) == 0 || !goingFramesValid(req.Frames) {
 		return agentwire.FramesAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "a frames call needs valid frames")
 	}
+	if slices.ContainsFunc(req.Frames, isWorkerDraft) {
+		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
+			return agentwire.FramesAnswer{}, refusal
+		}
+	}
 	seq, err := goingrun.Append(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)
+}
+
+func isWorkerDraft(frame agentwire.Frame) bool {
+	var data struct{ Kind string }
+	return frame.Name == "call" && json.Unmarshal(frame.Data, &data) == nil && data.Kind == "model"
 }
 
 func goingFramesValid(frames []agentwire.Frame) bool {

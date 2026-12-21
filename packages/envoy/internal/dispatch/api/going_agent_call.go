@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -254,6 +255,31 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
+	// Issue GET alone is not proof of current project visibility.
+	issue, issuePath := strings.CutPrefix(path, "/api/v2/issues/")
+	checkIssue := func() int {
+		var project string
+		err := a.s.deps.Store.Pool.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return http.StatusNotFound
+		}
+		if err != nil {
+			return http.StatusInternalServerError
+		}
+		viewer, err := a.s.viewerOf(ctx, caller.actor)
+		if err != nil {
+			return http.StatusInternalServerError
+		}
+		if !viewerReads(viewer, project) {
+			return http.StatusNotFound
+		}
+		return http.StatusOK
+	}
+	if issuePath {
+		if status := checkIssue(); status != http.StatusOK {
+			return agentwire.CallAnswer{Status: status}
+		}
+	}
 	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
@@ -261,6 +287,11 @@ func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, pa
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	a.s.agentReads.ServeHTTP(out, req)
+	if issuePath && out.status == http.StatusOK {
+		if status := checkIssue(); status != http.StatusOK {
+			return agentwire.CallAnswer{Status: status}
+		}
+	}
 	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut,
 		ContentType: out.header.Get("Content-Type"), ETag: out.header.Get("ETag")}
 }

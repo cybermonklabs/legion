@@ -159,6 +159,9 @@ func resolveEndpointAnswerer(env settingValues) (answererConfig, error) {
 	if cfg.Model == "" {
 		return answererConfig{}, errors.New("DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint: the model each request names")
 	}
+	if tokens, err := strconv.Atoi(strings.TrimSpace(env.get("DISPATCH_CHAT_TOKENS_PER_MINUTE"))); err == nil && tokens > 0 {
+		cfg.TokensPerMinute = tokens
+	}
 	return cfg, nil
 }
 

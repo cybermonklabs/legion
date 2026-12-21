@@ -164,6 +164,8 @@ go_library(
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agent",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
@@ -210,6 +212,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/openapifiles",
@@ -255,6 +258,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_pmezard_go_difflib//difflib",
+        "@org_golang_x_sys//unix",
     ],
 )
 
@@ -590,6 +594,19 @@ go_tagged_test(
     name = "dispatch_multiprocess_test",
     of = "dispatch_test",
     deadline = 1200,
+    tag = "multiprocess",
+)
+
+# The command bar tests start the real server and its supervised worker.
+# keep
+go_tagged_test(
+    name = "dispatch_bar_multiprocess_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        "^(TestStopCancelsAStreamInFlight|TestAStuckOrPanickingRunStopsOnlyTheAgent|TestTheAgentHoldsNoSecret)$",
+    ],
+    deadline = 120,
     tag = "multiprocess",
 )
 

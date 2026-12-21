@@ -433,6 +433,8 @@ type Turn struct {
 	Run   string   `json:"run"`
 	Words string   `json:"words"`
 	Notes []string `json:"notes"`
+	// Issue is the source whose current visibility permits these notes.
+	Issue string `json:"issue,omitempty"`
 }
 
 type SavedStep struct {

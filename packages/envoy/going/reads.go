@@ -154,6 +154,21 @@ var readTools = []readTool{
 	},
 }
 
+// ReadSpec is the name, description and argument schema of an existing Dispatch read.
+type ReadSpec struct {
+	Name, Description string
+	Schema            json.RawMessage
+}
+
+// ReadSpecs describes the read catalogue. It grants no authority to make a read.
+func ReadSpecs() []ReadSpec {
+	specs := make([]ReadSpec, len(readTools))
+	for i, tool := range readTools {
+		specs[i] = ReadSpec{tool.name, tool.description, bytes.Clone(tool.schema)}
+	}
+	return specs
+}
+
 // readTools is every read tool request.Reads supplies, in readTools' order. Each call joins the
 // run's steps by the tool's name.
 func (r *answerRun) readTools() []agentloop.Tool {
