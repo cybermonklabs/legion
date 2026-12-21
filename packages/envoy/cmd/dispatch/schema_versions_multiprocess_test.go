@@ -32,10 +32,11 @@ import (
 )
 
 const (
-	taskMetadataWriter    = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter   = `{"kind": "system", "id": "block-schema-check-branches"}`
-	sizeCreatableWriter   = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	schemaVersion19Writer = `{"kind": "system", "id": "block-schema-version-19"}`
+	taskMetadataWriter       = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schemaVersion19Migration = 20261220103500
+	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
@@ -65,19 +66,56 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskPullRequestWriter); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, taskPullRequestWriter); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `
-		update graph_nodes set attributes = jsonb_set(attributes, '{version}', '19')
-		where kind = 'supertag' and attributes @> '{"block_type":true}'`); err != nil {
-		t.Fatal(err)
-	}
+	removeSchemaWriters(t, ctx, tx, taskPullRequestWriter, schemaVersion19Writer)
+	restorePlanTaskPositions(t, ctx, tx)
+	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func removeSchemaWriters(t *testing.T, ctx context.Context, tx pgx.Tx, writers ...string) {
+	t.Helper()
+	for _, writer := range writers {
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The schema-20 migration moves existing attributes to insert attests after needs. Removing its
+// tuples restores their previous positions in history; restore their node values to match.
+func restorePlanTaskPositions(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `
+		with positions as (
+			select distinct on (from_id) from_id, to_id, asserted
+			from graph_tuples
+			where from_kind = 'attribute' and from_id like 'plan_task/%'
+				and kind = 'position' and to_kind = 'value'
+			order by from_id, at desc, seq desc
+		)
+		update graph_nodes as node
+		set attributes = jsonb_set(node.attributes, '{position}', to_jsonb(positions.to_id::int))
+		from positions
+		where node.kind = 'attribute' and node.id = positions.from_id and positions.asserted`); err != nil {
+		t.Fatalf("restore plan task attribute positions: %v", err)
+	}
+}
+
+func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versions ...int) {
+	t.Helper()
+	for _, version := range versions {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, text); err != nil {
+			t.Fatalf("restore schema migration %d: %v", version, err)
+		}
 	}
 }
 
@@ -175,28 +213,9 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	// The raise to 19 wrote no node of its own; the version-15 migrations below put back the
-	// attributes it set on the nodes the migrations before it made.
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {
-		t.Fatal(err)
-	}
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter} {
-		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
-		text, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("restore schema migration %d: %v", version, err)
-		}
-	}
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter)
+	restorePlanTaskPositions(t, ctx, tx)
+	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -693,6 +712,7 @@ func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T
 	ctx := testwait.Context(t)
 	pair := newPair(t)
 	removeTaskPullRequestSchema(t, ctx, pair.database)
+	requireTypeNodeValuesAreTheirTuples(t, ctx, pair.database.Pool)
 	hold := startSchemaNotifyHold(t, pair.database)
 	pair.b = pair.startHeldSchemaProcess(t, hold)
 	pair.b.waitHealthy(t)

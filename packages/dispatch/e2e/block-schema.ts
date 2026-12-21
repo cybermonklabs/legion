@@ -1,8 +1,9 @@
 /**
  * The block schema as the store holds it, for the specs that move it under a running server:
  * `e2e/graph-store.e2e.ts` and `e2e/schema-switch.multiprocess.e2e.ts`, which apply a supertag
- * migration, and `e2e/typed-blocks.e2e.ts`, which has the store create `plan_role` only from a
- * later version than this build's (`stageType`).
+ * migration; `e2e/typed-blocks.e2e.ts`, which stages `plan_role` (`stageType`); and
+ * `e2e/task-form.e2e.ts`, which enables creation of `pull_request` for test data and then
+ * restores the reader's schema before opening the editor.
  *
  * A type is data: one `supertag` node per block type and one `attribute` node per attribute it
  * holds, seeded from `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` by migration
@@ -190,10 +191,15 @@ const STAGED_TYPE = "plan_role";
  *  answers 400 INVALID_MARKDOWN. */
 export const STAGED_TYPE_REFUSAL = `this Dispatch build reads typed block "${STAGED_TYPE}" but cannot write it yet`;
 
+function schemaElement(schema: BlockSchema, name: string, attribute?: string) {
+  const type = schema.types.find((candidate) => candidate.name === name);
+  return attribute === undefined ? type : type?.attributes[attribute];
+}
+
 /** The creatable_since `schema` gives `plan_role`, 1 where it names none (as pmdoc's
  *  normalizeVersions reads it), and undefined where it declares no such type. */
 function stagedCreatableSince(schema: BlockSchema): number | undefined {
-  const staged = schema.types.find((type) => type.name === STAGED_TYPE);
+  const staged = schemaElement(schema, STAGED_TYPE);
   return staged === undefined ? undefined : (staged.creatable_since ?? 1);
 }
 
@@ -207,30 +213,33 @@ export function shippedStagedCreatableSince(): number {
   return since;
 }
 
-/** Writes `version` as the creatable_since of `plan_role`'s type node where it is another one, in
- *  one statement: the write announces itself (migration 20261109051232's trigger), and the server
- *  installs the schema the nodes then build. A write that moves nothing announces nothing. */
-async function writeStagedCreatableSince(version: number): Promise<void> {
+/** Change a schema node's creatable_since. The trigger announces a changed value so
+ *  the server reloads the schema. Writing the same value announces nothing. */
+async function writeCreatableSince(
+  kind: "supertag" | "attribute",
+  id: string,
+  version: number
+): Promise<void> {
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new Error(`invalid block schema version ${version}`);
+  }
   await sql(
     `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = 'supertag' and id = '${STAGED_TYPE}'
+     where kind = '${kind}' and id = '${id}'
        and attributes->>'creatable_since' is distinct from '${version}'`
   );
 }
 
-/** Has the store create `plan_role` only from the version after this build's
- *  (`newerSchemaVersion`), where it ships creatable from this build's own: the server then reads
- *  the type and refuses a write that adds one, as a build reads a type the next release creates. A
- *  caller then waits for the server to serve it so (`servedStagedCreatableSince`), and puts it
- *  back with `restoreStagedType`. */
+/** Set plan_role's `creatable_since` to the version after this build's. The shipped schema
+ *  creates it from version 19. Wait for the new value, then restore it with `restoreStagedType`. */
 export async function stageType(): Promise<void> {
-  await writeStagedCreatableSince(newerSchemaVersion);
+  await writeCreatableSince("supertag", STAGED_TYPE, newerSchemaVersion);
 }
 
 /** Puts `plan_role` back at the creatable_since the store ships it with. A caller then waits for
  *  the server to serve it so. */
 export async function restoreStagedType(): Promise<void> {
-  await writeStagedCreatableSince(shippedStagedCreatableSince());
+  await writeCreatableSince("supertag", STAGED_TYPE, shippedStagedCreatableSince());
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
@@ -239,21 +248,16 @@ export async function servedStagedCreatableSince(): Promise<number | undefined> 
   return stagedCreatableSince(await installedSchema());
 }
 
+/** The version from which blocks.json lets a plan task introduce `pull_request`. */
 export function shippedTaskPullRequestCreatableSince(): number {
-  const version = shippedSchema.types.find(({ name }) => name === "plan_task")?.attributes
-    .pull_request?.creatable_since;
+  const version = schemaElement(shippedSchema, "plan_task", "pull_request")?.creatable_since;
   if (version === undefined) {
     throw new Error("blocks.json has no creatable_since for plan_task.pull_request");
   }
   return version;
 }
 
+/** Set the store's creation version for `plan_task.pull_request` in a browser fixture. */
 export async function setTaskPullRequestCreatableSince(version: number): Promise<void> {
-  if (!Number.isSafeInteger(version) || version < 1) {
-    throw new Error(`invalid block schema version ${version}`);
-  }
-  await sql(
-    `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = 'attribute' and id = 'plan_task/pull_request'`
-  );
+  await writeCreatableSince("attribute", "plan_task/pull_request", version);
 }

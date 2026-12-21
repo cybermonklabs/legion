@@ -8,15 +8,20 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
+func readFixtureUpdate(t *testing.T, fx fixture) (*Node, error) {
+	t.Helper()
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
+		t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
+	}
+	return Read(doc.GetXmlFragment("prosemirror"))
+}
+
 func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	t.Parallel()
 	for _, fx := range append(loadFixtures(t), loadFixtureFile(t, "plan-with-pull-request.json")...) {
 		t.Run(fx.Name, func(t *testing.T) {
-			doc := crdt.New()
-			if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
-				t.Fatalf("apply browser update: %v", err)
-			}
-			got, err := Read(doc.GetXmlFragment("prosemirror"))
+			got, err := readFixtureUpdate(t, fx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -32,11 +37,13 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 	}
 }
 
-// Older readers accept fixtures that omit newer attributes, but refuse the fixture that holds
-// a pull request. This also catches writers that put absent attributes into Yjs as null keys.
+// Older readers accept typed-block fixtures without the newer attributes (including version 19
+// before pull_request). A staged fixture that holds pull_request must be refused by each older
+// plan_task reader. This catches writers that put absent attributes into Yjs as null keys.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
-	fixtures := append(loadFixtures(t), loadFixtureFile(t, "plan-with-pull-request.json")...)
+	fixtures := loadFixtures(t)
+	staged := loadFixtureFile(t, "plan-with-pull-request.json")
 	trees := make([]*Node, len(fixtures))
 	for i, fx := range fixtures {
 		tree, err := FromJSON(fx.PMJSON)
@@ -81,17 +88,15 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 			}
 			t.Cleanup(restore)
 			for _, fx := range holding {
-				doc := crdt.New()
-				if err := crdt.ApplyUpdateV1(doc, fx.YjsUpdateV1, nil); err != nil {
-					t.Fatalf("apply the browser update of fixture %s: %v", fx.Name, err)
-				}
-				_, err := Read(doc.GetXmlFragment("prosemirror"))
-				if fx.Name == "plan-with-pull-request" {
-					if !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "pull_request") {
-						t.Errorf("version %d reading fixture %s: %v, want ErrUnknownElement naming pull_request", tc.version, fx.Name, err)
-					}
-				} else if err != nil {
+				if _, err := readFixtureUpdate(t, fx); err != nil {
 					t.Errorf("version %d reading fixture %s: %v", tc.version, fx.Name, err)
+				}
+			}
+			if tc.block == "plan_task" {
+				for _, fx := range staged {
+					if _, err := readFixtureUpdate(t, fx); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "pull_request") {
+						t.Errorf("version %d reading staged fixture %s: %v, want ErrUnknownElement naming pull_request", tc.version, fx.Name, err)
+					}
 				}
 			}
 		})

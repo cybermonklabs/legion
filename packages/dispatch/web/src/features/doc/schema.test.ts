@@ -235,6 +235,10 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
+  // At 20, branches sets R to 18, with or without task metadata; without branches, the task's
+  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
+  // then plan_role, then the decision group, in their reader order. pull_request and attests,
+  // created from 22, raise R at no version below 22.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);

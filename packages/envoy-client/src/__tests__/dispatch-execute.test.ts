@@ -3943,7 +3943,7 @@ describe("executeDispatchTool", () => {
     expect(failed).toContain("the coverage read failed");
   });
 
-  test("dispatch_doc_read --blocks prints typed pointers and the issue scalar, not strings resembling references", async () => {
+  test("dispatch_doc_read --blocks prints check commands as strings alongside reference attributes", async () => {
     const task =
       ':::plan_task{#t2 serves="dispatch://DSP-8/spec#b-r1" needs="dispatch://DSP-8/artifact/plan-md#b-t1" issue="dispatch://DSP-9"}\nSort the asks.\n:::';
     // A check's run is the command a tester types, which may quote a reference. The schema
@@ -4042,18 +4042,16 @@ describe("executeDispatchTool", () => {
         "  issue: dispatch://DSP-9",
       ].join("\n")
     );
-    // The check's own pointer is printed, and nothing else of it: the line after its serves is
-    // the listing's trailer, so the run went unprinted rather than reading as a second pointer.
+    // The command remains a run value even though its arguments include a block reference.
     expect(result.text).toContain(
       [
         'k1 check (sha256:k1; 0 comments, 0 asks): :::check{#k1 serves="dispatch://DSP-8/spec#b-r1" run="dispat…',
         "  serves: dispatch://DSP-8/spec#b-r1",
+        "  run: dispatch read --ref dispatch://DSP-8/spec#b-r1",
         "",
         "Document token: sha256:doc",
       ].join("\n")
     );
-    expect(result.text).not.toContain("run:");
-    expect(result.text).not.toContain("dispatch read --ref");
   });
 
   // Every Dispatch the hosts reach pages the listing (sjawhar/legion#1612), so an array answered to

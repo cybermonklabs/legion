@@ -39,6 +39,7 @@ import {
 } from "./decision-blocks";
 import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { oneLineJson } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -95,7 +96,7 @@ async function listDocumentBlocks(
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
   const lines = [
-    `Blocks of ${artifact.name}, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then block references, issue attributes and each plan task's pull request. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.`,
+    `Blocks of ${artifact.name}, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then non-empty typed-block attributes. Values with line breaks are JSON-quoted. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.`,
   ];
   const holders: ArtifactBlock[] = [];
   for (const block of blocks) {
@@ -120,20 +121,15 @@ async function listDocumentBlocks(
         ? `anchored comments and asks ${leftOutWords(asOf)}`
         : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
     lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
-    // The kind identifies references. A string such as a check's run can quote one without
-    // being a reference. A plan task's assigned pull request is the one string listed here.
-    // Every attribute is available through dispatch read of the block's reference.
-    for (const attribute of block.attributes ?? []) {
-      const isTaskPullRequest =
-        block.type === "plan_task" &&
-        attribute.kind === "string" &&
-        attribute.name === "pull_request";
-      if (
-        (attribute.kind === "block[]" || attribute.kind === "issue" || isTaskPullRequest) &&
-        attribute.value !== ""
-      ) {
-        lines.push(`${indent}  ${attribute.name}: ${attribute.value}`);
-      }
+    // Keep every non-empty attribute in schema order. Quote line breaks so one value
+    // cannot add a line to the listing.
+    for (const { name, value } of block.attributes ?? []) {
+      if (value === "") continue;
+      const shown =
+        typeof value === "string" && /[\r\n\u0085\u2028\u2029]/u.test(value)
+          ? oneLineJson(value)
+          : value;
+      lines.push(`${indent}  ${name}: ${shown}`);
     }
     if (block.type === "table") {
       if (block.table === undefined) {

@@ -253,6 +253,8 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
   );
 });
 
+/** The version from which an editor creates a task's size, which also creates plan_role, a task's
+ * issue and a check's ci_repo and branches. */
 const sizeCreatableSince = 19;
 
 /** This manifest as the version before it declares it: its editor reads each element created
