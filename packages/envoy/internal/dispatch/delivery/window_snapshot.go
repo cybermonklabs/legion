@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // everyProject is the visibility rule of the window's rank read: Dispatch's own process judges
@@ -28,17 +29,56 @@ var windowPrioritiesQuery = `
 	` + refs.IssuePriorityJoin + `
 	where i.key = any($1)`
 
-// windowLinkedFrom is the SQL of the issue whose external link is the own URL of the head row h
-// (h.url), read only where the row names no issue. A link is compared as the attribution's first
-// source compares one (attributionCandidates): lowercased, so
+// windowLinkedFrom compares the pull request's own URL to issue links. Without the bot, a link
+// is a fallback only where the head row names no issue. The comparison is case-insensitive, so
 // issue_external_links_url_lower serves the lookup, one probe for each such row of the one
 // statement that reads them (windowPullRequestsQuery). A link spelled in another case is a link
 // of its own, so several issues can link one pull request: the first key in byte order
 // (`collate "C"`) is the one, as the attribution orders the issues one link names.
-func windowLinkedFrom() string {
+func windowLinkedFrom(fallbackOnly bool) string {
+	condition := ""
+	if fallbackOnly {
+		condition = "h.issue_key is null and "
+	}
 	return `(select l.issue_key from issue_external_links l
-		where h.issue_key is null and lower(l.url) = any(array[lower(h.url)])
+		where ` + condition + `lower(l.url) = any(array[lower(h.url)])
 		order by l.issue_key collate "C" limit 1)`
+}
+
+func windowClaimBody(containsKey string) string {
+	return `(select case
+		when ` + containsKey + ` and lower(t.head_repo) = lower(h.repo) then t.body
+		else '' end
+	from pull_request_texts t where ` + currentWindowTexts + `)`
+}
+
+var windowClaimedHeads = `select h.repo, h.number, h.head_sha, h.head_ref, h.checked_at, h.event_at,
+	` + windowLinkedFrom(false) + `, ` + windowClaimBody("$2 = any(t.body_trailer_keys)") + `
+	from pull_request_heads h
+	where lower(h.repo) = lower($1) and h.state = 'open' and h.checked_at is not null
+		and not exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number)
+	order by h.number`
+
+// MergeBotClaimedHeads returns the open heads in repo that the window's explicit claims assign
+// to issue. Branch checks use these heads, not the delivery timeline's attribution.
+func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string) ([]AttributedHead, error) {
+	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var heads []AttributedHead
+	for rows.Next() {
+		h := AttributedHead{Open: true}
+		var link, body *string
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &link, &body); err != nil {
+			return nil, err
+		}
+		if key, known := explicitWindowIssue(link, body); known && key == issue {
+			heads = append(heads, h)
+		}
+	}
+	return heads, rows.Err()
 }
 
 // windowStore is what LoadWindowSnapshot and ReadWindowTail read from: anything that opens
@@ -72,6 +112,7 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 
 // LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
 // judges every open pull request that is not a draft, approved or not (readWindow's every).
+// The bot and its window use explicit claims for both rank and issue readiness.
 func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, true)
 }
@@ -82,7 +123,11 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 		return mergewindow.Snapshot{}, err
 	}
 	defer tx.Rollback(ctx)
-	read, err := readWindow(ctx, tx, a.windowQuery, repo, a.approvalCheck, every)
+	query := a.windowQuery
+	if every {
+		query = a.windowClaimsQuery
+	}
+	read, err := readWindow(ctx, tx, query, repo, a.approvalCheck, every)
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
@@ -163,6 +208,13 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 			pull = withWindowApprovalCheck(pull, p, check)
 		}
 		pr := mergewindow.SnapshotPullRequest{PullRequest: pull, IssueKey: windowIssueKey(p), CheckedAt: p.Head.CheckedAt, LinkReadOwed: p.LinkReadOwed}
+		if read.claimsOnly {
+			if key, known := explicitWindowIssue(p.linkedFrom, p.claimBody); known && pr.CheckedAt != nil {
+				pr.IssueKey = key
+			} else {
+				pr.IssueKey, pr.CheckedAt = "", nil
+			}
+		}
 		pr.QueueStay = read.Repository != nil && p.Facts != nil && p.Facts.queueStay
 		in.PullRequests = append(in.PullRequests, pr)
 	}
@@ -197,6 +249,27 @@ func windowIssueKey(p WindowPullRequest) string {
 		return ""
 	}
 	return *p.linkedFrom
+}
+
+func explicitWindowIssue(link, body *string) (key string, known bool) {
+	switch {
+	case link != nil:
+		return *link, true
+	case body != nil:
+		return dispatchClaimKey(*body), true
+	default:
+		return "", false
+	}
+}
+
+func dispatchClaimKey(body string) string {
+	for line := range strings.SplitSeq(body, "\n") {
+		key, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "Dispatch: ")
+		if ok && key != "" && issueKeyCandidate.FindString(key) == key {
+			return key
+		}
+	}
+	return ""
 }
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing

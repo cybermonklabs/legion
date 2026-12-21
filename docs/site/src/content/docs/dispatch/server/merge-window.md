@@ -119,7 +119,8 @@ It starts with the repository whose last first turn was longest ago, or one neve
 It records each attempt and the first turn in `merge_window_reconcile_attempts` before starting its read.
 Replicas share the rotation across lease handoffs; a repository started near the deadline still gets a first turn on a later pass, and one the deadline leaves unstarted is a failure of the pass, logged as not started.
 It reads the merge queue, the default branch's rules and GitHub's list of open pull requests, 100 a page.
-From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page; in a repository whose merge bot mode is not `off` it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`), which asks GitHub nothing beyond the list's pages for a pull request whose reviews end on the list's page.
+From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
+In a repository whose merge bot mode is not `off`, it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`).
 `readPull` reads further review pages, subject to the ten-page bound and failure rules below.
 It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
@@ -145,7 +146,8 @@ The list is GitHub's own record of open pull requests and their reviews, unlike 
 A direct read that finds a retained pull request closed removes its reviews, so it is read once; in a repository whose merge bot mode is not `off`, an open head row that the read's repair leaves open brings it back at each pass until the row closes.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.freshPullRequestHead`, on the window's clock (`WindowReconcile.headRow`).
-An agreeing row needs no GitHub read for attribution.
+In a repository whose merge bot mode is not `off`, it also refreshes an open non-draft pull request whose body it has not read at the current head and update time.
+Otherwise an agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
 The complete pass takes old retries before repairs can add new ones, so it does not retry a failed repair in the same pass.
@@ -284,6 +286,10 @@ Each statement that inserts rows into the decision journal (`merge_window_events
 A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_dispatch_changes`), so a record that touches none leaves no row.
 A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) before judging heads.
 For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, all part of the completed input.
+The bot and the window use the issue whose external link is the pull request's own URL.
+If no issue links the pull request, they use the issue named on a standalone `Dispatch: KEY` line in its body.
+An issue mentioned elsewhere does not count.
+If neither source names an issue, the pull request has no issue rank and the bot reads no issue checks or acceptance for it.
 An event of an issue's conversation, delivery or people's state (an ask, a comment, a message, a thread, a claim, among others) moves no revision.
 There a pull request holds others by its rank only while the bot would take it at its current head, and a member of a group in flight holds a conflicting pull request at any rank; the view keeps each such answer that read every fact while the pull request's facts, its base, its repository's rules and its issue's revision stay as they were (`mergebot.TakeCache`).
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.

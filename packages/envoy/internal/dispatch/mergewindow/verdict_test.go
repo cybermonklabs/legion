@@ -117,7 +117,11 @@ func (r *verdictRig) open(n int, issue string, approved bool, files ...string) s
 		change[f] = fmt.Sprintf("#%d\n", n)
 	}
 	head := r.h.Commit(r.base, fmt.Sprintf("#%d edits %s", n, strings.Join(files, " ")), change)
-	r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	if issue == "" {
+		r.h.Open(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	} else {
+		r.h.OpenLinked(n, issue, head, fmt.Sprintf("b%d", n), "main")
+	}
 	r.h.Settle(n, head)
 	if approved {
 		r.h.Approve(n, head)
@@ -303,6 +307,28 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r.requireFree(t, "the pass", 2)
 			})
 		}
+	})
+
+	t.Run("the explicit claim supplies both the holder rank and the results recheck", func(t *testing.T) {
+		t.Parallel()
+		r := newVerdictRig(t)
+		r.issue("ACME-1", "ACME", 1, "Z")
+		r.issue("ACME-2", "ACME", 1, "A")
+		r.issue("ACME-3", "ACME", 1, "M")
+		r.open(1, "ACME-1", true, "s.txt")
+		r.open(2, "ACME-3", true, "s.txt")
+		r.h.Exec(`update issue_external_links set issue_key = 'ACME-2' where url = $1`,
+			"https://github.com/"+mergewindowtest.Repo+"/pull/1")
+		r.results.fail("ACME-1")
+
+		r.pass(true)
+		r.requireFree(t, "the claimed issue has passing results", 1)
+		r.requireHeld(t, "the claimed issue outranks the conflicting pull request", 2, 1)
+
+		r.results.fail("ACME-2")
+		appendIssueEvent(t, r, "ACME-2", "result.recorded")
+		r.pass(false)
+		r.requireFree(t, "the claimed issue's failed results remove the holder", 2)
 	})
 
 	t.Run("a pull request whose results could not be read leaves a lower conflicting one unjudged", func(t *testing.T) {

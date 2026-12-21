@@ -1990,12 +1990,17 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 // window reads as a state it has not read whole, never as a verdict.
 func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p windowGitHubPull, open, wrote bool, cost *windowPassCost) error {
 	var differs, linkOwed bool
+	needsClaim := open && !p.Draft && slices.Contains(r.every, repo.full)
 	err := r.pool.QueryRow(ctx, `
-		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5,
+		select h.head_sha <> $3 or h.head_ref <> $4 or h.base_ref <> $5
+			or ($6 and not exists (
+				select from pull_request_texts t where `+currentWindowTexts+`
+					and ($7::timestamptz is null or t.updated_at >= $7))
+				and `+windowLinkedFrom(false)+` is null),
 			exists (select from pull_request_link_reads l where l.repo = lower($1) and l.number = $2)
 		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open'
-		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef).Scan(&differs, &linkOwed)
+		limit 1`, repo.full, p.Number, p.Head, p.HeadRef, p.BaseRef, needsClaim, p.UpdatedAt).Scan(&differs, &linkOwed)
 	// An open row is stored: past the switch below, this read disagrees with it, so the read of
 	// the pull request that follows repairs it rather than writing the pull request's first row.
 	stored := err == nil
@@ -2023,6 +2028,12 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 			cause := fmt.Sprintf("the read of its head row failed: %v", failure)
 			writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 			defer cancel()
+			if needsClaim {
+				if _, claimErr := r.pool.Exec(writeCtx, incompleteWindowAttribution, repo.full, p.Number,
+					windowLinkRetryAfter, mergewindow.MergeWindowChannel); claimErr != nil {
+					return errors.Join(failure, claimErr)
+				}
+			}
 			markErr := r.pool.QueryRow(writeCtx, `
 				with apart as (
 					select f.repo, f.number from pull_request_window_facts f

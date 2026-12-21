@@ -701,6 +701,7 @@ func resolvedCandidatesQuery() string {
 // real clock by default.
 type Attributor struct {
 	mergeWindow        []string
+	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
@@ -708,6 +709,7 @@ type Attributor struct {
 	resolvedQuery      string
 	headQuery          string
 	windowQuery        string
+	windowClaimsQuery  string
 	mergeInRead        headsStatement
 	waits              pageClock
 }
@@ -715,13 +717,14 @@ type Attributor struct {
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
-		candidatesQuery: attributionCandidatesQuery(),
-		batchQuery:      attributionBatchQuery(),
-		resolvedQuery:   resolvedCandidatesQuery(),
-		headQuery:       headAttributedQuery(),
-		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
-		mergeInRead:     mergeInRead(),
-		waits:           clock.Real(),
+		candidatesQuery:   attributionCandidatesQuery(),
+		batchQuery:        attributionBatchQuery(),
+		resolvedQuery:     resolvedCandidatesQuery(),
+		headQuery:         headAttributedQuery(),
+		windowQuery:       windowPullRequestsQuery(windowLinkedFrom(true), "null::text"),
+		windowClaimsQuery: windowPullRequestsQuery(windowLinkedFrom(false), windowClaimBody("cardinality(t.body_trailer_keys) > 0")),
+		mergeInRead:       mergeInRead(),
+		waits:             clock.Real(),
 	}
 }
 
@@ -733,6 +736,16 @@ func NewAttributor() *Attributor {
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
+}
+
+// WithMergeBotClaims gives the repositories where the window needs the current pull request body.
+func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
+	a.mergeBotClaims = slices.Clone(repos)
+	return a
+}
+
+func (a *Attributor) readsMergeBotClaims(repo string) bool {
+	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
 // WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's

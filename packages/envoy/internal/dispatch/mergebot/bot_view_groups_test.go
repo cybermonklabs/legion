@@ -27,7 +27,7 @@ func TestMergeBotRecordsNoLeftOutEntryForAnUnapprovedPullRequest(t *testing.T) {
 	}
 	head := w.h.Commit(w.h.Origin.SHA("main"), "q edits q", map[string]string{"q.txt": "q\n"})
 	w.h.Issue("ACME-2", "ACME", 3, "N")
-	w.h.Open(2, "ACME-2", head, "b2", "main")
+	w.h.OpenLinked(2, "ACME-2", head, "b2", "main")
 	w.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	w.h.Settle(2, head)
 	w.h.Reconcile()

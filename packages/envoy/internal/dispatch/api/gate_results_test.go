@@ -57,12 +57,13 @@ func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	for _, repo := range more {
 		repos[repo] = true
 	}
-	handler, database, served := resultsGitHubServed(t, repos, nil, "main",
+	handler, _, served := resultsGitHubServed(t, repos, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
-	return gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r.head(t, 70, "legion/work", headCommit, nil)
+	return r
 }
 
 // pass records a pass of check at commit, and answers its id.
@@ -85,14 +86,20 @@ func (r gateRig) head(t *testing.T, number int, branch, commit string, mergedAt 
 // headIn is head for a pull request of repo.
 func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit string, mergedAt *time.Time) {
 	t.Helper()
+	now := time.Now()
 	head := delivery.PullRequestHead{Repo: repo, Number: number, HeadRef: branch, HeadSHA: commit, BaseRef: "main",
 		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)}
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &now}
 	if mergedAt != nil {
 		head.State, head.MergedAt = "merged", mergedAt
 	}
 	if err := delivery.UpsertPullRequestHead(t.Context(), r.served.deps.Store.Pool, nil, head); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
+	}
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url') on conflict do nothing
+	`, r.issue, head.URL); err != nil {
+		t.Fatalf("link the head of %s#%d: %v", repo, number, err)
 	}
 }
 
@@ -318,6 +325,28 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	r.head(t, 70, partBranch, headCommit, &merged)
 	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
 		t.Errorf("at the whole issue's head after the part merged the gate answers %+v and the bot reads %+v; want w1 passing and p1 not required", results, readiness)
+	}
+}
+
+func TestTheGateAtAHeadPlacesBranchesOnlyOnClaimedPullRequests(t *testing.T) {
+	t.Parallel()
+	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
+	r := newGateRig(t, ":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\""+partBranch+"\"}\nThe part passes at its own head.\n:::\n\n"+
+		":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n")
+	other := issueInRepository(t, r.handler, "OTHER", r.repo, "The issue the part actually implements")
+	r.head(t, 70, partBranch, headCommit, nil)
+	r.head(t, 71, wholeBranch, newHeadCommit, nil)
+	r.head(t, 72, partBranch, ciEachHeadH3, nil)
+	r.pass(t, "p1", ciEachHeadH3)
+	merged := time.Now()
+	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
+	pool, ctx := r.served.deps.Store.Pool, t.Context()
+	if _, err := pool.Exec(ctx, `update issue_external_links set issue_key = $1 where url = 'https://github.com/acme/widgets/pull/70'`, other.Key); err != nil {
+		t.Fatal(err)
+	}
+	r.pass(t, "w1", newHeadCommit)
+	if results, readiness := r.readinessAt(t, newHeadCommit, 71); !readiness.Ready || len(results.Failing) != 0 {
+		t.Fatalf("the gate let #70's mention hold #71's whole-issue check: results=%+v readiness=%+v", results, readiness)
 	}
 }
 

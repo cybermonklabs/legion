@@ -78,11 +78,12 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil)
+	claims := &gateOpenHeads{repo: repo}
+	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks)
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -93,11 +94,11 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
 // CIHeads. ResultsAt answers each error of it with CIHeads alone, whatever the error return here
 // answered beside it, so no return here has to carry the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
 	at := gateHead{commit: head, repo: repo, number: number}
 	if slices.ContainsFunc(atHead, namesBranches) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil, nil, claims)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}

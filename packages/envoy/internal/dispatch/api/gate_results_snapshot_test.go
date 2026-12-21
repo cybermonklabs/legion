@@ -159,7 +159,7 @@ func TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
 	evidence := &ciSnapshotEvidence{repo: r.repo, checks: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}}
-	body, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, evidence, nil)
+	body, _, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, evidence, nil, nil)
 	if err != nil || len(body.Checks) != 1 || body.Checks[0].CI == nil || len(body.Checks[0].Results) != 1 {
 		t.Fatalf("the gate's read at #70's head answers %+v (%v); want c1 with its ci and one derived result", body.Checks, err)
 	}

@@ -18,6 +18,27 @@ import (
 // `after_merge` or a `default_branch` check compares with and where each result's commit stands,
 // is results_comparison.go's.
 
+// gateOpenHeads shares the explicit-claim lookup between the gate's named-head and ordinary reads.
+type gateOpenHeads struct {
+	repo    string
+	byIssue map[string][]delivery.AttributedHead
+}
+
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string) ([]delivery.AttributedHead, error) {
+	if heads, read := g.byIssue[issue]; read {
+		return heads, nil
+	}
+	heads, err := delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue)
+	if err != nil {
+		return nil, err
+	}
+	if g.byIssue == nil {
+		g.byIssue = make(map[string][]delivery.AttributedHead)
+	}
+	g.byIssue[issue] = heads
+	return heads, nil
+}
+
 // attributedHeads shares one read per issue and head generation.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
@@ -27,6 +48,16 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, nil
 	}
 	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
+	if err == nil && c.gateHeads != nil {
+		claimed, err := c.gateHeads.forIssue(ctx, c.server, issueKey)
+		if err != nil {
+			return nil, err
+		}
+		heads = slices.DeleteFunc(heads, func(h delivery.AttributedHead) bool {
+			return h.Open && strings.EqualFold(h.Repo, c.gateHeads.repo)
+		})
+		heads = append(heads, claimed...)
+	}
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
