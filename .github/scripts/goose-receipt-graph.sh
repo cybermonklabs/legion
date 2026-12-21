@@ -65,6 +65,7 @@ cases=(
   "$project/Legion/GeneratedProof/github_com/sjawhar/legion/daemon/internal/core.lean"
   "$project/Legion/Proof/Daemon/Budget.lean" "$project/Legion/Statements/Daemon/Table.lean"
   "$project/archive.bzl" "$project/archive.lock" "$project/archive-inputs.sh" "$project/archive-publish.sh"
+  "$project/archive-fingerprint.py"
   "$project/functions.tsv" "$project/GooseCheck.lean" "$project/gate.sh" "$project/update.sh"
   "$project/lake-manifest.json" "$project/lakefile.toml" "$project/lean-toolchain" "$project/perennial.patch"
   "$project/BUILD.bazel" .github/workflows/image-publish.yaml .github/actions/setup-bazel/go-version.sh
