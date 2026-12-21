@@ -48,6 +48,7 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
+        "accountsession_policy_retry_test.go",
         "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
