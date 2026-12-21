@@ -1209,8 +1209,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 // searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
 // server's bound, ahead of the list (searchScanSettings), and the list holds the rest; at a cut
-// that bound is the whole bound at a cut (cutBound), and the search sets its statement's own share
-// right before the statement (boundStatementAtACut):
+// beginSearchScan says which bound that is:
 //
 //   - statement_timeout: the only bound the server itself holds on a meaning query,
 //     searchStatementBound, and at a cut the meaning share of it (searchBoundsAtACut). The
@@ -1317,10 +1316,8 @@ const searchTimeoutFallbackBudget = time.Second
 // beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
 const searchKeywordBudgetAtACut = 6 * time.Second
 
-// cutBound is s's whole bound on a search at a cut: server.cutStatementBound, or statementBound
-// when unset. searchBoundsAtACut splits it between a search's two statements, and beginSearchScan
-// holds every statement of a transaction at a cut to it until the search sets its statement's own
-// share (boundStatementAtACut).
+// cutBound is s's whole bound on a search at a cut, which searchBoundsAtACut splits between a
+// search's two statements and beginSearchScan sets first.
 func (s *server) cutBound() time.Duration {
 	return cmp.Or(s.cutStatementBound, s.statementBound())
 }
@@ -1389,14 +1386,17 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
 // endedSearchStatement is a search statement Postgres ended (searchStatementEnded), with the
-// bound that statement ran under, put on it where that bound is known (searchEndedAt, in
-// runKeywordSearch and runMeaningSearch). The 503 SEARCH_TIMEOUT a statement its bound ended is
-// answered with names that bound (searchAnswer): a meaning statement at a cut runs under its
-// share of searchStatementBound (searchBounds), not the whole. A fallback that fails after a
-// meaning timeout answers the meaning statement's own error (runMeaningSearchWithFallback), so
-// that 503 names the meaning statement's bound.
+// bound that statement ran under, put on it where that bound is known (searchEndedAt,
+// searchSetupEndedAt, in runKeywordSearch and runMeaningSearch). The 503 SEARCH_TIMEOUT a
+// statement its bound ended is answered with names that bound (searchAnswer): a meaning statement
+// at a cut runs under its share of searchStatementBound (searchBounds), not the whole. A fallback
+// that fails after a meaning timeout answers the meaning statement's own error
+// (runMeaningSearchWithFallback), so that 503 names the meaning statement's bound. spent is a
+// statement the whole bound at a cut ended (searchSetupEndedAt): the search has no time left, so a
+// meaning search starts no keyword fallback after it.
 type endedSearchStatement struct {
 	bound time.Duration
+	spent bool
 	err   error
 }
 
@@ -1410,6 +1410,25 @@ func searchEndedAt(err error, bound time.Duration) error {
 		return err
 	}
 	return &endedSearchStatement{bound: bound, err: err}
+}
+
+// searchSetupEndedAt is searchEndedAt for a statement a search runs in its transaction before its
+// own statement (beginSearchScan's settings, the fill-progress read's savepoint and its end, and
+// boundStatementAtACut's setting), where bound is that statement's. At the present such a statement
+// runs under bound. At a cut it runs under the whole bound (cutBound), so err names that bound and
+// is spent.
+func (s *server) searchSetupEndedAt(ctx context.Context, err error, bound time.Duration) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || !searchStatementEnded(err) {
+		return searchEndedAt(err, bound)
+	}
+	return &endedSearchStatement{bound: s.cutBound(), spent: true, err: err}
+}
+
+// searchBoundSpent reports whether err is a statement the whole bound at a cut ended
+// (endedSearchStatement's spent).
+func searchBoundSpent(err error) bool {
+	var ended *endedSearchStatement
+	return errors.As(err, &ended) && ended.spent
 }
 
 // searchFailed wraps err, an error of a search's keyword or meaning statement or of the scan that
@@ -1432,16 +1451,16 @@ func searchFailed(ctx context.Context, err error) error {
 }
 
 // beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan
-// alone, since a check runs no BM25 read and holds no count. A search opens its own through
-// beginMeaningRead.
+// alone, since a check runs no BM25 read and holds no count, under the server's bound, since no
+// check runs at a cut. A search opens its own through beginMeaningRead.
 func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
-	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSearchScan(ctx, searchMeaningScan, s.statementBound())
 }
 
 // beginKeywordRead opens the keyword statement's transaction of a search (runKeywordSearch), and
-// beginMeaningRead the meaning statement's (runMeaningSearch), under bound, with the settings
-// searchParameters.readScan adds to scan.
+// beginMeaningRead the meaning statement's (runMeaningSearch), with the settings
+// searchParameters.readScan adds to scan: under bound at the present, and at a cut under the whole
+// bound until the search sets bound (beginSearchScan).
 func (s *server) beginKeywordRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
 	return s.beginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
@@ -1516,7 +1535,8 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // one statement (boundStatementAtACut). So the share bounds that statement alone, and not these
 // settings or the fill-progress read (embeddingProjectKeysFilled) before it, which a loaded server
 // can hold past a share as short as a test's 100 ms, while every statement still runs under a
-// bound the server holds.
+// bound the server holds. One of them that the whole bound ends names that bound, and leaves the
+// search no time for a keyword fallback (searchSetupEndedAt).
 //
 // A search of the present runs three statements in this transaction, the bm25 read (readBM25), the
 // capped count (countBM25) and the statement that ranks the page from their answers, so the
@@ -1556,10 +1576,10 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	return tx, nil
 }
 
-// boundStatementAtACut sets bound, the statement's own bound at a cut (a meaning statement's share
-// of the whole, searchBounds), on tx, a transaction beginSearchScan opened at a cut under the whole
-// bound (cutBound), right before the one statement the search runs in it (runKeywordSearch,
-// runMeaningSearch). At the present beginSearchScan has set bound already, and this sends nothing.
+// boundStatementAtACut sets bound, the statement's own bound, on tx, a transaction beginSearchScan
+// opened at a cut, right before the one statement the search runs in it (runKeywordSearch,
+// runMeaningSearch); beginSearchScan says why. At the present beginSearchScan has set bound
+// already, and this sends nothing.
 func boundStatementAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
@@ -3049,16 +3069,17 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // outcome (searchTrace.handOffStatement, searchKeywordFallbackOutcome). Once it has run, whatever
 // it found, the search's record names the fallback reason meaning_timeout and no vector set, since
 // no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where it found
-// none. A meaning statement that answered or failed otherwise, and one that ended with under a
-// millisecond left for the read, which then runs none, leave the statement's step for runSearch to
-// end and the record a meaning search's.
+// none. A meaning statement that answered or failed otherwise, one that ended with under a
+// millisecond left for the read, which then runs none, and one the whole bound at a cut ended
+// before the search set its statement's share (searchBoundSpent), which leaves no time to run one,
+// leave the statement's step for runSearch to end and the record a meaning search's.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
 	response, err := s.runMeaningSearch(ctx, parameters, embedding)
-	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() {
+	if !errors.Is(searchFailed(ctx, err), errSearchTimedOut) || embedding.unavailable() || searchBoundSpent(err) {
 		return response, err
 	}
 
@@ -3347,7 +3368,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	started := time.Now()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statement := parameters.keywordStatement()
@@ -3370,7 +3391,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		broadened = read.broadened
 	}
 	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -3439,7 +3460,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	bound, _ := s.searchBounds(ctx)
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
@@ -3449,7 +3470,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := false
 		if parameters.project != "" {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
 			}
 		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
@@ -3527,7 +3548,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
 	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
