@@ -20,7 +20,7 @@ import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
-import { machineID } from "./machine";
+import { machineID, machineLabel } from "./machine";
 import { normalizeSubscriptionTopic } from "./stream-topics";
 import type { TmuxPlace } from "./tmux-place";
 
@@ -122,6 +122,9 @@ const SessionWireSchema = z.object({
   // Optional here only for a listener predating the field — the live listener always fills it in,
   // falling back to machine_id itself (session.SessionEntry.HostOrMachine).
   host: z.string().optional(),
+  // The machine a person finds the session under, as its registration named it (machineLabel());
+  // absent for a session whose launch named none, and from a listener predating the field.
+  machine_label: z.string().optional(),
   dir: z.string(),
   port: z.number().int(),
   title: z.string(),
@@ -1614,6 +1617,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // subscription names, else the one it registered through; only the owner relays the
     // session's consumer, and any other listener leaves inbox messages to it silently.
     host: machineID(),
+    // JSON.stringify drops an undefined member, so a launch that names no label sends no key.
+    machine_label: machineLabel(),
     // The pane this session sits in (`readTmuxPlace`), beside the machine holding it. Omitted
     // when the caller reports none, which clears the place the listener holds for this session
     // rather than keeping it: the listener's entry is built fresh from this body, so a session
