@@ -52,14 +52,14 @@ func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	return newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}, roles...)
 }
 
-// startWaits queues a start of role on the rig's issue, naming no claim and no branch, and ends its
-// first try (startTried), as the outbox leaves a start on its backoff, and answers its row. It is
-// startWaitsOn with an empty claim and branch, so the row waits on the role's own slot. Its
+// startWaits queues a start of role on the rig's issue, naming no claim, and ends its first try
+// (startTried), as the outbox leaves a start on its backoff, and answers its row. It is
+// startWaitsOn with an empty claim, so the row waits on the role's own slot. Its
 // created_at is the rig's clock at the queueing, as the store's now() dates a row it queues, so a
 // row's age reads on the clock the walk reads a decline by.
 func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool) int64 {
 	r.t.Helper()
-	return r.startWaitsOn(role, "", "", lastError, waits)
+	return r.startWaitsOn(role, "", lastError, waits)
 }
 
 // startWaitsClaim is startWaits for a start that names the claim it acts on
@@ -67,19 +67,19 @@ func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool)
 // role of its step: a second agent of one role, `…-implementer-2`, names its own token.
 func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
-	return r.startWaitsOn(role, named, "", lastError, waits)
+	return r.startWaitsOn(role, named, lastError, waits)
 }
 
 // startWaitsOn is the one writer of the rows of startWaits and startWaitsClaim: a start of role
-// that names the claim named and carries branch, a task's own branch (record.SuperviseRequest.Branch).
-// An empty claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does.
-func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, branch, lastError string, waits bool) int64 {
+// that names the claim named. An empty claim writes no key (nullif, jsonb_strip_nulls), as the
+// daemon does.
+func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1)), 0,
-		now() + interval '1 day', '', $5) returning id`, podUpdateIssue, string(role), string(named), branch, r.clock.Now()).Scan(&id); err != nil {
-		r.t.Fatalf("queue the start of %s (claim %q, branch %q): %v", role, named, branch, err)
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'generation', 1)), 0,
+		now() + interval '1 day', '', $4) returning id`, podUpdateIssue, string(role), string(named), r.clock.Now()).Scan(&id); err != nil {
+		r.t.Fatalf("queue the start of %s (claim %q): %v", role, named, err)
 	}
 	r.startTried(id, lastError, waits)
 	return id
@@ -342,14 +342,13 @@ func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
 	}
 }
 
-// A review-commits wait opens a round even when the pod supports the start's role, slot and
-// branch. Its recorded Since dates the wait, not the older row's creation or the later sweep,
+// A review-commits wait opens a round even when the pod supports the start's role and slot.
+// Its recorded Since dates the wait, not the older row's creation or the later sweep,
 // so a decline read between creation and the wait does not hold the round back.
 // A capable pod, or a capability gap on another live pod, opens no round and dates no wait.
 func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 	t.Parallel()
 	const role = claim.Role("critic")
-	const taskBranch = "legion/" + podUpdateIssue + ".b"
 	for _, tc := range []struct {
 		name      string
 		made      sandbox.PodContract
@@ -367,7 +366,7 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 			_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, nil, nil)
 			rig.s.cfg.Roles = deployedRoles(map[claim.Role]stepplan.Type{role: stepplan.TypeReview}).Roles
 			token := agentClaimToken(t, podUpdateIssue, "critic-2")
-			row := rig.startWaitsOn(role, token, taskBranch, "transient error", false)
+			row := rig.startWaitsOn(role, token, "transient error", false)
 			rig.clock.advance(time.Minute)
 			declineWriters[0].write(rig, rig.clock.Now())
 			rig.clock.advance(time.Minute)

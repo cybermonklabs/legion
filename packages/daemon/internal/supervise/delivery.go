@@ -1167,16 +1167,10 @@ func (c Claim) openRoundHoldsTask() bool {
 // hold the text of their task's block as the plan gives it now (currentTaskText, which rewrites it
 // from the record), a task carrying news of the approved design still has some to say
 // (currentNews, which renders it again from the record), the root of a root architect's task of a
-// run has an architect to hear it, and the claim's connection is registered. Another claim of the
-// issue in a turn holds nothing: the send changes no working copy. A missing connection is not a
-// failure — the shim's next hello sends it. A delivery an earlier daemon may have sent is sent
-// again only after the agent says it is not already in a turn; if it is, that turn is taken as the
-// delivery's — except for a root architect's task of a run, which may be a task nobody has sent at
-// all (asksRoot), a task carrying news of the approved design that no acknowledged prompt carried
-// (unsentNews), a task of a next change whose start line no acknowledged prompt carried
-// (unsentStart), a production check look task no prompt of its own carried to an acknowledgement
-// (unacknowledgedLook), and a review role's phase task no prompt carried to an acknowledgement: no
-// turn of the agent's own is ever taken for one of these (askFirstNeverTakes).
+// run has an architect to hear it, and the claim's connection is registered. A missing connection
+// is not a failure — the shim's next hello sends it. A delivery an earlier daemon may have sent is
+// sent again only after the agent says it is not already in a turn; if it is, that turn is taken
+// as the delivery's, except for the tasks askFirstNeverTakes names.
 //
 // Four states hand the claim nothing and hold the task instead of dropping it: a claim holding a
 // suspension (holdSuspension), a claim that has answered its open update round
@@ -1301,11 +1295,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
-	// The definition of the claim's role on its issue (roleCommits) decides whether the daemon
-	// holds its task for its pod (Deps.DeliveryWaits) and whether its process reviews a recorded
-	// head (reviewHeadHolds). A store that does not answer holds the task too, and the next
-	// decision asks again.
-	commits, err := m.roleCommits(ctx)
+	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)
+	// decides whether the daemon holds its task for its pod (Deps.DeliveryWaits) and whether its
+	// process reviews a recorded head (reviewHeadHolds). A store that does not answer holds the task
+	// too, and the next decision asks again.
+	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the task waits", "delivery", p.ID, "error", err)
 		return nil
@@ -1319,7 +1313,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// hold lasts the task's whole life whatever id a take-back gives it (takeBackPending,
 	// takeBackInterrupted), and ends with it: where the machine retires it
 	// (retirePendingWithCompletion) and where this send gets past the wait.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, plan.ReviewWorker(m.claim.Role, commits), PendingTaskHold) != nil {
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, reviews, PendingTaskHold) != nil {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
@@ -1485,14 +1479,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// rule's news over the restored record of the shim's copy (turnAnswers, acknowledgedNews,
 	// creditNews): the news every prompt of the id carried to that process, or none where two of
 	// them differed, never the news the send above rendered again.
-	//
-	// A task of a next change whose start line no acknowledged prompt carried (unsentStart) is
-	// resolved the same way: it is sent. An earlier daemon's send of it may have reached its prompt
-	// all the same — a crash took that daemon between the prompt and the write of its
-	// acknowledgement — and then this send goes under the same id, which the shim answers without a
-	// second turn (shimwire's Dedupe), so the resend does no harm. Where no prompt of it reached the
-	// agent, its confirmation would retire a task whose start of the working copy nobody ran
-	// (workingCopyLine): of the two faults, the resend is the one that loses nothing.
 	askAgent := m.askFirst && !m.askFirstNeverTakes(ctx, *p)
 	m.askFirst = false
 	if askAgent {
@@ -1684,13 +1670,13 @@ func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
 	if d.Phase == "" || !d.DeliveredAt.IsZero() {
 		return false
 	}
-	commits, err := m.roleCommits(ctx)
+	reviews, err := m.reviewsRecordedHead(ctx)
 	if err != nil {
 		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the question a restart left takes no turn for its phase task, which goes again",
 			"delivery", d.ID, "error", err)
 		return true
 	}
-	return plan.ReviewWorker(m.claim.Role, commits)
+	return reviews
 }
 
 // rootHears asks whether the root of this claim's tree has an architect to hear the task now
@@ -2481,9 +2467,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
 // here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
 // prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
-// confirmCarrying states. The send changes no working copy: a task of a next change's generation
-// opens with the command its role runs to start its own (workingCopyLine), and every other task
-// leaves the copy where the role works.
+// confirmCarrying states.
 //
 // The send's prompt runs outside the lock, after sendPending's holds were read. An answer of an
 // earlier prompt of the task can make the send moot in that time (sending.resulted): a result

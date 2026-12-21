@@ -48,10 +48,9 @@ func (s *shim) readWorkspaceWork(request shimwire.WorkspaceWork) (head string, c
 		return "", false, nil, err
 	}
 	defer done()
-	runIn := func(dir string, args ...string) (string, error) { return opened.runIn(dir, nil, args...) }
-	if err := workspace.SnapshotTaskWorkingCopies(runIn, opened.jj, opened.dir, request.Issue, nil); err != nil {
+	if err := workspace.SnapshotTaskWorkingCopies(opened.runIn, opened.jj, opened.dir, request.Issue, nil); err != nil {
 		return "", false, nil, err
 	}
-	run := func(args ...string) (string, error) { return runIn(opened.dir, args...) }
+	run := func(args ...string) (string, error) { return opened.runIn(opened.dir, args...) }
 	return workspace.ReadWork(run, opened.jj, opened.dir, request.MergedHeads)
 }

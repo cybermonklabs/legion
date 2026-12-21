@@ -703,18 +703,6 @@ func (c *fakeClock) idle(t *testing.T) {
 	}
 }
 
-// spendBudget checks the command's one armed deadline, then ends its context on the fake.
-// The caller first waits for the jj invocation record, so startup cannot spend the budget.
-func (c *fakeClock) spendBudget(t *testing.T, d time.Duration) {
-	t.Helper()
-	if armed := c.AwaitArmed(t, "the command's budget", 1); len(armed) != 1 || !armed[0].Equal(c.Now().Add(d)) {
-		t.Fatalf("the shim armed %v, want the one command budget of %v from %v", armed, d, c.Now())
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.Advance(d)
-}
-
 // syncBuffer is the shim's log: what the pane shows.
 type syncBuffer struct {
 	testlog.Buffer

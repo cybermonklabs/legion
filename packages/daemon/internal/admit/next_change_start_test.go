@@ -324,9 +324,7 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 
 // The return of a parent on its next change out of awaiting_children (workflow's
 // ReturnFromChildren) starts its worker's working copy at the issue's branch (record.StartAt),
-// whichever way the parent came to wait. The rule it replaced named the branch at the gate's
-// opening alone, so the return's start, a start of its own on an entry of its own, named none, and
-// the worker worked on the generation that merged.
+// whichever way the parent came to wait.
 //
 // Each row is a root on the first worker entry of its next change and a Dispatch child of it,
 // filed after the gate opened and open, which takes the parent into awaiting_children in its own

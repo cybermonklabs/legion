@@ -361,7 +361,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // rs.walk.Branch (taskWorkingCopy, through standingPart), with the offer of `legion working-copy`
 // after it where that branch is the task's own (workingCopyOffer). A start of a phase names both
 // through nameStartBranch, which reads the one rule this reads (record.PlanTask.BranchOf,
-// Walk.Branch). No delivery changes a working copy: the worker makes or starts it in its turn.
+// Walk.Branch).
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)

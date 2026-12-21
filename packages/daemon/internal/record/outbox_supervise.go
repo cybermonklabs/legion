@@ -69,7 +69,7 @@ type SuperviseRequest struct {
 	// task of a phase start (workflow's nameStartBranch), whose working copy the task's text names
 	// and the role makes or brings up in its own turn (`legion working-copy --branch`), or of the
 	// retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery names it
-	// as the branch it works on (supervise.Delivery.BranchOf). The send changes no working copy.
+	// as the branch it works on (supervise.Delivery.BranchOf).
 	// Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
