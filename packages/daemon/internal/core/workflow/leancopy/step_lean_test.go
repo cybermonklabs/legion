@@ -3579,7 +3579,7 @@ func stepCases() []stepCase {
 		},
 		{
 			// A standing gate read lacks the head at which v attested w. The settle rejoins t.
-			name: "merge_gate_lacking_attestation_head_rejoins",
+			name:  "merge_gate_lacking_attestation_head_rejoins",
 			start: workflow.State{Attests: true, RunningAgentsKnown: true,
 				Tasks: []workflow.Task{
 					{ID: "w", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}},

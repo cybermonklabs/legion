@@ -55,14 +55,15 @@ func TestAMergeTaskWhoseReadLacksAnAttestationHeadHasANextMove(t *testing.T) {
 				before.State, before.Place, before.StepWait, before.Counts.Pass, before.JoinAttempt,
 				after.State, after.Place, after.StepWait, after.Counts.Pass, after.JoinAttempt, after.JoinedInputs, readAgain, at)
 			if tc.holdsR {
-				if at != phase.Merging || after.StepWait == record.StepWaitAttestation {
-					t.Fatalf("control: the answer that holds r left T = %+v and the issue in %s; want T moved into its merge", after, at)
+				if at != phase.Merging || after.StepWait == record.StepWaitAttestation ||
+					after.Counts.Pass != before.Counts.Pass || after.JoinAttempt != before.JoinAttempt {
+					t.Fatalf("control: the answer that holds r left T = %+v and the issue in %s; want T moved into its merge without a rejoin", after, at)
 				}
 				return
 			}
-			if after.State == record.TaskRunning && after.StepWait == record.StepWaitAttestation && !readAgain &&
-				after.Counts.Pass == before.Counts.Pass && after.JoinAttempt == before.JoinAttempt {
-				t.Fatalf("T waits at its merge's gate with nothing owed: its read lacks r and no read, join or return follows (T = state %s, place %+v, wait %q, joined %v)", after.State, after.Place, after.StepWait, after.JoinedInputs)
+			if after.State != record.TaskRunning || after.StepWait != record.StepWaitJoin ||
+				after.Counts.Pass != before.Counts.Pass+1 || after.JoinAttempt != before.JoinAttempt+1 {
+				t.Fatalf("T after a read lacking r = state %s, place %+v, wait %q, pass %d, join attempt %d, joined %v; want it rejoined once", after.State, after.Place, after.StepWait, after.Counts.Pass, after.JoinAttempt, after.JoinedInputs)
 			}
 		})
 	}

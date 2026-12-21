@@ -182,7 +182,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `PullMovedAfterPass` | Pull request moved after the pass… / pull moved + approval re-entry | `Stalls.pullMoved_stalls` |
 | same | `ApprovalNotAtHead` | same | `Stalls.approvalNotAtHead_stalls` |
 | same | `TesterMissingAttestationHead` | Attestation-head scope / attestation-head scope | `Stalls.attestHeadScope_stalls` |
-| same | `MergeMissingAttestationHead`: a passed merge task lacks an attestation head | Excluded by the progress line's `PassedNoMerge` invariant; a waiting gate rejoins | `Stalls.mergeMissingHead_stalls`, `Witnesses.ReachMergeMissing.route_rejoins` |
+| same | `MergeMissingAttestationHead` | A waiting gate rejoins; the passed-merge witness is excluded by the progress line's `PassedNoMerge` invariant | `Stalls.mergeMissingHead_stalls`, `Witnesses.ReachMergeMissing.route_rejoins` |
 | same | `WorkNotStanding` | Review handler… / the unstood rejoin (INFRA-6532 plan task t-g1-rhb) | `Stalls.workNotStanding_stalls`, `Stalls.reviewHandler_stalls` |
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
