@@ -1466,7 +1466,8 @@ func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
 // on or one GitHub showed holding its change (stackedCarryRead): along merged's stacked path
 // (stackedMergePath) to the branch a later merge carries it from, or into the production check of
 // the merge that carries it to a branch that is not another issue's; a path into a join branch
-// spends it and tells the architect (strandedNotice).
+// spends it and tells the architect (strandedNotice). A wait moved onto a branch of another task
+// of an issue whose task that merges has already merged is read at once (carryIfAlreadyMerged).
 func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, merged *record.PullRequest) error {
 	path, err := e.stackedMergePath(ctx, tx, merged)
 	if err != nil {
@@ -1485,7 +1486,7 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		return err
 	}
 	if path.carrier == nil {
-		return nil
+		return e.carryIfAlreadyMerged(ctx, tx, issue, record.StackedCheckWait{Issue: wait.Issue, Branch: wait.Branch, After: path.after}, path.waitFor)
 	}
 	wake := false
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -1494,6 +1495,36 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		}
 	}
 	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
+}
+
+// carryIfAlreadyMerged asks for the stacked carry read (readStackedCarry) of issue's wait, just
+// written on base, where base is a branch of another task of an issue (claim.BranchIssue) whose
+// task that merges already merged into that issue's default branch after the wait's time:
+// openStackedChecks read that merge's waits before this one stood on base, and no later merge of
+// base comes to carry it. The merge is that issue's merge-run row
+// (record.Store.MergeRunPullRequestRow), merged, no merge into another issue's branch, into the
+// issue's default branch, not of base itself, and one whose merge may carry base
+// (stackedBasesCarriedBy). Any other wait waits for a later merge of its branch. The read's fact
+// checks again that the issue's check can open and that the wait still stands (stackedCarryRead).
+func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, base string) error {
+	key, ok := claim.BranchIssue(base)
+	if !ok {
+		return nil
+	}
+	owner, err := e.store.Issue(ctx, tx, key)
+	if err != nil || owner == nil {
+		return err
+	}
+	merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key)
+	if err != nil || merged == nil || merged.State != record.PullRequestMerged || merged.MergedIntoIssueBase ||
+		merged.Base != owner.DefaultBranch || merged.Branch == base || !merged.MergedAt.After(wait.After) {
+		return err
+	}
+	bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
+	if err != nil || !slices.Contains(bases, base) {
+		return err
+	}
+	return e.readStackedCarry(ctx, tx, issue, wait, base, merged)
 }
 
 // stackedBasesCarriedBy is each branch whose stacked check waits merged's merge may carry:
@@ -1546,14 +1577,13 @@ func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *r
 // wait is spent and the architect told that Legion cannot confirm the change reached the default
 // branch (uncarriedWait), and no check opens.
 func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait, base string, merged *record.PullRequest) error {
-	commit, err := e.waitingMergeCommit(ctx, tx, merged.Repo, base, wait.After)
+	commit, why, err := e.waitingMergeCommit(ctx, tx, merged.Repo, base, wait)
 	if err != nil {
 		return err
 	}
 	switch {
 	case commit == "":
-		return e.uncarriedWait(ctx, tx, issue, wait, base, merged.Repo, merged.Number,
-			fmt.Sprintf("the record holds no merge commit of a merge into `%s` at or before %s, so there is nothing to compare", base, wait.After.UTC().Format(time.RFC3339)))
+		return e.uncarriedWait(ctx, tx, issue, wait, base, merged.Repo, merged.Number, why)
 	case merged.HeadSHA == "":
 		return e.uncarriedWait(ctx, tx, issue, wait, base, merged.Repo, merged.Number,
 			fmt.Sprintf("the record holds no head of %s at its merge, so there is nothing to compare", prName(merged.Repo, merged.Number)))
@@ -1564,36 +1594,51 @@ func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.I
 		Commit: commit, Number: merged.Number, Head: merged.HeadSHA})
 }
 
-// waitingMergeCommit is the merge commit at which a change waiting on base after the time after
-// stands on base: that of the newest merge into base the record holds at or before after
-// (record.Store.StackedMergesOnBase, under the repository's configured rename too). A wait's time
-// is that of the merge that brought the change to base, or of a later merge of base's own head
-// into its join branch (stackedMergePath), so that merge holds the change; "" where the record
-// holds none with a merge commit.
-func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo, base string, after time.Time) (string, error) {
+// waitingMergeCommit is the merge commit at which the change wait waits for stands on base, and,
+// where it answers none, why. It is the merge commit of the waiting change's own merge into base
+// where the record holds one: the merged pull request of wait.Issue on wait.Branch whose base is
+// base. Otherwise, for a wait a hop through another issue's branch brought to base
+// (stackedMergePath), it is that of the newest merge into base the record holds at or before
+// the wait's time, which holds the change: unless that time holds two or more merges with distinct
+// merge commits, since Legion cannot tell which of them holds it. Both read
+// record.Store.StackedMergesOnBase, under the repository's configured rename too; a merge with no
+// merge commit counts as none.
+func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo, base string, wait record.StackedCheckWait) (string, string, error) {
 	repos := []string{repo}
 	if other, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
 		repos = append(repos, other.String())
 	}
-	var newest *record.PullRequest
+	var merges []record.PullRequest
 	for _, repo := range repos {
-		merges, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
+		on, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		for _, merge := range merges {
-			if merge.MergedAt.IsZero() || merge.MergedAt.After(after) || merge.MergeSHA == "" {
-				continue
-			}
-			if newest == nil || merge.MergedAt.After(newest.MergedAt) {
-				newest = &merge
-			}
+		merges = append(merges, on...)
+	}
+	for _, merge := range merges {
+		if merge.Issue == wait.Issue && merge.Branch == wait.Branch && merge.MergeSHA != "" {
+			return merge.MergeSHA, "", nil
 		}
 	}
-	if newest == nil {
-		return "", nil
+	var newest time.Time
+	var commits []string
+	for _, merge := range merges {
+		switch {
+		case merge.MergedAt.IsZero() || merge.MergedAt.After(wait.After) || merge.MergeSHA == "" || merge.MergedAt.Before(newest):
+		case merge.MergedAt.After(newest):
+			newest, commits = merge.MergedAt, []string{merge.MergeSHA}
+		case !slices.Contains(commits, merge.MergeSHA):
+			commits = append(commits, merge.MergeSHA)
+		}
 	}
-	return newest.MergeSHA, nil
+	switch {
+	case len(commits) == 0:
+		return "", fmt.Sprintf("the record holds no merge commit of a merge into `%s` at or before %s, so there is nothing to compare", base, wait.After.UTC().Format(time.RFC3339)), nil
+	case len(commits) > 1:
+		return "", fmt.Sprintf("the record holds more than one merge into `%s` at %s, so Legion cannot tell which holds the change", base, newest.UTC().Format(time.RFC3339)), nil
+	}
+	return commits[0], "", nil
 }
 
 // stackedCarryRead applies GitHub's answer to a stacked carry read (intake.StackedCarryReadDone,

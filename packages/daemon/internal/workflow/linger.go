@@ -751,7 +751,9 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // checkPathsAtClose) when the project checks production. A merge whose carrier is still owed
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
-// branch. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
+// branch. A wait on a branch of another task of an issue whose task that merges already merged
+// into its default branch after the wait's time is read at once (carryIfAlreadyMerged), since no
+// later merge of that branch comes. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
 // where the project checks production. A path a merge into a join branch strands
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
@@ -774,6 +776,9 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
 			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after); err != nil {
+				return err
+			}
+			if err := e.carryIfAlreadyMerged(ctx, tx, issue, record.StackedCheckWait{Issue: issue.Key, Branch: pr.Branch, After: path.after}, path.waitFor); err != nil {
 				return err
 			}
 		case path.carrier != nil:
