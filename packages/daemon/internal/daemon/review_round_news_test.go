@@ -205,6 +205,9 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
 			return err
 		}
+		if err := citeNewsFixture(r.ctx, tx, reconcileRoot, reconcileRoot); err != nil {
+			return err
+		}
 		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, "a")
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		if _, err := r.records.AssignTaskBranch(r.ctx, tx, taskID); err != nil {

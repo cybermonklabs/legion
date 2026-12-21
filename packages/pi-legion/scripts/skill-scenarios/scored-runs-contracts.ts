@@ -306,8 +306,8 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * `plan_role` block with no id (`no-id`); one id on two such blocks (`id-on-two-blocks`); a task id
  * outside the task form, `steprecord.TaskIDHolds` (`task-id-form`); a `parent` that `ParentOf`
  * cannot read (`unreadable-parent`); a `steps` word outside the grammar of `ParseSteps`
- * (`malformed-steps`); and task blocks whose parents make a cycle, `Places`
- * (`parent-cycle`). */
+ * (`malformed-steps`); task blocks whose parents make a cycle (`parent-cycle`); or a `serves`
+ * citation that `RequirementRefs` cannot read on a task Legion carries out (`malformed-serves`). */
 const PLAN_REFUSAL_CAUSES = [
   "no-id",
   "id-on-two-blocks",
@@ -315,6 +315,7 @@ const PLAN_REFUSAL_CAUSES = [
   "unreadable-parent",
   "malformed-steps",
   "parent-cycle",
+  "malformed-serves",
 ] as const;
 export const PlanRefusalCause = z.enum(PLAN_REFUSAL_CAUSES);
 export type PlanRefusalCause = z.infer<typeof PlanRefusalCause>;

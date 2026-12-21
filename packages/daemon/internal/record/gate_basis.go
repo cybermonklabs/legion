@@ -5,15 +5,7 @@ import (
 	"time"
 )
 
-// The rules of a step that an ancestor's approval opens, or that waits on an ancestor's open
-// approval request (dispatch://INFRA-3320, R1 to R3), written once here, where both the store's
-// reader and internal/classify reach them. Each transition takes the gate as the caller holds it
-// and returns the gate after the move, as classify.ApplyDesignGateEvent does, and none writes
-// through a pointer of the gate it is given, so a caller that compares the two reads what moved.
-
-// OnBasis says whether a basis stands open on the step: an ancestor's approval opened it, and no
-// new version of the issue's own document, review of it at the version registered or later, or
-// re-registration has ended it since.
+// OnBasis distinguishes a recorded approval of an ancestor's document from a pending request.
 func (g DesignGate) OnBasis() bool {
 	return g.Basis != nil && g.Basis.Pending == nil
 }
@@ -23,11 +15,8 @@ func (g DesignGate) PendingOnBasis() bool {
 	return g.Basis != nil && g.Basis.Pending != nil
 }
 
-// ApprovedByPerson is the person's approval of the issue's own document the step records, nil for
-// none: KeptPerson while a basis stands, otherwise the approval ApprovedVersion and ApprovedMark
-// record. A basis sets ApprovedVersion to a version no person approved, so every reader that names
-// a person's approval, or compares a review with the newest one the step holds
-// (classify.LatestReview), reads this rather than ApprovedVersion. The value is a copy.
+// ApprovedByPerson reads the person's approval of the issue's own document. When the
+// historical row rests on an ancestor, only KeptPerson can supply that approval.
 func (g DesignGate) ApprovedByPerson() *PersonApproval {
 	if g.OnBasis() {
 		if g.KeptPerson == nil {
@@ -74,8 +63,8 @@ func (g DesignGate) openedAt() time.Time {
 // which no basis outranks (R3), and is returned as it is, so a version of the issue's own document
 // that owes its digest does not move a standing approval into KeptPerson. That guard reads no told
 // standing (ToldStanding): a row whose basis ended, or turned pending, can keep the standing that
-// basis told (ToldOpenAfter), which says nothing of a person's approval, so a basis registered or
-// opened over that row is set. The caller sets the told standing after the move (ToldOpenAfter).
+// basis told, which says nothing of a person's approval, so a basis registered or opened over
+// that row is set.
 func OpenOnBasis(gate DesignGate, basis GateBasis) DesignGate {
 	if heldByPerson(gate) {
 		return gate

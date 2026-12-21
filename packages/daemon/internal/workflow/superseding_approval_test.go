@@ -3,7 +3,6 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -17,9 +16,14 @@ import (
 func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T) {
 	t.Parallel()
 	gate := record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact", LatestVersion: 4}
-	approved := classify.ApplyDesignGateEvent(gate, classify.DesignGateApproved, 4, record.EventMark{Seq: 10})
-	closed := classify.ApplyDesignGateEvent(approved, classify.DesignGateVersion, 5, record.EventMark{})
-	approvedLater := classify.ApplyDesignGateEvent(closed, classify.DesignGateApproved, 5, record.EventMark{Seq: 12})
+	approved := gate
+	approved.ApprovedVersion, approved.ApprovedMark = new(4), record.EventMark{Seq: 10}
+	closed := approved
+	closed.LatestVersion = 5
+	approvedLater := closed
+	approvedLater.ApprovedVersion, approvedLater.ApprovedMark = new(5), record.EventMark{Seq: 12}
+	changesRequested := closed
+	changesRequested.ApprovedVersion, changesRequested.ApprovedMark = nil, record.EventMark{}
 	for _, tc := range []struct {
 		name     string
 		gate     record.DesignGate
@@ -33,8 +37,7 @@ func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T
 		{name: "a new version closed the gate since", gate: closed, to: 4, stands: true},
 		{name: "the person approved the new version", gate: approvedLater, to: 4, by: 5},
 		{name: "that later approval", gate: approvedLater, to: 5, stands: true},
-		{name: "the person requested changes on the new version", gate: classify.ApplyDesignGateEvent(closed, classify.DesignGateChangesRequested, 5,
-			record.EventMark{Seq: 12}), to: 4},
+		{name: "the person requested changes on the new version", gate: changesRequested, to: 4},
 		{name: "an approval of a version the gate never approved", gate: approved, to: 5, by: 4},
 		{name: "a gate that records no approval", gate: gate, to: 4},
 		{name: "an approval of a document the step no longer records", gate: approved, artifact: "another artifact", to: 4, by: 4},

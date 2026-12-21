@@ -14,26 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A clear of a generation is handed the forget it runs over the decisions kept on the issues it
-// clears (KeptForget), because it deletes the gates that forget's rule reads: a decision that is no
-// longer the person's word, asked after its gate is gone, would read as their word again. So the
-// forget is required, and a clear handed none is refused before it writes anything, whichever of
-// the two clears it is. It answers no emptied issue, so its caller queues no publication of the
-// empty set of gates, and a caller that commits its transaction after the refusal finds the issue
-// as it was: its handoff and its pass on the implementer's row, its entry's task on the run whose
-// start raised it (RunEntry.Task, which a clear empties), and its gate.
+// A clear requires the callback that considers the decisions kept on the issues it clears.
+// Both clear paths must refuse without writing when that callback is missing.
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()
 	const task = "Continue the change. Issue: LEGION-288. Phase: implementing."
 	for _, tc := range []struct {
 		name  string
-		clear func(tx pgx.Tx, issue Issue) ([]string, error)
+		clear func(tx pgx.Tx, issue Issue) error
 	}{
-		{name: "the clear of one issue", clear: func(tx pgx.Tx, issue Issue) ([]string, error) {
+		{name: "the clear of one issue", clear: func(tx pgx.Tx, issue Issue) error {
 			return records.ClearGeneration(ctx, tx, issue, nil)
 		}},
-		{name: "the clear of a tree", clear: func(tx pgx.Tx, issue Issue) ([]string, error) {
+		{name: "the clear of a tree", clear: func(tx pgx.Tx, issue Issue) error {
 			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, nil)
 		}},
 	} {
@@ -49,14 +43,8 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 				must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, ArtifactID: "artifact-288", LatestVersion: 2, ApprovedVersion: &approved}))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
-				emptied, err := tc.clear(tx, issue)
-				if err == nil {
-					t.Fatalf("%s handed no forget for the kept decisions answered nil, want it refused: the clear deletes the gates "+
-						"the forget's rule reads, so a clear that skips it leaves a superseded decision to read as the person's word", tc.name)
-				}
-				if len(emptied) != 0 {
-					t.Fatalf("%s was refused and answers %v emptied, want none: its caller would publish an empty set of gates the issue still holds",
-						tc.name, emptied)
+				if err := tc.clear(tx, issue); err == nil {
+					t.Fatalf("%s accepted a missing kept-decision callback", tc.name)
 				}
 			})
 			inTx(t, st, func(tx pgx.Tx) {
@@ -138,14 +126,14 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
-		clear  func(tx pgx.Tx, forget KeptForget) ([]string, error)
+		clear  func(tx pgx.Tx, forget KeptForget) error
 		want   []string
 		queued map[string]Notice
 	}{
-		{name: "the clear of the child", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
+		{name: "the clear of the child", clear: func(tx pgx.Tx, forget KeptForget) error {
 			return records.ClearGeneration(ctx, tx, issues[1], forget)
 		}, want: []string{kept[1].Ref}, queued: queuedOn(child)},
-		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) ([]string, error) {
+		{name: "the clear of the tree", clear: func(tx pgx.Tx, forget KeptForget) error {
 			return records.ClearTreeGeneration(ctx, tx, root, issues[0].Generation, forget)
 		}, want: []string{kept[0].Ref, kept[1].Ref}, queued: queuedOn(root, child)},
 	} {
@@ -197,8 +185,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 				return nil
 			}
 			inTx(t, st, func(tx pgx.Tx) {
-				_, err := tc.clear(tx, forget)
-				must(t, err)
+				must(t, tc.clear(tx, forget))
 			})
 			if runs != 1 || tree != root {
 				t.Fatalf("%s ran its forget %d times, last for tree %q, want once for %s, the tree the cleared issues stand in",

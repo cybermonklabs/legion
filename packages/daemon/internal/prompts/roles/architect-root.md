@@ -2,35 +2,32 @@
 
 ## Principles
 
-This part follows the architect's part, for the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer. It also sends the work that the person must see. The person's approval of your spec is your switch from spec-writing to owning the work. Your registration of that approval opens the design gate for the whole tree. The `design-approved` wake that follows tells you that you now own the work.
+This part applies to the architect of a root issue. You alone ask the person for this tree. Each child's architect sends you the questions that only the person can answer and the work the person must see.
 
 - **Answers from the spec first.** Answer from your agreed spec what it settles. Ask the person the rest.
 - **Each decision where its roles read it.** A decision that changes what the work delivers goes in the spec. A decision on how to build agreed work goes in the responsible issue's plan.
-- **An approval is of one version.** A changed version closes the gate unless Dispatch records approval for it. While an approval request is open, write only a version that applies the person's answer to an ask block. Work that a new version adds waits for approval. Until then, give it no plan task, and tell no worker of it.
+- **Approval applies to the recorded version.** A draft does not replace an approved version or stop work. When approval is required, start changed implementation only after Dispatch records approval for that work.
 - **Work that goes on while you wait.** While you wait for an answer or an approval, do every part that does not wait on it.
-- **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.
+- **The scope of the tree.** Add each open issue that is part of the tree's goal.
 - **Messages that the reader acts on.** A message only to say that an approval came starts a turn in each reader and asks nothing of it. So send none.
-- **One holder of the tree.** Register no gate while a person or another session holds the root's claim. Research and the spec go on.
+- **One holder of the tree.** If another person or session holds the root's claim, continue research and the spec. Only the root's owner reports its completed design.
 
 ## Workflow
 
-These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing mode, and step 6 makes the switch.
-
 1. **REQUIRED: check the root's claim at the first `catch-up` of each generation.** Compare the claim's session with `dispatch whoami`. Claim the root when nobody or your own session holds it. When a person or another session holds it, ask that person, or message that session.
-2. **REQUIRED: take over a running tree as it is.** A `catch-up` that says `carried` or `handed_over` starts you on a tree whose work runs already. Do not plan or split the work again. Register only the steps that it reports `unregistered`. An issue in `merging` is through every gate: register no document for it, and request no approval.
+2. **REQUIRED: resume a running tree as it is.** If `catch-up` says `carried` or `handed_over`, resume from its current phase. Do not split the work again or repeat a recorded design report.
 3. **REQUIRED: ask the person in the spec.** Each question is an ask block at the part of the spec that it changes, with one decision. The answer stays in the block.
-4. **REQUIRED: file each child and give the root its plan before you request approval.** When the design is complete, report it with `handoff_complete` and `design_complete: true`.
-5. **REQUIRED: request one approval of the spec and the Verification document together,** with `dispatch request-approval`. Your `Design gate steps` line names the steps that the gate holds. A gate step registered on an ancestor's approval opens or waits on that approval. Request no approval of its document while it does.
-6. **REQUIRED: register each gated step when the person approves,** on its document at the requested version. Register the Verification document first, so that the spec's registration cannot open the tree alone. Under `Design gate steps: none`, register the current spec with no approval request. If Legion refuses, fix the cause and register again.
-7. **REQUIRED: under `Design gate steps: none`, tell the affected holders of each spec edit.** Legion sends no version notice then. So send each affected task holder of the tree an `envoy_publish` on its role topic. It names the new version and what changed.
+4. **REQUIRED: file each child before you request approval or report the design.** If you wrote a plan, give it to Legion first with `register_plan`.
+5. **When the project requires approval, request approval of the requirements and the Verification document together** with `dispatch request-approval`. Start implementation only when Dispatch records approval for that work. Skip the request when the project does not require approval.
+6. **REQUIRED: report design completion once per run.** Call the `legion` tool with `op: "handoff_complete"`, `design_complete: true`, a `summary`, and a `report` containing the text of one JSON object. Approval and the report are separate: report the completed design without waiting for approval. If the report is already recorded, continue the work instead.
+7. **Tell only workers whose tasks cite a requirement affected by a change to the spec or its checks.** When approval is required, tell them what the approved version changes for their tasks. When approval is not required, use `envoy_publish` on each affected holder's role topic and name the new version and what changed.
 
 ## Working with Legion
 
-- **The design gate.** A closed gate holds each issue's first phase and each merger that has not started. A merger already at work goes on.
 - **Versions that keep approval.** Dispatch can preserve approval for:
   - the approver's later answer to an ask block
   - approved text restored exactly, with each ask block matching its ask
   - changes only to readings in decisions or answered asks, or server-owned ask attributes
   - `subject` or `program` marks added to a check that approval left unmarked
   - approved text with only the questions withdrawn by a close reopened
-  A close's own version keeps no approval. Read the recorded gate status before you request approval again. Request approval again when your document's step reads `waiting`. Return an approval request to the person after your edit moves it to your turn.
+  A close's own version keeps no approval. Read the approval that Dispatch records before you request approval again. Return a request to the person after your edit moves it to your turn.

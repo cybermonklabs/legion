@@ -84,12 +84,6 @@ type moveStart struct {
 // release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
 // both; what one caller does otherwise its call says, beside it. In its order:
 //
-//   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
-//     the daemon moves into retro or merging leaves R1's first condition, and every step of another
-//     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
-//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
-//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
-//     last step makes it.
 //   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
 //     role's recorded handoff is always its current phase's.
 //   - The start of the step of the phase entered. A pull request GitHub already merged when the
@@ -126,11 +120,6 @@ type moveStart struct {
 //     its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
-	if record.Accepted(issue) {
-		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
-			return err
-		}
-	}
 	if err := e.clearHandoff(ctx, tx, issue, w, move.role); err != nil {
 		return err
 	}
@@ -348,7 +337,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 			return err
 		}
 	case !reportedCurrentDesign:
-		if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, false); err != nil {
+		if err := e.startChildArchitectForFirstPhase(ctx, tx, issue); err != nil {
 			return err
 		}
 	}

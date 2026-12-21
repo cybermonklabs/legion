@@ -134,27 +134,47 @@ func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pg
 	if gatewayKey != "" {
 		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
-	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
-		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
-		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
+	if s.publishGates && issue.Project == s.project {
+		if err := s.queueStandingGatePublications(ctx, tx, issue, before); err != nil {
 			return "", err
-		}
-	}
-	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
-		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
-		if err != nil {
-			return "", err
-		}
-		for _, member := range members {
-			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
-				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
-					return "", err
-				}
-			}
 		}
 	}
 	s.liveOnCommit(ctx)
 	return gatewayKey, nil
+}
+
+func (s projectRecords) queueStandingGatePublications(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.Issue) error {
+	queueIssue := issue.DispatchStatus != record.DoneStatus &&
+		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus)
+	if before != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if queueIssue {
+			return record.QueueGatePublication(ctx, s, tx, issue, time.Now().UTC())
+		}
+		return nil
+	}
+	open, err := record.ReadDesignOpening(ctx, tx, issue.Project, issue.Tree)
+	if err != nil {
+		return err
+	}
+	at := time.Now().UTC()
+	if queueIssue {
+		if err := s.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: issue.Key, Open: open}, at); err != nil {
+			return err
+		}
+	}
+	members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, member := range members {
+		if member.Key == issue.Key || member.DispatchStatus == record.DoneStatus {
+			continue
+		}
+		if err := s.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: member.Key, Open: open}, at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -462,22 +482,19 @@ func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, 
 	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
 }
 
-// ClearGeneration deletes the facts of the issue's generation and answers the issues whose gates
-// it emptied, whose publication its caller queues (record.Postgres.clearGates), so a clear of
-// another project's issue is refused whole, emptying nothing and answering no issue: the facts it
-// would delete are that project's daemon's.
-func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {
+// ClearGeneration refuses to clear another project's issue.
+func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) error {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, issue.Key) {
-		return nil, nil
+		return nil
 	}
 	return s.Store.ClearGeneration(ctx, tx, issue, forget)
 }
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's
 // project: a record takes its root's project when the workflow writes it.
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) error {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
-		return nil, nil
+		return nil
 	}
 	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
 }

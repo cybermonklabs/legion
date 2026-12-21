@@ -864,37 +864,10 @@ func verificationOf(ctx context.Context, q queryer, issue string) (model.Artifac
 // their retractions, as the results route loads them (checkBlocksOf, loadCheckResults,
 // loadCheckResultRetractions). A check of another `when` has no state.
 func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
-	markdown, err := c.docs.Text(ctx, artifact.ID)
-	if err != nil {
-		return nil, fmt.Errorf("read the Verification document %s: %w", artifact.ID, err)
-	}
-	all, err := checkBlocksOfRendering(artifact.ID, markdown, nil, nil)
+	all, err := checkBlocksOf(ctx, c.pool, c.docs, artifact, nil)
 	if err != nil {
 		return nil, err
 	}
-	type indexed struct {
-		version int
-		sha256  string
-	}
-	versions := map[string]indexed{}
-	rows, err := c.pool.Query(ctx, `select block_id, changed_version, text_sha256 from document_blocks where artifact_id = $1 and type = 'check'`, artifact.ID)
-	if err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-	}
-	for rows.Next() {
-		var block string
-		var row indexed
-		if err := rows.Scan(&block, &row.version, &row.sha256); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-		}
-		versions[block] = row
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
-	}
-	addressChecks(all, artifact)
 	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
 	if err != nil {
 		return nil, err
@@ -907,9 +880,6 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 	for _, check := range all {
 		if check.When != docs.CheckWhenBeforeMerge {
 			continue
-		}
-		if row, held := versions[check.BlockID]; held {
-			check.Version, check.SHA256 = row.version, row.sha256
 		}
 		check.Results = recorded[check.BlockID]
 		if check.Results == nil {

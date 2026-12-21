@@ -216,7 +216,7 @@ func TestAMergersTaskWaitsForNoJobOfTheImplementerInItsRetro(t *testing.T) {
 // the implementer of an issue that stands admitted, which works no step, and yes for its architect.
 func TestTheBootHandsTheSupervisorTheWorkflowsAnswerToWhetherAClaimWorksItsRun(t *testing.T) {
 	t.Parallel()
-	_, cfg, o, _ := startedAgainDaemon(t)
+	_, cfg, o, _ := startedAgainDaemon(t, phase.Admitted, false)
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

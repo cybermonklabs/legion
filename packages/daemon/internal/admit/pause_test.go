@@ -168,7 +168,8 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(unsent)
-	fixture.registered, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
+	fixture.workStarted, fixture.state, fixture.confirmed = true, supervise.StateSuspended, false
+	fixture.stands, fixture.carried = phase.Implementing, true
 	fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = before, before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	if _, err := pool.Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
@@ -177,12 +178,14 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	}
 
 	fixture = architectWakeRoot(unclaimed)
-	fixture.registered, fixture.claimed, fixture.task = true, false, false
+	fixture.workStarted, fixture.claimed, fixture.task = true, false, false
+	fixture.stands, fixture.carried = phase.Implementing, true
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	fixture = architectWakeRoot(failed)
-	fixture.registered, fixture.state, fixture.task = true, supervise.StateFailed, false
+	fixture.workStarted, fixture.state, fixture.task = true, supervise.StateFailed, false
+	fixture.stands, fixture.carried = phase.Implementing, true
 	fixture.admittedAt, fixture.raisedAt = before, before
 	seedArchitectWakeRoot(t, pool, fixture)
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -328,7 +331,7 @@ func TestTheTookNothingArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			endTestPause(t, pool, pauseTestProject(t, pool, began), ended)
 			const root = "LEGION-880"
 			fixture := architectWakeRoot(root)
-			fixture.registered, fixture.state, fixture.lastReady = true, tc.state, tc.lastReady
+			fixture.workStarted, fixture.state, fixture.lastReady = true, tc.state, tc.lastReady
 			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt, fixture.confirmed = tc.admitted, tc.admitted, tc.queued, false
 			seedArchitectWakeRoot(t, pool, fixture)
 

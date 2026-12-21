@@ -27,36 +27,27 @@ import (
 // generation, so the first act (a spec to write and children to file) is not what it owes (R3),
 // and a person's answer stands on the root, so "no message is coming" is false of it.
 //
-// Three waits are answered here: a question with no design gate rows, a question on a root whose
-// gate is registered and unanswered, and a gate wait answered by a person's changes request.
+// Replies and closed questions both carry the person's answer on the new entry.
 func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
-	changes := intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
-		Version: 4, Reason: "name the rollback path", Mark: seqMark(11)}
 	for _, tc := range []struct {
 		name    string
 		waiting record.Awaiting
-		gate    *record.DesignGate
 		answer  intake.Fact
 		// names is what the task sent again must say: the ask or the review the person answered.
 		names []string
 	}{
-		{name: "a question with no gate rows", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+		{name: "a closed question", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
 			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
-		{name: "a question with the gate registered", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
-			gate:   &record.DesignGate{Issue: root, ArtifactID: "artifact-root", LatestVersion: 2},
-			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
-		{name: "a gate wait answered by a changes request", waiting: record.Awaiting{GateVersion: 4, Since: seqMark(10)},
-			answer: changes, names: []string{"version 4", "name the rollback path"}},
+		{name: "a reply on the question", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
+			answer: intake.DispatchAskReply{Key: root, Ask: "ask-q", WaitingOn: "agent", Actor: alice, Mark: seqMark(11)},
+			names:  []string{"ask-q", "replied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			awaitingRoot(t, pool, tc.waiting)
-			if tc.gate != nil {
-				seedGate(t, pool, *tc.gate)
-			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry)
@@ -97,43 +88,30 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 	}
 }
 
-// A person's approval that opens the design gate a root waits on resumes the root and, in the
-// same pass, promotes it past admitted to its first phase (admit's record.LineAnswered branch, then
-// the line's LineFirstPhase once the records are read again). The resume raised the architect's
-// entry with its own text as the work and the wait it answers kept beside it, and queued the
-// architect's start carrying that entry (workflow.Engine.ResumeAwaitedRoot). When that start row
-// is lost, the root stands in planning, where a phase role owns the tree's work, and the entry its
-// architect's row names is still the resume's, one its claim was never given. The sweep's reach
-// keeps such a root while that entry stands unsent (workflow.ArchitectAtWork), so the next pass
-// writes the architect's start at that entry, the resume's own start built from the wait the row
-// keeps, which its send renders into the resume's task: a lost row loses none of what the
-// person's answer owes the architect (dispatch://INFRA-2614, R4).
-//
-// The control is the same pass a second time, while the start it wrote is still queued: a start
-// on its way is not written twice (workflow.ArchitectStartPending).
+// When the answer resumes a root with a completed design, the same pass starts its first
+// phase. The sweep still owes the architect its entry if the resume's start never reached it.
 func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-100"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
-	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
+	awaitingRoot(t, pool, record.Awaiting{Ask: "ask-q", Since: seqMark(10)})
+	seedWorkStart(t, pool, root, 1, fixedNow)
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
 	markGivenEntry(t, pool, token, seededEntry)
 
-	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",
-		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice})
-	completeDesign(t, pool, admission, root)
+	applyFact(t, pool, admission, "answered", answeredBy("ask-q", 11))
 
 	if got := issue(t, pool, root); got.Phase != phase.Planning || got.Awaiting != nil {
-		t.Fatalf("%s after the approval and design completion stands in %s waiting on %+v, want it resumed and promoted to planning",
+		t.Fatalf("%s after the answer stands in %s waiting on %+v, want it resumed and promoted to planning in the same pass",
 			root, got.Phase, got.Awaiting)
 	}
 	resumed := architectRow(t, pool, root)
-	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByApproval ||
-		!strings.Contains(resumed.EntryTask, "was approved") {
-		t.Fatalf("the architect row of %s after the resume = entry %d carrying %q, keeping the wait %+v; want entry %d carrying the resume's "+
-			"own task, which says the spec was approved, beside the approval's wait", root, resumed.Entry, resumed.EntryTask,
+	if resumed.Entry != seededEntry+1 || resumed.EntryAwaiting == nil || resumed.EntryAwaiting.AnsweredBy != record.AnsweredByAsk ||
+		!strings.Contains(resumed.EntryTask, "ask-q") {
+		t.Fatalf("the architect row of %s after the resume = entry %d carrying %q, keeping the wait %+v; want entry %d naming ask-q",
+			root, resumed.Entry, resumed.EntryTask,
 			resumed.EntryAwaiting, seededEntry+1)
 	}
 	if starts := architectSweepStarts(t, pool, root); len(starts) != 1 || starts[0].entry != resumed.Entry {

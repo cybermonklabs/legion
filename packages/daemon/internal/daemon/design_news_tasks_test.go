@@ -1,14 +1,12 @@
 package daemon
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -29,9 +27,9 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 		GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Do a.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}, Requirements: []planwords.RequirementRef{{Issue: reconcileRoot, Block: "r2"}}},
 		{Issue: key, Generation: 1, Task: "b", PlanVersion: 2, BlockText: "Do b.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Requirements: []planwords.RequirementRef{{Issue: reconcileRoot, Block: "unrelated"}}},
 	}
 	roles := planwords.BuiltinRoles()
 	step := func(task string, position int, role, key string, agent claim.Agent) record.PlanStep {
@@ -45,6 +43,14 @@ func (r *newsReconcileRig) acceptingAheadOfB(key string) record.Issue {
 	var member *record.Issue
 	r.inTx(func(tx pgx.Tx) error {
 		if err := r.records.PutPlan(r.ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		token := mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect)
+		if _, err := r.records.StartRun(r.ctx, tx, storedTaskID(r.t, tx, r.records, key, 1, "a"), tasks[0].Place,
+			record.RunStart{Claim: token, StartedAt: version.GivenAt, Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "a", Step: 3, Kind: record.PlaceStep, Role: "acceptance", Agent: string(token),
+					Generation: 1, StartedAt: &version.GivenAt}
+			}}); err != nil {
 			return err
 		}
 		var err error
@@ -80,12 +86,7 @@ func TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner(t *testing.T) {
 	}
 }
 
-// The root architect's summary answers the acceptance of task a, while task b implements behind
-// it, as the acceptance it holds: the member's line for that agent names accepting and the move
-// back of task a's line, implementing and reviewing. The fault: the summary named the member's
-// phase and read the move back from the line of the task the member's phase names, b's, which
-// holds no acceptance, so the summary failed (its control: moveBackOf reading workflow.LineOf of
-// the issue's standing task).
+// The summary names the affected task's acceptance, not the parallel implementer's phase.
 func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -100,7 +101,7 @@ func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+		drafts, err = r.memberDrafts(tx, *root)
 		return err
 	})
 	answered := 0
@@ -109,9 +110,8 @@ func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 			continue
 		}
 		answered++
-		if draft.phase != phase.Accepting || !reflect.DeepEqual(draft.back, []phase.Phase{phase.Implementing, phase.Reviewing}) {
-			t.Fatalf("the summary's answer of %s is at %s with move back %v, want accepting with a's implementing and reviewing",
-				reconcileChild, draft.phase, draft.back)
+		if draft.phase != phase.Accepting {
+			t.Fatalf("the summary's answer of %s is at %s, want accepting", reconcileChild, draft.phase)
 		}
 	}
 	if answered != 1 {

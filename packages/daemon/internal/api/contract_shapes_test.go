@@ -433,11 +433,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	mergeWords := []record.MergeState{record.MergeStateClean, record.MergeStateUnstable, record.MergeStateHasHooks,
 		record.MergeStateBlocked, record.MergeStateDirty, record.MergeStateBehind, record.MergeStateDraft,
 		record.MergeStateUnknown}
-	// `decisions`, which the plugin's enumeration names and no record.DesignStep constant spells
-	// since the step went (answers.go's designSteps).
-	stepWords := []record.DesignStep{"decisions", record.DesignStepCriteria, record.DesignStepSpec}
-	statusWords := []GatedStepStatus{GatedStepUnregistered, GatedStepWaiting, GatedStepApproved, GatedStepChangesRequested,
-		GatedStepOpenOnBasis, GatedStepPendingOnBasis}
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
@@ -445,7 +440,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
-		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
+		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren,
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
@@ -492,10 +487,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		// the worker's for that phase itself, so each view carries every phase over the fourteen.
 		// The worker's cause starts three words further along the list than the architect's.
 		architect := claimView("ses_architect_"+key, updateWords[i%len(updateWords)], i, phaseWords[(i+1)%len(phaseWords)])
-		step := GatedStepView{Step: stepWords[i%len(stepWords)], Status: statusWords[i%len(statusWords)]}
-		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
-			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
-		}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -519,7 +510,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
 				ToldHead: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", ToldState: string(mergeWords[i%len(mergeWords)]),
 			},
-			GatedSteps: []GatedStepView{step},
 			WaitingLine: &WaitingLineView{
 				Place: i + 1, Length: len(phaseWords),
 				Part: partWords[i%len(partWords)].String(), Kind: kindWords[i%len(kindWords)].String(),
@@ -599,15 +589,49 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 // enumerated fields declare above the floor and the settings' sandbox block
 // (stateCarryingEveryDeclaredValue), and then the bodies each entry's test file adds for a key it
 // adds to the state (entryTestRows.states), in the build's order.
-func stateFixtures(t *testing.T) []State {
+func stateFixtures(t *testing.T, legacyGates bool) []State {
 	t.Helper()
-	states := []State{populatedState(t), pausedState(t), operatorClaimState(t), stateCarryingTheRestOfTheShape(t), stateCarryingEveryDeclaredValue(t)}
+	values := stateCarryingEveryDeclaredValue(t)
+	if legacyGates {
+		withHistoricalGateValues(values)
+	}
+	states := []State{populatedState(t), pausedState(t), operatorClaimState(t), stateCarryingTheRestOfTheShape(t), values}
 	for _, rows := range entriesTestRows() {
 		if rows.states != nil {
 			states = append(states, rows.states(t)...)
 		}
 	}
 	return states
+}
+
+func withHistoricalGateValues(state State) {
+	steps := []record.DesignStep{"decisions", record.DesignStepCriteria, record.DesignStepSpec}
+	statuses := []GatedStepStatus{GatedStepUnregistered, GatedStepWaiting, GatedStepApproved,
+		GatedStepChangesRequested, GatedStepOpenOnBasis, GatedStepPendingOnBasis}
+	at := time.Date(2026, 9, 22, 9, 30, 0, 0, time.UTC)
+	for i, key := range slices.Sorted(maps.Keys(state.Issues)) {
+		step := GatedStepView{Step: steps[i%len(steps)], Status: statuses[i%len(statuses)]}
+		if step.Status != GatedStepUnregistered {
+			step.ArtifactID, step.CurrentVersion = "spec-values", 2
+		}
+		switch step.Status {
+		case GatedStepApproved:
+			step.ApprovedVersion = new(2)
+		case GatedStepChangesRequested:
+			step.ChangesReason = "Clarify the requirements."
+		case GatedStepOpenOnBasis:
+			step.ApprovedVersion = new(2)
+			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "spec-values-100", Version: 2,
+				Approver: "user:alice", ApprovedAt: &at}
+		case GatedStepPendingOnBasis:
+			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "spec-values-100", Version: 2,
+				AskID: "ask-values-100"}
+		}
+		issue := state.Issues[key]
+		issue.DesignGate = &GateView{ArtifactID: "spec-values", CurrentVersion: 2}
+		issue.GatedSteps = []GatedStepView{step}
+		state.Issues[key] = issue
+	}
 }
 
 // describedWatchedWorkflows exercises the optional wire key retained in the contract records.
@@ -623,7 +647,7 @@ var describedWatchedWorkflows = []WatchedWorkflow{
 // older answer (entryTestRows.answers).
 func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 	t.Helper()
-	states := stateFixtures(t)
+	states := stateFixtures(t, true)
 	bodies := make([]any, 0, len(states))
 	issues := []any{}
 	for _, state := range states {
@@ -723,7 +747,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		// declares a field, so the record of this answer is an empty set of key paths over a
 		// body that exists.
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
+			roots: typesOf(EmptyResponse{}, IssueStatusResponse{},
 				PhaseBackwardResponse{}, PhaseRetryResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
@@ -1055,19 +1079,20 @@ func openAt(field EnumeratedField, contract int) bool {
 	return field.OpenFrom != 0 && field.OpenFrom <= contract
 }
 
-// domainsOf is what one contract admits at each enumerated field of one answer: the values whose
-// arrival is at or below it, sorted, by the field's key path (valueDomainRule), and no domain of
-// a field open at it. An answer with no declared field reads as an empty map, never nil, so every
-// record writes `domains`.
+// domainsOf is what one contract admits at each closed enumerated field of one answer.
 func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][]string {
 	domains := map[string][]string{}
 	for _, field := range fields {
 		if field.Answer != id || openAt(field, contract) {
 			continue
 		}
+		if contract >= entryNumber(gateRegistrationRemovedContract) &&
+			strings.HasPrefix(strings.TrimPrefix(field.KeyPath, issueKeyPath), "gatedSteps.") {
+			continue
+		}
 		admitted := []string{}
 		for _, value := range field.Values {
-			if value.Since <= contract {
+			if valueInContract(field, value, contract) {
 				admitted = append(admitted, value.Value)
 			}
 		}
@@ -1075,6 +1100,29 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 		domains[field.KeyPath] = admitted
 	}
 	return domains
+}
+
+// Retired words still have an arrival in EnumeratedFields for the frozen records.
+func valueInContract(field EnumeratedField, value EnumeratedValue, contract int) bool {
+	if field.Answer == AnswerState && field.KeyPath == "admission.held.*.reason" && value.Value == "design_gate" {
+		return value.Since <= contract && contract < entryNumber(gateRegistrationRemovedContract)
+	}
+	return value.Since <= contract
+}
+
+func TestTheGateRemovalContractRetiresTheDesignGateHeldReason(t *testing.T) {
+	const key = "admission.held.*.reason"
+	contract := entryNumber(gateRegistrationRemovedContract)
+	fields := EnumeratedFields()
+	before := domainsOf(fields, AnswerState, contract-1)[key]
+	if !slices.Contains(before, "design_gate") {
+		t.Fatalf("the contract before gate removal admits %q, want design_gate in its history", before)
+	}
+	at := domainsOf(fields, AnswerState, contract)[key]
+	want := slices.DeleteFunc(before, func(reason string) bool { return reason == "design_gate" })
+	if !slices.Equal(at, want) {
+		t.Fatalf("the gate removal contract admits %q, want %q", at, want)
+	}
 }
 
 // callerKind is one of the two ways a caller's contract reaches the daemon: the caller states it
@@ -1210,7 +1258,8 @@ func servedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 	t.Helper()
 	fixtures := answerFixtures(t)
-	states := stateFixtures(t)
+	historicalStates := stateFixtures(t, true)
+	currentStates := stateFixtures(t, false)
 	// What an answer declares is its Go types' and no contract's, so each is walked once here
 	// rather than once for every contract below (answerFixture.shape).
 	shapes := make(map[AnswerID]declaredShape, len(fixtures))
@@ -1220,9 +1269,11 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 	// The claims the state and the record are read against are this daemon's own at every
 	// contract for the caller the header places, so that caller's handlers are built once. The
 	// other caller's claims are its pod's, which record the contract itself (callerKind.claims).
-	var stated []http.Handler
+	var historicalHandlers, currentHandlers []http.Handler
 	if caller.states {
-		stated = stateHandlers(t, states, caller.claims(DaemonAPIVersion()))
+		claims := caller.claims(DaemonAPIVersion())
+		historicalHandlers = stateHandlers(t, historicalStates, claims)
+		currentHandlers = stateHandlers(t, currentStates, claims)
 	}
 	served := map[shapeKey]answerShape{}
 	for _, contract := range SupportedContracts() {
@@ -1231,7 +1282,11 @@ func carriedShapes(t *testing.T, caller callerKind) map[shapeKey]answerShape {
 			// kind is read for this contract.
 			continue
 		}
-		handlers := stated
+		// Older contracts describe the optional legacy fields although live state omits them.
+		states, handlers := historicalStates, historicalHandlers
+		if contract >= entryNumber(gateRegistrationRemovedContract) {
+			states, handlers = currentStates, currentHandlers
+		}
 		if handlers == nil {
 			handlers = stateHandlers(t, states, caller.claims(contract))
 		}
@@ -2494,7 +2549,7 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 				field.Answer, field.KeyPath)
 		}
 		for _, value := range field.Values {
-			if value.Since <= ServingFloor {
+			if value.Since <= ServingFloor || !valueInContract(field, value, DaemonAPIVersion()) {
 				continue
 			}
 			asked++

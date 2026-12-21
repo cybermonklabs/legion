@@ -221,7 +221,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// here only where such a tree stands, and otherwise by the clause, if the pass gets that far.
 	var working map[string]struct{}
 	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
@@ -285,7 +285,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// claim term reads the trees R6 counts at work, the set step 2 built if it built one.
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
 	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 	}
@@ -427,7 +427,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // read inside the pass's own transaction, as the claims were. It reads no phase row
 // (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
 // such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
+func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
 	byKey := make(map[string]record.Issue, len(issues))
@@ -463,14 +463,13 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 		asked[held.Issue] = struct{}{}
 		judged = append(judged, byKey[held.Issue])
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey)
 	if err != nil {
 		return nil, err
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -492,21 +491,9 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// Six words silence. Five are R5's waits by design as the ladder names them: a tree whose
-// root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
-// held a phase start because a child of it is still open, which its children's finishing moves
-// (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, whose architect
-// is writing the design the work must follow (design_gate); an issue a Dispatch blocked-by link
-// holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
-// is a merged issue whose close waits in verifying, for its checks, its production check, a defect
-// or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits). R5's
-// fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
-// of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
-// line's own membership, an entry holding no slot (record.LineEntry.Holds), and
-// root_awaiting_person and design_gate are the two ways the daemon keeps such an issue out of the
-// line instead. The test of that wait is the need and not the mechanism: each earlier reading of
-// it named a mechanism and missed a shape that answers to the same cause.
+// A tree does not count as stalled when every quiet issue waits on a person, a Dispatch
+// blocker, an open child, or the checks and other work required to close it. A place in
+// the line without a slot also counts as a wait; it needs no held reason.
 //
 // A started issue that gave its row back to wait on another issue (blockers.waitsOf, admit's
 // releaseSlotsForWaits) is that membership too, and so is no word of the ladder's either: it
@@ -556,7 +543,6 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldLabelOff:            false,
 	record.HeldAncestry:            false,
 	record.HeldRootAwaitingPerson:  true,
-	record.HeldDesignGate:          true,
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
 	record.HeldAwaitingChildren:    true,
@@ -593,10 +579,7 @@ type lineHolds struct {
 	// ladder's word over one set of facts, so the first row is the one kept, as record.HeldList
 	// keeps it.
 	words map[string]record.HeldReason
-	// gates and lifecycles are the pass's design gates and tree lifecycles, by root key, which
-	// tell a root waiting for its tree to be opened (record.QueuedRoot) from one the daemon has
-	// already started.
-	gates      map[string]record.TreeGate
+	// lifecycles separate roots waiting for promotion from trees already open.
 	lifecycles map[string]treelifecycle.Lifecycle
 	// childWaits is the pass's children-first judgement, by parent key
 	// (record.LineFacts.ChildWaits): the open Dispatch children each parent's own first phase
@@ -624,7 +607,7 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 ) lineHolds {
 	holds := lineHolds{line: make(map[string]record.LineEntry, len(line)),
 		holders: make(map[string]struct{}, len(slots)),
-		words:   make(map[string]record.HeldReason, len(dropped)), gates: facts.Gates, lifecycles: facts.Lifecycles,
+		words:   make(map[string]record.HeldReason, len(dropped)), lifecycles: facts.Lifecycles,
 		childWaits: facts.ChildWaits, startedWaits: facts.StartedParentWaits, inWorkflow: make(map[string]struct{}, len(issues))}
 	for _, issue := range issues {
 		if record.InWorkflow(issue) {
@@ -668,22 +651,10 @@ func lineHoldsOf(issues []record.Issue, facts record.LineFacts, slots []record.S
 //     on another issue (record.LineWaitingOnIssue), which a blocker or an open child holds
 //     (waitsOnWorkOutsideItsTree says when that wait holds whatever the line does). An entry that
 //     already holds a slot waits for nothing but its own work;
-//  4. an issue whose first phase has still to start — standing at admitted, in the workflow and
-//     no root waiting for its tree to be opened — that the line left behind waits by design
-//     exactly where its word silences (silencedTree). Its slot decides nothing here: a tree's
-//     root at admitted may hold one while its design gate is closed, since a closed gate is no
-//     wait on another issue and a gate that has never opened is its architect at work
-//     (blockers.waitsOf keeps that row), and it waits for that gate all the same. A parent
-//     waiting in awaiting_children on its open children, in the workflow, is read the same way
-//     (dispatch://INFRA-3320 R13, which counts the phase as it counts a first phase that waits
-//     on its children): the line leaves it behind, since the phase keeps no slot, and its word
-//     (awaiting_children, or one the ladder reads before it) decides;
-//  5. every other issue does not: a slot holder at work in its phase, an issue in accepting, retro or merging
-//     on no slot, a root waiting for its tree to be opened, an issue out of the workflow, and an
-//     issue already started that the line left behind. The holds the ladder names for that last
-//     one — its root's wait on a person, its tree's gate — hold a start, and such an issue has
-//     had its start: it is in its phase and not moving, which is the stall this measure exists
-//     to report and not a wait by design (dispatch://INFRA-2560, R5).
+//  4. An issue waiting in admitted or awaiting_children can also be out of the line.
+//     Its held reason decides whether that wait counts.
+//  5. None of the other issues wait by design. In particular, a worker that already got
+//     its start and is no longer making progress may be the reason to report the stall.
 func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	if issue.AwaitingPerson() {
 		return true
@@ -691,7 +662,7 @@ func (h lineHolds) waitsByDesign(issue record.Issue) bool {
 	if entry, waits := h.line[issue.Key]; waits {
 		return !entry.Holds
 	}
-	firstPhase := issue.Phase == phase.Admitted && !record.QueuedRoot(issue, h.lifecycles[issue.Key], h.gates[issue.Key])
+	firstPhase := issue.Phase == phase.Admitted && !record.AtWork(issue) && !record.QueuedRoot(issue, h.lifecycles[issue.Key])
 	if !firstPhase && issue.Phase != phase.AwaitingChildren || !record.InWorkflow(issue) {
 		return false
 	}

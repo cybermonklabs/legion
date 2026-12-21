@@ -274,7 +274,7 @@ func (a ArchitectStallArm) Words() string {
 	case ArchitectClaimUnreachable:
 		return "the architect's claim cannot be reached"
 	case ArchitectSlowBeforeGate:
-		return "the root is slow before its gate"
+		return "the architect did not report design complete"
 	}
 	return string(a)
 }

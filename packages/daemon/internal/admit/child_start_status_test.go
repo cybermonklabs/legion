@@ -40,15 +40,14 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
-	completeDesign(t, pool, admission, cfFirst)
 
 	child := issue(t, pool, cfFirst)
 	if child.Phase != phase.Planning {
-		t.Fatalf("the released child = %#v, want it planning: its tree's gate is open and the cap has room", child)
+		t.Fatalf("the released child = %#v, want planning after design completion with room under the cap", child)
 	}
 	if child.Status != "in_progress" {
 		t.Fatalf("the released child's recorded status = %q, want in_progress: the phase it stands in is the status it carries", child.Status)
@@ -63,19 +62,15 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 // pass, which is the shape most children of a busy deployment take. The promotion writes the
 // status of the phase it starts, so the board never reads todo for work Legion has begun.
 //
-// The cap's one slot is another tree's. The root reaches planning when its gate opens, and the
-// release of its child moves it to awaiting_children, which keeps no slot (dispatch://INFRA-3320
-// R9, R11), so the root's own slot would go to the child; the cap is full only while another
-// issue holds it.
+// The waiting root gives up its slot, so a different tree must fill the cap.
 func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 1)
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
-	completeDesign(t, pool, admission, cfFirst)
 
 	if waiting := issue(t, pool, cfFirst); waiting.Phase != phase.Admitted || len(statusWritesOf(t, pool, cfFirst)) != 0 {
 		t.Fatalf("the released child at a full cap = %#v with %#v queued, want it admitted with no status write: it waits in the line",

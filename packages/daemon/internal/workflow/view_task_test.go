@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -55,35 +54,22 @@ func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.
 	return tasks[0]
 }
 
-// The task the daemon gives each phase worker of a view says in one sentence that the issue's
-// requirements are the parts of the ancestor's requirements its Delivers: line names, and that
-// Dispatch's Coverage line for the issue, "the spec marks no requirements", is no gap, since the
-// issue's checks count in the ancestor's Coverage. It says so whether an ancestor's approval or a
-// person's approval of the view's own spec opened its step: the planner's, the implementer's, the
-// tester's and the reviewer's, each as its phase starts, and the resume of a phase under way. The
-// task is built from the record's view fact alone, so an issue whose registration recorded none
-// carries no such sentence.
+// Phase starts and resumes explain which ancestor requirements a recorded view covers.
 func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 	t.Parallel()
-	alice := dispatch.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
-		name     string
-		register intake.GateRegistered
-		view     bool
+		name string
+		view bool
 	}{
-		{name: "a view opened on the ancestor's approval", register: onBasis(approvedBasis(), 6), view: true},
-		{name: "a view opened on a person's approval of its own spec", view: true,
-			register: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice, ViewOf: basisAncestor}},
-		{name: "no view", register: intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice}},
+		{name: "a recorded view on an ancestor", view: true},
+		{name: "no view"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			engine := testEngine(config.DesignGateRootIssues, nil)
-			apply := applyFacts(t, pool, engine)
+			engine := testEngine(config.DesignGateOff, nil)
 			seedGatedTree(t, pool)
 			seedLiveAncestor(t, pool)
 			seedJoinedDefaultPlan(t, pool, gatedRoot, 1)
-			giveDesign(t, apply, gatedRoot, 1)
 			completes := func(id string, fact intake.HandoffComplete) {
 				t.Helper()
 				if result := complete(t, pool, engine, id, fact); result.Refusal != nil {
@@ -91,7 +77,12 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				}
 			}
 
-			apply("register", tc.register)
+			root := *issueRecord(t, pool, gatedRoot)
+			if tc.view {
+				root.ViewOf = basisAncestor
+			}
+			seedIssue(t, pool, root)
+			giveDesign(t, applyFacts(t, pool, engine), gatedRoot, 1)
 			admissionPass(t, pool, engine)
 			if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
 				t.Fatalf("the root = %s after admission's pass, want planning", got)

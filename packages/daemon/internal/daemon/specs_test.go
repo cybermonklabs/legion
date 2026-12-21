@@ -289,14 +289,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 	}
 }
 
-// A tree's root architect is told which steps its deployment gates in the "Design gate steps"
-// line of its addressing (DesignGateFragment). No other claim is told the steps: a child's spec
-// is never gated. A two-step deployment and one on `root-issues` give their root architects
-// different addressing, so the steps a launch is told follow its deployment's configuration.
-// Every architect's addressing then ends with the project's production check
-// (ProductionCheckFragment), the root's after the steps, which
-// TestEveryArchitectIsToldTheProjectsProductionCheck reads for both settings.
-func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
+func TestEveryArchitectIsToldTheProjectsDesignApprovalPolicy(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -307,18 +300,19 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 		steps []record.DesignStep
 		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
+		{"two legacy steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
+			"Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."},
 		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+			"Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."},
+		{"off", config.DesignGateOff.Steps(), "Design approval: not required."},
 	} {
 		for _, tc := range []struct {
 			name, issue string
 			role        claim.Role
-			root        bool
+			architect   bool
 		}{
 			{"the root architect", "S1-1", claim.RoleArchitect, true},
-			{"a sub-architect", "S1-2", claim.RoleArchitect, false},
+			{"a sub-architect", "S1-2", claim.RoleArchitect, true},
 			{"a planner on the root", "S1-1", claim.RolePlanner, false},
 		} {
 			t.Run(deployment.name+"/"+tc.name, func(t *testing.T) {
@@ -332,8 +326,8 @@ func TestARootArchitectIsToldTheGatedStepsAndWhatTheyAsk(t *testing.T) {
 					t.Fatalf("SpawnSpec: %v", err)
 				}
 				check := " " + ProductionCheckFragment("")
-				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.root || !tc.root && strings.Contains(spec.Prompt.Addressing, "Design gate steps") {
-					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, deployment.line+check, tc.root)
+				if told := strings.HasSuffix(spec.Prompt.Addressing, " "+deployment.line+check); told != tc.architect || !tc.architect && strings.Contains(spec.Prompt.Addressing, "Design approval:") {
+					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, deployment.line+check, tc.architect)
 				}
 				if architect := tc.role == claim.RoleArchitect; strings.HasSuffix(spec.Prompt.Addressing, check) != architect {
 					t.Fatalf("addressing %q; want it to end with %q: %t", spec.Prompt.Addressing, check, architect)
@@ -632,7 +626,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
 		t.Errorf("role prompts = %q, want %q", spec.Prompt.RolePromptPaths, want)
 	}
-	if want := "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
+	if want := "Design approval: not required. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."; spec.Prompt.Addressing != want {
 		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 	}
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
@@ -727,7 +721,7 @@ func TestTheControllersAddressingGainsTheReachItsAppGives(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
-			if want := DesignGateFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
+			if want := DesignApprovalFragment(config.DesignGateOff.Steps()) + " " + tc.want; spec.Prompt.Addressing != want {
 				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
 			}
 			if want := []asked{{appauth.Review, claim.RoleController}}; !slices.Equal(asks, want) {

@@ -20,18 +20,13 @@ type RestingRoot struct {
 	Steps []DesignStep
 }
 
-// RestingRoots is each root of every tree whose step rests on ancestor's approval in its
-// generation (Store.GatesRestingOn: a basis on ancestor opened the step, or the step's basis names
-// ancestor now, standing or pending, on the root's own row or on the row a hand-over carried to a
-// child) and that is still in the workflow, by the predicate the sign-off's hold on the issues
-// beneath it reads of each of them (InWorkflow), in key order. A root that is done, on the
-// backlog, in icebox or triage, or lingering holds nothing. Its record is read by key, whatever
-// project or tree it is in (RestingRootsOn, through Store.IssuesByKey): on the database every
-// project's daemon shares, a root of another project that rests on ancestor holds ancestor's
-// sign-off and close as a root of ancestor's own project does, also where it is no Dispatch child
-// of ancestor, which Dispatch's own refusal of an acceptance over an open child of another project
-// does not see. The one lock every fact takes orders that hold and the root's registration
-// (workflow's acceptedBasis), so one of the two is refused.
+// RestsOnApprovedIssue excludes a pending-only request. Previously approved rests
+// remain true even when the same step records a later pending request.
+func (g DesignGate) RestsOnApprovedIssue(ancestor string) bool {
+	return ancestor != "" && (slices.Contains(g.RestsOn, ancestor) || g.OnBasis() && g.Basis.Issue == ancestor)
+}
+
+// RestingRoots returns the issues whose live work has an approved dependency on ancestor.
 func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) ([]RestingRoot, error) {
 	resting, err := RestingRootsOn(ctx, tx, store, []string{ancestor})
 	return resting[ancestor], err
@@ -41,10 +36,13 @@ func RestingRoots(ctx context.Context, tx pgx.Tx, store Store, ancestor string) 
 // order, that are still in the workflow, each with its steps that rest (RestingRoots). rootOf is
 // each root's record by key, nil for a key with no record, asked once for each root's run of
 // gates.
-func restingRoots(gates []DesignGate, rootOf func(key string) (*Issue, error)) ([]RestingRoot, error) {
+func restingRoots(gates []DesignGate, ancestor string, rootOf func(key string) (*Issue, error)) ([]RestingRoot, error) {
 	var roots []RestingRoot
 	read, live := "", false
 	for _, gate := range gates {
+		if !gate.RestsOnApprovedIssue(ancestor) {
+			continue
+		}
 		if gate.Issue != read {
 			read = gate.Issue
 			root, err := rootOf(gate.Issue)
@@ -96,8 +94,7 @@ func RestingRootsOn(ctx context.Context, tx pgx.Tx, store Store, ancestors []str
 	}
 	resting := make(map[string][]RestingRoot, len(ancestors))
 	for _, ancestor := range ancestors {
-		on := slices.DeleteFunc(slices.Clone(gates), func(gate DesignGate) bool { return !gate.RestsOnIssue(ancestor) })
-		roots, err := restingRoots(on, rootOf)
+		roots, err := restingRoots(gates, ancestor, rootOf)
 		if err != nil {
 			return nil, err
 		}

@@ -40,25 +40,8 @@ const startedAgainRepo = "acme/widgets"
 // subtest in this bound, and spends none of the test binary's own.
 const productionLookWait = 30 * time.Second
 
-// startedAgainDispatch is the Dispatch board the daemon of each subtest reads: the calls every
-// boot makes (servedBootCall), no issues listed, and every
-// other call unavailable, as a Dispatch whose dependencies are down answers.
-//
-// It stands in for workflowConfig's board, which fails the test on a call it does not model.
-// Each start here moves its issue into a phase whose Dispatch status is another, and a status
-// write is a call on the board: the outbox's status executor reads the issue first ((*outbox).
-// status). Failing the test on that call would fail it on a write that is not what it is about.
-// An unavailable answer leaves the row retrying in the board's own lane, which holds back none of
-// the supervise rows these subtests read (record's outboxInOrder), and the status repair queues no
-// second row while one stands (workflow's correctStatuses).
-func startedAgainDispatch(t *testing.T, project string) string {
-	t.Helper()
-	return startedAgainDispatchShowing(t, project, &shownApprovals{})
-}
-
-// startedAgainDispatchShowing is startedAgainDispatch that answers the approval of each document
-// shown (shownApprovals), for a test whose gate the read before a start the design gate holds
-// reads.
+// This board refuses every route except boot reads and the approvals shown by
+// a test. Its status writes retry without holding the supervise lane.
 func startedAgainDispatchShowing(t *testing.T, project string, shown *shownApprovals) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -113,24 +96,26 @@ func startedAgainGitHub(t *testing.T) string {
 	}})
 }
 
-// startedAgainDaemon is the daemon each subtest boots: the rig the stop's own tests use
-// (stoppedWorkerDaemon — its own database, a controller tick every stopTickInterval, and a
-// runtime that provisions each claim's workspace in the claim's own pod), with the board and the
-// GitHub above, a linger no tree of these subtests outlives, and the shipped production check
-// bound.
-//
-// The board refuses the boot catch-up's read of each root it holds, and the catch-up reads a
-// refused root three times before it skips it; at the production two seconds between reads
-// (catchUpRetryDelay) that cost each boot with two roots to catch up 8 s, every run of the
-// promotion subtest. The reads are a millisecond apart here: no subtest is about the catch-up,
-// which skips each root as it did, and holds none.
-func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+func startedAgainDaemon(t *testing.T, phaseAtBoot phase.Phase, member bool) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
-	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project)
+	board := newLiveDispatch(t, cfg.Project)
+	root := startedAgainIssue(cfg, cfg.Project+"-1", cfg.Project+"-1", phaseAtBoot)
+	board.show(root.Key, root.DispatchStatus)
+	board.approveDesign(root.Key)
+	if member {
+		child := startedAgainIssue(cfg, cfg.Project+"-2", root.Key, phase.Implementing)
+		board.place(child.Key, child.DispatchStatus, root.Key, false)
+		board.approveDesign(child.Key)
+		other := startedAgainIssue(cfg, cfg.Project+"-3", cfg.Project+"-3", phase.Admitted)
+		board.show(other.Key, other.DispatchStatus)
+	}
+	cfg.DispatchURL = board.url
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
+	// Boot can retry refused catch-up reads; these tests drive their own facts and
+	// need not spend seconds waiting for those retries.
 	o.catchUpRetry = time.Millisecond
 	// A start row that waited for a slot, or for its issue's branch row, runs at the outbox's next
 	// sweep once that slot or row frees, which at outboxLease is up to 30 s of the wall clock.
@@ -317,7 +302,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt := startedAgainDaemon(t, phase.Retro, false)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -346,7 +331,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the held phase's retry", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt := startedAgainDaemon(t, phase.Implementing, false)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -371,7 +356,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt := startedAgainDaemon(t, phase.Admitted, true)
 		// Two slots, and a root of another tree holds one of them from here to the end of the
 		// subtest: the re-admitted root takes the other at its promotion, so the member's start row
 		// waits for a slot rather than running the moment the outbox wakes. That wait is what
@@ -469,7 +454,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			{name: "stored confirmation with a recorded result", ran: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pool, cfg, o, rt := startedAgainDaemon(t)
+				pool, cfg, o, rt := startedAgainDaemon(t, phase.Testing, false)
 				// The role the project's production check is worked by is the role this subtest stops.
 				cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
 				project, err := claim.ProjectToken(cfg.Project)

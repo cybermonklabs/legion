@@ -82,12 +82,8 @@
 # event-feed.test.ts, page-routes.ts, DecisionsPanel.tsx, DecisionsPanel.test.tsx,
 # DecisionsFilterBody.drawn.test.tsx, dispatch-api-history.ts and issue-page-q.e2e.ts). Each added
 # line is printed as `planted hit …` and must be reported as a hit, and the copy of
-# event-refresh.ts must read no other hit. It then reads the daemon's
-# contract, which narrows now: legionDesignStep in packages/contracts/src/legion-api.ts (through
-# the two schemas that export it, LegionGateRegisterRequest's step and
-# LegionControllerSecretResponse's designGateSteps, which bun parses) and the `register_gate` step
-# in packages/pi-legion/src/tools.ts must refuse `decisions`; a planted `spec` is taken by both
-# schemas, so a refusal of everything fails too.
+# event-refresh.ts must read no other hit. It checks the daemon's controller response schema:
+# `decisions` is refused and the planted `spec` entry is accepted.
 #
 # The second sweep reads documentation and configuration. Each inventory row gives a path,
 # a tab, and whether it tells its reader to move a person's decision out of a spec.
@@ -786,43 +782,28 @@ done
     "${#step_hits[@]} lines do, each printed above as hit"
 pass step "the word decisions in quotes stands only where R11 keeps it ($step_admitted lines, each printed above)"
 
-# The daemon's contract narrows: each schema refuses the step and takes `spec`. The step words go
-# to bun as arguments, so this file spells neither in quotes for the sweep above to find.
+# The controller response refuses the retired step and still accepts spec. Pass both words as
+# arguments so the source sweep above does not find the test inputs.
 contracts="$root/packages/contracts/src"
 # shellcheck disable=SC2016 # the single-quoted script is JavaScript, whose ${…} bun expands
 bun -e '
   const [, apiPath, rolesPath, ...words] = process.argv;
   const [api, roles] = await Promise.all([import(apiPath), import(rolesPath)]);
-  const register = api.LegionGateRegisterRequest.shape.step;
   const secret = (steps) => api.LegionControllerSecretResponse.safeParse({ secret: "s", designGateSteps: steps, watchedWorkflows: [] }).success;
   console.log(`DESIGN_GATE_STEPS=${roles.DESIGN_GATE_STEPS.join(",")}`);
   for (const word of words) {
-    console.log(`register_${word}=${register.safeParse(word).success}`);
     console.log(`secret_${word}=${secret([word])}`);
   }
 ' "$contracts/legion-api.ts" "$contracts/legion-roles.ts" decisions spec >"$work/contract" 2>&1 ||
   fail contract "read the daemon's contract" "bun: $(<"$work/contract")"
 cat "$work/contract"
-grep -qx 'register_spec=true' "$work/contract" ||
-  fail contract "legionDesignStep takes spec, the planted step, in LegionGateRegisterRequest" "$(<"$work/contract")"
 grep -qx 'secret_spec=true' "$work/contract" ||
   fail contract "legionDesignStep takes spec, the planted step, in LegionControllerSecretResponse" "$(<"$work/contract")"
-grep -qx 'register_decisions=false' "$work/contract" ||
-  fail contract "legionDesignStep refuses decisions in LegionGateRegisterRequest" "$(<"$work/contract")"
 grep -qx 'secret_decisions=false' "$work/contract" ||
   fail contract "legionDesignStep refuses decisions in LegionControllerSecretResponse" "$(<"$work/contract")"
 grep -qx 'DESIGN_GATE_STEPS=criteria,spec' "$work/contract" ||
   fail contract "DESIGN_GATE_STEPS is criteria and spec" "$(<"$work/contract")"
 pass contract "legionDesignStep in packages/contracts/src/legion-api.ts refuses decisions and takes spec"
-# register_gate's step is the schema the host's own zod builds, so it is read as written: the
-# enum of DESIGN_GATE_STEPS, which bun read above as criteria and spec.
-tools="$root/packages/pi-legion/src/tools.ts"
-register_step="$(grep -B4 "\"register_gate's design-gate step" "$tools" | tr -d '\n' | sed -nE 's/.*step:[^:]*z[^.]*\.enum\(([^)]*)\).*/\1/p')"
-printf 'register_gate step enum: %s\n' "${register_step:-<none read>}"
-[[ "$register_step" == DESIGN_GATE_STEPS ]] ||
-  fail contract "the register_gate step in packages/pi-legion/src/tools.ts admits DESIGN_GATE_STEPS alone" \
-    "it reads .enum(${register_step:-<none>})"
-pass contract "the register_gate step in packages/pi-legion/src/tools.ts admits criteria and spec, and not decisions"
 
 # ---------------------------------------------------------------------------------------------
 # The second sweep: the documentation inventory.

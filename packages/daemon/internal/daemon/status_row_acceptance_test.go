@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -106,6 +107,40 @@ func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {
 			}
 			if !slices.Equal(client.statuses, tc.writes) || len(client.acceptanceWrites) != 0 {
 				t.Fatalf("Dispatch writes %q and keyed resends %+v, want %q and no resend", client.statuses, client.acceptanceWrites, tc.writes)
+			}
+		})
+	}
+}
+
+func TestASetBackDoesNotOverwriteANewerPersonStatus(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event json.RawMessage
+		want  []string
+	}{
+		{name: "the person moved back to retro", event: json.RawMessage(`{"type":"issue.updated","seq":10,"actor":{"kind":"user","id":"alice"},"payload":{"status":"retro","changed":["status"]}}`)},
+		{name: "the person did not change status", want: []string{"in_progress"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			const key = "LEGION-791"
+			putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Generation: 1, Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "retro"})
+			client := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "retro", LastSeq: 10}}
+			if tc.event != nil {
+				client.events = []json.RawMessage{tc.event}
+			}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.ReassertStatusWrite("in_progress", "retro", 9), time.Now()))
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("execute the set-back: %v", err)
+			}
+			if !slices.Equal(client.afters, []int64{9}) || !slices.Equal(client.statuses, tc.want) {
+				t.Fatalf("set-back read after %v and wrote %q, want read after 9 and writes %q", client.afters, client.statuses, tc.want)
 			}
 		})
 	}

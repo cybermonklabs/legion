@@ -260,7 +260,27 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			return nil, fmt.Errorf("tree %s: %w", tree.name, err)
 		}
 	}
+	if tree.name != "a1" {
+		for _, issue := range issues {
+			if err := seedVersionNewsWorkStart(ctx, tx, issue.Key, len(r.cfg.Gates.Design) == 0); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return differences, nil
+}
+
+// The fixtures put workers in the middle of existing runs, after their owner starts.
+func seedVersionNewsWorkStart(ctx context.Context, tx pgx.Tx, issue string, approvalOff bool) error {
+	if _, err := tx.Exec(ctx, `update issues set work_start = jsonb_build_object('at', now(), 'generation', generation)
+		where key = $1`, issue); err != nil {
+		return err
+	}
+	if approvalOff {
+		_, err := tx.Exec(ctx, `insert into design_openings (issue) values ($1) on conflict do nothing`, issue)
+		return err
+	}
+	return nil
 }
 
 // startRoles starts each of roles on issue through the daemon's own start path, in tx, as
@@ -407,14 +427,8 @@ func seedToldRow(ctx context.Context, tx pgx.Tx, issue, audience, versions, what
 	return seeded.differences(path), nil
 }
 
-// seedHolderRow writes member's holder row of the told record by hand, at version 1 of each
-// document tree registers (toldVersions), and answers how it differs from the row the daemon's
-// start path writes for the same holder, "" where it does not. member's own start comes after it
-// (seedTree), and its raise leaves a row already there as it stands.
-//
-// The start path's row is read in a savepoint rolled back once the row is read
-// (toldByStartPath), because the state it is written for cannot be seeded: the tree's gate
-// approved at version 1 of each of those documents, which each step opens itself after the boot.
+// seedHolderRow writes the versions a mid-run worker already took, then compares that row
+// with what a real worker start writes given the same approval in a rolled-back savepoint.
 func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, tree *versionNewsTree, root, member record.Issue) (string, error) {
 	path, err := r.toldByStartPath(ctx, tx, engine, tree, root, member)
 	if err != nil {
@@ -427,28 +441,20 @@ func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *
 	if len(differs) == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("tree %s, the holder row of %s: %s, where the start path writes the row for a holder while its tree's gate stands "+
-		"approved at version 1", tree.name, member.Key, strings.Join(differs, ", ")), nil
+	return fmt.Sprintf("tree %s, the holder row of %s: %s with version 1 approved", tree.name, member.Key, strings.Join(differs, ", ")), nil
 }
 
-// toldByStartPath is the holder row the daemon's start path writes for member while tree's gate
-// stands approved at version 1 of each document tree registers, read in a savepoint of tx that is
-// rolled back once the row is read (toldInSavepoint), so nothing of it stays. In the savepoint it
-// writes the gate rows a person's approval of each of those versions leaves on root, then raises a
-// worker's entry on member (workflow's Engine.enter, through Engine.StartPromotedWorker), which
-// writes the row from the gate as it stands. The worker is the planner, the holder of every
-// issue's first working phase: its raise writes the row, and each later holder of the issue
-// inherits it.
+// Read the baseline the planner takes when the current approval store holds version 1.
+// Roll back the savepoint so the real approval still comes from Dispatch after boot.
 func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, tree *versionNewsTree, root, member record.Issue) (versionNewsTold, error) {
 	return toldInSavepoint(ctx, tx, "the start path's holder row of "+member.Key, func(probe pgx.Tx) (versionNewsTold, error) {
-		approved := 1
+		const approved = 1
 		for _, step := range tree.steps() {
 			artifact := tree.spec
 			if step == record.DesignStepCriteria {
 				artifact = tree.verification
 			}
-			if err := r.records.PutGate(ctx, probe, record.DesignGate{Issue: root.Key, Step: step, ArtifactID: artifact, LatestVersion: 1,
-				ApprovedVersion: &approved}); err != nil {
+			if _, err := r.records.RecordDesignApproval(ctx, probe, root.Key, artifact, step, approved, record.EventMark{}); err != nil {
 				return versionNewsTold{}, err
 			}
 		}

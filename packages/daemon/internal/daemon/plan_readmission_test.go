@@ -79,11 +79,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 
 			launched := len(r.launchesOfRole(claim.RoleArchitect))
 			r.todoAgain()
-			// The root's work merged, so the person's todo starts one next change of it at generation 2
-			// (D17), whose first phase waits on the child open in backlog (D10): held at admitted, or in
-			// awaiting_children holding that start. D17's opposite of the re-admission: no clear runs,
-			// so the gate stays approved and needs no new opening, and the change is the one next
-			// change of the root.
+			// The merged root opens a next change without clearing its original design opening or plan.
 			var stands api.Issue
 			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 				stands = r.d.state().Issues[root]
@@ -91,7 +87,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			}) {
 				t.Fatalf("%s stands in %q at generation %d, want its next change at generation 2 waiting on its open child", root, stands.Phase, stands.Generation)
 			}
-			r.wantOneNextChangeOnItsKeptGate(root, 2)
+			r.wantOneNextChangeWithOpenDesign(root, 2)
 			if got := r.storedPlan(child, 0); !reflect.DeepEqual(got, given) {
 				t.Fatalf("the plan of %s at generation 0 after the next change of %s started = %+v, want %+v as given", child, root, got, given)
 			}
@@ -114,6 +110,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			if status != http.StatusOK {
 				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
 			}
+			r.d.completeIssueDesign(child, r.workerOf(child, claim.RoleArchitect).grant())
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
@@ -143,35 +140,26 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 	}
 }
 
-// wantOneNextChangeOnItsKeptGate fails the test unless issue stands on one next change, at
-// generation, with every row of its design gate still approved: a request on merged work starts
-// that change with the gate kept and runs no clear of the tree (D17 of the done-by-checks plan),
-// where a re-admission empties the gate and asks for a new opening.
-func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation uint64) {
+func (r *ownerStepsRig) wantOneNextChangeWithOpenDesign(issue string, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
 	var stored *record.Issue
-	var gates map[record.DesignStep]record.DesignGate
+	var open *bool
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if stored, err = r.records.Issue(ctx, tx, issue); err != nil {
 			return err
 		}
-		gates, err = r.records.GatesOf(ctx, tx, issue)
+		open, err = record.ReadDesignOpening(ctx, tx, r.cfg.Project, issue)
 		return err
 	}); err != nil {
-		r.t.Fatalf("read %s and its gate: %v", issue, err)
+		r.t.Fatalf("read %s and its design opening: %v", issue, err)
 	}
 	if stored == nil || stored.NextChange != generation || stored.NextChanges != 1 {
 		r.t.Fatalf("%s = %+v, want one next change open at generation %d", issue, stored, generation)
 	}
-	if len(gates) == 0 {
-		r.t.Fatalf("%s holds no gate row after its next change started, want its approved gate kept", issue)
-	}
-	for step, gate := range gates {
-		if gate.ApprovedVersion == nil {
-			r.t.Fatalf("%s's %s gate = %+v after its next change started, want it kept approved: no clear runs", issue, step, gate)
-		}
+	if open == nil || !*open {
+		r.t.Fatalf("%s did not keep its design opening when starting another change", issue)
 	}
 }
 
@@ -180,9 +168,11 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 // until that release. It answers the child's key.
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
-	var created createdIssue
+	var created seededChild
 	r.person(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "A child released after its root runs again",
-		"parent": r.key}, http.StatusCreated, &created)
+		"parent": r.key, "spec": "Implement the child's change."}, http.StatusCreated, &created)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.approveVerification(created.Key)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	return created.Key
 }

@@ -1,11 +1,8 @@
 package record
 
 import (
-	"context"
-	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -25,8 +22,7 @@ type ClaimRelease struct {
 
 func (ClaimRelease) OutboxKind() OutboxKind { return OutboxKindClaimRelease }
 
-// GateSeed records the design document version that starts a gate, and the step whose row it
-// starts: the seed reads that document from Dispatch and applies what it finds there.
+// GateSeed is the persisted payload of a retired design document read.
 type GateSeed struct {
 	ArtifactID string `json:"artifactId"`
 	// Step is the design-gate step the registered document is that of. A row written before a
@@ -40,74 +36,7 @@ type GateSeed struct {
 
 func (GateSeed) OutboxKind() OutboxKind { return OutboxKindGateSeed }
 
-// EnqueueGateSeed queues seed, the gate seed of a step of issue, due at at, unless the outbox
-// holds a gate_seed row of issue with the same payload that no live lease holds: that row reads
-// Dispatch when it runs, the read this one would make, so it queues nothing. A row a lane holds
-// may have read Dispatch already, so a row is queued beside it. It answers whether it queued one.
-// Three queues of a seed go through it, each of which can repeat before the row runs: the
-// workflow's seed of a review of an older version in hash mode, the
-// read of Dispatch before a start the design gate holds, which a held start makes again at each
-// try, and the boot's seeds of many steps (EnqueueGateSeeds: each closed step, and every
-// registered step after an earlier release's boot), which a restart loop makes again. It
-// adds no kind and no field: the row is the gate seed every queue writes.
-func EnqueueGateSeed(ctx context.Context, tx pgx.Tx, store Store, issue string, seed GateSeed, at time.Time) (bool, error) {
-	row, err := NewOutboxRow(issue, seed, at)
-	if err != nil {
-		return false, err
-	}
-	var pending bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload = $3::jsonb
-		and (lease_until is null or lease_until <= $4))`, string(OutboxKindGateSeed), issue, string(row.Payload), at).Scan(&pending); err != nil {
-		return false, fmt.Errorf("read whether %s has the gate seed of %s pending: %w", issue, seed.Step, err)
-	}
-	if pending {
-		return false, nil
-	}
-	return true, store.Enqueue(ctx, tx, row)
-}
-
-// EnqueueGateSeeds queues, due at now, the gate seed (GateSeed) of each of gates whose step the
-// deployment takes (TakesStep, asked once for each gate) and whose issue is recorded in a tree
-// whose root is in the workflow (InWorkflow), each through EnqueueGateSeed, which queues none
-// beside a seed still pending, and answers how many it queued. issues is the records of the gates'
-// issues and of their trees' roots, by key, as ReadIssuesAndTreeRoots reads them: a gate whose
-// issue or root it lacks is one of an issue the record does not hold, and gets none. It is the one
-// rule of which steps a pass over many rows seeds: the boot's seed of each closed step (the
-// daemon's queueRecordedGatesPublish), and the seed of every registered step by the boot's reset
-// after an earlier release's boot (ResetGatesAfterEarlierRelease).
-func EnqueueGateSeeds(ctx context.Context, tx pgx.Tx, store Store, steps []DesignStep, gates []DesignGate, issues map[string]Issue,
-	now time.Time) (int, error) {
-	seeded := 0
-	for _, gate := range gates {
-		step := gate.Step.OrSpec()
-		issue, recorded := issues[gate.Issue]
-		if root, ok := issues[issue.Tree]; !TakesStep(steps, step) || !recorded || !ok || !InWorkflow(root) {
-			continue
-		}
-		added, err := EnqueueGateSeed(ctx, tx, store, gate.Issue,
-			GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: issue.Generation}, now)
-		if err != nil {
-			return 0, err
-		}
-		if added {
-			seeded++
-		}
-	}
-	return seeded, nil
-}
-
-// PendingBasisSeed reads, from Dispatch, the ancestor's document and issue a root's step waits on
-// through the ancestor's approval request (DesignGate.Basis.Pending) and applies what it finds, as
-// a fact of its own rather than the gate seed's: a person's approval of the version opens the
-// step, a changes request, a newer version, the request's close with no approval or the
-// ancestor's leave ends the wait, and a request still waiting changes nothing. The row's issue is
-// the root, and RegisteredAt names which registration of the step it reads for (normalized once,
-// by PendingBasisSeedOf, to UTC microsecond precision, matching the stored row), so a second wait
-// registered again on the same request is a fact of its own. Its read is the one that opens or
-// ends such a wait, and it is queued whenever the daemon must learn what Dispatch shows of it:
-// when the step is registered on the request, for every such step of the project at the daemon's
-// boot, whatever phase its root stands in, and on every event that is a cue for the step
-// (workflow's pendingBasisCue), which itself opens and ends nothing.
+// PendingBasisSeed is the persisted payload of a retired ancestor approval request read.
 type PendingBasisSeed struct {
 	// Step and ArtifactID are the root's step and its own document the step was registered on.
 	Step       DesignStep `json:"step"`
@@ -121,36 +50,15 @@ type PendingBasisSeed struct {
 	// Generation is the root generation that registered the step; the seed's fact is that
 	// generation's.
 	Generation uint64 `json:"generation"`
-	// RegisteredAt is the daemon's own time of the registration the seed reads for
-	// (GateBasis.RegisteredAt, which PendingBasisSeedOf normalizes once to UTC microseconds as the
-	// store keeps it), so each registration of the step on the same request is a wait of its own.
+	// RegisteredAt identifies the original registration at the store's microsecond precision.
 	RegisteredAt time.Time `json:"registeredAt"`
 }
 
 func (PendingBasisSeed) OutboxKind() OutboxKind { return OutboxKindPendingBasisSeed }
 
-// PendingBasisSeedOf is the seed of gate, a step that waits on an ancestor's approval request
-// (DesignGate.PendingOnBasis), for the root generation that registered it: the one row every
-// queue of such a read writes, so each reads the same ancestor, version, request and registration.
-// RegisteredAt is normalized here, and nowhere else, to UTC at microsecond precision, the precision
-// Postgres stores and reads back, so a seed queued from an in-memory gate names the same wait as
-// one queued from the stored row.
-func PendingBasisSeedOf(gate DesignGate, generation uint64) PendingBasisSeed {
-	return PendingBasisSeed{Step: gate.Step.OrSpec(), ArtifactID: gate.ArtifactID, BasisArtifactID: gate.Basis.ArtifactID,
-		BasisVersion: gate.Basis.Version, Ask: gate.Basis.Pending.Ask, Generation: generation,
-		RegisteredAt: gate.Basis.RegisteredAt.UTC().Truncate(time.Microsecond)}
-}
-
-// ReparentSeed reads the new Dispatch parent of a root that ran as a tree of its own and that a
-// person has made a child of a live tree (workflow's tellReparented), and applies what it finds
-// as a fact that posts the message on the row's issue, the re-parented root, and queues the
-// child-status notice to the architect of the parent's tree. The engine does no I/O, so the read
-// of whether the parent carries the legion label, whether a person's approval of its primary
-// document stands for that document's latest version (dispatch.Approval.Stands, whatever version
-// the person approved), and whether that latest version marks requirement blocks, which decides
-// whether the words name the path of a view on that parent, waits on this row.
+// ReparentSeed holds a separate-tree notice queued by an earlier release.
 type ReparentSeed struct {
-	// Parent is the root's new Dispatch parent, whose labels and primary document the row reads.
+	// Parent is the recorded Dispatch parent that the notice names.
 	Parent string `json:"parent"`
 	// Tree is the root of the live tree Parent belongs to, whose architect the notice goes to.
 	Tree string `json:"tree"`

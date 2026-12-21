@@ -791,7 +791,13 @@ test("stored upload lines keep each document's canonical plan tasks for scoring"
     }
     if (fixture.name === "families only in attributes and another task")
       expect(line.storedText?.planTasks).toEqual([
-        { id: "build", steps: "implementer reviewer", parent: null, body: "Build it." },
+        {
+          id: "build",
+          steps: "implementer reviewer",
+          parent: null,
+          owner: "Claude GPT",
+          body: "Build it.",
+        },
         { id: "other", steps: "planner", parent: null, body: "Claude and GPT." },
       ]);
   }

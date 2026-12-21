@@ -916,17 +916,22 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 	if !next.Equal(record.TodoHeldAt) {
 		t.Fatalf("todo row is due %s, want held at %s", next, record.TodoHeldAt)
 	}
+	owed, paid, previous := admission.OwedPasses()
+	if owed != 1 || paid != 0 {
+		t.Fatalf("held todo left owed=%d paid=%d, want one unpaid pass", owed, paid)
+	}
+	payment := intake.OwedPass{Since: previous.Began}
 	abort := errors.New("abort the paying pass")
-	if _, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission,
-		applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	if _, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", payment, admission,
+		afterAdmissionPass(func(ctx context.Context, tx pgx.Tx) error {
 			var left bool
 			if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", heldID).Scan(&left); err != nil {
-				return intake.Result{}, err
+				return err
 			}
 			if left {
-				t.Fatal("the paying pass did not consume its held intent before the rollback")
+				return errors.New("the paying pass did not consume its held intent before the rollback")
 			}
-			return intake.Result{}, abort
+			return abort
 		})); !errors.Is(err, abort) {
 		t.Fatalf("aborted payment returned %v, want %v", err, abort)
 	}
@@ -945,7 +950,7 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 		t.Fatalf("rollback left owed=%d paid=%d, want 1, 0", owed, paid)
 	}
 
-	if result, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission); err != nil || result.Duplicate {
+	if result, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", payment, admission); err != nil || result.Duplicate {
 		t.Fatalf("commit the paying pass: %+v, %v; want a new committed payment", result, err)
 	}
 	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
@@ -962,6 +967,17 @@ func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T
 		t.Fatalf("sweep timers: %d live of %d armed, want the original unfired sweep", live, total)
 	}
 }
+
+// Admission consumes todo intents in SettleFact, after the fact handlers run.
+type afterAdmissionPass func(context.Context, pgx.Tx) error
+
+func (afterAdmissionPass) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (afterAdmissionPass) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (f afterAdmissionPass) SettleFact(ctx context.Context, tx pgx.Tx) error { return f(ctx, tx) }
 
 // A start blocked on the runtime holds only its own issue's lifecycle rows. Another issue's status
 // write made while it blocks lands at once; the issue's own second lifecycle row, written while

@@ -204,7 +204,7 @@ func (a *adoptionHarness) waiting() []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, a.records, testDispatchProject, issues)
 		if err != nil {
 			return err
 		}

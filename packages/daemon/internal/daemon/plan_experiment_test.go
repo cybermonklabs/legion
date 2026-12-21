@@ -225,12 +225,9 @@ type planAnswer struct {
 	failure api.Failure
 }
 
-// tenIssuesUnder boots the daemon at a project that declares experiments, drawing `random` from
-// seeded(11), takes ten issues through to the first step of each run, and answers what each came
-// to, in the order of creation. Admission draws each issue as it records it, so each is created and
-// handed to Legion only once the one before is admitted. The owners' plans, the gates and their
-// approvals draw nothing, so they go to each issue in turn after that, and the waits for the first
-// step of each come last, where the daemon starts them beside each other.
+// tenIssuesUnder boots an experiment with random draws from seeded(11). Each issue is handed
+// over after the previous admission, so the order of the draws is fixed. Afterward each owner
+// gives a plan and reports completion on the approved design. The result records each first step.
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
 	r := newPersonHandoverRig(t, len(experimentTitles))
@@ -248,9 +245,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	for i, issue := range created {
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
-		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
-		r.approve(issue.PrimaryArtifactID)
-		reportOwnerDesign(t, r.d, grants[i]())
+		r.startExperimentIssue(issue, grants[i])
 	}
 	for _, issue := range created {
 		settled(t, r.d, "start the first step of "+issue.Key, func(s api.State) bool {
@@ -264,6 +259,15 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	}
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
+}
+
+func (r *personHandoverRig) startExperimentIssue(issue scratchIssue, grant func() string) {
+	r.t.Helper()
+	verification := r.uploadDocument(issue.Key, "verification.md",
+		"# Verification\n\nCheck that the implementation meets the issue's requirements.\n")
+	r.approve(verification)
+	r.approve(issue.PrimaryArtifactID)
+	r.d.completeIssueDesign(issue.Key, grant())
 }
 
 // childrenUnder boots the daemon at a project that declares declared, drawing `random` from

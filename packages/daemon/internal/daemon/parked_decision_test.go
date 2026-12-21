@@ -192,9 +192,12 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 		name    string
 		review  record.EventMark
 		relayed bool
+		current bool
 	}{
-		{"the approval followed the review", record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}, false},
-		{"the review followed the approval", record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, true},
+		{name: "legacy approval followed the review", review: record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}},
+		{name: "review followed the legacy approval", review: record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, relayed: true},
+		{name: "current approval followed the review", review: record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}, current: true},
+		{name: "review followed the current approval", review: record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, current: true, relayed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -203,6 +206,10 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			noticeTree(t, pool, records, true)
 			version := 3
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if tc.current {
+					_, err := records.RecordDesignApproval(ctx, tx, "LEGION-1", "artifact-1", record.DesignStepSpec, version, record.EventMark{At: approvedAt})
+					return err
+				}
 				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
 					LatestVersion: 3, ApprovedVersion: &version, ApprovedMark: record.EventMark{At: approvedAt}})
 			}); err != nil {
@@ -213,10 +220,18 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 				supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			notice := record.Notice{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path", Actor: "user:alice",
-				Ref: "dispatch://LEGION-1/spec", Review: tc.review}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
-			if err := runner.notice(ctx, row, notice); err != nil {
-				t.Fatalf("notice: %v", err)
+				Ref: "dispatch://LEGION-1/spec", Artifact: "artifact-1", Review: tc.review}
+			if tc.current {
+				// Check the relay's own recheck, which must hold even if the approval
+				// committed after the preceding notice read.
+				if err := runner.parkDecision(ctx, "LEGION-1", "LEGION-1", notice, "test-parked-decision", 1); err != nil {
+					t.Fatalf("relay: %v", err)
+				}
+			} else {
+				row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
+				if err := runner.notice(ctx, row, notice); err != nil {
+					t.Fatalf("notice: %v", err)
+				}
 			}
 			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
 			if relayed := len(told) == 1 && len(kept) == 1; relayed != tc.relayed || !relayed && (len(told) != 0 || len(kept) != 0) {

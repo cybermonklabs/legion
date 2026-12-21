@@ -18,16 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedOpenTree seeds root holding a slot under its approved legacy gate.
+// seedOpenTree records a live root that has finished its design.
+// A newly joined issue still has to finish its own design before taking a worker slot.
 func seedOpenTree(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedSlotted(t, pool, root, "A")
-	approved := 1
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
+	seedWorkStart(t, pool, root, 1, fixedNow)
 }
 
 // queuedRoot is a root recorded waiting for a slot that never ran: its own tree, admitted at
@@ -79,9 +75,9 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation {
 		t.Fatalf("%s = %#v, want it in the tree of %s at generation %d", child, got, tree, generation)
 	}
+	seedWorkStart(t, pool, child, generation, fixedNow)
 	spare := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	applyFact(t, pool, spare, "tick-after-"+child, intake.ControllerTick{})
-	completeDesign(t, pool, spare, child)
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation || got.Phase != phase.Planning {
 		t.Fatalf("%s at its slot = %#v, want it planning in the tree of %s at generation %d", child, got, tree, generation)
 	}
@@ -249,10 +245,9 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 	putIssue(t, pool, queuedRoot(leaf, middle, "C", 2))
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	for _, key := range []string{middle, leaf} {
-		completeDesignBeforePass(t, pool, admission, key)
-	}
-	tick(t, pool, admission, "tick-after-design")
+	seedWorkStart(t, pool, middle, 2, fixedNow)
+	seedWorkStart(t, pool, leaf, 2, fixedNow)
+	tick(t, pool, admission, "children-completed-design")
 	for _, key := range []string{middle, leaf} {
 		got := issue(t, pool, key)
 		if got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
@@ -298,10 +293,10 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 	}
 	assertWaiting(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})
+	seedWorkStart(t, pool, root, 2, fixedNow)
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
-	completeDesign(t, pool, admission, root)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
@@ -495,8 +490,8 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "todo" || !slices.Equal(got.Ancestry, chain) {
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %v", child, got, chain)
 	}
+	seedWorkStart(t, pool, ancestor, 2, fixedNow)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
-	completeDesign(t, pool, admission, ancestor)
 	assertWaiting(t, pool, nil)
 	// The tree's own root takes a slot for its first phase, and the ancestor it took in takes
 	// the next; the child held under that ancestor's chain takes none.
@@ -585,9 +580,8 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	}
 
 	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
-	for _, key := range []string{held, child} {
-		completeDesignBeforePass(t, pool, admission, key)
-	}
+	seedWorkStart(t, pool, held, 2, fixedNow)
+	seedWorkStart(t, pool, child, 2, fixedNow)
 	tick(t, pool, admission, "tick-after-design")
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {

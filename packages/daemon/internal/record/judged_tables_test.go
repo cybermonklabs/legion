@@ -62,7 +62,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		}
 		return seeded
 	}
-	approved := 1
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, seeded := range []record.Issue{
 			issue(root, root, "", phase.Implementing, "in_progress"),
@@ -102,8 +101,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: now}); err != nil {
 			return err
 		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-			LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
+		if err := records.RecordWorkStart(ctx, tx, root, 1, record.WorkStart{At: now}); err != nil {
 			return err
 		}
 		for _, mirrored := range []record.DispatchReading{
@@ -159,7 +157,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the slots: %v", err)
 	}
-	judged, err := blockers.JudgeAdmission(ctx, tx, records, "LEGION", []record.DesignStep{record.DesignStepSpec}, slots, 3, now)
+	judged, err := blockers.JudgeAdmission(ctx, tx, records, "LEGION", slots, 3, now)
 	if err != nil {
 		t.Fatalf("judge the admission: %v", err)
 	}
@@ -168,7 +166,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	var unread []string
 	for read, found := range map[string]bool{
 		"the tree's lifecycle":            len(facts.Lifecycles) > 0,
-		"the open gate":                   facts.Gates[root].Open(),
 		"the owed start":                  len(facts.OwedRows) > 0,
 		"the done parent":                 len(facts.Parents) > 0,
 		"the done root":                   len(facts.Roots) > 0,
@@ -193,6 +190,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	slices.Sort(scanned)
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
+	}
+	if slices.Contains(scanned, "design_gates") {
+		t.Fatalf("ordinary admission scanned legacy design gates: %v", scanned)
 	}
 	var outside []string
 	for _, table := range scanned {

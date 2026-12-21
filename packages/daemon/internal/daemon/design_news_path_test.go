@@ -102,8 +102,7 @@ type newsPathRig struct {
 	skew atomic.Int64
 }
 
-// newNewsPathRig records members, the first being the tree's root, with the root's spec gate
-// approved at version approved and open, on an engine whose default steps are this release's.
+// newNewsPathRig seeds a trusted approval and running tasks that cite its changed requirement.
 func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPathRig {
 	t.Helper()
 	return newNewsPathRigOn(t, nil, approved, members...)
@@ -126,16 +125,20 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	answers := &workflowRuntime{pool: pool, records: records, gatedSteps: steps, dispatchProject: "LEGION", log: quietLogger()}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, DefaultSteps: defaults}, quietLogger(), answers.workflowCore)
 	r := &newsPathRig{t: t, ctx: context.Background(), pool: pool, records: records, engine: engine,
-		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()), client: &changeSetDispatch{},
-		notices: &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
+		admission: admit.New(records, engine, len(members), "LEGION", quietLogger()),
+		client:    &changeSetDispatch{Client: newPathApprovals(members, approved)},
+		notices:   &outboxPublisher{}, root: members[0].key, seen: map[int64]pathRow{}, marks: 10}
 	keys := make([]string, len(members))
 	for i, member := range members {
 		r.member(member, i)
 		keys[i] = member.key
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		return records.PutGate(r.ctx, tx, record.DesignGate{Issue: r.root, Step: record.DesignStepSpec, ArtifactID: pathDoc,
-			LatestVersion: approved, ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: r.marks}, EverOpened: true})
+		if err := seedNewsApproval(r.ctx, tx, r.root, pathDoc, record.DesignStepSpec, approved); err != nil {
+			return err
+		}
+		_, err := records.MarkDesignOpen(r.ctx, tx, record.Issue{Key: r.root, Generation: 1})
+		return err
 	})
 	holdSlot(t, pool, keys...)
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
@@ -161,6 +164,57 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	return r
 }
 
+type pathApprovals struct {
+	dispatch.Client
+	issues map[string]dispatch.Issue
+	docs   map[string]dispatch.DocumentVersion
+}
+
+func newPathApprovals(members []pathMember, rootVersion int) pathApprovals {
+	d := pathApprovals{issues: make(map[string]dispatch.Issue, len(members)), docs: make(map[string]dispatch.DocumentVersion, 2*len(members))}
+	for i, member := range members {
+		spec, version := member.key+"-spec", 1
+		if i == 0 {
+			spec, version = pathDoc, rootVersion
+		}
+		verification := member.key + "-verification"
+		issue := dispatch.Issue{Key: member.key, PrimaryArtifactID: spec, VerificationArtifactID: verification}
+		if member.parent != "" {
+			issue.Parent = new(member.parent)
+		}
+		d.issues[member.key] = issue
+		d.docs[spec] = dispatch.DocumentVersion{ArtifactID: spec, IssueKey: member.key, Version: version,
+			Blocks: []dispatch.DocumentBlock{{Type: "requirement", ID: "r2"}}}
+		d.docs[verification] = dispatch.DocumentVersion{ArtifactID: verification, IssueKey: member.key, Version: 1,
+			Blocks: []dispatch.DocumentBlock{{Type: "check", ID: "c2", Attributes: map[string]string{"serves": "dispatch://" + member.key + "/spec#b-r2"}}}}
+	}
+	return d
+}
+
+func (d pathApprovals) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	issue, ok := d.issues[key]
+	if !ok {
+		return dispatch.Issue{}, fmt.Errorf("unexpected issue read of %s", key)
+	}
+	return issue, nil
+}
+
+func (d pathApprovals) Reviews(_ context.Context, artifact string) ([]dispatch.Review, error) {
+	doc, ok := d.docs[artifact]
+	if !ok {
+		return nil, fmt.Errorf("unexpected review read of %s", artifact)
+	}
+	return []dispatch.Review{{Version: doc.Version, State: "approved", Actor: dispatch.Actor{Kind: "user", ID: "alice"}}}, nil
+}
+
+func (d pathApprovals) PlanDocument(_ context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
+	doc, ok := d.docs[artifact]
+	if !ok || doc.Version != version {
+		return dispatch.DocumentVersion{}, fmt.Errorf("unexpected document read of %s v%d", artifact, version)
+	}
+	return doc, nil
+}
+
 func (r *newsPathRig) inTx(write func(pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(_ context.Context, tx pgx.Tx) error { return write(tx) }); err != nil {
@@ -184,6 +238,14 @@ func (r *newsPathRig) member(m pathMember, i int) {
 	}
 	putOutboxIssue(r.t, r.pool, r.records, issue)
 	r.inTx(func(tx pgx.Tx) error {
+		if err := citeNewsFixture(r.ctx, tx, m.key, r.root); err != nil {
+			return err
+		}
+		if m.at != phase.Admitted {
+			if err := r.records.RecordWorkStart(r.ctx, tx, m.key, issue.Generation, record.WorkStart{At: time.Now(), Generation: issue.Generation}); err != nil {
+				return err
+			}
+		}
 		if err := r.records.PutPullRequest(r.ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: m.key, Repo: "acme/widgets",
 			Number: 800 + i, Branch: "legion/" + m.key, HeadSHA: pathHead(m.key), CheckedHead: pathHead(m.key),
 			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
@@ -269,6 +331,7 @@ func (r *newsPathRig) dispatchEvent(kind intake.DispatchArtifactKind, version in
 	fact := intake.DispatchArtifact{Key: r.root, ArtifactID: pathDoc, Kind: kind, Version: version, Mark: record.EventMark{Seq: r.marks}}
 	if kind == intake.DispatchArtifactApproved {
 		fact.Actor = dispatch.Actor{Kind: "user", ID: "alice"}
+		fact.Issue = &dispatch.Issue{Key: r.root, Status: "in_progress", PrimaryArtifactID: pathDoc}
 	}
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("artifact-%s-%d-%d", kind, version, r.marks), fact, r.engine, r.admission)
 }
@@ -555,12 +618,8 @@ func (r *newsPathRig) publishedTo(token claim.Token) []string {
 // of the spec lands, and the news-only start the reconcile queues for it waits behind that turn:
 // the machine refuses a task of news alone while the claim holds the task its turn is working, so
 // the start waits on its backoff and nothing is sent into the running turn. The tester completes
-// in that same turn, through the handoff route, and the issue moves to reviewing. The turn's end
-// retires the phase task, and the start's next run finds the phase over and finishes without
-// acting: the news was never sent and never confirmed, and the record says so — the issue's holder
-// still took version 4 and is still owed the opening. The reviewer's phase start carries that
-// news, and the told version rises, and the opening is cleared, only in the write that confirms
-// the reviewer's task.
+// in that same turn and moves to reviewing before the news-only start can run. The reviewer's
+// phase start must deliver the news, and only that task's confirmation can raise the told version.
 func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
@@ -583,7 +642,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
-		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
+		t.Fatalf("design_changes rows after the approval = %d, want the one the approval queued", len(got))
 	}
 	newsStarts := r.run(startOf(pathRoot, claim.RoleTester, true))
 	if len(newsStarts) != 1 {
@@ -625,7 +684,7 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	if sent := testerConn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != phaseTask.ID {
 		t.Fatalf("the tester's prompts = %+v, want its phase task alone: the news was never sent", sent)
 	}
-	r.wantTold("after the tester's news-only start finished", pathRoot, record.AudienceHolder, 4, true)
+	r.wantTold("after the tester's news-only start finished", pathRoot, record.AudienceHolder, 4, false)
 
 	// The reconcile the move queued finds no claim to tell yet; the reviewer's phase start carries
 	// the news.
@@ -653,7 +712,6 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 	}
 	for _, want := range []string{
 		own,
-		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
 		"The approved design of LEGION-800 changed for LEGION-800, which you hold in reviewing:",
 		"version 5, since version 4, which your phase last took",
 		`"Design" changed`,
@@ -662,20 +720,15 @@ func TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheRevie
 			t.Fatalf("the reviewer's prompt = %q, want it to say %q", prompted[0].Message, want)
 		}
 	}
-	r.wantTold("after the reviewer's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, true)
+	if strings.Contains(prompted[0].Message, carriedOpened) {
+		t.Fatalf("the reviewer's prompt = %q, want version news without another opening", prompted[0].Message)
+	}
+	r.wantTold("after the reviewer's task was sent, before its turn took it", pathRoot, record.AudienceHolder, 4, false)
 	r.startTurn(reviewer)
 	r.wantTold("after the reviewer's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// INFRA-3522's condition 3. A reviewer that has finished the turn of its phase task is in a turn
-// of its own, an Envoy message's, when a person approves version 5, so the news task the reconcile
-// queues for it is composed while the gate stands open, and says opened; it holds no task, so the
-// task waits for that turn's end. A writer then saves version 6, which closes the gate again,
-// before the turn ends. The turn's end is when the task is sent, and the send renders it again
-// from the record: the sentence says the gate closed and names version 6, with its reviewer, and
-// says nothing of an opening that no longer stands. The approval of version 5 still stands below
-// version 6, so its item is still told, and the confirmation raises it.
-func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedItSaysClosed(t *testing.T) {
+func TestADraftDoesNotReplaceApprovedNewsInAHeldReviewersTask(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
@@ -697,11 +750,11 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 		t.Fatalf("the reviewer's news-only starts = %d, want the one the reconcile queued", len(got))
 	}
 	composed := reviewer.Claim().Pending
-	if composed == nil || !composed.DeliveredAt.IsZero() || !strings.Contains(composed.Task, "The design gate of LEGION-800 opened: a person approved version 5") {
-		t.Fatalf("the reviewer's news task as composed = %+v, want it held behind the turn, saying the gate opened at version 5", composed)
+	if composed == nil || !composed.DeliveredAt.IsZero() || !strings.Contains(composed.Task, "version 5, since version 4") {
+		t.Fatalf("the reviewer's news task as composed = %+v, want approved version 5 held behind the turn", composed)
 	}
 
-	// Version 6 closes the gate while the task waits.
+	// Dispatch stores the draft while the approved news waits behind the turn.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
@@ -709,9 +762,8 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the reviewer's prompts after its turn = %+v, want the news task, once", prompted)
 	}
-	const closed = "The design gate of LEGION-800 closed: version 6 of its spec document (artifact-800) is with its reviewer"
-	if !strings.Contains(prompted[0].Message, closed) || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the news task sent = %q, want it to say %q and nothing of an opening", prompted[0].Message, closed)
+	if strings.Contains(prompted[0].Message, "version 6") || strings.Contains(prompted[0].Message, "gate closed") {
+		t.Fatalf("the news task sent = %q, want no draft or verdict", prompted[0].Message)
 	}
 	if !strings.Contains(prompted[0].Message, "version 5, since version 4, which your phase last took") {
 		t.Fatalf("the news task sent = %q, want the approval of version 5, which still stands, told", prompted[0].Message)
@@ -797,7 +849,7 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 			}
 			for _, want := range []string{
 				fmt.Sprintf("changed for %s, which you hold in accepting:", tc.accepting),
-				fmt.Sprintf("sign %s off with `sign_off`", tc.accepting),
+				"Accept only work that meets them.",
 				"version 5, since version 4, which your phase last took",
 			} {
 				if !strings.Contains(prompted[0].Message, want) {
@@ -816,36 +868,28 @@ func TestAnOwedMemberMovedIntoAcceptingIsToldByATaskToItsOwningArchitect(t *test
 	}
 }
 
-// A merger released before it reads what changed could merge it (Design 6), so its start is held
-// while its member is owed news whose change set is not recorded. The retro's completion moves the
-// issue into merging and queues both the merger's start and the reconcile of the tree's news; the
-// start runs first and waits, launching nothing. The reconcile records the pair, read from Dispatch,
-// or — under a Dispatch without the changes route, which answers 404 on every attempt of the
-// reconcile's row — unavailable with Dispatch's refusal as its reason, on the row's last attempt.
-// Either releases the start once its backoff runs out: the merger is launched with its task
-// carrying the news, and its told version rises at that task's confirmation.
-func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T) {
+// Starting merge work does not depend on the Dispatch comparison, even if the comparison's
+// route is unavailable for its whole retry window.
+func TestTheMergerStartsBeforeTheDesignComparisonFinishes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		answer   func(record.VersionPair) (dispatch.ArtifactChanges, error)
 		attempts int
 		state    record.DesignChangesState
-		says     []string
 	}{
-		{name: "recorded read", attempts: 1, state: record.DesignChangesRead, says: []string{`"Design" changed`, `"r2" changed`}},
+		{name: "recorded read", attempts: 1, state: record.DesignChangesRead},
 		{name: "recorded unavailable by a Dispatch without the route", attempts: designChangesAttempts, state: record.DesignChangesUnavailable,
 			answer: func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
 			},
-			says: []string{`The change list could not be read: "Dispatch failed`, "dispatch has no changes route"}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Retro})
 			r.told(pathRoot, record.AudienceHolder, 4)
 			r.told(pathRoot, record.AudienceArchitect, 5)
 			r.client.answer = tc.answer
-			token := mustClaimToken(t, pathRoot, claim.RoleMerger)
 
 			r.complete(pathRoot)
 			if issue := readIssue(t, r.pool, pathRoot); issue.Phase != phase.Merging {
@@ -855,11 +899,14 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 			if len(starts) != 1 {
 				t.Fatalf("the merger's start rows = %d, want the one the move wrote", len(starts))
 			}
-			if still, attempts := r.still(starts[0]); !still || attempts != 1 {
-				t.Fatalf("the merger's start after its run is held %t on %d attempts, want it held and retried once", still, attempts)
+			if still, attempts := r.still(starts[0]); still {
+				t.Fatalf("the merger's start is still queued on %d attempts, want it launched before the comparison", attempts)
 			}
-			if _, found := r.sup.Machine(token); found || len(r.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the merger's held start made a claim (%t) and %d spawns, want neither", found, len(r.rt.CallsOf("Spawn")))
+			merger, conn := r.connect(pathRoot, claim.RoleMerger)
+			sent := r.delivered(merger)
+			prompted := conn.Prompts()
+			if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || len(sent.News) != 0 {
+				t.Fatalf("merger prompts = %+v carrying %s, want the merge task alone before the comparison", prompted, sent.News)
 			}
 
 			for attempt := range tc.attempts {
@@ -881,39 +928,12 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 				t.Fatalf("the change set of %+v = %+v (recorded %t), want it recorded %s", pair, changes, held, tc.state)
 			}
 
-			r.later(time.Minute)
-			r.run(startOf(pathRoot, claim.RoleMerger, false))
-			if still, _ := r.still(starts[0]); still {
-				t.Fatal("the merger's start is still held once the pair is recorded, want it released")
-			}
-			merger, conn := r.connect(pathRoot, claim.RoleMerger)
-			sent := r.delivered(merger)
-			prompted := conn.Prompts()
-			if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
-				t.Fatalf("the merger's prompts = %+v, want its task, once", prompted)
-			}
-			for _, want := range append([]string{starts[0].payload.(record.SuperviseRequest).Task, "version 5, since version 4, which your phase last took"}, tc.says...) {
-				if !strings.Contains(prompted[0].Message, want) {
-					t.Fatalf("the merger's task = %q, want it to say %q", prompted[0].Message, want)
-				}
-			}
-			r.wantTold("before the merger's turn took its task", pathRoot, record.AudienceHolder, 4, false)
-			r.startTurn(merger)
-			r.wantTold("after the merger's turn confirmed its task", pathRoot, record.AudienceHolder, 5, false)
 		})
 	}
 }
 
-// oneDeliveryOfTheOpening is the condition of one delivery of the opening (workflow's
-// openingDelivery), for the holder of role on the rig's root, which is between turns on its
-// phase's task: a version that changes nothing of the work closed the gate, so the holder was told
-// "closed" by the role message, and a person then approved it. The version changes ask blocks
-// alone, or, where unchanged, holds the same text as the one before it. The holder is owed the
-// opening and, of the work, nothing: so it gets exactly one delivery of the opening, the news task
-// leading with the opening sentence and saying that nothing its issue holds changed, and why, with
-// no change list, and no role message beside it. Every outbox row and every delivery addressed to
-// the holder's claim or its role from the approval to the end of the case is counted.
-func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
+// An older pending opening can be acknowledged without sending an unrelated design change.
+func oneDeliveryOfLegacyOpening(t *testing.T, r *newsPathRig, role claim.Role, unchanged bool) {
 	t.Helper()
 	token := mustClaimToken(t, pathRoot, role)
 	if got := r.run(startOf(pathRoot, role, false)); len(got) != 1 {
@@ -927,13 +947,11 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		t.Fatalf("the %s holds %+v after its turn, want nothing: the case's own premise", role, got.Pending)
 	}
 
-	// A writer saves version 5, which changes ask blocks alone or nothing at all, and the gate
-	// closes: the holder is told so by its role message.
+	// Saving a draft notifies nobody.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 5)
 	r.run(ofKind(record.OutboxKindRoleMessage))
-	closed := r.publishedTo(token)
-	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed: version 5 of its spec document (artifact-800)") {
-		t.Fatalf("the %s's role messages after version 5 = %q, want the one closed message", role, closed)
+	if published := r.publishedTo(token); len(published) != 0 {
+		t.Fatalf("the %s's role messages after the draft = %q, want none", role, published)
 	}
 
 	// A person approves version 5.
@@ -942,10 +960,11 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
+	r.oweLegacyOpening(pathRoot)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) != 1 {
-		t.Fatalf("design_changes rows after the approval = %d, want the one the opening queued", len(got))
+		t.Fatalf("design_changes rows after the approval = %d, want one", len(got))
 	}
 	r.run(startOf(pathRoot, role, true))
 	sent := r.delivered(holder)
@@ -956,24 +975,15 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	if len(addressed) != 1 || addressed[0].kind != record.OutboxKindSupervise || !addressed[0].payload.(record.SuperviseRequest).News {
 		t.Fatalf("outbox rows addressed to the %s after the approval = %+v, want its one news-only start and no role message", role, addressed)
 	}
-	if published := r.publishedTo(token); len(published) != 1 {
-		t.Fatalf("the %s's role topic carried %q, want the closed message alone", role, published)
+	if published := r.publishedTo(token); len(published) != 0 {
+		t.Fatalf("the %s's role topic carried %q, want no gate messages", role, published)
 	}
 	prompted := promptsAfter(conn, promptsBefore)
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the %s's prompts after the approval = %+v, want the news task, once", role, prompted)
 	}
-	why := "Version 5 of its spec document (artifact-800) differs from it only in ask blocks."
-	if unchanged {
-		why = "Version 5 of its spec document (artifact-800) holds the same text as version 4."
-	}
-	for _, want := range []string{
-		"The design gate of LEGION-800 opened: a person approved version 5 of its spec document (artifact-800)",
-		"Nothing your issue holds changed since version 4, which your phase took. " + why,
-	} {
-		if !strings.Contains(prompted[0].Message, want) {
-			t.Fatalf("the %s's news task = %q, want it to say %q", role, prompted[0].Message, want)
-		}
+	if !strings.Contains(prompted[0].Message, carriedOpened) {
+		t.Fatalf("the %s's news task = %q, want the pending opening only", role, prompted[0].Message)
 	}
 	for _, list := range []string{"Sections:", "which you hold in", "Dispatch named no"} {
 		if strings.Contains(prompted[0].Message, list) {
@@ -983,50 +993,38 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 5, false)
 }
 
-// The reviewer's half of oneDeliveryOfTheOpening: a reviewer between turns on its review, told the
-// gate closed, gets the ask-only opening once, as the news task, and no role message.
-func TestAReviewerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
+func TestAReviewerTakesALegacyOpeningWithoutDecisionOnlyNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, false)
+	oneDeliveryOfLegacyOpening(t, r, claim.RoleReviewer, false)
 }
 
-// The merger's half of oneDeliveryOfTheOpening: a merger waiting between turns, told the gate
-// closed, gets the ask-only opening that releases its merge once, by its news-only start, and
-// no role_message row is written for it.
-func TestAMergerToldTheGateClosedGetsOneDeliveryOfADecisionOnlyOpening(t *testing.T) {
+func TestAMergerTakesALegacyOpeningWithoutDecisionOnlyNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, false)
+	oneDeliveryOfLegacyOpening(t, r, claim.RoleMerger, false)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a reviewer
-// between turns on its review, told the gate closed, gets the opening once, as the news task that
-// says nothing its issue holds changed because the new version holds the same text, and no role
-// message.
-func TestAReviewerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
+func TestAReviewerTakesALegacyOpeningWithoutUnchangedNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleReviewer, true)
+	oneDeliveryOfLegacyOpening(t, r, claim.RoleReviewer, true)
 }
 
-// oneDeliveryOfTheOpening for a version that holds the same text as the one before it: a merger
-// waiting between turns, told the gate closed, gets the opening that releases its merge once, by
-// its news-only start, and no role_message row is written for it.
-func TestAMergerToldTheGateClosedGetsOneDeliveryOfAnUnchangedOpening(t *testing.T) {
+func TestAMergerTakesALegacyOpeningWithoutUnchangedNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Retro})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.complete(pathRoot)
-	oneDeliveryOfTheOpening(t, r, claim.RoleMerger, true)
+	oneDeliveryOfLegacyOpening(t, r, claim.RoleMerger, true)
 }

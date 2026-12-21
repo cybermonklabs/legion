@@ -1992,7 +1992,7 @@ func (l *roleProfileLeg) rolePaths(c *roleProfileClaim, composer *prompts.Compos
 // repository's sentence left off, which runs after it).
 func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if c.role == claim.RoleController {
-		return DesignGateFragment(l.cfg.Gates.Steps())
+		return DesignApprovalFragment(l.cfg.Gates.Steps())
 	}
 	architect, err := claim.NewToken(l.ptoken, c.tree, claim.RoleArchitect)
 	if err != nil {

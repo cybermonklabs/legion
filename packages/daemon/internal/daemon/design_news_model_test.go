@@ -658,7 +658,7 @@ func (r *newsModelRow) named(text string) ([]newsModelLink, bool) {
 			add(found[1], found[2])
 		}
 	}
-	return pairs, strings.Contains(text, "The design gate of "+pathRoot+" opened:")
+	return pairs, strings.Contains(text, carriedOpened)
 }
 
 // newsModelAmbiguity counts the steps after which the record could stand in either of two states
@@ -924,6 +924,7 @@ func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, e
 	if !m.workUnchanged(pair.From, pair.To) {
 		changes.DecisionOnly = false
 		changes.Sections = []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}
+		changes.Blocks = []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}
 	}
 	return changes, nil
 }

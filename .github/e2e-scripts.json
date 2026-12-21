@@ -538,28 +538,6 @@
       "jj": true
     },
     {
-      "script": "register-gate-basis-across-projects.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "REGISTER_GATE_BASIS_EVIDENCE_DIR",
-      "timeout_minutes": 25,
-      "why_hosted": "register-gate-basis.sh across two projects through Dispatch's own parent route, so it takes what that script takes: a checkout on a Linux host with go, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/register-gate-basis-across-projects.sh; CI's pgvector service is the server it needs, the rig builds and starts a scratch Dispatch of this checkout, which takes a parent of another project, and the daemon itself, the lib builds the nats-server packages/envoy pins, and it starts no container; a measured run took 42 seconds with a warm Go build cache, most of it building the driver and Dispatch",
-      "jj": true
-    },
-    {
-      "script": "register-gate-basis.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "REGISTER_GATE_BASIS_EVIDENCE_DIR",
-      "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/register-gate-basis.sh; CI's pgvector service is the server it needs, the rig builds and starts a scratch Dispatch and the daemon itself, the lib builds the nats-server packages/envoy pins, and it starts no container; a run takes one to five minutes, most of it building the driver and Dispatch",
-      "jj": true
-    },
-    {
       "script": "experiment.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1004,7 +982,7 @@
     },
     {
       "script": "mode-switch.sh",
-      "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; every pane runs on the driver's stand-in, no model reader runs, and its two controls build the driver from a scratch copy of the checkout with one mutation; each run captures texts for the person or agent who runs the check to inspect"
+      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH), loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules. The model stand-in drives design completion, child release and the architect's question. The evidence keeps the resume task and child architect's prompt."
     },
     {
       "script": "claude-backend-tmux.sh",

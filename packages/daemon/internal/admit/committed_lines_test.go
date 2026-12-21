@@ -101,11 +101,9 @@ func committedLines() []committedLine {
 			seed: func(t *testing.T, pool *pgxpool.Pool, log *slog.Logger) (string, intake.Fact, []intake.Handler) {
 				seedSlotted(t, pool, cfRoot, "A")
 				seedMirror(t, pool, cfRoot, "in_progress")
-				seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "artifact-1", LatestVersion: 1})
 				admission := newAdmission(t, 3, log)
 				seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
-				return "dispatch", intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1", Kind: intake.DispatchArtifactApproved,
-					Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice}, []intake.Handler{admission.engine, admission}
+				return "api", designCompletion(t, testProject, cfRoot, 1), []intake.Handler{admission.engine, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return len(childrenFirstNotices(t, pool, cfRoot)) == 1 }},
 		// The orphan's key has Dispatch's shape, as every key the daemon records has (intake's

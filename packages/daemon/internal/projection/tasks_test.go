@@ -548,8 +548,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 		if _, err := recordtest.SeedAt(ctx, tx, records, member, phase.Implementing); err != nil {
 			return err
 		}
-		_, err := records.ClearTreeGeneration(ctx, tx, root, 1, noForget)
-		return err
+		return records.ClearTreeGeneration(ctx, tx, root, 1, noForget)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +648,7 @@ func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 			StepTask: "a", StepPlace: 1, HandoffRecord: "implement-a", HandoffVersion: 1}))
 		_, _, err := records.EndRun(ctx, tx, run.Ref, "")
 		mustTaskWrite(t, err)
-		if _, err := records.ClearGeneration(ctx, tx, first, noForget); err != nil {
+		if err := records.ClearGeneration(ctx, tx, first, noForget); err != nil {
 			return err
 		}
 		second := taskIssue(key, key, 2)

@@ -93,7 +93,7 @@ func (g *heldRootGitHub) paths() []string {
 // task, reading GitHub at github as the close of a held root does, with the root's architect live.
 func heldRootHarness(t *testing.T, github *heldRootGitHub) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
+	h, facts, statuses := newArchitectHarness(t, nil, nil, func(o *Options) {
 		o.Tokens, o.GitHubAPI = handoffTokens{}, github.url
 	})
 	recordtest.Seed(t, h.store.Pool(), record.Issue{

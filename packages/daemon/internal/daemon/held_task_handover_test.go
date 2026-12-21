@@ -133,10 +133,9 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 }
 
 // A held task of a root a hand-over carried in keeps its take-the-phase-up instruction when a
-// decision it named leaves it. The root stands in the phase that came with it (implementing), its
-// architect's held task is the start task of that shape, naming two decisions, and only one of
-// them is still held by the delivery: a newer decision on the other's reference replaced it, so
-// the task names it no longer and is narrowed at the send (the daemon's rootTask).
+// decision it named leaves it. The root stands in the phase that came with it
+// (implementing). A newer answer displaces one ask, and a later approval
+// supersedes the changes request; narrowing retains the other ask.
 //
 // The narrowing reads whether the root was carried from the hand-over row of its generation, as
 // the sweep does (workflow.ArchitectCarried). The mark on the issue (record.Issue.HandedOverFrom)
@@ -175,15 +174,28 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 		Actor: "user:alice", At: at}
 	replaced := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/ask/ask-0002", Decision: record.DecisionAskAnswered,
 		Actor: "user:alice", At: at.Add(time.Minute)}
-	named := record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced}}
+	request := record.DecisionMark{Issue: key, Ref: "dispatch://" + key + "/spec", Decision: record.DecisionDesignChangesRequested,
+		Actor: "user:alice", At: at.Add(2 * time.Minute), Seq: 5, Artifact: "artifact-312", Version: 3}
+	named := record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced, request}}
 	if _, err := pool.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
 		values ($1, $2, $3, $4, $5, $6, 'outbox:7'), ($1, $7, $3, $4, $8, null, null)`,
 		key, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(token), replaced.Ref, at.Add(time.Hour)); err != nil {
 		t.Fatalf("keep the decisions of %s, the first held by the architect's task: %v", key, err)
 	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version, held_by_claim, held_by_delivery)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'outbox:7')`,
+			key, request.Ref, string(request.Decision), request.Actor, request.At, request.Seq, request.Artifact, request.Version, string(token)); err != nil {
+			return err
+		}
+		_, err := records.RecordDesignApproval(ctx, tx, key, request.Artifact, record.DesignStepSpec, request.Version,
+			record.EventMark{Seq: request.Seq + 1, At: request.At.Add(time.Minute)})
+		return err
+	}); err != nil {
+		t.Fatalf("record the held changes request and the approval that followed it: %v", err)
+	}
 	decided, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, named)
-	derived := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: decided})
+	derived := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Decided: decided})
 	if !strings.Contains(derived, workflow.ArchitectCarriedPhaseLabel) {
 		t.Fatalf("the derived task = %q, want the carried shape: the case's premise", derived)
 	}
@@ -206,13 +218,12 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 	}
 	stays, _ := workflow.KeptDecisionsTask(workflow.KeptGates{}, steps, key, record.KeptDecisions{Decisions: []record.DecisionMark{kept}})
 	task := narrow(1)
-	want := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Gate: record.TreeGate{Steps: steps},
-		Decided: stays})
+	want := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: *root, Carried: true, Decided: stays})
 	if task != want {
 		t.Fatalf("the narrowed task of the carried root = %q, want %q: the take-the-phase-up instruction, naming the one decision the task still holds", task, want)
 	}
-	if strings.Contains(task, replaced.Ref) || strings.Contains(task, reworded) {
-		t.Fatalf("the narrowed task %q still names %s, which a newer decision replaced, or keeps the held text's own words", task, replaced.Ref)
+	if strings.Contains(task, replaced.Ref) || strings.Contains(task, request.Ref) || strings.Contains(task, reworded) {
+		t.Fatalf("the narrowed task %q still names a replaced decision or keeps the held text's own words", task)
 	}
 	if task := narrow(0); task != stays {
 		t.Fatalf("the narrowed task of a held task of no entry = %q, want the decisions' own text %q", task, stays)

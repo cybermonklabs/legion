@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.DesignCompleted) (intake.Result, error) {
@@ -52,7 +53,11 @@ func (e *Engine) designCompleted(ctx context.Context, tx pgx.Tx, fact intake.Des
 	if err := e.planFirstStep(ctx, tx, *issue); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.store.RecordWorkStart(ctx, tx, issue.Key, issue.Generation, fact.Start)
+	if err := e.store.RecordWorkStart(ctx, tx, issue.Key, issue.Generation, fact.Start); err != nil {
+		return intake.Result{}, err
+	}
+	issue.WorkStart = &fact.Start
+	return intake.Result{}, e.designStarted(ctx, tx, *issue, fact.Approvals)
 }
 
 func (e *Engine) PrepareChildDesign(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -61,10 +66,45 @@ func (e *Engine) PrepareChildDesign(ctx context.Context, tx pgx.Tx, issue record
 		return err
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, issue, claim.RoleArchitect)
-	if err != nil || run.Claim != nil || queuedStart(run) {
+	if err != nil || childArchitectQueued(run, issue.Tree) {
 		return err
 	}
+	if held := run.Claim; held != nil {
+		switch held.State {
+		case supervise.StateSuspended:
+			if held.SuspendedBy != supervise.SuspendedByDaemon {
+				return nil
+			}
+		default:
+			if !supervise.SaidReady(held.State) || childArchitectServing(held, issue) {
+				return nil
+			}
+		}
+	}
 	return e.queueIssueBranchAndArchitect(ctx, tx, issue, true)
+}
+
+func (e *Engine) startChildArchitectForFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	run, child, err := e.ownArchitectRun(ctx, tx, issue)
+	if err != nil || !child || childArchitectQueued(run, issue.Tree) ||
+		run.Claim != nil && supervise.SaidReady(run.Claim.State) && childArchitectServing(run.Claim, issue) {
+		return err
+	}
+	return e.queueIssueBranchAndArchitect(ctx, tx, issue, false)
+}
+
+func childArchitectQueued(run record.RoleRun, tree string) bool {
+	for _, queued := range run.Queued {
+		if startActs(queued, 0, "") && queued.Request.Tree == tree {
+			return true
+		}
+	}
+	return false
+}
+
+func childArchitectServing(held *record.RoleClaim, issue record.Issue) bool {
+	return held.Tree == issue.Tree && (held.ServingGeneration >= issue.Generation ||
+		held.Pending != nil && held.Pending.StillWorked(issue.Generation, "", held.State))
 }
 
 func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue, prepareDesign bool) error {
@@ -76,7 +116,10 @@ func (e *Engine) queueIssueBranchAndArchitect(ctx context.Context, tx pgx.Tx, is
 		return err
 	}
 	if prepareDesign {
-		start.Task = fmt.Sprintf("Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", issue.Key)
+		if start.Task != "" {
+			start.Task += "\n\n"
+		}
+		start.Task += fmt.Sprintf("Own the design of %s. Report the completed design with handoff_complete and design_complete: true.", issue.Key)
 	}
 	return e.enqueue(ctx, tx, issue.Key, start)
 }

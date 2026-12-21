@@ -4284,9 +4284,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   });
 
-  test("register_gate names the lookup and the reference when Dispatch cannot be reached", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate" });
-    // The lookup reads the pane's Dispatch configuration when it runs, and fails to connect.
+  test("register_plan names the lookup and the reference when Dispatch cannot be reached", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan" });
     process.env.DISPATCH_URL = "http://dispatch.unreachable.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const paneFetch = globalThis.fetch;
@@ -4301,8 +4300,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     await expect(
       legion.execute(
-        "register-gate",
-        { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+        "register-plan",
+        { op: "register_plan", issue: "REPO-42", artifactId: "plan.md", version: 2 },
         undefined,
         undefined,
         pane.context
@@ -4313,17 +4312,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         {
           type: "text",
           // The Dispatch client names a request that reached no server by the failure's class.
-          text: 'register_gate could not look up document "spec" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
+          text: 'register_plan could not look up document "plan.md" on REPO-42 in Dispatch: Dispatch at http://dispatch.unreachable.test is unreachable: TypeError (message withheld). If the Dispatch URL changed, restart this agent process so it picks up the new configuration.',
         },
       ],
     });
-    expect(pane.requests.some((request) => request.path === "/legion/v1/gates/register")).toBe(
+    expect(pane.requests.some((request) => request.path === "/legion/v1/plans/register")).toBe(
       false
     );
   });
 
-  test("register_gate's document lookup names pi-legion and its release to Dispatch", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_gate_ua" });
+  test("register_plan's document lookup names pi-legion and its release to Dispatch", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42", sessionId: "ses_plan_ua" });
     process.env.DISPATCH_URL = "http://dispatch.named.test";
     process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
     const sent: { readonly path: string; readonly userAgent: string | null }[] = [];
@@ -4340,8 +4339,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan.md", version: 2 },
       undefined,
       undefined,
       pane.context
@@ -4357,7 +4356,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   // The two entries share one process and read one envoy.json: Oh My Pi's rule picks a named
   // profile's file over the one an outer session handed down, the Envoy entry hands its choice on
   // as ENVOY_CONFIG_FILE, and this entry's lookup reads that same file.
-  test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
+  test("register_plan looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
     const profile = await mkdtemp(path.join(os.tmpdir(), "legion-profile-"));
     temporaryPaths.push(profile);
     const fileToken = fixtureSecret("file");
@@ -4380,7 +4379,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     const pane = await bootPane({
       role: "architect",
       issue: "REPO-42",
-      sessionId: "ses_gate_profile",
+      sessionId: "ses_plan_profile",
       envoyEntry: profileEnvoy,
     });
     const dispatchHosts: string[] = [];
@@ -4397,8 +4396,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     if (legion === undefined) throw new Error("the legion tool was not registered");
 
     await legion.execute(
-      "register-gate",
-      { op: "register_gate", issue: "REPO-42", artifactId: "spec", version: 2 },
+      "register-plan",
+      { op: "register_plan", issue: "REPO-42", artifactId: "plan.md", version: 2 },
       undefined,
       undefined,
       pane.context

@@ -64,9 +64,6 @@ func newObservedRig(t *testing.T) *observedRig {
 	}
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
-	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
-	// words of the ladder read the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
@@ -99,25 +96,8 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 		State: state, Session: "ses_" + string(token)}
 }
 
-// seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
-// words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
-// (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
-// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
-// under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
-// an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
-// a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
-// merged child whose close waits for its checks) and held — and its third the phases rows, pull
-// requests and claims both views of the state
-// read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
-// an architect, claims on issues the workflow does not record, and the daemon's own controller's
-// claim.
+// The seed covers every held reason and phase, and includes retired claims and legacy gate rows
+// so the bulk readers also have to agree with the single-record readers on historical data.
 func (r *observedRig) seedObserved(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -226,6 +206,11 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		// atStep on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+				return err
+			}
+		}
+		for _, key := range []string{"LEGION-170", "LEGION-180", "LEGION-185"} {
+			if err := records.RecordWorkStart(ctx, tx, key, 1, record.WorkStart{At: opened, Generation: 1}); err != nil {
 				return err
 			}
 		}
@@ -374,7 +359,7 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the slots: %v", err)
 		}
-		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", r.src.gatedSteps, slots, r.src.admissionCap, observedAt)
+		judged, err := blockers.JudgeAdmission(ctx, tx, r.scoped, "LEGION", slots, r.src.admissionCap, observedAt)
 		if err != nil {
 			t.Fatalf("judge the admission: %v", err)
 		}

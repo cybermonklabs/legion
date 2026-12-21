@@ -24,12 +24,15 @@ func raisedTo(versions map[DesignStep]int) []NewsItem {
 	return items
 }
 
-// A holder's baseline is written once, at the versions its tree root's gate stands approved at in
-// the writing transaction, and a later baseline leaves it as it stands: the work started from those
-// versions, and a second baseline would hide the news of every version approved since. A step
-// whose row holds no approval is left out, a version the record does not know. What a holder took
-// then only rises: a raise takes the greater of each step's two versions, fills a step the row did
-// not know and keeps a step the raise does not name. The owed opening is set apart from the
+func seedTrustedNews(t *testing.T, ctx context.Context, tx pgx.Tx, issue, document string, step DesignStep, version int) {
+	t.Helper()
+	_, err := tx.Exec(ctx, `insert into design_approvals (issue, document, step, version, legacy_news_key)
+		values ($1, $2, $3, $4, true) on conflict do nothing`, issue, document, step, version)
+	must(t, err)
+}
+
+// A holder takes a baseline once. It comes from authoritative approval rows, not a draft,
+// carried approval or legacy gate verdict.
 // versions, and owing it to an issue with no row writes one that knows no version. What clears it
 // is the opened role message, a close, or a delivery's credit of it: counted while the delivery
 // holds its confirmation, and folded into the row once its turn's result says it ran (the claim
@@ -48,12 +51,10 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		for _, issue := range []Issue{root, child, sibling} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
+		seedTrustedNews(t, ctx, tx, root.Key, "doc-spec", DesignStepSpec, 3)
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
-		// row read back below keeps the first one's version and moment.
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
+		seedTrustedNews(t, ctx, tx, root.Key, "doc-spec", DesignStepSpec, 4)
 		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
 	toldOf := func(issue string, audience DesignAudience) DesignTold {
@@ -119,7 +120,7 @@ func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 		for _, issue := range []Issue{root, child} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
+		seedTrustedNews(t, ctx, tx, root.Key, "doc-spec", DesignStepSpec, 3)
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
 			values ($1, 'decisions', 'doc-decisions', 2, 2)`, root.Key); err != nil {
 			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", root.Key, err)
@@ -566,15 +567,13 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 	// The clear runs forget over what it is owed before it deletes the gates; nothing is kept here,
 	// so the forget has nothing to delete.
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearGeneration(ctx, tx, child, forgetNothing)
-		must(t, err)
+		must(t, records.ClearGeneration(ctx, tx, child, forgetNothing))
 	})
 	if got := count(root.Key); got != 2 {
 		t.Fatalf("the told rows of %s after its child's clear = %d, want the root's two left", root.Key, got)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		_, err := records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing)
-		must(t, err)
+		must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation, forgetNothing))
 	})
 	if got := count(root.Key); got != 0 {
 		t.Fatalf("the told rows of %s after its tree's clear = %d, want none: they went with the gate", root.Key, got)
@@ -609,10 +608,12 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 		for _, issue := range []Issue{root, stacked, merged} {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 5,
-			ApprovedVersion: new(5), EverOpened: true}))
+		seedTrustedNews(t, ctx, tx, root.Key, "doc-spec", DesignStepSpec, 5)
 		for _, issue := range []string{root.Key, stacked.Key, merged.Key} {
 			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
+			_, err := tx.Exec(ctx, `update plan_tasks set requirements = jsonb_build_array(jsonb_build_object('issue', $2::text, 'block', 'outcome'))
+				where issue = $1`, issue, root.Key)
+			must(t, err)
 		}
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}), at))
 		intoRoot := pullRequest(stacked, 43, "legion/"+root.Key)

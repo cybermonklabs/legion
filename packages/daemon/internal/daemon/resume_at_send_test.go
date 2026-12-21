@@ -6,32 +6,17 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// startTaskNow is the text an architect start of key delivers: a resume carries the wait it
-// answers and no text (record.SuperviseRequest.Awaiting), and its send writes it from the record
-// (the daemon's rootTask, workflow.ResumeAwaitedRootTask), so it is written here from the record
-// as tx reads it, under steps; any other start carries its own text.
-func startTaskNow(ctx context.Context, tx pgx.Tx, records record.Store, key string, steps []record.DesignStep, start record.SuperviseRequest) (string, error) {
-	if start.Awaiting == nil {
-		return start.Task, nil
-	}
-	return workflow.ResumeAwaitedRootTask(ctx, tx, records, key, *start.Awaiting, steps)
-}
-
-// resumeDocument is the primary document of mainPathRoot these tests register its gate on.
+// resumeDocument is the primary document in the earlier-release approval fixtures.
 const resumeDocument = "artifact-451"
 
 // putSpecGate writes the root's spec gate as the record holds it.
@@ -41,15 +26,6 @@ func (r *mainPathRig) putSpecGate(gate record.DesignGate) {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutGate(ctx, tx, gate) }); err != nil {
 		r.t.Fatalf("register the spec gate: %v", err)
 	}
-}
-
-// review is a person's review or a new version of the root's primary document, as Dispatch's
-// artifact event reaches the engine.
-func (r *mainPathRig) review(kind intake.DispatchArtifactKind, version int, reason string) {
-	r.t.Helper()
-	seq := r.nextSeq()
-	r.apply(fmt.Sprintf("artifact-%s-%d", kind, seq), intake.DispatchArtifact{Key: r.key, ArtifactID: resumeDocument, Kind: kind,
-		Version: version, Reason: reason, Actor: alice, Mark: record.EventMark{Seq: seq}})
 }
 
 // waitOn puts the root in awaiting_person on waiting, its architect live and recorded.
@@ -128,128 +104,57 @@ func mustNotName(t *testing.T, what, text string, not ...string) {
 	}
 }
 
-// answeredByChanges is the replay's first half: the root waits on its gate at version 13, and the
-// person's changes request of version 13 answers that wait, so admission resumes the root and
-// queues its architect's resume. It returns that start row.
-func answeredByChanges(r *mainPathRig) int64 {
-	r.t.Helper()
-	r.waitOn(record.Awaiting{GateVersion: 13, Artifact: resumeDocument, Since: record.EventMark{Seq: 10}})
-	r.putSpecGate(record.DesignGate{LatestVersion: 13})
-	r.review(intake.DispatchArtifactChangesRequested, 13, "split it")
-	id, start := r.resumed()
-	if start.Awaiting == nil || start.Task != "" || start.Awaiting.AnsweredBy != record.AnsweredByChanges {
-		r.t.Fatalf("the resume's start = %+v, want the changes request's wait and no text", start)
-	}
-	return id
-}
-
-// The replay of dispatch://INFRA-3111. The root's wait was answered by a changes request of
-// version 13, and the person wrote version 19 and approved it before the resume was delivered. The
-// task the architect receives is written at its send, from the gate as it stands then, and the
-// changes request the approval followed is not named (classify.ReviewSuperseded): it names the
-// approval, and asks for no revision and no registration of version 13.
-func TestAResumeAnsweredByAChangesRequestAnApprovalSupersededNamesTheApproval(t *testing.T) {
+func TestAnOrdinaryResumeReadsTheQuestionsStillOpenAtDelivery(t *testing.T) {
 	t.Parallel()
-	r := newMainPathRig(t, true)
-	id := answeredByChanges(r)
-	r.review(intake.DispatchArtifactVersion, 19, "")
-	r.review(intake.DispatchArtifactApproved, 19, "")
-	r.runStart(id)
-	task := r.prompted()
-	mustName(t, "the resume task", task, "approved at version 19", "asks for no revision now", "design gate is open")
-	mustNotName(t, "the resume task", task, "version 13", "revise", "register_gate")
-	held := r.machine().Claim().Pending
-	if held == nil || len(held.Resume) == 0 || held.Task == "" || !strings.Contains(task, held.Task) {
-		t.Fatalf("the delivery after its send = %+v, want it to keep the wait it is written from and the text it was sent as", held)
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("later question closed: %t", closed), func(t *testing.T) {
+			r := newMainPathRig(t, true)
+			r.waitOn(record.Awaiting{Ask: mainPathAsk, Since: record.EventMark{Seq: 10}})
+			r.apply("answered:"+mainPathAsk, intake.DispatchAskClosed{
+				Key: r.key, Ask: mainPathAsk, Kind: record.AskQuestion, State: "answered",
+				Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()},
+			})
+			id, start := r.resumed()
+			if start.Awaiting == nil || start.Task != "" || start.Awaiting.AnsweredBy != record.AnsweredByAsk {
+				t.Fatalf("the queued resume = %+v, want the answered wait and no precomposed text", start)
+			}
+			const stale, current = "stale-question", "current-question"
+			staleSeq, currentSeq := r.nextSeq(), r.nextSeq()
+			later := record.RootAsk{Issue: r.key, Ask: current, Kind: record.AskQuestion, ByTree: true,
+				Open: !closed, Seq: currentSeq, WaitingOn: "human", WaitingOnSeq: currentSeq}
+			if closed {
+				later.Seq = r.nextSeq()
+				later.ClosedSeq, later.ClosedBy = later.Seq, record.ClosedByPerson
+			}
+			// Refresh only the mirror, so this still exercises the same queued resume.
+			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				for _, ask := range []record.RootAsk{
+					{Issue: r.key, Ask: stale, Kind: record.AskQuestion, ByTree: true, Seq: staleSeq, ClosedSeq: staleSeq, ClosedBy: record.ClosedByPerson},
+					later,
+				} {
+					if err := r.records.PutRootAsk(ctx, tx, ask); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("refresh the question mirror after the resume was queued: %v", err)
+			}
+			r.runStart(id)
+			task := r.prompted()
+			mustName(t, "the resume task", task, "A person answered your ask "+mainPathAsk)
+			mustNotName(t, "the resume task", task, stale)
+			if closed {
+				mustNotName(t, "the resume task", task, current)
+			} else {
+				mustName(t, "the resume task", task, "Still with the person: ask "+current)
+			}
+			held := r.machine().Claim().Pending
+			if held == nil || len(held.Resume) == 0 || held.Task == "" || !strings.Contains(task, held.Task) {
+				t.Fatalf("the delivery after send = %+v, want the recorded wait and the delivered text", held)
+			}
+		})
 	}
-}
-
-// The control of the replay: with no approval after it, the changes request is the person's
-// newest review, and the resume task written at its send names it and asks for the revision.
-func TestAResumeAnsweredByAChangesRequestStillStandingNamesIt(t *testing.T) {
-	t.Parallel()
-	r := newMainPathRig(t, true)
-	id := answeredByChanges(r)
-	r.runStart(id)
-	task := r.prompted()
-	mustName(t, "the resume task", task, "requested changes to your primary document on LEGION-451 at version 13", "revise the primary document as they ask",
-		"not approved at version 13")
-}
-
-// The replay of dispatch://INFRA-2964. Two approval requests were made for version 13: the first
-// is still open on the person's turn in the ask mirror, the person approved the second. The resume
-// a person's answer of another question queued while the gate was closed is written at its send,
-// and names neither the request the approval answered nor an unapproved version.
-func TestAResumeAfterTheSecondOfTwoRequestsOfOneVersionIsApprovedNamesNeitherStaleRequestNorUnapprovedVersion(t *testing.T) {
-	t.Parallel()
-	r := newMainPathRig(t, true)
-	r.waitOn(record.Awaiting{Ask: mainPathAsk, Since: record.EventMark{Seq: 10}})
-	r.putSpecGate(record.DesignGate{LatestVersion: 13})
-	const first, second = "ask-request-first", "ask-request-second"
-	r.apply("opened:"+first, intake.DispatchAskOpened{Key: r.key, Ask: first, Kind: record.AskApproval, Artifact: resumeDocument,
-		AuthorSession: "ses-architect", Mark: record.EventMark{Seq: r.nextSeq()}})
-	r.apply("answered:"+mainPathAsk, intake.DispatchAskClosed{Key: r.key, Ask: mainPathAsk, Kind: record.AskQuestion, State: "answered",
-		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
-	id, start := r.resumed()
-	if start.Awaiting == nil || start.Task != "" {
-		t.Fatalf("the resume's start = %+v, want the answered wait and no text", start)
-	}
-	r.apply("opened:"+second, intake.DispatchAskOpened{Key: r.key, Ask: second, Kind: record.AskApproval, Artifact: resumeDocument,
-		AuthorSession: "ses-architect", Mark: record.EventMark{Seq: r.nextSeq()}})
-	r.apply("answered:"+second, intake.DispatchAskClosed{Key: r.key, Ask: second, Kind: record.AskApproval, Artifact: resumeDocument, State: "answered",
-		Actor: alice, Mark: record.EventMark{Seq: r.nextSeq()}})
-	r.review(intake.DispatchArtifactApproved, 13, "")
-	r.runStart(id)
-	task := r.prompted()
-	mustName(t, "the resume task", task, "A person answered your ask "+mainPathAsk, "approved at version 13")
-	mustNotName(t, "the resume task", task, first, second, "not approved", "approval request", "register_gate")
-}
-
-// A resume and the catch-up of the same launch, both queued while the gate stood closed at version
-// 13 and both delivered after the person wrote version 19 and approved it, state the same version:
-// each is composed where it is delivered.
-func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
-	t.Parallel()
-	r := newMainPathRig(t, true)
-	id := answeredByChanges(r)
-	now := time.Now()
-	keptCatchUp(t, r.pool, r.records, r.key, r.machine().Claim().Generation, now)
-	r.review(intake.DispatchArtifactVersion, 19, "")
-	r.review(intake.DispatchArtifactApproved, 19, "")
-	r.runStart(id)
-	task := r.prompted()
-	publisher := &hookPublisher{}
-	runner := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: mainPathProject, records: r.records, notices: publisher,
-		supervisor: r.sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-	catchUps := catchUpRows(t, r.pool, r.key)
-	if len(catchUps) != 1 {
-		t.Fatalf("%d catch-ups of %s in the outbox, want the one of the launch", len(catchUps), r.key)
-	}
-	leased := catchUps[0]
-	// The notices the answer and the reviews queued before the catch-up hold it behind them on its
-	// lane; they are no part of what this reads, so they go.
-	if _, err := r.pool.Exec(r.ctx, `delete from outbox where issue = $1 and kind = $2 and id < $3`, r.key, string(record.OutboxKindNotice), leased.ID); err != nil {
-		t.Fatalf("clear the notices ahead of the catch-up: %v", err)
-	}
-	leased.LeaseToken = leaseOutboxRow(t, r.pool, leased.ID)
-	decoded, err := record.DecodeOutboxPayload(leased)
-	if err != nil {
-		t.Fatalf("decode the catch-up: %v", err)
-	}
-	queued := decoded.(record.Notice)
-	if err := runner.notice(r.ctx, leased, queued); err != nil {
-		t.Fatalf("deliver the catch-up: %v", err)
-	}
-	published := publisher.published()
-	if len(published) != 1 {
-		t.Fatalf("the catch-up's delivery published %d notices, want the one catch-up", len(published))
-	}
-	gates := published[0].payload.(record.Notice).CatchUp.Gates
-	if len(gates) != 1 || gates[0].Version != 19 || gates[0].Approved != 19 || !gates[0].Open {
-		t.Fatalf("the delivered catch-up states the gates %+v, want the spec at version 19, approved at 19", gates)
-	}
-	mustName(t, "the resume task of the same launch", task, "approved at version 19")
-	mustNotName(t, "the resume task of the same launch", task, "version 13")
 }
 
 // The kept-approval sentence a start names (workflow.KeptDecisionsTask: approved at 2, now at 3,
@@ -290,14 +195,9 @@ func TestAKeptApprovalALaterApprovalSupersededIsDroppedFromTheHeldTask(t *testin
 	}
 }
 
-// The kept-approval sentence names as the latest version the higher of the pair's and the one the
-// step's gate records (workflow.KeptDecisionsTask), and the held task is written again at its send
-// where it no longer carries that sentence as the send writes it (the daemon's rootTask). In hash
-// mode the start is written while the step's gate holds the person's approval of 7, which
-// Dispatch reports not current for version 8, so the gate reads closed and the start names the
-// pair (7, 8): "now at version 8". Version 9 is then written before the task is sent, owing its
-// digest, so the gate stays closed on the approval of 7, and the task sent asks approval of
-// version 9. With the gate as the start found it, the task is sent as it was held, byte for byte.
+// An earlier release kept an approval and a document version. Sending a held task
+// describes that receipt with the highest recorded draft version, without calling it approved.
+// If nothing changed, the held task is sent verbatim.
 func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
@@ -322,7 +222,7 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 			r.runStarts()
 			pending := r.machine().Claim().Pending
 			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
-				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
+				t.Fatalf("the architect's pending task = %#v, want approval of 7 and recorded version 8", pending)
 			}
 			// specGate is the root's spec gate as the record holds it.
 			specGate := func() record.DesignGate {
@@ -388,116 +288,44 @@ func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApproval
 	return row, true
 }
 
-// A held start task that names the kept approval and is sent in a fill window is sent without it,
-// and its row stays kept. The start is written before the new generation registers the step, so
-// it names the pair (7, 8), and its delivery holds the pair's row while the task waits. The step
-// then registers in hash mode on the person's approval of 7, which Dispatch reports current for
-// version 8, and is told open; version 9 is written and owes its digest, which leaves the step
-// told open while its gate reads closed. There the told standing alone withholds the approval
-// (workflow.KeptApprovalWithheld): the task is sent without the sentence, as the person's other
-// decision and the root's own first task, or as that first task alone, and the send releases the
-// delivery's hold on the row (the daemon's rootTask). So after the confirmation, which deletes
-// every row the delivery holds, the row still stands, claimed and held by nothing. The digest of
-// version 9 then reports the approval not current and the step is told closed, and the catch-up
-// the architect's next ready writes names the pair at version 9.
-func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
+// A retained approval is still named and consumed even if an older release left behind
+// a gate that was told open before it recorded the latest draft.
+func TestAHeldTaskConfirmsTheKeptApprovalDespiteAnUnsettledLegacyGate(t *testing.T) {
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
-	asks := func(version int) string {
-		return fmt.Sprintf("version %d", version)
-	}
+	const latest = "version 9"
 	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
-	for _, decided := range []bool{true, false} {
-		t.Run(fmt.Sprintf("a decision stays in the task %t", decided), func(t *testing.T) {
-			r := newMainPathRig(t, true)
-			r.put(r.waitingRoot())
-			if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.KeepReadmittedApproval(ctx, tx, r.key, pair)
-			}); err != nil {
-				t.Fatalf("keep the re-admission's approval: %v", err)
-			}
-			var ref string
-			if decided {
-				ref = r.decide(mainPathAsk)
-			}
-			r.admitPass()
-			r.runStarts()
-			pending := r.machine().Claim().Pending
-			if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, asks(8)) {
-				t.Fatalf("the architect's pending task = %#v, want the start's task asking approval of version 8", pending)
-			}
-			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) || row.heldByDelivery != pending.ID {
-				t.Fatalf("the kept approval while the task waits = %+v (kept %t), want its row held by the delivery %s", row, kept, pending.ID)
-			}
-			// specGate is the root's spec gate as the record holds it.
-			specGate := func() record.DesignGate {
-				t.Helper()
-				var gates map[record.DesignStep]record.DesignGate
-				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					gates, err = r.records.GatesOf(ctx, tx, r.key)
-					return err
-				}); err != nil {
-					t.Fatalf("read the gate of %s: %v", r.key, err)
-				}
-				return gates[record.DesignStepSpec]
-			}
-			// The step registers: Dispatch reports the approval of 7 current for version 8. No digest
-			// is owed, so the write rule tells the step what the gate reads, open.
-			gate := record.DesignGate{LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: r.nextSeq()},
-				Verdict: &record.GateVerdict{Version: 8, Current: true}}
-			gate.ToldOpen = record.ToldOpenAfter(false, gate)
-			r.putSpecGate(gate)
-			if open := specGate(); !record.GateOpen(open) || !record.ToldStanding(open) {
-				t.Fatalf("the gate after the registration = %#v, want it open on the approval of 7, and told open", open)
-			}
-			// Version 9 is written and owes its digest, which leaves the standing told as it was.
-			told := record.ToldStanding(gate)
-			gate.LatestVersion = 9
-			gate.ToldOpen = record.ToldOpenAfter(told, gate)
-			r.putSpecGate(gate)
-			if window := specGate(); record.GateOpen(window) || !record.ToldStanding(window) || !record.DigestOwed(window) {
-				t.Fatalf("the gate after version 9 = %#v, want it closed and told open while version 9 owes its digest", window)
-			}
-			r.bringUp()
-			task := r.prompted()
-			mustNotName(t, "the held task sent in the fill window", task, sentence)
-			if decided {
-				mustName(t, "the held task sent in the fill window", task, ref)
-			}
-			r.takeTheTask()
-			if left := keptDecisions(t, r.pool, r.records, r.key); len(left) != 0 {
-				t.Fatalf("kept after the confirmation = %s, want nothing: the confirmation tells the decision the task named", keptRefs(left))
-			}
-			want := keptApprovalRow{approved: pair.Approved, latest: pair.Latest}
-			if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row != want {
-				t.Fatalf("the kept approval after the confirmation = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: "+
-					"the task sent did not name it", row, kept, want)
-			}
-			// The digest of version 9 reports the approval of 7 not current: version 9 owes no digest
-			// then, so the write rule tells the step what the gate reads, closed.
-			told = record.ToldStanding(gate)
-			gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
-			gate.ToldOpen = record.ToldOpenAfter(told, gate)
-			r.putSpecGate(gate)
-			if closed := specGate(); record.GateOpen(closed) || record.ToldStanding(closed) || record.DigestOwed(closed) {
-				t.Fatalf("the gate after the digest of version 9 = %#v, want it closed and told closed", closed)
-			}
-			r.apply("ready-after-the-digest", intake.ClaimReady{Issue: r.key, Role: claim.RoleArchitect, Launch: r.machine().Claim().Generation + 1})
-			catchUps := catchUpRows(t, r.pool, r.key)
-			if len(catchUps) == 0 {
-				t.Fatalf("no catch-up of %s in the outbox, want the one the architect's next ready wrote", r.key)
-			}
-			decoded, err := record.DecodeOutboxPayload(catchUps[len(catchUps)-1])
-			if err != nil {
-				t.Fatalf("decode the catch-up of the next ready: %v", err)
-			}
-			next := decoded.(record.Notice).CatchUp
-			mustName(t, "the catch-up of the next ready", next.Decided, sentence, asks(9))
-			if next.Kept == nil || next.Kept.KeptApproval != pair {
-				t.Fatalf("the catch-up of the next ready keeps %+v, want the pair as it was kept, %+v", next.Kept, pair)
-			}
-		})
+	r := newMainPathRig(t, true)
+	r.put(r.waitingRoot())
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.KeepReadmittedApproval(ctx, tx, r.key, pair)
+	}); err != nil {
+		t.Fatalf("keep the earlier release's approval: %v", err)
+	}
+	ref := r.decide(mainPathAsk)
+	r.admitPass()
+	r.runStarts()
+	pending := r.machine().Claim().Pending
+	if pending == nil || !strings.Contains(pending.Task, sentence) || !strings.Contains(pending.Task, "version 8") {
+		t.Fatalf("the architect's pending task = %#v, want approval of 7 and recorded version 8", pending)
+	}
+	if row, kept := readKeptApproval(t, r.pool, r.key); !kept || row.heldByClaim != string(r.token) || row.heldByDelivery != pending.ID {
+		t.Fatalf("the kept approval while the task waits = %+v (kept %t), want it held by delivery %s", row, kept, pending.ID)
+	}
+	r.putSpecGate(record.DesignGate{
+		LatestVersion: 9, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: r.nextSeq()},
+		Verdict: &record.GateVerdict{Version: 8, Current: true}, ToldOpen: new(true),
+	})
+	r.bringUp()
+	task := r.prompted()
+	mustName(t, "the held task", task, ref, sentence, latest)
+	mustNotName(t, "the held task", task, "approved version 9", "design gate is open")
+	r.takeTheTask()
+	if left := keptDecisions(t, r.pool, r.records, r.key); len(left) != 0 {
+		t.Fatalf("kept decisions after confirmation = %s, want none", keptRefs(left))
+	}
+	if row, kept := readKeptApproval(t, r.pool, r.key); kept {
+		t.Fatalf("kept approval after confirmation = %+v, want none", row)
 	}
 }
 

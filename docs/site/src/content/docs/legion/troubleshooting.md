@@ -526,25 +526,16 @@ architect stays live to read the person's comments and replies. Read the wait:
 
 ```sh
 legion state --config legion.yaml --json |
-  jq '.issues["<KEY>"] | {phase, waitingOn, designGate, gatedSteps}'
+  jq '.issues["<KEY>"] | {phase, waitingOn}'
 ```
 
-`waitingOn.kind` is `ask` for a wait on a question, with `waitingOn.ask` the question, or `gate`
-for a wait on the spec's approval, with `gateVersion` and `artifactId`; `since` is Dispatch's time
-of the hand-back the wait began at. `answeredAt` means the wait was answered, and `answeredBy`
-names how — not always by a person: `ask` or `reply` (a person's act on an ask of the root),
-`changes_requested` (a person's changes request on the spec), `version` (a newer spec version once
-the approval request is on the architect's turn), `closed` (a session or anyone else who is not a
-person closed the question), `turn` (a session handed it back to the agent's turn), `retracted`
-(Dispatch's settlement), and `approved` also when the spec's gate stands open with nobody's
-approval on a deployment that gates no step, or when the last gated step was taken out of
-`gates.design` while the root waited on it. The root is in `admission.active` throughout, since an
+`waitingOn.ask` names the question and `since` is when the wait began. `answeredAt` means the
+wait was answered; `answeredBy` says how. The root is in `admission.active` throughout, since an
 issue in `awaiting_person` keeps its admission slot
 ([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label));
 once it is answered it stands in `admission.waiting` too,
 within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first, until the pass that resumes it. That resume
-takes no further slot, so it happens however full the cap is, whether or not the design gate has
-opened. While the root stands in the line, `waitingLine` on the
+takes no further slot, so it happens however full the cap is. While the root stands in the line, `waitingLine` on the
 issue gives its place in the line and the line's length, its `part` `returned`,
 its `kind` `answered`, its `holdsSlot` true and a `reason` saying a person answered it and that it holds
 its slot already, and its `why.state` is `waiting`.
@@ -563,9 +554,7 @@ start it by hand. Without `answeredAt`, check, in order:
 
 1. **The question is still with the person.** `dispatch read <KEY>` shows the root's asks. A
    person's answer, resolution or reply on any ask of the root wakes it, whichever ask the wait
-   names, and so does their approval or changes request of the spec, or the spec's gate standing
-   open (`designGate.approvedVersion` equal to `currentVersion`) on the next admission pass. A
-   question Dispatch retracted or a session closed, or one a session handed back to the agent's
+   names. A question Dispatch retracted or a session closed, or one a session handed back to the agent's
    turn, wakes it once nothing else is with the person. An agent's answer or resolution of another
    ask never wakes it, nor does a person's act from before the wait began.
 2. **The hand-over label.** A root whose `legion` label was taken off is not resumed: the daemon
@@ -589,73 +578,11 @@ start it by hand. Without `answeredAt`, check, in order:
    anyone acting as them) add a reply in the thread of any ask of the root, one that leaves the
    turn with the agent: that new act wakes the root on its own event.
 
-A root whose architect registered its spec while the approval request waits on the person is in
-`awaiting_person` with `waitingOn.kind` `gate`, once nothing else of its tree is at work; one still
-`admitted` waiting on its design gate stays there for one of the reasons above, or because
-Dispatch shows the request on the architect's turn (a reply or a newer version since the request),
-when the architect has nothing handed to the person.
-It keeps its slot there,
-unless its gate has opened once and it waits on another issue
-([Admission and the `legion` label](/legion/legion/concepts/#admission-and-the-legion-label)).
-A root waiting on its gate at a daemon's deploy
-is recorded as waiting at that daemon's first boot, keeping its slot. The gate stays closed until a person approves the
-spec at its current version; `designGate.approvedVersion` is `null`, or lower than `currentVersion`,
-until someone approves the latest version from the document's header or the Inbox. An approval of an
-earlier version does not count: the spec changed since. The gate holds the tree's start and its
-merger's start, and work already in flight goes on. `gatedSteps` carries one entry for each step
-that holds the tree, each with its own `artifactId`, `currentVersion`, `approvedVersion` and
-`status` (`unregistered`, `waiting`, `approved`, `changes_requested`, `open_on_basis` or
-`pending_on_basis`): one per step `gates.design` lists, then `criteria` where the deployment's list
-names `spec` and not `criteria` and the root registered its Verification document. The tree waits
-until every entry reads `approved` or `open_on_basis`, and `designGate` beside it is the `spec`
-step's record alone.
-
-A root whose architect wrote its spec as a view on an ancestor can register the step on that
-ancestor's approval. Then the step reads `open_on_basis`: it is open, and no person approved the
-root's own version. `basis` names the ancestor `issue`, its `artifactId`, the approved `version`,
-the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
-registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
-version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. On a root, `treeRuns` says whether its tree runs:
-`false` on a root that lingers, or that waits in the line for its tree to open after a
-re-admission, whatever its architect's claim reads.
-
-<a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
-on an approval that Dispatch records as a person's, or on Dispatch's carry of one
-([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
-person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
-whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
-such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
-person's opens nothing`: once when it applies the approval's event, and once for each of its own
-reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
-pending-basis seed's, the read of a re-parented root's new parent, the design news, and the read
-of an issue's Verification document that the judge of its close makes. The line has these fields:
-
-- `issue` and `artifact`: the issue and the document that the review is on.
-- `version`: the version of the document that the review is of.
-- `actor`: the reviewer as Dispatch records it, as `<kind>:<id>`. `session:<id>` is an agent
-  session that approved with its own credential, `github_app:<slug>` is a GitHub App, and an empty
-  value names nobody.
-- `review_kind`: the review's kind as Dispatch records it. It is `person` on an approval made
-  through Dispatch's review route, whoever made it, so on a line with `person` the actor is the
-  cause. It is `plan_review` on a plan review's approval, an empty string where Dispatch's record
-  holds `kind` as null or as a value that is no string, and null where the record holds no `kind`.
-- `carries_version`: the version of the approval that the review is Dispatch's carry of, or null
-  for a review that is no carry. `carry_known` says whether Dispatch sent the `carries_version` key
-  at all: it is `false` from a Dispatch that does not serve it.
-- `seq`: the sequence of the review's event in the issue's Dispatch event log. A line about a
-  review from a document's list of reviews has no `seq`.
-- `read`, on the lines of `register_gate`, of the design news and of the close's read only: the
-  read that showed the review. `register_gate` writes `approval` (the root's own document),
-  `reviews` (the newest review of that document), and `ancestor`, `nearer` and `ancestor_reviews`
-  (the reads of a registration on an ancestor's approval). The design news writes `design_news`,
-  with `tree`, the root of the tree whose news it is, and with no `issue` and no `seq`. The close's
-  read writes `close_checks`, for the approvals of the issue's Verification document that it passed
-  over when it read the newest version a person approved.
-
-To open the gate, a person approves the current version, from the document's header or from the
-approval question in their Dispatch Inbox.
+<a id="an-approval-that-opened-no-gate"></a>**A design that is not open.** Check that the owner has
+reported the design complete. If the project requires approval, check the requirements and
+Verification in Dispatch. Dispatch must record an approval from a person or a carry of one.
+An approval from an agent using its own credential, a GitHub App or a plan review does not count.
+The published design remains open after a draft; its value is not a task's approval.
 
 <a id="a-dispatch-event-that-dispatch-does-not-store"></a>**A Dispatch event that Dispatch does not
 store.** Before the daemon acts on a Dispatch event from the `ENVOY_NOTIFICATIONS` stream, it

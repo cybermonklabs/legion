@@ -65,7 +65,6 @@ var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/issues/status":           reflect.TypeFor[IssueStatusRequest](),
 	"POST /legion/v1/claims/fresh-session":    reflect.TypeFor[ClaimRequest](),
 	"POST /legion/v1/claims/compact":          reflect.TypeFor[ClaimRequest](),
-	"POST /legion/v1/gates/register":          reflect.TypeFor[GateRegisterRequest](),
 	"POST /legion/v1/plans/register":          reflect.TypeFor[PlanRegisterRequest](),
 	"POST /legion/v1/tasks/stop":              reflect.TypeFor[TaskStopRequest](),
 	"POST /legion/v1/waves/release":           reflect.TypeFor[WaveReleaseRequest](),
@@ -131,8 +130,8 @@ var routesReadingNoBody = map[string]bool{
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The route park_child called, which answers every call with its refusal (RemovedRoutes).
-	"POST /legion/v1/children/park": true,
+	"POST /legion/v1/gates/register":                        true,
+	"POST /legion/v1/children/park":                         true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key
@@ -503,12 +502,7 @@ func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
 	})
 }
 
-// What the request gate catches of a removed route, shown by scratch copies of RemovedRoutes. The
-// park route is the route that table names: records of this build hold its body, and no row of
-// pluginRequests reads one there. Without its entry, each such record is a plugin answered "no
-// route"; an entry whose contract is at or below a recorded contract is wrong for that record;
-// and an entry whose contract is above this daemon's own would let this daemon's own record carry
-// the route.
+// Each control changes only the declaration for the park route so all other retired routes stay valid.
 func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
@@ -550,7 +544,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
 		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = last
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
@@ -565,7 +560,8 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 
 	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
 		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
+		removed := maps.Clone(RemovedRoutes())
+		removed[route] = above
 		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
 		if len(problems) != 1 {
 			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))

@@ -136,10 +136,6 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
 	}
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, roots...)
-	for _, key := range roots {
-		r.board.holdDocument("spec-" + key)
-	}
 
 	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -152,8 +148,8 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 				delivered = delivered.with(map[string]any{"actor": row.deliveredActor})
 			}
 			r.applied(delivered)
-			if gate := r.gate(key); record.GateOpen(gate) != row.opens {
-				t.Fatalf("the spec step of %s = %s, want open=%t on the approval Dispatch stores", key, gateShown(gate), row.opens)
+			if got := recordedApproval(t, r.st.Pool(), key, artifact, row.version); got != row.opens {
+				t.Fatalf("recorded approval of %s = %t, want %t from the event Dispatch stored", key, got, row.opens)
 			}
 			refused := r.refusals(key, artifact)
 			if row.opens {
@@ -206,19 +202,8 @@ func TestASessionsOrAnAppsApprovalOpensNoGate(t *testing.T) {
 	})
 }
 
-// A person's approval is told apart from Dispatch's carry of one by Dispatch's record of the
-// review (`carries_version`), never by its reason. A carry opens a gate
-// as the approval it carries did: on a gated root, after its gate seed ran while the document
-// showed no review and with every read of the document held from then on, the person's approval
-// of version 1 opens the step, version 2 closes it, and the carry of the approval to version 2
-// (`carries_version` 1) opens it again, with no gate seed between. Across a restored version, the
-// carry delivered before its version: the approval of version 1 opens, version 2 closes, and the
-// carry to version 3 (`carries_version` 1), published before version 3, opens the step at 3, which
-// version 3 then leaves open. A carry queues no parked root, whatever its reason. A person's own
-// approval of a parked labelled root's primary document queues it once whatever its reason says:
-// with the key `carries_version` present and null, the reason Dispatch's carry once wrote and the
-// reason `Approved`; and the same two with no `carries_version` key, a review stored before
-// Dispatch recorded carries.
+// Dispatch's carries_version, not the review's prose, distinguishes a review from a carry.
+// A carry is recorded as valid approval but does not hand over a parked root.
 func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -246,51 +231,42 @@ func TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason(t *testin
 		r.parkedRoot(parkedKeys[i], "spec-"+parkedKeys[i])
 	}
 	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, carried, restored)
-	for _, key := range []string{carried, restored} {
-		r.board.holdDocument("spec-" + key)
-	}
-	// stepAt fails the test unless key's step is open (or closed) at latest version latest.
-	stepAt := func(t *testing.T, key string, open bool, latest int) {
-		t.Helper()
-		if gate := r.gate(key); record.GateOpen(gate) != open || gate.LatestVersion != latest {
-			t.Fatalf("the spec step of %s = %s, want open=%t at version %d", key, gateShown(gate), open, latest)
-		}
-	}
 	// storedAndHandled stores event, publishes it and waits for its floor.
 	storedAndHandled := func(event busEvent) {
 		r.store(event)
 		r.handled(r.publish(event))
 	}
 
-	t.Run("a carry opens the gate as the approval it carries did", func(t *testing.T) {
+	t.Run("a carry records the approved version without losing the original approval", func(t *testing.T) {
 		artifact := "spec-" + carried
 		storedAndHandled(r.approval(carried, artifact, 1, 2, busPerson))
-		stepAt(t, carried, true, 1)
 		storedAndHandled(r.version(carried, artifact, 2, 3))
-		stepAt(t, carried, false, 2)
+		if !recordedApproval(t, r.st.Pool(), carried, artifact, 1) || recordedApproval(t, r.st.Pool(), carried, artifact, 2) {
+			t.Fatal("a draft must keep the approval of version 1 but cannot itself record approval of version 2")
+		}
 		carry := r.approval(carried, artifact, 2, 4, busPerson).with(map[string]any{"carries_version": 1, "reason": "Kept from version 1"})
 		storedAndHandled(carry)
-		stepAt(t, carried, true, 2)
-		if seeds := r.outboxCount(carried, record.OutboxKindGateSeed); seeds != 0 {
-			t.Fatalf("%s holds %d gate seeds, want none: the carry's delivery opened the step", carried, seeds)
+		if !recordedApproval(t, r.st.Pool(), carried, artifact, 2) {
+			t.Fatal("the stored carry did not record approval of version 2")
 		}
 	})
 
 	t.Run("a carry delivered before its restored version", func(t *testing.T) {
 		artifact := "spec-" + restored
 		storedAndHandled(r.approval(restored, artifact, 1, 2, busPerson))
-		stepAt(t, restored, true, 1)
 		storedAndHandled(r.version(restored, artifact, 2, 3))
-		stepAt(t, restored, false, 2)
 		carry := r.approval(restored, artifact, 3, 4, busPerson).with(map[string]any{"carries_version": 1, "reason": "Kept from version 1"})
 		version := r.version(restored, artifact, 3, 5)
 		r.store(carry)
 		r.store(version)
 		r.handled(r.publish(carry))
-		stepAt(t, restored, true, 3)
+		if !recordedApproval(t, r.st.Pool(), restored, artifact, 3) {
+			t.Fatal("the stored carry did not record approval of version 3")
+		}
 		r.handled(r.publish(version))
-		stepAt(t, restored, true, 3)
+		if !recordedApproval(t, r.st.Pool(), restored, artifact, 3) {
+			t.Fatal("the version event undid the stored carry")
+		}
 	})
 
 	t.Run("parked labelled roots", func(t *testing.T) {

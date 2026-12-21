@@ -179,7 +179,8 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 		}
 		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+			Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 	}
 	first := r.confirmedTask("outbox:1", 3, 4)
 	if err := r.reconcile(0); err != nil {

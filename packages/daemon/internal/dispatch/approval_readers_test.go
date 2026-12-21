@@ -363,3 +363,21 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewKeepsItsApprovalRequest(t *testing.T) {
+	t.Parallel()
+	const ask = "11111111-1111-4111-8111-111111111111"
+	server := newReplayServer(t)
+	body := approvalReaderAnswers(t, "v1-reviews.json")["own"]
+	server.serve(withEveryReview(t, body, func(review map[string]any) {
+		review["ask_id"] = ask
+	}))
+	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	reviews, err := client.Reviews(t.Context(), "spec-with-verification")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reviews) != 1 || reviews[0].AskID != ask || !reviews[0].ByPerson() {
+		t.Fatalf("trusted approval request from review history = %+v, want %s", reviews, ask)
+	}
+}

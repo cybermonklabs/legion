@@ -985,6 +985,10 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	r.heldOutbox.hold(child, record.OutboxKindDispatchStatus)
 	r.applyChildCheckRead(child, "create", intake.CloseChecksRead{Issue: child, Generation: prior.issue.Generation, Answer: &passing})
 	created := createdIdentity("after the creation read")
+	r.d.completeIssueDesign(child, r.workerOf(child, claim.RoleArchitect).grant())
+	if held {
+		created = createdIdentity("after the architect's design report with no slot free")
+	}
 	var oldReadKept bool
 	if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox
 		where id = $1 and kind = 'close_read' and (payload->>'generation')::bigint = $2 and lease_until is null)`,
@@ -1095,6 +1099,8 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 	var child seededChild
 	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
 		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+child.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.approveVerification(child.Key)
 	r.heldOutbox.hold(child.Key, record.OutboxKindCloseRead)
 	artifact := ""
 	if plan != nil {

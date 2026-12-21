@@ -261,9 +261,8 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. None of the answer-record migrations rewrites that check or changes
-// the seeded rows. The negative controls are each of the eight kinds taken out of any of
-// the eight lists, where the Migrate below then fails on that pending row.
+// validates those rows too. Design opening then drops the pending-basis reread, but not the
+// queued notice about the reparented root.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -280,24 +279,28 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 			t.Fatalf("apply %s as the baseline's run did: %v", migration.Name, err)
 		}
 	}
-	kinds := []string{"step_record", "plan_record", "conflict_confirm", "merge_forward", "design_changes",
-		"phase_ended", "pending_basis_seed", "reparent_seed"}
-	for _, kind := range kinds {
-		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
-			t.Fatalf("queue the %s row the baseline's daemon writes: %v", kind, err)
+	kinds := []struct {
+		kind string
+		want int
+	}{
+		{"step_record", 1}, {"plan_record", 1}, {"conflict_confirm", 1}, {"merge_forward", 1},
+		{"design_changes", 1}, {"phase_ended", 1}, {"pending_basis_seed", 0}, {"reparent_seed", 1},
+	}
+	for _, row := range kinds {
+		if err := queueRowOfKind(store, row.kind); err != nil {
+			t.Fatalf("queue the %s row the baseline's daemon writes: %v", row.kind, err)
 		}
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("upgrade the baseline database with a row of each of %v pending: %v", kinds, err)
 	}
-	for _, kind := range kinds {
+	for _, row := range kinds {
 		var pending int
-		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
-			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
+		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, row.kind).Scan(&pending); err != nil {
+			t.Fatalf("count the %s rows the upgrade left: %v", row.kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		if pending != row.want {
+			t.Fatalf("%s rows after the upgrade = %d, want %d", row.kind, pending, row.want)
 		}
 	}
 }
@@ -698,7 +701,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 // The answer migrations can arrive before or after main drops outbox_kinds. The historical
 // baseline with the table lacks the answer records; the post-drop baseline also lacks the
 // lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
-// keep the pending rows and accept agent_message without recreating the dropped table.
+// keep rows still used by the daemon and accept agent_message without recreating the dropped table.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range []struct {
@@ -740,8 +743,11 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
-						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
+					want := slices.DeleteFunc(slices.Sorted(slices.Values(seeded)), func(kind string) bool {
+						return kind == "gate_seed" || kind == "pending_basis_seed"
+					})
+					if !slices.Equal(kept, want) {
+						t.Errorf("rows after the upgrade = %v, want the pending rows other than the retired gate reads: %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {
 						t.Errorf("outbox_kinds after the upgrade = %v, want no table", got)
@@ -753,4 +759,73 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			})
 		})
 	}
+}
+
+const designOpeningVersion = 20261221083923
+
+func TestDesignOpeningUpgradeAndWayBackKeepLegacyGates(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, designOpeningVersion-1)
+	before := schemaShape(t, store)
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'A root', 'admitted', 1, 'in_progress', 'A', 1)`,
+		`insert into design_gates (issue, step, artifact_id, latest_version, approved_version, approved_seq, approved_at, ever_opened)
+		values ('LEGION-208', 'spec', 'spec-208', 4, 4, 9, now(), true)`,
+		`insert into design_gates (issue, step, artifact_id, latest_version, basis_issue, basis_artifact_id, basis_version,
+			basis_registered_at, basis_pending_ask, basis_moves)
+		values ('LEGION-208', 'criteria', 'criteria-208', 3, 'LEGION-100', 'criteria-100', 4, now(), 'ask-100', 1)`)
+	const gates = `select to_jsonb(gate)::text from design_gates gate order by issue, step`
+	legacy := rowsAsText(t, store, gates)
+	if len(legacy) != 2 {
+		t.Fatalf("before the migration there are %d legacy gates, want the approved and pending gates", len(legacy))
+	}
+	for _, kind := range []string{"gate_seed", "pending_basis_seed", "reparent_seed"} {
+		if err := queueRowOfKind(store, kind); err != nil {
+			t.Fatalf("queue %s before design opening: %v", kind, err)
+		}
+	}
+	checkRetained := func(stage string) {
+		t.Helper()
+		if got := rowsAsText(t, store, gates); !slices.Equal(got, legacy) {
+			t.Errorf("legacy gate rows %s = %v, want the unchanged rows %v", stage, got, legacy)
+		}
+		if got := rowsAsText(t, store, `select kind from outbox order by id`); !slices.Equal(got, []string{"reparent_seed"}) {
+			t.Errorf("outbox %s = %v, want only the reparent notice", stage, got)
+		}
+	}
+
+	if applied := migrateThrough(t, store, designOpeningVersion); applied != 1 {
+		t.Fatalf("upgrade applied %d migrations, want 1", applied)
+	}
+	checkRetained("after the upgrade")
+	upgraded := schemaShape(t, store)
+	if got := rowsAsText(t, store, `select project from design_opening_backfills`); !slices.Equal(got, []string{"LEGION"}) {
+		t.Errorf("projects due a design-opening backfill = %v, want [LEGION]", got)
+	}
+	execAll(t, store,
+		`insert into design_approvals (issue, document, step, version)
+		values ('LEGION-208', 'spec-208', 'spec', 4)`,
+		`insert into design_approvals (issue, document, step, version, approval_seq, approval_at)
+		values ('LEGION-208', 'spec-208', 'spec', 5, 10, now())`)
+	const approvalMarks = `select row(approval_seq, approval_at is null)::text from design_approvals order by version`
+	if got, want := rowsAsText(t, store, approvalMarks), []string{"(0,t)", "(10,f)"}; !slices.Equal(got, want) {
+		t.Errorf("approval marks (sequence, time unknown) = %v, want %v", got, want)
+	}
+
+	execAll(t, store, wayBackOf(t, designOpeningVersion, "design opening"))
+	if got := schemaShape(t, store); !slices.Equal(got, before) {
+		extra, missing := shapeDiff(got, before)
+		t.Fatalf("way back left a different schema: extra %q, missing %q", extra, missing)
+	}
+	checkRetained("after the way back")
+
+	if applied := migrateThrough(t, store, designOpeningVersion); applied != 1 {
+		t.Fatalf("roll forward applied %d migrations, want 1", applied)
+	}
+	if got := schemaShape(t, store); !slices.Equal(got, upgraded) {
+		extra, missing := shapeDiff(got, upgraded)
+		t.Fatalf("roll forward left a different schema: extra %q, missing %q", extra, missing)
+	}
+	checkRetained("after the roll forward")
 }

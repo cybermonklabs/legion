@@ -55,6 +55,7 @@ func newNewsRig(t *testing.T) *newsRig {
 			issue.Parent = &root
 		}
 		putOutboxIssue(t, pool, records, issue)
+		r.inTx(func(tx pgx.Tx) error { return citeNewsFixture(r.ctx, tx, member.key, newsRoot) })
 	}
 	// The spec stands approved at version 5, the version Dispatch recorded last, and the
 	// Verification document at version 4.
@@ -69,7 +70,7 @@ func newNewsRig(t *testing.T) *newsRig {
 			{newsRoot, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 2}},
 			{newsRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 4}},
 			{newsReviewed, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 5}},
-			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4}},
+			{newsTested, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 4}},
 		} {
 			if err := records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
@@ -102,8 +103,11 @@ func (r *newsRig) gate(step record.DesignStep, artifact string, latest, approved
 		seq = 31
 	}
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: newsRoot, Step: step, ArtifactID: artifact,
-			LatestVersion: latest, ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: seq}, EverOpened: true})
+		if err := r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: newsRoot, Step: step, ArtifactID: artifact,
+			LatestVersion: latest, ApprovedVersion: new(approved), ApprovedMark: record.EventMark{Seq: seq}, EverOpened: true}); err != nil {
+			return err
+		}
+		return seedNewsApproval(r.ctx, tx, newsRoot, artifact, step, approved)
 	})
 }
 
@@ -151,16 +155,8 @@ func newsItem(issue string, audience record.DesignAudience, step record.DesignSt
 		Generation: 1, TreeGeneration: 1}
 }
 
-// The text of a task carrying news is rendered at its send from the record as it stands then.
-// An item stands while the gate's approved version of its step is still the version it tells and
-// its audience has not taken it; it renders with the change set recorded for its pair. An item the
-// gate approved past since is dropped, and so is one its audience already took, and one whose
-// change set is not recorded yet, each from the text and from the news the delivery goes on
-// carrying, and a send that drops one queues the reconcile of its tree's news once, which weighs
-// again what the tree is owed now. A phase start left with no news is sent as its own text; a task
-// queued for its news alone is left with nothing to say. And the gate sentence is said of the gate
-// at the send: a task composed while the gate stood open and sent after a later version closed it
-// says closed.
+// A held delivery keeps only the exact approved items its worker still needs. A later draft
+// cannot replace one of those items or change the meaning of a pending historical opening.
 func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -172,8 +168,8 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 
 	task, carried := r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 opened: a person approved version 5 of its spec document (artifact-spec)") {
-		t.Fatalf("task = %q, want the start's own text, a blank line, then the opened gate sentence", task)
+	if !strings.HasPrefix(task, ownText+"\n\nDesign approval opened work on LEGION-500.") {
+		t.Fatalf("task = %q, want its own text followed by the pending opening", task)
 	}
 	for _, want := range []string{"version 5, since version 3, which your phase last took", `"Design" changed`, `"r2" changed`} {
 		if !strings.Contains(task, want) {
@@ -211,20 +207,17 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 		t.Fatalf("the tester's task = %q carrying %+v, want its own text alone and no news", task, carried)
 	}
 
-	// The writer saves version 6 of the spec after the implementer's task was queued: the gate
-	// closes, and the task sent now says so. The approval of version 5 still stands below it.
+	// The draft is not a new approval and does not change the held opening credit.
 	r.gate(record.DesignStepSpec, "artifact-spec", 6, 5)
 
 	task, carried = r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 closed: version 6 of its spec document (artifact-spec) is with its reviewer") {
-		t.Fatalf("task = %q, want the closed gate sentence, said of the gate at the send", task)
+	if !strings.HasPrefix(task, ownText+"\n\nDesign approval opened work on LEGION-500.") ||
+		!strings.Contains(task, "version 5, since version 3") || strings.Contains(task, "version 6") {
+		t.Fatalf("task = %q, want the same opening and approved change, no draft", task)
 	}
-	if strings.Contains(task, "opened") || !strings.Contains(task, "version 5, since version 3") {
-		t.Fatalf("task = %q, want no opened sentence and the standing spec item still told", task)
-	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
-		t.Fatalf("the task still carries %+v, want the standing spec item", carried)
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) || len(carried.Openings) != 1 {
+		t.Fatalf("the task still carries %+v, want the standing spec item and opening", carried)
 	}
 	// Every later send dropped an item too, and none queued a second reconcile beside the one still
 	// to run.
@@ -246,15 +239,15 @@ func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropp
 	t.Parallel()
 	r := newNewsRig(t)
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `update design_news_told set versions = '{}'::jsonb where issue = $1 and audience = 'holder'`, newsTested)
+		_, err := tx.Exec(r.ctx, `update design_news_told set versions = '{}'::jsonb where issue = $1 and audience = 'architect'`, newsRoot)
 		return err
 	})
-	const testerText = "Test the change. Issue: LEGION-502. Phase: testing."
-	unknown := record.DeliveryNewsItem{Issue: newsTested, Audience: record.AudienceHolder, Step: record.DesignStepSpec, Artifact: "artifact-spec", To: 5}
-	tester := record.DeliveryNews{Task: testerText, Items: []record.DeliveryNewsItem{unknown}}
+	const ownerText = "Review the changed design."
+	unknown := record.DeliveryNewsItem{Issue: newsRoot, Audience: record.AudienceArchitect, Step: record.DesignStepSpec, Artifact: "artifact-spec", To: 5}
+	owner := record.DeliveryNews{Task: ownerText, Items: []record.DeliveryNewsItem{unknown}}
 
-	if task, carried := r.send(newsTested, claim.RoleTester, tester); task != testerText || carried != nil {
-		t.Fatalf("the tester's task with its history neither read nor recorded unread = %q carrying %+v, want its own text alone and no news", task, carried)
+	if task, carried := r.send(newsRoot, claim.RoleArchitect, owner); task != ownerText || carried != nil {
+		t.Fatalf("owner's task before the history read = %q carrying %+v, want its own text only", task, carried)
 	}
 	var queued int
 	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = 'design_changes' and issue = $1`, newsRoot).Scan(&queued); err != nil || queued != 1 {
@@ -266,22 +259,21 @@ func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropp
 			DesignHistoryQuestion: record.DesignHistoryQuestion{ArtifactID: "artifact-spec", To: 5}, ReadAt: time.Now(),
 			Reason: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY"})
 	})
-	if task, carried := r.send(newsTested, claim.RoleTester, tester); task != testerText || carried != nil {
-		t.Fatalf("the tester's task with its history recorded unread and the tree's reconcile still to run = %q carrying %+v, want its own text alone and no news", task, carried)
+	if task, carried := r.send(newsRoot, claim.RoleArchitect, owner); task != ownerText || carried != nil {
+		t.Fatalf("owner's task with another read queued = %q carrying %+v, want its own text only", task, carried)
 	}
 
 	// The reconcile runs and finishes, its last attempt leaving the history unread.
 	if _, err := r.pool.Exec(r.ctx, `delete from outbox where kind = 'design_changes' and issue = $1`, newsRoot); err != nil {
 		t.Fatalf("finish the tree's reconcile: %v", err)
 	}
-	task, carried := r.send(newsTested, claim.RoleTester, tester)
-	for _, want := range []string{testerText + "\n\n", "version 5, since a version the daemon could not read",
-		`The version your phase last took could not be read: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY".`} {
+	task, carried := r.send(newsRoot, claim.RoleArchitect, owner)
+	for _, want := range []string{ownerText + "\n\n", "version 5, since a version the daemon could not read", "502 BAD_GATEWAY"} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the tester's task with its history recorded unread = %q, want it to say %q", task, want)
 		}
 	}
-	if strings.Contains(task, "first version a person approved") {
+	if strings.Contains(task, "first approved version") {
 		t.Fatalf("the tester's task = %q, want no first approval: the history was not read", task)
 	}
 	if carried == nil || len(carried.Items) != 1 || carried.Items[0].From != nil || carried.Items[0].HistoryUnread == nil ||
@@ -301,22 +293,22 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 	t.Parallel()
 	r := newNewsRig(t)
 	r.inTx(func(tx pgx.Tx) error {
-		_, err := tx.Exec(r.ctx, `update design_news_told set versions = '{}'::jsonb where issue = $1 and audience = 'holder'`, newsTested)
+		_, err := tx.Exec(r.ctx, `update design_news_told set versions = '{}'::jsonb where issue = $1 and audience = 'architect'`, newsRoot)
 		return err
 	})
-	const testerText = "Test the change. Issue: LEGION-502. Phase: testing."
+	const ownerText = "Review the changed design."
 	const reason = "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY"
-	attached := record.DeliveryNewsItem{Issue: newsTested, Audience: record.AudienceHolder, Step: record.DesignStepSpec, Artifact: "artifact-spec", To: 5,
+	attached := record.DeliveryNewsItem{Issue: newsRoot, Audience: record.AudienceArchitect, Step: record.DesignStepSpec, Artifact: "artifact-spec", To: 5,
 		Generation: 1, TreeGeneration: 1,
 		HistoryUnread: &record.DeliveryHistoryUnread{Reason: reason, ReadAt: time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)}}
-	tester := record.DeliveryNews{Task: testerText, Items: []record.DeliveryNewsItem{attached}}
-	unreadWords := "The version your phase last took could not be read: " + strconv.Quote(reason) + "."
+	owner := record.DeliveryNews{Task: ownerText, Items: []record.DeliveryNewsItem{attached}}
+	unreadWords := strconv.Quote(reason)
 
 	// A reconcile of the tree is queued, and the record holds no unread row: a start would attach
 	// nothing, but the delivery carries the item as it was attached.
 	r.inTx(func(tx pgx.Tx) error { return record.QueueDesignNews(r.ctx, r.records, tx, newsRoot, time.Now()) })
-	task, carried := r.send(newsTested, claim.RoleTester, tester)
-	if !strings.HasPrefix(task, testerText+"\n\n") || !strings.Contains(task, "version 5, since a version the daemon could not read") ||
+	task, carried := r.send(newsRoot, claim.RoleArchitect, owner)
+	if !strings.HasPrefix(task, ownerText+"\n\n") || !strings.Contains(task, "version 5, since a version the daemon could not read") ||
 		!strings.Contains(task, unreadWords) {
 		t.Fatalf("the re-sent task with a reconcile pending = %q, want the unread history it carries, with its reason", task)
 	}
@@ -326,9 +318,9 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 
 	// The reconcile reads the history: the told row takes version 4, whose pair is not recorded yet.
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
+		return r.records.FillTold(r.ctx, tx, newsRoot, record.AudienceArchitect, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
-	task, carried = r.send(newsTested, claim.RoleTester, tester)
+	task, carried = r.send(newsRoot, claim.RoleArchitect, owner)
 	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {
 		t.Fatalf("the re-sent task with the pair from version 4 not recorded = %q, want the unread history it carries", task)
 	}
@@ -344,12 +336,12 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 5}, State: record.DesignChangesRead,
 			Sections: []record.SectionChange{{Heading: "Rollout", Change: "added"}}, ReadAt: time.Now()})
 	})
-	task, carried = r.send(newsTested, claim.RoleTester, *carried)
-	if !strings.Contains(task, "version 5, since version 4, which your phase last took") || !strings.Contains(task, `"Rollout" added`) ||
+	task, carried = r.send(newsRoot, claim.RoleArchitect, *carried)
+	if !strings.Contains(task, "version 5, since version 4, which you last took") || !strings.Contains(task, `"Rollout" added`) ||
 		strings.Contains(task, "could not be read") {
 		t.Fatalf("the re-sent task with the pair from version 4 recorded = %q, want that pair told and no word of the unread history", task)
 	}
-	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{newsItem(newsTested, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 4, 5)}) {
+	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{newsItem(newsRoot, record.AudienceArchitect, record.DesignStepSpec, "artifact-spec", 4, 5)}) {
 		t.Fatalf("the re-sent task carries %+v, want the item from version 4 with no unread history", carried)
 	}
 }
@@ -368,12 +360,12 @@ func TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend(t *te
 	task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, summary)
 
 	for _, want := range []string{
-		ownText + "\n\nA person approved a new version of the design of LEGION-500. What changed",
+		ownText + "\n\nThe approved design of LEGION-500 has a new version. What changed",
 		"version 5, since version 3, which you last took",
 		"- LEGION-500, in implementing: owed version 5 of the spec document, since version 3, which its phase last took; " +
 			"the next start of its implementer carries it.",
-		"- LEGION-501, in reviewing: told nothing: only the root's checks changed",
-		"- LEGION-502, in testing: owed news of the approved design; the next start of its tester carries it.",
+		"- LEGION-501, in reviewing: told nothing: no recorded change",
+		"- LEGION-502, in testing: told nothing: no recorded change",
 		"- LEGION-503, in admitted: told nothing: it has not started",
 	} {
 		if !strings.Contains(task, want) {
@@ -455,11 +447,7 @@ func TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTh
 		Unchanged: true, ReadAt: time.Now()})
 }
 
-// summaryOfAMemberOwedNoWork records changes, a pair from version 4 to 5 that changes nothing of
-// the work (record.DesignChanges.WorkUnchanged), and reads the tester's line of the root
-// architect's summary twice: owed no opening, it is told nothing in words true of either such pair;
-// owed the opening, it is owed the version and its next start carries it, and the summary names
-// the pair with no change list, empty or not.
+// A pending historical opening changes the holder's delivery, not which work was affected.
 func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 	t.Helper()
 	r := newNewsRig(t)
@@ -487,12 +475,8 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		return r.records.SettleOpening(r.ctx, tx, newsTested, record.AudienceHolder, "", true)
 	})
 	task, _ = r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-	if got, want := line(task), tested+"owed version 5 of the spec document, since version 4, which its phase last took; "+
-		"the next start of its tester carries it."; got != want {
-		t.Fatalf("the tester's line, owed the opening = %q, want %q", got, want)
-	}
-	if pair := "- The spec document (artifact-spec): version 5, since version 4. "; !strings.Contains(task, pair) || strings.Contains(task, "Dispatch named no") {
-		t.Fatalf("summary = %q, want the pair from version 4 named as %q with no change list", task, pair)
+	if got := line(task); !strings.Contains(got, "the next start of its tester carries it") || strings.Contains(got, "owed version") {
+		t.Fatalf("the tester's line = %q, want the pending opening carried by its next start, with no changed requirement", got)
 	}
 }
 
@@ -502,34 +486,16 @@ func rootSummary() record.DeliveryNews {
 		Items: []record.DeliveryNewsItem{newsItem(newsRoot, record.AudienceArchitect, record.DesignStepSpec, "artifact-spec", 3, 5)}}
 }
 
-// A summary sent after a later version closed the gate again still tells the architect the
-// approval it names, which stands below the new version, but no member it was owed to is told
-// anything while the gate is closed, and no start will tell it: each such member is told nothing
-// yet, and why, and no line says a task or a start carries its news.
-func TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNothingYet(t *testing.T) {
+func TestTheRootArchitectsSummaryDoesNotTellWorkersAboutADraft(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
 	r.gate(record.DesignStepSpec, "artifact-spec", 6, 5)
 
 	task, carried := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 
-	const nothingYet = "told nothing yet: the gate closed again before this was sent; what it is owed goes once a person approves " +
-		"the version now with its reviewer."
-	for _, want := range []string{
-		"version 5, since version 3, which you last took",
-		"- LEGION-500, in implementing: " + nothingYet,
-		"- LEGION-502, in testing: " + nothingYet,
-		"- LEGION-501, in reviewing: told nothing: only the root's checks changed",
-		"- LEGION-503, in admitted: told nothing: it has not started",
-	} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("summary = %q, want it to say %q", task, want)
-		}
-	}
-	for _, never := range []string{"the next start of", "a task tells"} {
-		if strings.Contains(task, never) {
-			t.Fatalf("summary = %q, want no member said to be told by %q while the gate is closed", task, never)
-		}
+	if !strings.Contains(task, "version 5, since version 3, which you last took") ||
+		strings.Contains(task, "version 6") || strings.Contains(task, "gate closed") {
+		t.Fatalf("summary = %q, want the last approval and no word of the draft", task)
 	}
 	if carried == nil || len(carried.Items) != 1 {
 		t.Fatalf("the summary still carries %+v, want its one standing item", carried)

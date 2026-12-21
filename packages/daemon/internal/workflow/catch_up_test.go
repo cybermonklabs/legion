@@ -26,9 +26,6 @@ import (
 // turn, or a fresh agent whose workspace was lost, and neither was woken. A ready is one fact per
 // launch, so the boot's replay of one already applied tells nothing more. A catch-up the launch
 // before never had delivered is dropped, so the new agent is given one catch-up, the current one.
-// The notice states each design-gate step the root must hold open, whether a person must approve
-// it, and that nothing has registered it yet, so the architect knows what to register and
-// whether to ask for approval.
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -42,17 +39,9 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 			pool := migratedPool(t)
 			seedAdmittedTree(t, pool, 1)
 			engine := testEngine(tc.policy, nil)
-			// The reason is worded for a relaunch mid-tree as much as for the first launch: an
-			// architect told to start over would edit its spec, and a new version closes its gate.
-			// Nothing has registered the tree's gate, so the one step it must hold open is
-			// unregistered; a deployment on `off` gates that step for no person.
-			gates := "spec(gated=true,unregistered=true)"
-			if tc.policy == config.DesignGateOff {
-				gates = "spec(gated=false,unregistered=true)"
-			}
 			told := func(generation, launch int) string {
-				return fmt.Sprintf("gen=%d launch=%d gates=%s issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
-					generation, launch, gates, generation)
+				return fmt.Sprintf("gen=%d launch=%d gates= issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
+					generation, launch, generation)
 			}
 
 			claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
@@ -85,10 +74,8 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	}
 }
 
-// A root a hand-over created at this generation is said to be handed over in its architect's
-// catch-up, whatever the phase, so the architect resumes rather than decomposing the tree anew; it
-// is said to be carried as well when its old root's gate came with it, so the architect registers
-// no spec. The same root at a later generation (closed and reopened) is a root like any other.
+// The hand-over remains visible so the architect resumes its tree. The old gate carry does
+// not describe the current work, and an earlier generation's hand-over no longer applies.
 func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Planning, phase.Reviewing, phase.Accepting} {
@@ -104,8 +91,8 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 				}
 				engine := testEngine(config.DesignGateRootIssues, nil)
 				claimReady(t, pool, engine, root.Key, claim.RoleArchitect, 1)
-				if got := lastCatchUp(t, pool); !got.HandedOver || got.Carried != gateCarried {
-					t.Fatalf("handed-over root in %s: catch-up says handed over %t, carried %t; want true, %t", at, got.HandedOver, got.Carried, gateCarried)
+				if got := lastCatchUp(t, pool); !got.HandedOver || got.Carried {
+					t.Fatalf("handed-over root in %s: catch-up says handed over %t, carried %t; want only the hand-over", at, got.HandedOver, got.Carried)
 				}
 				if _, err := pool.Exec(t.Context(), "delete from outbox"); err != nil {
 					t.Fatal(err)
@@ -302,7 +289,7 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"}, tc.child)
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
-			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)
+			want := fmt.Sprintf("gen=1 launch=1 gates= issues=LEGION-1,LEGION-2 reason=%s", tc.want)
 			if len(got) != 1 || got[0] != want {
 				t.Fatalf("catch-ups %v; want [%s]", got, want)
 			}
@@ -310,35 +297,34 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 	}
 }
 
-// A Verification document its architect registered as criteria beside a deployment of spec alone
-// holds the tree as the spec does, so the catch-up states it as a step of its own, after the
-// spec and gated as the spec is. A root that registered none is told the spec alone, as before.
-func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T) {
+func TestACatchUpKeepsTheApprovedVersionWithoutReportingLegacyGateState(t *testing.T) {
 	t.Parallel()
-	spec := record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-1", Version: 4, Approved: 4, Open: true}
-	for _, tc := range []struct {
-		name     string
-		criteria bool
-		want     []record.CatchUpGate
-	}{
-		{name: "a criteria row registered", criteria: true, want: []record.CatchUpGate{spec,
-			{Step: record.DesignStepCriteria, Gated: true, Artifact: "artifact-1-verification", Version: 2}}},
-		{name: "no criteria row", want: []record.CatchUpGate{spec}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAdmittedTree(t, pool, 1)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-				LatestVersion: 4, ApprovedVersion: new(4)})
-			if tc.criteria {
-				seedGate(t, pool, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepCriteria, ArtifactID: "artifact-1-verification",
-					LatestVersion: 2})
-			}
-			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-1", claim.RoleArchitect, 1)
-			if got := lastCatchUp(t, pool).Gates; fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Fatalf("the catch-up states %#v, want %#v", got, tc.want)
-			}
-		})
+	pool := migratedPool(t)
+	root := seedAdmittedTree(t, pool, 1)
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+		LatestVersion: 5, ApprovedVersion: new(4), ApprovedMark: record.EventMark{Seq: 3}})
+	seedGate(t, pool, record.DesignGate{Issue: root.Key, Step: record.DesignStepCriteria, ArtifactID: "artifact-1-verification",
+		LatestVersion: 2})
+
+	var state record.CatchUpTree
+	var reason string
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		var err error
+		state, reason, err = TreeCatchUp(t.Context(), tx, record.NewStore(), config.DesignGateRootIssues.Steps(), root)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Gates) != 0 || state.Carried {
+		t.Errorf("the current catch-up reports legacy gate status: %+v", state)
+	}
+	if !strings.Contains(reason, `Previously approved primary document "artifact-1", version 4.`) {
+		t.Errorf("the catch-up lost the earlier approval: %q", reason)
+	}
+	for _, unwanted := range []string{"version 5", "artifact-1-verification", "register"} {
+		if strings.Contains(reason, unwanted) {
+			t.Errorf("the catch-up reports %q as current: %q", unwanted, reason)
+		}
 	}
 }
 

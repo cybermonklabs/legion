@@ -72,33 +72,13 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 	return request
 }
 
-// continueChange is readmit's continuation mode (D17, "The path of a request"): the issue stays the
-// root of its tree, or becomes a root of its own where it is a child that leaves its tree, and its
-// next change starts there (workflow's StartRequestedChange), which raises its own generation once
-// and keeps its design gate.
-//
-// A root ends its linger and the generation that ended, as readmit does (endTreeGeneration). A
-// child already handed stays its own root. The members are owed their return (OweMembers), which
-// the promotion or the pass that finds the tree running makes. It writes no generation of its own
-// and keeps no stale approval, since the gate stays, and it calls no StartHandout, no
-// RestartCaughtUp and no ClearTreeGeneration. The change waits in the admission line at admitted,
-// and its promotion starts the root's architect (workflow's startArchitect): it resumes a standing
-// run whose task the architect has not taken, and otherwise starts it with the request's task. The
-// next-change notice tells a live one.
-//
-// A child that leaves its tree keeps its Dispatch parent and leaves its tree through the steps an
-// orphan's re-admission takes: leaveTree, carryLeftTree and carryGateTo. Its new tree takes the old
-// root's design gate by the carry's copy (carriedGate), its tree's run starts at the change's
-// generation, and its hand-over row names that generation. The old tree, its root and its other
-// members are untouched. Where the change's one guard starts nothing (workflow's StartNextChange),
-// no generation stands to take the gate, so nothing is carried.
+// continueChange begins requested work after a merge. A child that leaves a tree carries
+// its own work and experiments, not the old tree's approval of a different document.
 func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
-	var gates map[record.DesignStep]record.DesignGate
 	if orphan {
-		var err error
-		if gates, err = a.leaveTree(ctx, tx, &stored, true); err != nil {
+		if err := a.leaveTree(ctx, tx, &stored); err != nil {
 			return err
 		}
 		stored.TakenBack = false
@@ -137,31 +117,17 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 			"generation", started.Generation, "from_tree", oldTree)
 	})
 	if orphan {
-		return a.carryGateTo(ctx, tx, *started, gates)
+		return a.recordHandedOver(ctx, tx, *started)
 	}
 	return nil
 }
 
-// leaveTree takes stored, a member leaving its tree to become a root of its own, out of that tree
-// before its new generation is written: the old tree's suspend of each of its roles is queued
-// (workflow's StopLeftTree), and the outbox decides whether each claim still stands there. The
-// record names the tree it left (record.Issue.HandedOverFrom), so it stays a tree of its own and
-// nothing adopts it back (workflow's RanAsRoot). With carryGate it answers the design gate of the
-// root it leaves, which its new tree takes (carryGateTo). It moves no tree and writes no record:
-// the caller's write does both. readmit and continueChange both leave a tree through it.
-func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Issue, carryGate bool) (map[record.DesignStep]record.DesignGate, error) {
+func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Issue) error {
 	if err := a.engine.StopLeftTree(ctx, tx, *stored); err != nil {
-		return nil, err
+		return err
 	}
 	stored.HandedOverFrom = stored.Tree
-	if !carryGate {
-		return nil, nil
-	}
-	gates, err := a.store.GatesOf(ctx, tx, stored.Tree)
-	if err != nil {
-		return nil, fmt.Errorf("read the gate %s leaves: %w", stored.Key, err)
-	}
-	return gates, nil
+	return nil
 }
 
 // carryLeftTree moves what key, a member that left oldTree, takes into the root of its own it
@@ -196,43 +162,8 @@ func (a *Admission) endTreeGeneration(ctx context.Context, tx pgx.Tx, tree strin
 	return nil
 }
 
-// carryGateTo copies gates, the design gate of the tree root a child leaves (leaveTree), onto
-// root, the child as the root of its own it becomes, and records the hand-over of that generation
-// (record.HandedOverRoot): its architect then reads that a hand-over carried it in, with the gate
-// where one came. An orphan's re-admission with carry (readmit) and a child's next change as a root
-// of its own (continueChange) both call it.
-func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate) error {
-	if len(gates) > 0 {
-		// The pairs root itself holds before the carry: a member of a gated tree holds the copy its
-		// hand-over carried to it, and the carry writes the old root's rows over that.
-		held, err := a.store.GatesOf(ctx, tx, root.Key)
-		if err != nil {
-			return fmt.Errorf("read the gates of %s: %w", root.Key, err)
-		}
-		for _, gate := range gates {
-			carried, err := a.carriedGate(ctx, tx, root.Key, gate)
-			if err != nil {
-				return fmt.Errorf("carry gate to %s: %w", root.Key, err)
-			}
-			if carried == nil {
-				continue
-			}
-			if err := a.store.PutGate(ctx, tx, *carried); err != nil {
-				return fmt.Errorf("carry gate to %s: %w", root.Key, err)
-			}
-		}
-		if err := a.store.BaselineTold(ctx, tx, root.Key, root.Key, a.now()); err != nil {
-			return fmt.Errorf("take the baseline of %s's architect: %w", root.Key, err)
-		}
-		// The carry binds root's steps to the old root's documents, so it moves the pairs of a root
-		// that held none and leaves those of one re-admitted onto the same documents
-		// (record.PublishChangedGates); a carry is the one path that gives an issue a gate without
-		// its architect registering anything, so Dispatch hears of it here or nowhere.
-		if err := record.PublishChangedGates(ctx, a.store, tx, a.engine.GatedSteps(), root.Key, held, a.now()); err != nil {
-			return fmt.Errorf("publish the gates carried to %s: %w", root.Key, err)
-		}
-	}
-	return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation, GateCarried: len(gates) > 0})
+func (a *Admission) recordHandedOver(ctx context.Context, tx pgx.Tx, root record.Issue) error {
+	return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 }
 
 // strandedRequest is a todo observation of a child at done or in verifying whose tree cannot place

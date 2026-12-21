@@ -171,10 +171,7 @@ type source struct {
 	// (supervision.cacheStatuses, sandbox.Runtime.RepositoryCaches); nil under a runtime that keeps
 	// none. State reads it once and hands that read to deployment and to the repositories' view
 	// alike, so the capability row and `repositories` describe one read.
-	caches func() []sandbox.CacheStatus
-	// gatedSteps are the design-gate steps the deployment gates (config.Gates.Steps). Every root
-	// of the state answers the steps its tree is gated on, which these steps and the root's gate
-	// rows make (record.TreeSteps); the empty list gates none.
+	caches     func() []sandbox.CacheStatus
 	gatedSteps []record.DesignStep
 	// experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
 	// whose order every issue's `assignments` ride in; the empty list declares none. It is read
@@ -330,7 +327,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
@@ -506,7 +503,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
-		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
+		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
@@ -636,7 +633,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{
 		Tx: tx, Store: projectRecords{Store: s.records, project: s.project}, Project: s.project,
-		Cap: s.admissionCap, Steps: s.gatedSteps, Claims: claims, Now: now,
+		Cap: s.admissionCap, Claims: claims, Now: now,
 	})
 	if err != nil {
 		return api.State{}, nil, err

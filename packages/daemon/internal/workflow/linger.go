@@ -136,9 +136,6 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 	}
-	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
-		return err
-	}
 	if _, err := e.clearMergeForward(ctx, tx, issue.Key); err != nil {
 		return err
 	}
@@ -168,11 +165,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
-		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
-		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
-		// that ancestor's architect is told, and a step of it that waits on an ancestor's approval
-		// request ends that wait with nobody told, so no approval opens it later (leaveBases).
-		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
+		if err := e.tellRestingLeft(ctx, tx, issue, status); err != nil {
 			return err
 		}
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
@@ -426,15 +419,8 @@ func leaveState(w Walk, status string) record.TaskState {
 	return record.TaskLeft
 }
 
-// endTaskWithLeave writes issue out of the workflow at status: each task of its run ends where it
-// stands, in the state its leave gives it (endTasks), which writes the issue's own state done
-// from its tasks, and its wait on a person and the start it held while it waited on its children
-// (record.Issue.ChildrenWait) are cleared, in the caller's transaction (WriteIssue, where the
-// issue stands where its tasks and its own state put it: done), whatever the plan's count of
-// tasks. Every leave ends its tasks here: a child's (leave), a root's that begins its linger
-// (beginLinger) and a waiting root's while the operator runs a tree under its key
-// (leaveUnderOperator). issue is the caller's record, which it writes with any field it set, and
-// which stands as written after: the issue itself, read for none of its tasks.
+// The status selects how unfinished tasks end. Admission records the Dispatch
+// observation; a workflow-originated close supplies its own status.
 func (e *Engine) endTaskWithLeave(ctx context.Context, tx pgx.Tx, issue *record.Issue, status string) error {
 	if err := e.endTasks(ctx, tx, issue, phase.Done, status); err != nil {
 		return err

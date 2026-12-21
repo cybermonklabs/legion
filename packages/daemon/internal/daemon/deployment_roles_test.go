@@ -580,19 +580,15 @@ func (r *deploymentRolesRig) givePlan(steps ...string) {
 	}
 }
 
-// openGate approves the spec, reports the completed design, and returns the first phase.
+// openGate approves the spec, completes the design as the owner and returns the first phase.
 func (r *deploymentRolesRig) openGate() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
+	r.approveVerification(r.key)
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, ArtifactID: spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
-	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
+	r.d.completeIssueDesign(r.key, r.worker(claim.RoleArchitect).grant())
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to start its first phase", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})

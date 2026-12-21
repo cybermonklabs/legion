@@ -23,16 +23,8 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
-// A child's architect leaves the workflow with its child and comes back with it. The architect
-// above the child writes backlog on it in Dispatch, and the daemon takes that write's event, whose
-// actor is that architect's session, as it takes a person's move: the child leaves the workflow,
-// which suspends every claim of the child (the workflow's leave), the child's architect's among
-// them. The claim stays the child's, suspended by the daemon with the session its agent
-// registered, and its process is stopped once. The rerun_child of the architect above (its own
-// write of todo on the child in backlog) starts the child's first phase again, and that start
-// resumes the child's architect's claim in its session: the runtime is asked to resume the
-// process from the session file the claim recorded, and no fresh one is spawned. Its ready tells
-// it the child at the generation the rerun opened.
+// Parking can stop the architect even before it reports a design. Rerunning
+// the child must resume that same session for the new generation's design.
 func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -74,8 +66,8 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	rig.written("rerun", childAt("todo", 4))
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
-	if child.Phase != phase.Planning || child.Generation <= started.Generation {
-		t.Fatalf("the rerun child = %s at generation %d, want planning at a generation past %d", child.Phase, child.Generation, started.Generation)
+	if child.Phase != phase.Admitted || child.Generation <= started.Generation || child.WorkStart != nil {
+		t.Fatalf("the rerun child = %+v, want it admitted with no design report at a generation past %d", child, started.Generation)
 	}
 	if again := rig.machine(doorChild, claim.RoleArchitect); again != machine {
 		t.Fatal("the rerun made the child's architect a new claim, want the claim the backlog suspended")
@@ -94,5 +86,9 @@ func TestAChildsArchitectIsSuspendedByTheOwnersBacklogAndItsRerunResumesItsSessi
 	told := rig.noticesTo(doorChild)
 	if len(told) < 2 || told[len(told)-1].Kind != "catch-up" || told[len(told)-1].CatchUp.Generation != child.Generation {
 		t.Fatalf("the child's architect was published %+v, want its resumed launch's catch-up at generation %d last", told, child.Generation)
+	}
+	rig.reportDesign(doorChild)
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning || got.Generation != child.Generation {
+		t.Fatalf("the architect's new report left the child at %+v, want planning at generation %d", got, child.Generation)
 	}
 }

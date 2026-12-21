@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -68,7 +69,7 @@ func seedLegacyWorkStart(t *testing.T, pool *pgxpool.Pool, keys ...string) {
 
 func TestAdmissionStartsWorkOnlyAfterTheIssuesOwnerCompletesDesign(t *testing.T) {
 	t.Parallel()
-	const root, child, other = "LEGION-100", "LEGION-101", "LEGION-200"
+	const root, child, other, spec = "LEGION-100", "LEGION-101", "LEGION-200", "root-spec"
 	pool := migratedPool(t)
 	a := quiet(t, 3)
 	apply(t, pool, a, "root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 1,
@@ -78,22 +79,32 @@ func TestAdmissionStartsWorkOnlyAfterTheIssuesOwnerCompletesDesign(t *testing.T)
 
 	applyOwnersCall(t, pool, a, "root-plan", intake.PlanGiven{Issue: root, Generation: 1, GivenBy: architectClaim(t, root),
 		Plan: plan.Plan{ArtifactID: "root-plan", Version: 1, Tasks: []plan.Task{{ID: "a", Text: "Build the widget.", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}}}})
-	applyFact(t, pool, a, "root-approved-gate", intake.GateRegistered{Issue: root, ArtifactID: "root-spec", Version: 1,
-		ApprovedVersion: 1, ApprovedMark: record.EventMark{Seq: 2, At: reviewedAt}, ReviewedBy: alice})
+	view := &dispatch.Issue{Key: root, Project: testProject, Status: "in_progress", PrimaryArtifactID: spec}
+	applyFact(t, pool, a, "root-approved-spec", intake.DispatchArtifact{Key: root, Issue: view, ArtifactID: spec,
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 2, At: reviewedAt}, Actor: alice})
+	applyFact(t, pool, a, "root-draft-spec", intake.DispatchArtifact{Key: root, Issue: view, ArtifactID: spec,
+		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: seqMark(3)})
+	inTx(t, pool, func(tx pgx.Tx) {
+		if approved, _, err := record.NewStore().DesignApproved(t.Context(), tx, root, spec, ""); err != nil || !approved {
+			t.Fatalf("root spec approval after the draft = %t, %v; want the recorded approval retained", approved, err)
+		}
+	})
 	if got := issue(t, pool, root); got.Phase != phase.Admitted || got.WorkStart != nil {
-		t.Fatalf("root with its plan and approved gate registered = %s with receipt %v; want admitted without a receipt", got.Phase, got.WorkStart)
+		t.Fatalf("root with an owner plan, an approval and a later draft = %s with receipt %v; want admitted without a receipt", got.Phase, got.WorkStart)
 	}
 	if starts := startsOf(t, pool, root); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
-		t.Fatalf("root starts after registration = %+v; want the original architect and no worker start", starts)
+		t.Fatalf("root starts after the approval and draft = %+v; want the original architect and no worker start", starts)
 	}
 
-	releaseChild(t, pool, a, "release-child", child, root, 3)
+	applyMirrored(t, pool, a, "release-child", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
+		Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: child}, a.engine)
 	if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Admitted || got.WorkStart != nil {
 		t.Fatalf("child before design completion = %s in %s with receipt %v; want admitted in %s without a receipt", got.Phase, got.Tree, got.WorkStart, root)
 	}
 	if got := startsOf(t, pool, child); len(got) != 1 || got[0].role != claim.RoleArchitect || got[0].needsSlot {
 		t.Fatalf("child starts before design completion = %+v; want only its own architect, with no worker slot requirement", got)
 	}
+	assertRowHolders(t, pool, root, other)
 
 	completion := designCompletion(t, testProject, child, 1)
 	wrongOwner := completion

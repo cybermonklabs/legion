@@ -106,7 +106,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 }
 
 // runningTree records the tree the cases move out and back as it runs before the move: its root
-// holds the cap's one slot at admitted with its design gate opened, LEGION-750 waits in the
+// holds the cap's one slot at admitted, LEGION-750 waits in the
 // line behind it, and its members stand mid-phase, one implementing, one merging, one in accepting
 // whose own architect and implementer have run, and one a person reopened at done. Their claims
 // are suspended by the daemon, as the suspends the tree's close queues leave them. With cleaned
@@ -116,7 +116,6 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) {
 		root.Title, root.DispatchStatus, root.LastDispatchSeq = "root", "in_progress", 1
 	})
-	openRootGate(t, pool)
 	seedWaiting(t, pool, rmActive, "A")
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
@@ -132,25 +131,15 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	}
 }
 
-// openRootGate records the root's spec approved at version 3 and its gate opened at every step.
-func openRootGate(t *testing.T, pool *pgxpool.Pool) {
+func seedReadmittedRootWorkStart(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedGate(t, pool, record.DesignGate{Issue: rmRoot, ArtifactID: "artifact-300", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
+	seedWorkStart(t, pool, rmRoot, issue(t, pool, rmRoot).Generation, fixedNow)
 }
 
-// registerApprovedSpec starts the root's architect and applies its register_gate of the spec a
-// person already approved, which opens the gate at once (the workflow's gateRegistered). The start
-// is the operator's retry of the architect's claim that INFRA's controller made on 2026-11-23 while
-// the roots waited in the line (the API's operator route, which the fact here does not pass
-// through): the claim stands ready at the root's new generation when its architect registers.
-func registerApprovedSpec(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
+func completeReadmittedRootDesign(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	putClaimRow(t, pool, rmRoot, rmRoot, "", claim.RoleArchitect, 2, "ready")
-	if states := claimStates(t, pool); states[string(architectToken(t, rmRoot))] != "ready" {
-		t.Fatalf("the claims = %v, want %s's architect started before it registers its spec", states, rmRoot)
-	}
-	applyFact(t, pool, admission, id, intake.GateRegistered{Issue: rmRoot, ArtifactID: "artifact-300", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
+	seedReadmittedRootWorkStart(t, pool)
+	tick(t, pool, admission, "root-design-completed")
 }
 
 // promoteRoot frees LEGION-750's slot, which promotes the waiting root.
@@ -254,11 +243,9 @@ func assertMembersBack(t *testing.T, pool *pgxpool.Pool, admission *Admission, l
 	assertNoMemberUnclassified(t, pool, admission, lines, "tick-members-back", rmMembers...)
 }
 
-// INFRA-5471, case 1: a re-admitted root whose architect registers the spec a person already
-// approved before any promotion stops being a queued root at that registration, and its members
-// come back then, in the registration's own fact and with no daemon restart. A later pass starts
-// none of them again. On 2026-11-23 INFRA-3118's members waited from 18:30:41Z to 20:33:51Z.
-func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
+// A current work-start receipt in an open lifecycle can make a re-admitted tree run
+// before a slot becomes available. Its members must return once in that pass.
+func TestReadmittedMembersComeBackWhenCurrentWorkStartPrecedesPromotion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, lines := readmittedAdmission(t, 1)
@@ -269,9 +256,9 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 		}
 	}
 
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	completeReadmittedRootDesign(t, pool, admission)
 	if holdsSlot(t, pool, rmRoot) {
-		t.Fatalf("the slots = %#v, want %s still on none: the registration promotes nothing", slots(t, pool), rmRoot)
+		t.Fatalf("the slots = %#v, want %s still waiting for a slot", slots(t, pool), rmRoot)
 	}
 	assertMembersBack(t, pool, admission, lines)
 
@@ -279,13 +266,11 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	applyFact(t, pool, admission, "tick-1", intake.ControllerTick{})
 	applyFact(t, pool, admission, "tick-2", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after two more passes = %#v, want them as the registration left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after two more passes = %#v, want %#v: they return once per generation", got, before)
 	}
 }
 
-// INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
-// brings the members back as it always has, and the registration after it starts none of them
-// again. It passes before and after the change.
+// Promotion can also return the members before the owner records work start.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -296,19 +281,15 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	completeReadmittedRootDesign(t, pool, admission)
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after work start = %#v, want %#v: promotion already returned them", got, before)
 	}
 }
 
-// INFRA-5471, case 3: a root re-admitted after its tree's linger ended and the cleanup was
-// reserved has no open tree to run its members in. The registration of its approved spec leaves
-// it a queued root, so it keeps its place in the line; nothing of the tree starts, the released
-// child at admitted is offered no phase, and no member reads unclassified or at_work while it
-// waits. Once the cleanup has confirmed, the promotion opens the tree's next epoch and brings the
-// members back.
+// Work start does not reopen a lifecycle reserved for cleanup. Promotion returns the
+// members only after cleanup confirms and the new epoch opens.
 func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -321,23 +302,23 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_token = 'member-start-lane', lease_until = now() + interval '1 hour'
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, rmImplementing); err != nil {
-			t.Fatalf("keep the member's start leased through the closed tree's registration: %v", err)
+			t.Fatalf("keep the member's start leased through work start: %v", err)
 		}
 	})
 	before := membersStarted(t, pool)
 
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	completeReadmittedRootDesign(t, pool, admission)
 	line := waitingLine(t, pool, testProject, nil)
 	if !slices.Contains(line, rmRoot) {
-		t.Fatalf("the waiting line after the registration = %v, want %s still waiting in it for the promotion that opens its tree", line, rmRoot)
+		t.Fatalf("the waiting line after work start = %v, want %s waiting for promotion to open its tree", line, rmRoot)
 	}
 	for _, key := range []string{rmImplementing, rmAdmitted} {
 		if slices.Contains(line, key) {
-			t.Fatalf("the waiting line after the registration = %v, want %s offered no place before its root's promotion", line, key)
+			t.Fatalf("the waiting line after work start = %v, want no entry for %s before its root's promotion", line, key)
 		}
 	}
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the re-admission left them, %#v: nothing starts before the promotion", got, before)
+		t.Fatalf("the members after work start = %#v, want %#v: nothing starts before promotion", got, before)
 	}
 	if starts := memberStarts(t, pool, rmAdmitted); len(starts) != 0 {
 		t.Fatalf("the starts of the released %s before its root's promotion = %+v, want none", rmAdmitted, starts)
@@ -389,7 +370,7 @@ func TestReadmittedMembersOfATreePromotedBeforeTheChangeStartNothing(t *testing.
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rmRoot, "B", phase.Admitted, func(root *record.Issue) { root.Generation = 2 })
-	openRootGate(t, pool)
+	seedReadmittedRootWorkStart(t, pool)
 	midPhaseChild(t, pool, rmRoot, rmImplementing, phase.Implementing, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmMerging, phase.Merging, "in_progress")
 	midPhaseChild(t, pool, rmRoot, rmAccepting, phase.Accepting, "needs_review")
@@ -423,7 +404,7 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 		t.Fatalf("the root after its label came off = %#v, want it in todo with no label and its members still owed their return", got)
 	}
 
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	completeReadmittedRootDesign(t, pool, admission)
 	for _, key := range rmMembers {
 		if starts := memberStarts(t, pool, key); len(starts) != 0 {
 			t.Fatalf("the starts of %s while its root's label is off = %+v, want none", key, starts)
@@ -442,9 +423,8 @@ func TestReadmittedMembersOfARootWhoseLabelIsOffWaitForTheLabel(t *testing.T) {
 }
 
 // The return is the promotion's, and it waits for what the promotion waits for: a root the
-// Dispatch consumer's pending Reconcile summary still holds may miss what Dispatch holds, so the
-// pass that sees its gate open brings nothing back, and the pass after the consumer reaches that
-// summary's position brings the members back.
+// Dispatch consumer's reconciliation hold may miss what Dispatch holds. A recorded work start
+// returns the members only after the consumer has reached the captured position.
 func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -458,12 +438,15 @@ func TestReadmittedMembersOfARootTheConsumerStillHoldsWaitForTheRelease(t *testi
 	}
 
 	before := membersStarted(t, pool)
-	registerApprovedSpec(t, pool, admission, "root-gate")
+	completeReadmittedRootDesign(t, pool, admission)
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the members while the consumer holds their root = %#v, want them as the re-admission left them, %#v", got, before)
 	}
 	if got := issue(t, pool, rmRoot); !got.MembersOwed {
 		t.Fatalf("the held %s = %#v, want its members still owed their return", rmRoot, got)
+	}
+	if held := heldReasons(t, pool, admission); held[rmImplementing] != record.HeldTreeClosed {
+		t.Fatalf("the member whose return is owed is held for %q, want %q until its tree's consumer hold clears", held[rmImplementing], record.HeldTreeClosed)
 	}
 
 	applyFact(t, pool, admission, "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10})
@@ -516,10 +499,10 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
 			}
 
-			openRootGate(t, pool)
+			seedReadmittedRootWorkStart(t, pool)
 			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
+				t.Fatalf("the members after work start = %#v, want %#v: the earlier promotion already returned them", got, before)
 			}
 			if got := issue(t, pool, rmRoot); got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)
@@ -618,7 +601,7 @@ func TestReadmittedMembersOfARootMovedOutAndBackDuringAPauseComeBackAfterTheResu
 					t.Fatalf("after the resume %s holds a slot or stands outside the line (%v, slots %#v), want it waiting behind %s",
 						rmRoot, waitingLine(t, pool, testProject, nil), slots(t, pool), rmActive)
 				}
-				registerApprovedSpec(t, pool, admission, "root-gate")
+				completeReadmittedRootDesign(t, pool, admission)
 			},
 		},
 		{

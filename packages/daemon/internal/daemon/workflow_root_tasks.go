@@ -63,37 +63,9 @@ import (
 // start queued. A held task a daemon of an earlier release queued carries no such mark, and is
 // sent as the text it holds.
 //
-// Every kept decision and kept approval the task still names is asked again at this send, against
-// the gates as the record holds them now (workflow.SupersedingApproval): one that is no longer the
-// person's word — a changes request a later approval answered, or an approval a later approval
-// replaced or a later changes request cleared — would tell or ask them what they have since
-// decided otherwise, so the sentence is dropped (workflow.KeptDecisionsTask), and the row of such a
-// decision is deleted in the same write (workflow.ForgetSuperseded). A kept approval the step's
-// gate holds while the step stands open is dropped and its row deleted the same way, whichever
-// approval opened the step: the person's own, or an ancestor's, beside which the gate keeps the
-// person's apart (record.DesignGate.KeptPerson). Nothing is owed for an approval the gate held
-// while the step stood open, so no later send asks the architect to request approval again.
-//
-// A kept approval that the told standing alone withholds (workflow.KeptApprovalWithheld: it still
-// stands and the step's gate does not stand open, but the step was told open and a newer version
-// owes its digest) is dropped from the task as well, and nothing has ended its row: no later
-// decision superseded it, and workflow.ForgetSuperseded forgot nothing. So the same write clears
-// this delivery's hold on that row (record.Store.ReleaseHeldApproval), which leaves it KEPT, as a
-// start or a ready that composes in that window leaves it (workflow.ParkedDecisionTask). The
-// delivery's confirmation deletes every row the delivery holds, so it then deletes no row whose
-// approval this task did not name, and once the owed digest reports the approval not current and
-// the step is told closed, the next start or ready names it at the version the gate records
-// then. No catch-up is written for it: it is owed to this tree still, and a catch-up composed in
-// the window would withhold it as this send does. A kept approval that no longer stands is
-// dropped while this delivery keeps its hold on that row, which the confirmation deletes.
-//
-// What stays is written again from the gates as they stand at this send
-// (workflow.KeptDecisionsTask), and the task is rewritten wherever the held task does not carry
-// that text as this send writes it, not only where an item was dropped: the kept approval's
-// sentence names as the latest version the higher of the pair's and the one the step's gate
-// records now, so a task held while a newer version was written names that version when it is
-// sent, where the step is told closed then. A task that carries the text as this send writes it,
-// and drops nothing, is answered with the bytes it holds.
+// Recheck the decisions at send time because an approval can replace a
+// changes request while the delivery waits. A legacy approval receipt can
+// also pick up a later draft version from its gate.
 func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error) {
 	if len(d.Resume) > 0 {
 		task, err := w.resumeTaskNow(ctx, c, d)
@@ -140,7 +112,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 		// A pair a task of an earlier release kept of its `decisions` step names a document no step
 		// of this release records, so the rewrite names no approval, as the record's read of the pair
 		// leaves it (record.Store.UnclaimedKept).
-		// kept for one release: design-gate-rows
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
 		}
@@ -168,19 +139,11 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			}
 			stays.Decisions = append(stays.Decisions, mark)
 		}
-		gates, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
+		gates, filtered, err := workflow.ForgetSuperseded(ctx, tx, w.records, w.gatedSteps, c.Tree, stays)
 		if err != nil {
 			return err
 		}
-		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		// The told standing alone withholds the kept approval from this send, and nothing has ended
-		// its row, so this delivery lets go of it: held on, the confirmation would delete a row
-		// whose approval the task sent did not name.
-		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
-			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
-				return err
-			}
-		}
+		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, filtered)
 		narrowed = len(stays.Decisions) != len(named.Decisions) || stays.KeptApproval != named.KeptApproval ||
 			!strings.Contains(d.Task, decided)
 		if narrowed {
@@ -260,13 +223,7 @@ func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d
 	return w.designNews(ctx, c, narrowed)
 }
 
-// resumeTaskNow is the resume task delivery d carries the wait of (supervise.Delivery.Resume),
-// written from the record as it stands now: the root's gates and its ask mirror rows, read in one
-// transaction, rendered by the one rule (workflow.ResumeAwaitedRootTask), which asks of every
-// review it names, a changes request or an approval, whether it is still the person's word
-// (workflow.SupersedingApproval), and of every approval request whether the gate's approval
-// answered it. A read that fails returns its error, as the kept-decisions answer above does: the
-// machine sends nothing then, and the next trigger asks again.
+// resumeTaskNow describes the recorded answer and the questions still open.
 func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
 	var waiting record.Awaiting
 	if err := json.Unmarshal(d.Resume, &waiting); err != nil {
@@ -275,10 +232,10 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	var task string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting, w.gatedSteps)
+		task, err = workflow.ResumeAwaitedRootTask(ctx, tx, w.records, c.Tree, waiting)
 		return err
 	}); err != nil {
-		return "", fmt.Errorf("read how the gate of %s stands for its resume task: %w", c.Tree, err)
+		return "", fmt.Errorf("read the questions of %s for its resume task: %w", c.Tree, err)
 	}
 	return task, nil
 }

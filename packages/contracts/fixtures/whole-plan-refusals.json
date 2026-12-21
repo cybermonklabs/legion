@@ -1,5 +1,5 @@
 {
-  "description": "Plans as Legion's daemon reads them, each with the cause for which plan.FromBlocks (packages/daemon/internal/plan/blocks.go) refuses it whole, or null for a plan it takes. Each plan is its typed blocks in document order, each with its id, its type and its steps and parent attributes where it names them, read against document. TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to each plan's answer.",
+  "description": "Plans as Legion's daemon reads them, each with the cause for which plan.FromBlocks (packages/daemon/internal/plan/blocks.go) refuses it whole, or null for a plan it takes. Each plan is its typed blocks in document order, each with its id, its type and any steps, parent, serves or owner attributes, read against document. TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to each plan's answer.",
   "document": "dispatch://DEMO-21/artifact/plan-md",
   "plans": [
     {
@@ -417,6 +417,68 @@
         { "id": "a", "type": "plan_task", "steps": "Bad" }
       ],
       "refused": "task-id-form"
+    },
+    {
+      "name": "a task cites version zero after a valid requirement",
+      "blocks": [
+        {
+          "id": "build",
+          "type": "plan_task",
+          "steps": "implementer reviewer",
+          "serves": "dispatch://DEMO-21/spec#b-r1 dispatch://DEMO-21/artifact/requirements-md#b-r%5F2@v0"
+        }
+      ],
+      "refused": "malformed-serves"
+    },
+    {
+      "name": "a task cites an unpinned spec requirement and a pinned document requirement",
+      "blocks": [
+        {
+          "id": "build",
+          "type": "plan_task",
+          "steps": "implementer reviewer",
+          "serves": "dispatch://DEMO-21/spec#b-r1 dispatch://DEMO-21/artifact/requirements-md#b-r%5F2@v2"
+        }
+      ],
+      "refused": null
+    },
+    {
+      "name": "an element's requirement citation does not count",
+      "blocks": [
+        {
+          "id": "detail",
+          "type": "plan_task",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-build",
+          "serves": "dispatch://DEMO-21/spec#b-r1@v0"
+        },
+        { "id": "build", "type": "plan_task", "steps": "implementer reviewer" }
+      ],
+      "refused": null
+    },
+    {
+      "name": "a part of an owned task must cite a valid requirement",
+      "blocks": [
+        {
+          "id": "detail",
+          "type": "plan_task",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-build",
+          "serves": "dispatch://DEMO-21/spec#b-r1@v0"
+        },
+        { "id": "build", "type": "plan_task", "steps": "implementer reviewer", "owner": "architect" }
+      ],
+      "refused": "malformed-serves"
+    },
+    {
+      "name": "a parent cycle comes before a malformed requirement citation",
+      "blocks": [
+        { "id": "build", "type": "plan_task", "serves": "dispatch://DEMO-21/spec#b-r1@v0" },
+        {
+          "id": "review",
+          "type": "plan_task",
+          "parent": "dispatch://DEMO-21/artifact/plan-md#b-review"
+        }
+      ],
+      "refused": "parent-cycle"
     },
     {
       "name": "a block's cause comes before a cycle",

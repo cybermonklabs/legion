@@ -40,6 +40,8 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	rig.reportDesign(doorChild)
+	rig.drain()
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	booted := machine.Claim()

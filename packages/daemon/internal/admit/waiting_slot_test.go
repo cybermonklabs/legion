@@ -1,11 +1,9 @@
 package admit
 
 import (
-	"context"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -120,11 +118,9 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	// next event, the periodic turn or the next boot, and holding is the safe reading.
 	seedStarted(t, pool, noRow, phase.Implementing, nil)
 	seedMirror(t, pool, noRow, "in_progress", unrecorded)
-	// A root at admitted under an open design gate whose own first phase waits for an open
-	// Dispatch child under it, which no link of it names.
+	// An admitted root that finished its design is held by an open child even without a blocked-by link.
 	seedStarted(t, pool, childWait, phase.Admitted, nil)
-	seedGate(t, pool, record.DesignGate{Issue: childWait, ArtifactID: "artifact-11", LatestVersion: 1,
-		ApprovedVersion: new(1), EverOpened: true})
+	seedWorkStart(t, pool, childWait, 1, fixedNow)
 	seedMirror(t, pool, childWait, "in_progress")
 	seedMirrorChild(t, pool, openChild, "backlog", childWait)
 
@@ -137,8 +133,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-22", Since: record.EventMark{Seq: 2, At: fixedNow}}
 	})
 	seedMirror(t, pool, onPerson, "in_progress", blocker)
-	// A root whose architect is writing the design: its gate has never opened, so a link of it
-	// and a child under it hold nothing — the work of the whole tree is its own.
+	// While its architect is still designing, a blocker and an open child do not give its slot back.
 	seedStarted(t, pool, gateClosed, phase.Admitted, nil)
 	seedMirror(t, pool, gateClosed, "in_progress", blocker)
 	seedMirrorChild(t, pool, gatedChild, "backlog", gateClosed)
@@ -185,20 +180,9 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 	// person: the two answers are one fact about it, that the daemon has started it and its
 	// architect has work (record.CanWaitOnPerson).
 	root := issue(t, pool, gateClosed)
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		issues, err := records.LiveIssues(ctx, tx, testProject)
-		if err != nil {
-			t.Fatalf("list the project's issues: %v", err)
-		}
-		facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, nil)
-		if err != nil {
-			t.Fatalf("read the line facts: %v", err)
-		}
-		if !record.CanWaitOnPerson(root, facts.Gates[root.Tree], true) {
-			t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: it kept the slot that says the daemon started it")
-		}
-	})
+	if !record.CanWaitOnPerson(root, true) {
+		t.Fatal("the slotted root without a work start cannot wait on a person")
+	}
 
 	// A root that arrived from another tree carrying the row it held there keeps it, though a
 	// blocker of it is not done. Such a root stands in the line as a queued root

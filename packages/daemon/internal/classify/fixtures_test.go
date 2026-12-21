@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,10 +81,8 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var files []string
 	for _, entry := range entries {
-		// A reduceGithubEvent record holds the shipped GitHub reducer's fix-attempt count, which no
-		// daemon counts since a CI result stopped moving an issue, so the Go classifier replays none
-		// of them.
-		if !entry.IsDir() || entry.Name() == "reduceGithubEvent" {
+		// Only the TypeScript reducers still replay these records.
+		if !entry.IsDir() || entry.Name() == "reduceGithubEvent" || entry.Name() == "reduceDispatchEvent" {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(fixtureDirectory(t), entry.Name(), "*.json"))
@@ -144,38 +141,15 @@ func replayFixture(function string, input json.RawMessage) ([]byte, error) {
 			return nil, err
 		}
 		return canonicalOutcome(EffectiveOutcome(decoded.PR.record(), decoded.Incoming.candidate()))
-	case "reduceDispatchEvent":
-		return replayDispatchDecision(input)
 	default:
 		return nil, fmt.Errorf("unknown fixture function %q", function)
 	}
 }
 
-func replayDispatchDecision(input json.RawMessage) ([]byte, error) {
-	var decoded fixtureDispatchInput
-	if err := json.Unmarshal(input, &decoded); err != nil {
-		return nil, err
-	}
-	before, found := decoded.State.Gates[decoded.Event.Key]
-	if !found || decoded.State.Issues[decoded.Event.Key] == nil || before.ArtifactID != stringValue(decoded.Event.Payload, "artifact_id") {
-		return canonicalJSON(map[string]any{})
-	}
-	kind := DesignGateEventKind(strings.TrimPrefix(decoded.Event.Type, "artifact."))
-	version := fixtureVersion(decoded.Event.Payload)
-	after := ApplyDesignGateEvent(before.record(decoded.Event.Key), kind, version, record.EventMark{})
-	if sameGate(before.record(decoded.Event.Key), after) {
-		return canonicalJSON(map[string]any{})
-	}
-	return canonicalJSON(map[string]any{"gate": fixtureGateValue(after)})
-}
-
-// keptFixtureOutput is the part of a record's output the Go classifier answers for: the shipped
-// Dispatch reducer's gate, and of an effective outcome its failing checks, since the Go classifier
-// keeps no settlement verdict of its own.
+// keptFixtureOutput keeps only the part of an effective outcome classified by Go.
 func keptFixtureOutput(function string, raw json.RawMessage) ([]byte, error) {
 	keys := map[string][]string{
-		"reduceDispatchEvent": {"gate"},
-		"effectiveOutcome":    {"failing"},
+		"effectiveOutcome": {"failing"},
 	}[function]
 	if keys == nil {
 		return canonicalRecordJSON(raw)
@@ -289,32 +263,6 @@ func (fixture fixturePullRequest) record() record.PullRequest {
 		CheckRuns: checkRuns, Generation: generation, Snapshot: snapshot, Pushes: pushes}
 }
 
-type fixtureGate struct {
-	ArtifactID      string `json:"artifactId"`
-	LatestVersion   int    `json:"latestVersion"`
-	ApprovedVersion *int   `json:"approvedVersion"`
-}
-
-func (fixture fixtureGate) record(issue string) record.DesignGate {
-	return record.DesignGate{
-		Issue: issue, ArtifactID: fixture.ArtifactID, LatestVersion: fixture.LatestVersion, ApprovedVersion: fixture.ApprovedVersion,
-	}
-}
-
-type fixtureState struct {
-	Issues map[string]json.RawMessage `json:"issues"`
-	Gates  map[string]fixtureGate     `json:"gates"`
-}
-
-type fixtureDispatchInput struct {
-	State fixtureState `json:"state"`
-	Event struct {
-		Key     string         `json:"key"`
-		Type    string         `json:"type"`
-		Payload map[string]any `json:"payload"`
-	} `json:"event"`
-}
-
 func timestampJSON(raw json.RawMessage) time.Time {
 	var value any
 	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
@@ -328,43 +276,4 @@ func timestampJSON(raw json.RawMessage) time.Time {
 		return parsed
 	}
 	return time.Time{}
-}
-func stringValue(values map[string]any, key string) string {
-	value, _ := values[key].(string)
-	return value
-}
-func numberValue(values map[string]any, key string) int {
-	switch value := values[key].(type) {
-	case float64:
-		return int(value)
-	case string:
-		parsed, _ := strconv.Atoi(value)
-		return parsed
-	}
-	return 0
-}
-func fixtureVersion(values map[string]any) int {
-	if value := numberValue(values, "version"); value != 0 {
-		return value
-	}
-	if version, ok := values["version"].(map[string]any); ok {
-		return numberValue(version, "number")
-	}
-	return 0
-}
-func fixtureGateValue(gate record.DesignGate) map[string]any {
-	value := map[string]any{"artifactId": gate.ArtifactID, "latestVersion": gate.LatestVersion}
-	if gate.ApprovedVersion != nil {
-		value["approvedVersion"] = *gate.ApprovedVersion
-	}
-	return value
-}
-func sameGate(left, right record.DesignGate) bool {
-	if left.ArtifactID != right.ArtifactID || left.LatestVersion != right.LatestVersion {
-		return false
-	}
-	if left.ApprovedVersion == nil || right.ApprovedVersion == nil {
-		return left.ApprovedVersion == nil && right.ApprovedVersion == nil
-	}
-	return *left.ApprovedVersion == *right.ApprovedVersion
 }

@@ -1,6 +1,10 @@
 package workflow
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -198,16 +202,30 @@ func RefSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record
 	return SupersedingApproval(gateOf(gates, step), record.TakesStep(steps, step), d)
 }
 
-// NoticeSuperseded is RefSuperseded of the decision of kind a queued notice carries on issue, a
-// design decision's notice or the parked-decision relay of one read as the Notice it is: its
-// reference, its version, Dispatch's mark of the review (record.Notice.Review) and the document
-// reviewed (record.Notice.Artifact). Readers ask through it at the daemon's relay (parkDecision),
-// delivery and publish (stillOwed) and at the clear of a generation (Engine.ClearGeneration),
-// so each asks the same question of the same notice.
-func NoticeSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep,
-	issue string, notice record.Notice, kind record.DecisionKind) *Supersession {
-	return RefSuperseded(gates, steps, issue, notice.Ref, Decision{Kind: kind,
+// A queued notice can survive a later approval of the same document.
+func CurrentNoticeSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, gates map[record.DesignStep]record.DesignGate,
+	steps []record.DesignStep, issue string, notice record.Notice, kind record.DecisionKind) (*Supersession, error) {
+	return currentRefSuperseded(ctx, tx, store, gates, steps, issue, notice.Ref, Decision{Kind: kind,
 		Artifact: notice.Artifact, Version: notice.Version, Mark: notice.Review})
+}
+
+func currentRefSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, gates map[record.DesignStep]record.DesignGate,
+	steps []record.DesignStep, issue, ref string, d Decision) (*Supersession, error) {
+	step, named := refStep(issue, ref)
+	if !named || !record.TakesStep(steps, step) {
+		return nil, nil
+	}
+	if d.Kind == record.DecisionDesignChangesRequested && d.Artifact != "" && d.Version > 0 {
+		version, err := store.SupersedingDesignApproval(ctx, tx, issue, d.Artifact, step, d.Version, d.Mark)
+		if err != nil {
+			return nil, err
+		}
+		if version > 0 {
+			return &Supersession{By: &Approval{Version: version}}, nil
+		}
+	}
+	d.Step = step
+	return SupersedingApproval(gateOf(gates, step), true, d), nil
 }
 
 // gateOf is the gate gates holds for step, nil where it holds none: the gate SupersedingApproval asks

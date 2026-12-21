@@ -10,14 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root at admitted whose design gate has opened gives its admission slot back while an open
-// Dispatch child of it goes first (blockers.waitsOf, admit's releaseSlotsForWaits), and its own
-// architect is still the role at work there: the rule reaches a root at admitted whether or not
-// its design gate has opened (dispatch://INFRA-2614 R5). So the architect of a root released for
-// a wait is weighed as it was while the root held the row: the entry repair sends it the work of
-// the entry its phases row names, once, and the stall reading reads its arms and wakes the
-// controller for one that holds. The root's phase workers stay out of the repair while it waits,
-// as every waiting issue's do (TestReturningASlotStopsNothing); only its architect is weighed.
+// A root that completed its design gives its slot back while a child goes first.
+// That wait does not keep its architect from receiving or repairing the architect entry.
 func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 	t.Parallel()
 	t.Run("the repair sends the work of its entry", func(t *testing.T) {
@@ -28,7 +22,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
 		fixture := architectSweepRoot(root)
-		fixture.gateOpened = true
+		fixture.workStarted = true
 		seedArchitectSweepRoot(t, pool, fixture)
 		seedMirror(t, pool, root, "in_progress")
 		seedMirrorChild(t, pool, child, "backlog", root)
@@ -42,9 +36,9 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 			t.Fatalf("%s carries no mark of a release for a wait, want the moment its row was taken away", root)
 		}
 		starts := architectSweepStarts(t, pool, root)
-		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectGateOpenLabel) {
+		if len(starts) != 1 || starts[0].entry != seededEntry || !strings.Contains(starts[0].task, workflow.ArchitectWorkStartedLabel) {
 			t.Fatalf("the architect starts of %s = %+v, want one of entry %d whose task is labelled %q: the architect of a root at admitted is the role at work there, with the row or without it",
-				root, starts, seededEntry, workflow.ArchitectGateOpenLabel)
+				root, starts, seededEntry, workflow.ArchitectWorkStartedLabel)
 		}
 
 		applySweep(t, pool, admission, "the-wait-stands")
@@ -65,8 +59,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		fixture := architectWakeRoot(root)
 		fixture.state, fixture.task = supervise.StateFailed, false
 		seedArchitectWakeRoot(t, pool, fixture)
-		seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1,
-			ApprovedVersion: new(1), EverOpened: true})
+		seedWorkStart(t, pool, root, fixture.generation, fixedNow)
 		seedMirror(t, pool, root, "in_progress")
 		seedMirrorChild(t, pool, child, "backlog", root)
 

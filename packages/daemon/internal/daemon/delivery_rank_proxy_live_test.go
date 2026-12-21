@@ -250,9 +250,10 @@ func (p *deliveryRankProof) unreadBoards(cap int) (*rankProject, *rankProject, *
 func (r *rankProject) putWorkerHolder(title string) scratchIssue {
 	working := r.file(title, 2, nil)
 	grant := r.admit(working.Key)
-	r.registerGate(working.Key, working.PrimaryArtifactID, grant)
+	verification := r.uploadDocument(working.Key, "verification.md", "# Verification\n\nCheck the resulting order of the delivery line.\n")
+	r.approve(verification)
 	r.approve(working.PrimaryArtifactID)
-	reportOwnerDesign(r.t, r.d, grant())
+	r.d.completeIssueDesign(working.Key, grant())
 	r.workerTask(working, claim.RolePlanner, phase.Planning)
 	return working
 }

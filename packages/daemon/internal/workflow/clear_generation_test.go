@@ -26,7 +26,7 @@ func clearedIssue(key string) record.Issue {
 func clearIssueGeneration(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
+		return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue)
 	})
 }
 
@@ -223,7 +223,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 		clear func(tx pgx.Tx, issue record.Issue) error
 	}{
 		{name: "a re-admission of the issue", key: "LEGION-291", clear: func(tx pgx.Tx, issue record.Issue) error {
-			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue, time.Now().UTC())
+			return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, issue)
 		}},
 		{name: "a re-admission of the tree", key: "LEGION-292", clear: func(tx pgx.Tx, issue record.Issue) error {
 			return testEngine(config.DesignGateRootIssues, nil).ClearTreeGeneration(t.Context(), tx, issue.Tree, issue.Generation, time.Now().UTC())
@@ -324,7 +324,7 @@ func TestAClearForgetsTheKeptDecisionsAStartForgets(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if err := engine.ClearGeneration(ctx, tx, *issue, engine.now()); err != nil {
+				if err := engine.ClearGeneration(ctx, tx, *issue); err != nil {
 					return err
 				}
 			}

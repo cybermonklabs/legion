@@ -191,7 +191,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
-	handler := shapedServer(t, populatedState(t), claims, logs, true)
+	handler := shapedServer(t, stateWithLegacyGatedSteps(t), claims, logs, true)
 	whole := stateStating(t, handler, "192.0.2.1:41000", 0)
 
 	mixed := stateStating(t, handler, statePodAddr+":41000", 0)
@@ -556,7 +556,7 @@ func valueStripCases() map[string]valueStripCase {
 		// lists for the same caller first (shapeIssue runs the bands before the strips), so the strip
 		// finds nothing left to take on this pod.
 		droppedStepStatus: {
-			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
+			state: stateWithLegacyGatedSteps, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
 				for _, statuses := range stepStatusesServed(t, body) {
 					if slices.ContainsFunc(statuses, onBasisStatus) {

@@ -324,10 +324,8 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 	seedLegacyWorkStart(t, pool, pathsRoot)
 }
 
-// readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
-// generation 2 with its architect started (readmit, not carried), and then the opening of its
-// design gate, which starts its first step (the workflow's gateOpened). The root closed with no
-// merge in its record, so the person first confirms that its work never merged (D17).
+// readmitAndOpen re-admits the root and records design completion before starting its first step.
+// The person first confirms the prior run never merged.
 func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	confirmNeverMerged(t, pool, pathsRoot)
@@ -336,8 +334,7 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.LingerUntil != nil {
 		t.Fatalf("re-admitted %s = %#v, want generation 2 at admitted with no linger: the fixture must re-admit the root", pathsRoot, got)
 	}
-	applyFact(t, pool, admission, "root-gate", intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
+	completeDesign(t, pool, admission, pathsRoot)
 }
 
 // orphanOfLingeringTree records pathsChild at generation 1 of pathsRoot's tree, whose linger has

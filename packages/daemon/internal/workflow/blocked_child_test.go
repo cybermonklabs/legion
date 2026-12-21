@@ -38,10 +38,7 @@ func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID str
 	}
 }
 
-// startUnblockedChildren is admission's own pass over the waiting line with nothing held
-// (admissionPass): the engine no longer chooses which issues start — record.Waiting does, from
-// the tree lifecycles, the design gates and the slots — so the pass reads the line as admission
-// reads it and gives each issue whose first phase can start what its slot would give it.
+// Use the admission pass so a blocker is read from the same record that decides the start.
 func startUnblockedChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	admissionPass(t, pool, engine)
@@ -61,8 +58,7 @@ func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// seedHeldTree records a running root whose design gate is gate, admitted at the engine's own
-// clock: the tree the held children of these tests belong to.
+// Seed a running tree with a row an older daemon could have left behind.
 func seedHeldTree(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -219,38 +215,33 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool) []record.BlockedIssue {
 	return blocked
 }
 
-// A tree's approval reaches the existing workers and architect. It cannot release
-// a child that still has an unfinished blocker of its own.
-func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
+func TestAChildsDesignCompletionDoesNotBypassItsOwnBlocker(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFactsRaw(t, pool, engine)
+	giveDesign(t, apply, "LEGION-209", 4)
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
 	seedMirror(t, pool, "LEGION-300", "backlog")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	prepareChildDesign(t, pool, engine, "LEGION-210")
-	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-210", 4)
+	giveDesign(t, apply, "LEGION-210", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
-		t.Fatalf("the blocked child = %s when the tree's gate opened, want it left at admitted", got)
+		t.Fatalf("the blocked child = %s with its design complete and its blocker unfinished, want admitted", got)
 	}
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the child that waits on nothing = %s once the line reached it, want planning", got)
 	}
-	// The child's planner's start is the last row: the workflow core decides it at the fact's
-	// settle, after the move's own rows.
-	assertOutboxKinds(t, pool, []string{"design_changes", "role_message", "design_gates_publish", "design_gates_publish", "design_gates_publish", "notice", "issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertBranchRow(t, pool, "LEGION-210", 4)
+	assertPlannerStart(t, pool, "LEGION-210")
 }
 
-// An unblocked child whose tree would not start it now is in no line either: the tree's gate is
-// what holds it, and the line reads that gate (record.Waiting's LineFirstPhase).
-func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
+func TestAClosedLegacyGateDoesNotHoldAChildAfterItsBlockerCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
@@ -258,26 +249,20 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
 	seedMirror(t, pool, "LEGION-300", "done")
 
-	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	prepareChildDesign(t, pool, engine, "LEGION-209")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
+	startUnblockedChildren(t, pool, engine)
 
-	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
-		t.Fatalf("the child = %s while its tree's gate is closed, want admitted", got)
+	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
+		t.Fatalf("the child = %s with its design complete and its blocker done, want planning despite the closed legacy gate", got)
 	}
-	assertOutboxKinds(t, pool, []string{})
+	assertPlannerStart(t, pool, "LEGION-209")
 }
 
-// A root whose tree already runs and whose design gate opens while Dispatch shows it blocked by an
-// issue that is not done does not start its first phase: that phase is what waits now, so the
-// release for a wait takes the row its architect wrote the design in back (admit's
-// releaseSlotsForWaits, judged by blockers.waitsOf), marks it (record.Issue.ReleasedForWaitAt),
-// and the root stands in the line as an issue whose work came back, which nothing starts while
-// its blocker is open (record.LineWaitingOnIssue). A tree Legion took back after it finished and
-// lingered is no exception: blockers.Exempt, which names it, is the promotion's rule about what
-// a candidate may start in spite of its links, and the release does not read it. Only three
-// roots keep their slot through such a wait, and neither case here is one of them
-// (blockers.waitsOf). This replaces an older test that said the root's first phase starts
-// whatever its links say, which held only because its stand-in pass never ran the release.
-func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
+// A root that still waits on a blocker gives back its slot, even if Legion took
+// its tree back after it lingered.
+func TestDesignCompletionLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
@@ -291,27 +276,24 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U",
 				HandedOver: true, TakenBack: tc.takenBack, LastDispatchSeq: 1})
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 			seedTreeLifecycle(t, pool, "LEGION-208")
 			seedMirror(t, pool, "LEGION-208", "in_progress", "LEGION-300")
 			seedMirror(t, pool, "LEGION-300", "backlog")
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 11, 13, 7, 0, 0, 0, time.UTC)})
 
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-				Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 			giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 4)
 			startUnblockedChildren(t, pool, engine)
 
 			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
-				t.Fatalf("the admitted root = %s when its tree's gate opened, want admitted: its first phase waits on its unfinished blocker", got)
+				t.Fatalf("the root = %s after design completion, want admitted while its blocker is unfinished", got)
 			}
 			var slotted int
 			if err := pool.QueryRow(t.Context(), "select count(*) from slots where issue = 'LEGION-208'").Scan(&slotted); err != nil {
 				t.Fatalf("count the root's slot rows: %v", err)
 			}
 			if slotted != 0 {
-				t.Fatalf("the root holds %d slot rows once its gate opened, want none: it gave its row back for the wait", slotted)
+				t.Fatalf("the root holds %d slot rows after design completion, want none while it waits", slotted)
 			}
 			if got := issueRecord(t, pool, "LEGION-208"); got == nil || got.ReleasedForWaitAt == nil {
 				t.Fatalf("the root = %+v, want it marked released for a wait", got)
@@ -335,18 +317,15 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U",
 		LastDispatchSeq: 1})
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 	seedTreeLifecycle(t, pool, "LEGION-208")
 	seedMirror(t, pool, "LEGION-208", "in_progress")
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
-		t.Fatalf("the root = %s after approval and design completion, want planning", got)
+		t.Fatalf("the root = %s after design completion, want planning", got)
 	}
 	// The role is written only when there is one (record.Notice's own encoding), so an absent
 	// key and an empty one both read as "no role".
@@ -354,7 +333,7 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	if err := pool.QueryRow(t.Context(),
 		`select payload->>'kind', coalesce(payload->>'role', ''), payload->>'phase' from outbox
 		where kind = 'notice' and payload->>'kind' = 'phase-finished'`).Scan(&kind, &role, &from); err != nil {
-		t.Fatalf("read the phase-finished notice of the gate's opening: %v", err)
+		t.Fatalf("read the phase-finished notice after design completion: %v", err)
 	}
 	if kind != "phase-finished" || role != "" || from != string(phase.Admitted) {
 		t.Fatalf("notice = %s role %q phase %s, want a phase-finished for admitted carrying no role", kind, role, from)
@@ -420,7 +399,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 1})
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
 	seedTreeLifecycle(t, pool, "LEGION-208")
 	seedAdmittedChild(t, pool, "LEGION-209")
 	seedAdmittedChild(t, pool, "LEGION-210")
@@ -441,8 +419,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		}
 	}
 
-	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
-		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
 	apply := applyFactsRaw(t, pool, engine)
 	giveDesign(t, apply, "LEGION-208", 4)
 	prepareChildDesign(t, pool, engine, "LEGION-209")

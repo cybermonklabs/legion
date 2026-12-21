@@ -279,8 +279,8 @@ type liveDispatchIssue struct {
 	rank           string
 	seq            int64
 	blockedBy      []string
-	// primary is the issue's primary document, "" for none (placeParked).
-	primary string
+	primary        string
+	verification   string
 }
 
 // liveDispatchPriority is an issue's priorities as a Dispatch that resolves them serves them (J1 of
@@ -342,6 +342,24 @@ func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	held := b.issues[key]
 	held.status, held.parent, held.handed = status, parent, handed
 	b.issues[key] = held
+}
+
+func (b *liveDispatch) approveDesign(key string) {
+	spec, verification := key+"-spec", key+"-verification"
+	b.mu.Lock()
+	issue, held := b.issues[key]
+	if !held {
+		b.mu.Unlock()
+		b.t.Fatalf("approve the design of %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	issue.primary, issue.verification = spec, verification
+	b.issues[key] = issue
+	b.mu.Unlock()
+	review := `[{"state":"approved","version":1,"actor":{"kind":"user","id":"a-person"}}]`
+	for _, document := range []string{spec, verification} {
+		b.approve(document, 1, 1)
+		b.showReviews(document, review)
+	}
 }
 
 // sequence gives key, which the board holds, the board rank and a board sequence, which its reads
@@ -980,6 +998,9 @@ func (b *liveDispatch) issueBody(key string) map[string]any {
 	}
 	if issue.primary != "" {
 		body["primary_artifact_id"] = issue.primary
+	}
+	if issue.verification != "" {
+		body["verification_artifact_id"] = issue.verification
 	}
 	return body
 }

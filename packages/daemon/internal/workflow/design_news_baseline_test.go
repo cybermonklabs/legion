@@ -16,6 +16,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+func seedLegacyNewsApproval(t *testing.T, pool *pgxpool.Pool, issue, doc string, version int) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into design_approvals (issue, document, step, version, legacy_news_key)
+		values ($1, $2, 'spec', $3, true) on conflict do nothing`, issue, doc, version); err != nil {
+		t.Fatalf("record approved design evidence of %s at version %d: %v", issue, version, err)
+	}
+}
+
+func seedNewsCitation(t *testing.T, pool *pgxpool.Pool, member, source string) {
+	t.Helper()
+	rows, err := pool.Exec(t.Context(), `update plan_tasks
+		set requirements = jsonb_build_array(jsonb_build_object('issue', $2::text, 'block', 'r2'))
+		where issue = $1`, member, source)
+	if err != nil || rows.RowsAffected() == 0 {
+		t.Fatalf("record task citations of %s to %s: %v (%d rows)", member, source, err, rows.RowsAffected())
+	}
+}
+
 // toldVersions is the versions each told row of tree's issues holds, keyed `<issue>/<audience>`;
 // a row that knows no version holds an empty map.
 func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[record.DesignStep]int {
@@ -29,68 +47,6 @@ func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[
 		return err
 	})
 	return versions
-}
-
-// A tree's first opening is where its root architect's view of the design begins, and each
-// member's first working phase is where its holder's begins: the architect's row is written at the
-// versions that opening approves, and each member's holder row at the versions approved when its
-// first phase starts. Nothing of those versions is news to either, so the tree owes nothing at its
-// release. A later approval moves neither row: the next opening is not the tree's first, and a row
-// that had moved with the gate would hide from its holder what that approval changed.
-//
-// Before the opening nothing is written: a registration whose document no person has approved
-// releases nothing, so neither the architect nor any holder has taken a version of it yet. The
-// root's own first phase waits for its open child (children-first), so at the opening's pass only
-// the child starts, and the root, still at admitted with its row given back for the wait, has no
-// holder row: no work of its own has started to take a version.
-func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	seedGatedTree(t, pool)
-	const child = "LEGION-209"
-
-	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
-	applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "sjawhar/legion",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
-	if got := toldVersions(t, pool, gatedRoot); len(got) != 0 {
-		t.Fatalf("the told rows before any approval = %v, want none: nothing has been released", got)
-	}
-
-	apply("approve-4", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
-	if got, want := toldVersions(t, pool, gatedRoot), map[string]map[record.DesignStep]int{
-		gatedRoot + "/architect": {record.DesignStepSpec: 4},
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the told rows at the tree's first opening = %v, want %v: the architect takes the version that released its tree", got, want)
-	}
-
-	// The opening starts no phase itself: admission's pass gives each issue whose first phase can
-	// start the slot it needs, and that start is each member's first working phase. The child
-	// starts; the root's own first phase waits for that open child (record.LineFacts.ChildWaits).
-	admissionPass(t, pool, engine)
-	if got := phaseOf(t, pool, child); got != phase.Planning {
-		t.Fatalf("%s = %s after the opening's pass, want planning", child, got)
-	}
-	assertRootWaitsOnItsChild(t, pool, gatedRoot)
-	released := map[string]map[record.DesignStep]int{
-		gatedRoot + "/architect": {record.DesignStepSpec: 4},
-		child + "/holder":        {record.DesignStepSpec: 4},
-	}
-	if got := toldVersions(t, pool, gatedRoot); !reflect.DeepEqual(got, released) {
-		t.Fatalf("the told rows once the first phases started = %v, want %v: each holder takes the version approved when its work started, and the waiting root has started none", got, released)
-	}
-
-	// A new version closes the gate and a person approves it: the gate opens again, at 5, and no row
-	// moves, so each is owed the difference between 4 and 5.
-	apply("version-5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5})
-	apply("approve-5", stepApproval(gatedRoot, gateDoc, 5, record.EventMark{Seq: 9}))
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.ApprovedVersion == nil || *gate.ApprovedVersion != 5 {
-		t.Fatalf("the spec gate = %+v, want it approved at 5: the opening this case reads never happened", gate)
-	}
-	if got := toldVersions(t, pool, gatedRoot); !reflect.DeepEqual(got, released) {
-		t.Fatalf("the told rows after a later approval = %v, want %v left as they stood", got, released)
-	}
 }
 
 // laterEntryRoot and laterEntryMember are the tree the later-entry cases stand on: a root waiting
@@ -108,7 +64,8 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T"})
 	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: approved, ApprovedVersion: new(approved), EverOpened: true})
+	seedLegacyNewsApproval(t, pool, root, gateDoc, approved)
+	seedNewsCitation(t, pool, member, root)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + member, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
 	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
@@ -189,7 +146,7 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 
 	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
 	// of an issue whose holder row stands already, which it leaves at 3.
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+	seedLegacyNewsApproval(t, pool, root, gateDoc, 4)
 	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := phaseOf(t, pool, member); got != phase.Testing {

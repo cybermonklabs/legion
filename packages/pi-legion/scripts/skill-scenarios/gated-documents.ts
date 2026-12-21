@@ -40,12 +40,8 @@ type DocumentApproval = { state: string; reviewed: number | null; latest: number
 type DocumentsAt = { approvals: ReadonlyMap<string, DocumentApproval>; spec: string | undefined };
 
 /**
- * The documents the lists of `root` and of each issue of `bases`, the issues the card's bases
- * rest on, hold at `cut`, read in one capture at that cut, and the root's spec then, its `primary`
- * document. register_gate takes only the issue's own documents (workflow/gate.go
- * dispatchArtifact), so the root's list holds the document of each entry the root registered,
- * and the lists of the tree's other issues hold none; a copy a hand-over carried names its old
- * root's document, which these lists do not hold. A root's list Dispatch does not answer 200
+ * The root's documents and the documents its recorded gate entries rest on. A copy carried
+ * from a different root can name a document that none of these lists hold. A root's list Dispatch does not answer 200
  * refuses the case, since its spec then is unknown. A basis issue's list that answers none holds
  * no document here, and a gated document that no list holds refuses the case
  * (unchangedDocuments).

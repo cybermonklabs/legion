@@ -379,7 +379,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 					closeBase()
 					baseIssue := storedIssue(t, pool, root)
 					seedRecord(t, pool, func(tx pgx.Tx) error {
-						return engine.ClearGeneration(t.Context(), tx, baseIssue, carrier.MergedAt)
+						return engine.ClearGeneration(t.Context(), tx, baseIssue)
 					})
 					// The base's next run stands at admitted, its own state, as its re-admission writes it.
 					baseIssue.Generation++
@@ -721,7 +721,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				// Set up the next run at merging without ending the earlier check; ClearGeneration
 				// deletes generation 1's merged pull request #41 as a real rerun does.
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return engine.ClearGeneration(t.Context(), tx, issue, childAt)
+					return engine.ClearGeneration(t.Context(), tx, issue)
 				})
 				issue.Generation++
 				seedAt(t, pool, issue, phase.Merging)
@@ -1172,7 +1172,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			// The next run stands in merging (seedAt) with the earlier check still open and the
 			// earlier merge on the row, which a write of the issue keeps (record.Store.PutStanding).
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return engine.ClearGeneration(t.Context(), tx, merged, childAt)
+				return engine.ClearGeneration(t.Context(), tx, merged)
 			})
 			issue.Generation++
 			seedAt(t, pool, issue, phase.Merging)

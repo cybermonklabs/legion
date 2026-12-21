@@ -32,6 +32,8 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	rig.reportDesign(doorChild)
+	rig.drain()
 	// The child's planner is at work too, so the tree's close stops it as it stops the architect,
 	// and no role of the old tree still runs when the new tree's start comes (the outbox's
 	// stopElsewhere).

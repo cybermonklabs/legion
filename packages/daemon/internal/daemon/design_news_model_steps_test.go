@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -266,8 +265,23 @@ func (m *newsModel) do(name string) {
 	case "approve-changed", "approve-ask-only":
 		m.approve(name == "approve-ask-only")
 	case "close-and-reopen":
-		m.r.dispatchEvent(intake.DispatchArtifactChangesRequested, m.latest)
-		m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
+		reached := m.stepRecord()
+		m.r.inTx(func(tx pgx.Tx) error {
+			if err := m.r.records.CloseOpenings(m.r.ctx, tx, pathRoot); err != nil {
+				return err
+			}
+			for _, row := range m.rows() {
+				for _, rec := range row.records {
+					if row == m.child && rec != reached {
+						continue
+					}
+					if err := m.r.records.SettleOpening(m.r.ctx, tx, row.issue, row.audience, rec.agent, true); err != nil {
+						return err
+					}
+				}
+			}
+			return record.QueueDesignNews(m.r.ctx, m.r.records, tx, pathRoot, time.Now())
+		})
 		m.opened()
 	case "reconcile":
 		m.reconcile()
@@ -354,15 +368,13 @@ func (m *newsModel) wait() {
 	}
 }
 
-// approve is a person saving a new version of the spec and approving it: the gate closes at the
-// save and opens at the approval, and the role messages either queued are run (opened).
+// A draft and its approval change the approved news basis, not legacy opening receipts.
 func (m *newsModel) approve(decisionOnly bool) {
 	m.t.Helper()
 	m.latest++
 	m.decisionOnly[m.latest] = decisionOnly
 	m.r.dispatchEvent(intake.DispatchArtifactVersion, m.latest)
 	m.r.dispatchEvent(intake.DispatchArtifactApproved, m.latest)
-	m.opened()
 }
 
 // handoverClearDue says whether the next clear is the one made under the second hand-over's tester
@@ -461,7 +473,8 @@ func (m *newsModel) settled(row *newsModelRow, rec *newsModelRecord, stored map[
 	}
 	links, opens := m.standing(row, rec, stored)
 	took, known := newsModelClosure(rec.base, append(slices.Clone(rec.final), links...))
-	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) || m.owesOpening(rec, opens) {
+	if !known || took >= m.latest || !m.workUnchanged(took, m.latest) ||
+		(row.audience == record.AudienceArchitect && m.owesOpening(rec, opens)) {
 		return
 	}
 	rec.final = append(rec.final, newsModelLink{from: took, to: m.latest})
@@ -491,17 +504,8 @@ func (m *newsModel) entered(agent claim.Agent, base int) *newsModelRecord {
 	return rec
 }
 
-// reenterChild is a person setting the child back to todo while its tree runs: its run starts
-// again as its next generation (workflow's ReenterChild), and the claims of its roles are kept with
-// whatever they hold. The gate stands open, so the child's first phase starts at once. The clear
-// left no record, so its agent's entry writes its record at the approved version, and each later
-// entry of the run writes its agent's record from the record of the agent before it, at that
-// version too (record.Store.BaselineAgentTold): no credit of the run stands yet. Dispatch shows the
-// child's own status before the todo, as the daemon's status write makes it: a todo that only
-// repeats what Dispatch last showed moves nothing. The run's phases are then completed by their
-// roles until holder is the child's first open step (record.Issue.FirstOpenStep), which holds its
-// phase for news: the tester in testing or the reviewer in reviewing, so the tester's entry wrote
-// the tester's record, and the reviewer's the reviewer's where holder is the reviewer.
+// Re-entry clears the old run's delivery records, not the owner's work start. Walk the new
+// run up to holder so we can compare each agent's new baseline with the approved version.
 func (m *newsModel) reenterChild(holder claim.Role) {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
@@ -510,12 +514,14 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 		m.r.statusEvent(pathChild, child.Status)
 	}
 	m.r.reenter(pathChild)
+	// The fixture uses a generated plan, which has no citations of its own.
+	m.r.inTx(func(tx pgx.Tx) error { return citeNewsFixture(m.r.ctx, tx, pathChild, m.r.root) })
 	m.childGen++
 	m.clear(m.child)
 	for range 3 {
 		child := readIssue(m.t, m.r.pool, pathChild)
 		if child.Phase == phase.Admitted {
-			m.fail("%s stands at admitted after its re-entry under an open gate, want its first phase started", pathChild)
+			m.fail("%s stands at admitted after re-entry despite its prior work start, want its first phase started", pathChild)
 		}
 		if step, ok := child.FirstOpenStep(); ok && step.Role == holder {
 			break
@@ -644,25 +650,14 @@ func (m *newsModel) reviewerTakesTheTesters() {
 	}
 }
 
-// readmit is a person closing the root and setting it back to todo inside the linger, before any
-// suspension the linger queued has run: a new generation of the whole tree (admit's readmit), which
-// clears what every issue of it took and its gate, and raises the root's generation alone. The
-// child keeps its generation and its phase, and its claims whatever they hold. The tree's
-// architect then registers the spec again at the version a person approved. A tree whose gate rows
-// went with the clear stands released until a row closes it (workflow's standingGateTold), so that
-// registration opens nothing and owes the run no opening. The registration writes the architect's
-// row at the version it registers, which the architect took at that opening (workflow's
-// putGateTold). The re-admission's promotion, in the todo's own pass and so before that
-// registration, starts the child's running step again at a new entry (admit's
-// startMidPhaseMembers), whose entry writes that step's agent's own record by the fresh agent's
-// rule (record.Store.BaselineAgentTold): the clear left no record of it, of the agent before it or of
-// the issue, and no gate, so the record knows no version, and nothing says yet what the agent
-// stood on until the reconcile reads the review history. Its agent reads and credits that record.
+// The tree can reopen before its close suspends the reviewer. That worker stays in its
+// existing entry; only a new entry can seed a baseline from the current approval.
 func (m *newsModel) readmit() {
 	m.t.Helper()
 	// A prompt the model has not read yet was sent before the clear.
 	m.observe()
 	before := readIssue(m.t, m.r.pool, pathRoot)
+	mark := m.r.lastRowID()
 	m.r.statusEvent(pathRoot, record.DoneStatus)
 	// The root closed with no merge in its record: a person's confirmation that its work never
 	// merged (D17) is what lets the todo take today's re-admission.
@@ -674,17 +669,21 @@ func (m *newsModel) readmit() {
 	m.rootGen++
 	m.clear(m.child)
 	child := readIssue(m.t, m.r.pool, pathChild)
-	if child == nil || len(child.Running) == 0 {
-		m.fail("%s runs no step after the re-admission of its tree, want the step its promotion started again: %+v", pathChild, child)
+	if child == nil {
+		m.fail("the tree's re-admission lost %s", pathChild)
 	}
-	m.entered(child.Running[0].RunsAsAgent, newsModelUnknown)
+	step, open := child.FirstOpenStep()
+	if !open {
+		m.fail("%s runs no step after the re-admission of its tree: %+v", pathChild, child)
+	}
+	for _, row := range m.r.held(startOf(pathChild, step.Role, false)) {
+		start := row.payload.(record.SuperviseRequest)
+		if row.id > mark && start.ResumeTask && start.Entry > 0 {
+			m.entered(step.RunsAsAgent, m.latest)
+			break
+		}
+	}
 	m.clear(m.root)
-	m.root.record("").base = m.latest
-	m.r.marks++
-	applyFact(m.t, m.r.pool, "api", fmt.Sprintf("register-%s-%d", pathDoc, m.r.marks), intake.GateRegistered{Issue: pathRoot,
-		ArtifactID: pathDoc, Version: m.latest, ApprovedVersion: m.latest, ApprovedMark: record.EventMark{Seq: m.r.marks},
-		ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}}, m.r.engine, m.r.admission)
-	m.opened()
 	m.markOpenings(m.rows()...)
 	m.startReviewer()
 }

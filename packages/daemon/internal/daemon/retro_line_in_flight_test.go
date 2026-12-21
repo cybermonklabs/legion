@@ -60,8 +60,7 @@ type retroLineRig struct {
 // retro ends.
 // After them an issue admitted after the boot, d, walks the retro beside the merge
 // (walkBesideTheMerge).
-// A person's todo after c's merge starts c's next change at generation 2 with its approved gate kept.
-// Admission promotes it straight to planning without another register_gate.
+// A person's todo after c's merge starts c's next change at generation 2 with its approved spec.
 // That change walks the retro beside the merge too.
 // Each run's record says which line it walked (runWalked), and no answer of the daemon's state names
 // a phase LEGION_WORKFLOW_PHASES does not hold (phase.All, watchPhaseWords).
@@ -271,9 +270,7 @@ func (r *retroLineRig) queueRetroStart(issue *inFlightIssue) int64 {
 
 // admitted is an issue titled title that a person hands to Legion after the boot: created in
 // Dispatch with its spec approved, labelled and set todo (todoAgain), on pull request number, which
-// GitHub lists open. The daemon records it and starts its architect, whose register_gate of the
-// spec opens its gate (openGate), and the issue's run starts at planning. It answers the issue's
-// key, which the walk's steps act on from then on.
+// GitHub lists open. The architect completes the design and the run starts at planning.
 func (r *retroLineRig) admitted(title string, number int) string {
 	r.t.Helper()
 	created, spec := r.approvedIssue(title)
@@ -290,7 +287,7 @@ func (r *retroLineRig) admitted(title string, number int) string {
 // nextChange is a person's todo on issue, done after its merge, once its linger has closed its tree.
 // The request starts its one next change at generation 2 with its approved spec and version kept.
 // Admission promotes it straight to planning and resumes its architect in its session (comesBack).
-// The change walks the retro beside the merge without another register_gate.
+// The change walks the retro beside the merge.
 // It runs on pull request number, which GitHub lists open on the same branch after the change's
 // clear of the merged pull request of the run before.
 // It answers how many launches the implementer's claim had before the change, which the planner's
@@ -306,9 +303,14 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 		t.Fatalf("%s stands at generation %d with next change %d of %d started, want generation 2, its first next change",
 			issue.key, row.Generation, row.NextChange, row.NextChanges)
 	}
-	if gate := r.issue(issue.key).DesignGate; gate == nil || gate.ArtifactID != r.specs[issue.key] || gate.CurrentVersion != 1 ||
-		gate.ApprovedVersion == nil || *gate.ApprovedVersion != 1 {
-		t.Fatalf("%s's design gate = %+v, want version 1 of %s kept approved", issue.key, gate, r.specs[issue.key])
+	var review struct {
+		Approval struct {
+			Version int `json:"version"`
+		} `json:"approval"`
+	}
+	r.person(http.MethodGet, "/api/v1/artifacts/"+r.specs[issue.key], nil, http.StatusOK, &review)
+	if review.Approval.Version != 1 {
+		t.Fatalf("%s's retained spec approval is version %d, want 1", issue.key, review.Approval.Version)
 	}
 	r.comesBack(issue, claim.RoleArchitect, architects)
 	r.onTodaysLine(false)
@@ -323,18 +325,11 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 	return implementers
 }
 
-// openGate is the architect of issue, a root at admitted, registering version 1 of its spec
-// (register_gate), which a person approved, and so opening its gate: the run then starts at
-// planning, the first of the default steps.
+// openGate reports the already-approved design complete to start the default plan.
 func (r *retroLineRig) openGate(issue string) {
-	t := r.t
-	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.workerOf(issue, claim.RoleArchitect).grant(), "issue": issue, "artifactId": r.specs[issue], "version": 1}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register_gate of %s = %d %s, want 200", issue, status, body)
-	}
-	reportOwnerDesign(t, r.d, r.workerOf(issue, claim.RoleArchitect).grant())
+	r.t.Helper()
+	r.approveVerification(issue)
+	r.d.completeIssueDesign(issue, r.workerOf(issue, claim.RoleArchitect).grant())
 	r.waitPhaseOf(issue, phase.Planning)
 }
 

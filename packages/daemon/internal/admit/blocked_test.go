@@ -730,29 +730,18 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The whole path, with nothing seeded but a root in its slot: the opening of its design gate starts
-// its first phase, which marks it as having run; a person then moves it out of the workflow, and
-// its tree lingers; and set back to todo while Dispatch says it waits on an unfinished issue, it
-// is re-admitted into a slot at once. Re-admission wrote no mark: the one the root's own run earned
-// is what exempts it.
+// The first phase records that the root ran. On re-admission its run mark still exempts
+// the tree's promotion from the blocker, but the blocker can hold the worker's first phase.
 func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	t.Parallel()
 	const root, blocker = "LEGION-208", "LEGION-BLOCKER"
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, root, "A")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the root's gate: %v", err)
-		}
-	})
-	completeDesign(t, pool, admission, root)
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
-		Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
-		t.Fatalf("approve the root's design: %v", err)
-	}
+	seedWorkStart(t, pool, root, 1, fixedNow)
+	tick(t, pool, admission, "owner-completed-design")
 	if got := issue(t, pool, root); got.Phase != phase.Planning || !got.TakenBack {
-		t.Fatalf("the root once its gate opened = %#v, want planning and marked as having run", got)
+		t.Fatalf("the root after the owner completes design = %#v, want planning and marked as having run", got)
 	}
 	moved := func(seq int64, status string, waits ...string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
@@ -768,24 +757,17 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	seedMirror(t, pool, blocker, "in_progress")
 	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo", blocker), admission.engine)
 
-	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() {
-		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
+	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() || got.Status != "in_progress" {
+		t.Fatalf("the tree taken back = %#v, want its next generation promoted at admitted, still marked and not lingering", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-	if got := waitingLine(t, pool, testProject, admission.engine.GatedSteps()); len(got) != 0 {
-		t.Fatalf("waiting = %v, want none: the reopened root's legacy gate is not registered", got)
-	}
+	completeDesign(t, pool, admission, root)
+	assertSlots(t, pool, nil)
+	assertWaiting(t, pool, []string{root})
 }
 
-// No issue is both unstarted and unreported. Every issue Legion is waiting to start that its links
-// hold is named in `admission.blocked` (the tick notice and the state read the same judgement), and
-// one nothing holds any longer is started. A slotted root at phase.Admitted whose design gate has
-// never opened is its architect writing the design, the whole of that tree's work, so its links
-// hold it at nothing: `blocked` does not name it and it keeps its row. Once that gate opens its
-// own first phase is what waits, and an unfinished blocker holds that phase like any other
-// (INFRA-3036): the root gives its row back, `blocked` names it, and it starts when the blocker
-// is done. A waiting root and a held child with exactly the same links are held throughout, and
-// both are named, before the gate opens and after.
+// A blocker holds the first phase, not the architect's design. Once the owner completes the
+// design, admission returns the row while the blocker remains and reports the waiting root.
 func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	t.Parallel()
 	const slotted, waiting, child, blocker = "LEGION-208", "LEGION-ROOT", "LEGION-209", "LEGION-BLOCKER"
@@ -801,11 +783,6 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	seedMirror(t, pool, waiting, "todo", blocker)
 	seedMirror(t, pool, child, "todo", blocker)
 	seedMirror(t, pool, blocker, "in_progress")
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: slotted, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
-			t.Fatalf("seed the slotted root's gate: %v", err)
-		}
-	})
 	held := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}, {Issue: waiting, BlockedBy: []string{blocker}}}
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
@@ -822,19 +799,15 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 		})
 	}
 
-	assertBlocked("before the gate opens", held)
-	completeDesign(t, pool, admission, slotted)
+	assertBlocked("before design completion", held)
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
-		Key: slotted, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
-		t.Fatalf("approve the slotted root's design: %v", err)
-	}
+	seedWorkStart(t, pool, slotted, 1, fixedNow)
+	tick(t, pool, admission, "owner-completed-design")
 
-	// The root's own first phase is what the gate's opening offers, and its unfinished blocker
-	// holds that phase: it stands where it stood, holding no row, named with the issue it waits
-	// on. Its tree runs on, and the issues its links never touched are untouched.
+	// The blocker still holds the first phase. Neither the parked slot nor a gate decision
+	// should hold the tree's other work back.
 	if got := issue(t, pool, slotted); got.Phase != phase.Admitted {
-		t.Fatalf("the slotted root = %s once its gate opened, want it still at admitted: its first phase waits on its unfinished blocker", got.Phase)
+		t.Fatalf("the slotted root = %s after design completion, want admitted while its first phase waits on its blocker", got.Phase)
 	}
 	for _, key := range []string{waiting, child} {
 		if got := issue(t, pool, key); got.Phase != phase.Admitted {
@@ -842,7 +815,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 		}
 	}
 	assertSlots(t, pool, nil)
-	assertBlocked("after the gate opened", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
+	assertBlocked("after design completion", append([]record.BlockedIssue{{Issue: slotted, BlockedBy: []string{blocker}}}, held...))
 }
 
 // countingStore counts the mirror reads of the calls under test; every other read and write is

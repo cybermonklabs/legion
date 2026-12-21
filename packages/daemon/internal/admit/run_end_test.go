@@ -84,15 +84,15 @@ func appliedFactKinds(t *testing.T) []string {
 	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
-			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
+			BackwardMove BasePush CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DesignCompleted DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
-			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
+			EntrySweep ForwardMergeComputed
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
-			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
+			OwnersAcceptanceRepair PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
@@ -517,7 +517,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 func zeroFact(t *testing.T, kind string) intake.Fact {
 	t.Helper()
 	for _, fact := range []intake.Fact{
-		intake.GateRegistered{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{}, intake.GateRequestFound{},
+		intake.DispatchArtifact{},
 		intake.CatchUpApplied{}, intake.DispatchAskOpened{}, intake.DispatchAskClosed{}, intake.DispatchAskReply{},
 		intake.DispatchApprovalMoved{}, intake.DispatchAskRestored{}, intake.PullRequestOpened{},
 		intake.PullRequestSynchronized{}, intake.Push{}, intake.BasePush{}, intake.PullRequestChecks{},
@@ -532,8 +532,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.LingerDeadline{}, intake.OwedPass{},
 		// A role's agent taking its task: admission owes a pass for it and moves no phase.
 		intake.TaskConfirmed{},
-		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
-		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
+		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{},
+		intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		// A merge read's end with no answer names no issue here, so it moves nothing.
 		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},

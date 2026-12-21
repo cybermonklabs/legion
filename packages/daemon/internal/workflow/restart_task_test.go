@@ -367,21 +367,9 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 	})
 }
 
-// Each release out of held puts the issue back in a phase and, after the start of that phase's
-// worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
-// issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
-// approved while it was held would reach the holder of the phase entered with no change set
-// recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
-// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
-// control, a holder that took the approved version, which is owed nothing and queues no
-// reconcile. The holder each release starts is the implementer, and what it took is its own
-// record: the restart and the retro bring it back to its task, where it keeps the record its first
-// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
-// before the release, so the count is the release's own.
+// A held task does not owe its holder news. On release, a worker that cites the
+// approved document and took an older version must get a reconcile; a worker
+// that already took the approval must not.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -416,7 +404,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 				t.Helper()
 				root := stepRoot(t, pool, phase.Admitted)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -448,12 +435,15 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				pool := migratedPool(t)
 				engine := gatedStepEngine(config.DesignGateRootIssues, nil)
 				root := release.held(t, pool, engine)
-				// A person approves version 4 of the spec while the root is held: the hold owes it
-				// nothing, so no reconcile stands for it.
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
+				seedNewsCitation(t, pool, root.Key, root.Key)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := record.NewStore().RecordDesignApproval(t.Context(), tx, root.Key, gateDoc, record.DesignStepSpec, 4, record.EventMark{})
+					return err
+				})
+				const credit = record.DesignStepSpec + ":" + gateDoc
 				seedAgentTold(t, pool, root.Key, record.AudienceHolder, claim.Agent(claim.RoleImplementer),
-					map[record.DesignStep]int{record.DesignStepSpec: tc.took})
-				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4})
+					map[record.DesignStep]int{credit: tc.took})
+				seedTold(t, pool, root.Key, record.AudienceArchitect, map[record.DesignStep]int{credit: 4})
 				assertOutboxCount(t, pool, "design_changes", 0)
 
 				release.release(t, pool, engine, root.Key)

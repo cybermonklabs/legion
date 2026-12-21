@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/steprecord"
@@ -100,9 +101,9 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	if err != nil {
 		return Plan{}, err
 	}
-	held := make(map[string]bool, len(blocks))
+	held := make(map[string]string, len(blocks))
 	for _, block := range blocks {
-		held[block.ID] = true
+		held[block.ID] = block.Type
 	}
 	for i, task := range read {
 		block, place := taskBlocks[i], places[task.ID]
@@ -110,10 +111,16 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 			p.Elements = append(p.Elements, elementOf(block, task, place, parents[block.ID]))
 			continue
 		}
-		if parent := parents[block.ID]; parent != "" && !held[parent] {
-			task.MissingParent = parent
+		if parent := parents[block.ID]; parent != "" {
+			if _, exists := held[parent]; !exists {
+				task.MissingParent = parent
+			}
 		}
 		task.PartOf = place.Task
+		task.Requirements, err = RequirementRefs(block.Attributes, document, held)
+		if err != nil {
+			return Plan{}, fmt.Errorf("task %s: %w", quoted(task.ID), err)
+		}
 		p.Tasks = append(p.Tasks, task)
 	}
 	return resolveNeeds(elementNeeds(p, document), document), nil
@@ -323,15 +330,73 @@ func neededID(word string) string {
 	return id
 }
 
+// RequirementRef names a block in an issue's primary spec or a named document.
+// Version zero follows the approved version, not the latest draft.
+type RequirementRef struct {
+	Issue   string `json:"issue"`
+	Slug    string `json:"slug,omitempty"`
+	Block   string `json:"block"`
+	Version int    `json:"version,omitempty"`
+}
+
+func ParseRequirementRef(word string) (RequirementRef, bool) {
+	document, _, found := strings.Cut(word, "#b-")
+	issue := issueOf(document)
+	if !found || issue == "" {
+		return RequirementRef{}, false
+	}
+	ref := RequirementRef{Issue: issue, Block: neededID(word)}
+	if tail := strings.TrimPrefix(document, "dispatch://"+issue); tail != "/spec" {
+		slug, artifact := strings.CutPrefix(tail, "/artifact/")
+		if !artifact || slug == "" || strings.ContainsAny(slug, "/?#@") {
+			return RequirementRef{}, false
+		}
+		ref.Slug = slug
+	}
+	if at := strings.LastIndex(word, "@"); at >= 0 {
+		var err error
+		version := word[at+1:]
+		if !pin.MatchString(version) {
+			return RequirementRef{}, false
+		}
+		ref.Version, err = strconv.Atoi(version[1:])
+		if err != nil {
+			return RequirementRef{}, false
+		}
+	}
+	return ref, ref.Block != ""
+}
+
+// RequirementRefs reads serves and any parent that identifies a requirement rather than
+// placement within the plan. An unpinned external parent can be an ordinary structural reference.
+func RequirementRefs(attributes map[string]string, planDocument string, blockTypes map[string]string) ([]RequirementRef, error) {
+	var refs []RequirementRef
+	for word := range strings.FieldsSeq(attributes["serves"]) {
+		ref, ok := ParseRequirementRef(word)
+		if !ok {
+			return nil, fmt.Errorf("serves names no issue requirement at %s", quoted(word))
+		}
+		refs = append(refs, ref)
+	}
+	word := strings.TrimSpace(attributes["parent"])
+	if ref, ok := ParseRequirementRef(word); ok {
+		document, _, _ := strings.Cut(word, "#b-")
+		if ((document == planDocument && blockTypes[ref.Block] == "requirement") ||
+			(document != planDocument && ref.Slug == "" && ref.Version > 0)) && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
+}
+
 // ChangedTasks is the ids of the tasks next changes against held, in the order of their ids: each
 // task whose block says anything else (its steps, its text, `needs`, `owner`, `issue`, `merges`, the
 // block its `parent` names, or the task it is a part of, which its `parent` gives), each task with a
 // step that names a role whose block next changes (sameRoles), each task held has and next does
 // not, and each task next adds. A change of the prose outside the task and role blocks changes no
-// task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor of `size`, the task's authored estimate, which is document metadata and no task
-// data Legion runs, nor a change of a role block no step names, nor a change of an element, which
-// is no task (Places), nor a pin added to or taken from the same parent (sameParent). The answer is never nil.
+// task. Requirement citations are read for implementation launches, not as changes to work
+// already delivered. The authored estimate (`size`), unused roles, elements, and pins on the
+// same structural parent also change no task. The answer is never nil.
 //
 // It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
@@ -475,10 +540,8 @@ func unpinned(reference string) string {
 // keeps the task's block but for its text (sameBesideText) and keeps each role a step of it names
 // (sameRoles), which a running task takes, and RunningTaskChanged where next removes it, changes
 // any other part of its block that Legion carries out, or changes the type, the model or the prompt
-// of a role its steps name. A change of `serves`, or of `size`, the task's authored estimate and
-// document metadata rather than task data Legion runs, is no change of the task at all
-// (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
-// later text reaches the later starts of the task, and leaves the work of the running step as it is.
+// of a role its steps name. Later implementation launches read the plan's citations; a revision
+// leaves the work of the running step as it is.
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })

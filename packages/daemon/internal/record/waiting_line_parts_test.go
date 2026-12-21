@@ -24,17 +24,11 @@ func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Is
 func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
-	approved := 1
 	answered := linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.AwaitingPerson, "D")
 	answered.Awaiting = &Awaiting{Ask: "ask-1", Since: EventMark{Seq: 9},
 		AnsweredAt: &answeredAt, AnsweredBy: AnsweredByReply}
 	issues := []Issue{
-		// A live tree whose gate is open: its root's own first phase is still to come, one
-		// released child waits for its first, and a third member owes its tester a start. That
-		// member stands at testing and not in accepting, retro or merging: those phases need
-		// none of the cap's slots and so stand in no line at all (SlotRule.PhaseKeepsSlot, NeedsSlot), and
-		// the kind this entry is here for — an issue whose work came back — is a kind of the
-		// line and would leave the fixture with it.
+		// The tester needs a slot, so its owed start exercises the returning part of the line.
 		linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 		linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Testing, "O"),
@@ -42,16 +36,12 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 		linePartIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A"),
 		answered,
 	}
-	issues[0].WorkStart = &WorkStart{At: opened}
+	issues[0].WorkStart = &WorkStart{At: opened, Generation: 1}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
-		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {
-			Issue: "LEGION-10", Step: DesignStepSpec, LatestVersion: 1, ApprovedVersion: &approved,
-			ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}},
-		Owed: map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
+		Owed:       map[string]OwedStart{"LEGION-12": {Issue: "LEGION-12", ID: 42, CreatedAt: owedAt}},
 	}
-	// The root whose gate opened and the answered root each kept the row they hold, as neither
-	// waits on another issue (KeepsSlot); the other three hold none.
+	// Both roots keep their slots; the other three entries hold none.
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}, {Issue: "LEGION-40", Index: 1, AdmittedAt: answeredAt}}
 
 	want := []LineEntry{

@@ -22,6 +22,13 @@ type Store interface {
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	RecordWorkStart(ctx context.Context, tx pgx.Tx, key string, generation uint64, start WorkStart) error
+	DesignOpenings(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
+	MarkDesignOpen(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
+	RecordDesignApproval(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, version int, mark EventMark) (bool, error)
+	SupersedingDesignApproval(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, version int, mark EventMark) (int, error)
+	DesignApproved(ctx context.Context, tx pgx.Tx, key, spec, verification string) (specApproved, verificationApproved bool, err error)
+	TakeDesignOpeningBackfill(ctx context.Context, tx pgx.Tx, project string) (bool, error)
+	DesignOpeningBackfillIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
@@ -640,11 +647,10 @@ type Store interface {
 	// counting claims or holds yet, in the transaction that enqueues row: from then on no other
 	// start or catch-up of that tree names it until that row settles what it named. A published
 	// catch-up tells it (ForgetKeptDecisions); a start whose task the claim queued leaves it to
-	// that delivery, which holds it until its confirmation tells it; either lets go of a kept
-	// approval that the told standing alone withholds from the text the architect is given, and
-	// leaves it KEPT (workflow.KeptApprovalWithheld, ReleaseKeptClaims, ReleaseHeldApproval); a
-	// start or catch-up that reached no architect hands it over (ReleaseKeptClaims,
-	// workflow.Engine.HandOverKept), and a row's deletion releases it as a last resort (claimed_by
+	// that delivery, which holds it until its confirmation tells it. A catch-up whose
+	// historical receipt omitted the approval releases it for another delivery. A
+	// start or catch-up that reached no architect hands its claims over (ReleaseKeptClaims,
+	// workflow.Engine.HandOverKept), and deleting an outbox row releases its claims (claimed_by
 	// is set null with the row), for the next start or catch-up to name.
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// MoveKeptClaims moves every claim of outbox row from to row to: the re-hold's copy of a catch-up
@@ -664,12 +670,6 @@ type Store interface {
 	// (workflow's RootTask). A retired delivery's holds go the same way, in the write that retires
 	// it (the claim store's RetireDelivery).
 	ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, marks []DecisionMark) ([]string, error)
-	// ReleaseHeldApproval clears the hold the delivery of claim token holds on the approval tree
-	// keeps, the pair approval names, and leaves that row KEPT for the next start or ready of
-	// tree to name: the send-time drop of a kept approval that the told standing alone withholds
-	// from a held task (workflow.KeptApprovalWithheld, workflow's RootTask). It queues nothing,
-	// and a row that delivery does not hold is left as it is.
-	ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token claim.Token, delivery, tree string, approval KeptApproval) error
 	// HeldKeptRefs is the reference of every decision the delivery of claim token still holds: what
 	// a held task may still name when it is about to be sent (workflow's RootTask). A reference it
 	// named that is gone from here was told by something else, or replaced by a newer decision on
@@ -774,44 +774,12 @@ type Store interface {
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
-	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
-	// request, the last generation's reading of a still-open one (the next generation runs on the
-	// same branch and pull request), its design gates with what their holders took of them
-	// (DesignTold), each role's handoff, review rounds, verdict and summary, and the step each of
-	// its phases rows ran, a step of the last generation's plan, the rows of a role folded first
-	// into its row now (RoleRowNowRun, rowNowOrder). Each role keeps its claim and the handoff it last
-	// named, so a commit an earlier generation reported is never new again; each run keeps its
-	// entry, and the task of that entry goes with the generation (RunEntry.Task, RunEntry.Given).
-	// It answers each issue whose gate
-	// rows it deleted, once, in key order, and queues nothing: the set Dispatch holds for such an
-	// issue is the one those rows recorded, so the caller queues the empty set's publication for
-	// each, in tx, through its own store, which is the one that wakes the issue's board lane on
-	// commit (workflow.Engine.ClearGeneration, the daemon's projectRecords). issue is the record as
-	// tx holds it.
-	//
-	// Before it clears, it runs forget over every decision the tree keeps on a cleared issue, and
-	// every changes request the outbox holds on one (QueuedChanges), while that issue's gates
-	// stand, and forget deletes each one that is no longer the person's word. The clear deletes
-	// those gates, and a gate is the only record of what took a decision's place: a start or
-	// catch-up that names a kept decision after the clear, or the delivery of a queued request or
-	// the publish of its relay, asks a gate that is gone or new, and the decision would read as the
-	// person's word again. A person who requested changes and then approved the latest version as
-	// their hand-over would send the new architect, or the controller, to revise the spec they
-	// approved. Which rows forget deletes, and which it leaves, is the forget's own rule
-	// (workflow.ForgetSuperseded, ForgetKeptDecisions, DropOutboxRows). forget is required, so
-	// no clear can skip it: a nil forget is refused before anything is written. The workflow
-	// passes a forget that asks what every start, catch-up and delivery asks, through
-	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
-	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
-	// ClearTreeGeneration empties them for every issue of tree, and runs forget over every
-	// decision the tree keeps and every changes request the outbox holds on its issues first, as
-	// ClearGeneration does, answering the issues whose gates it emptied in the same way
-	// (workflow.Engine.ClearTreeGeneration, the only caller). generation is the generation the
-	// root leaves, which a re-admission, writing the root's next one first, passes as the one
-	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
-	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
-	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
+	// ClearGeneration clears the issue's run, not its prior approval evidence. Before
+	// clearing, it passes the kept decisions and queued requests to the required forget callback.
+	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error
+	// ClearTreeGeneration clears every issue's run and raises the root's tree generation.
+	// generation identifies the run the root is leaving; the root's row already names the next.
+	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) error
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
 	// statements but the gate's and what its holders took of it. The merged pull request goes,
@@ -1749,9 +1717,8 @@ type Store interface {
 	// architect that already has the publish in its hands a person's decision twice. Such a row is
 	// left for its own ending to settle what it claims (and a row a dead run left claimed waits for
 	// the sweep to claim and settle it after its lease lapses): its publish forgets exactly what it
-	// named (ForgetKeptDecisions), but for a kept approval that the told standing alone withheld from
-	// a text published under its key before the telling (KeptApprovalWithheldSource), which it leaves
-	// KEPT (workflow.KeptApprovalWithheld), a newer catch-up that supersedes it hands those rows over
+	// named (ForgetKeptDecisions), leaving an approval kept if an earlier publish under its key
+	// omitted it (KeptApprovalWithheldSource). A newer catch-up hands the claims over
 	// (workflow.Engine.HandOverKept), and every other ending leaves them to the row's deletion, for the
 	// architect's next ready to name. A claim of one of the issue's catch-ups and this drop are
 	// serialized by an advisory lock keyed by the issue, which ClaimRow takes too: a claim either

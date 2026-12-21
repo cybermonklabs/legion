@@ -386,7 +386,8 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		{Name: "prober", Type: "testing", Model: "listed-model", Prompt: "# Prober\n\nYou probe."},
 	}, Tasks: []Task{
 		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
-			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
+			Requirements: []RequirementRef{{Issue: "ACME-1", Block: "r1"}},
+			Steps:        []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
 		{ID: "f", Owner: "architect", Text: "What this part must reach."},
 		{ID: "f1", PartOf: "f", ParentRef: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
 			Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "What task F1 does."},
@@ -414,6 +415,36 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	// A document with no task block is read, as a plan with no task, which Validate refuses.
 	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
 		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
+	}
+}
+
+func TestFromBlocksKeepsImplementationRequirementPins(t *testing.T) {
+	t.Parallel()
+	p, err := FromBlocks("plan", "dispatch://ACME-1/spec", 9, []Block{
+		{ID: "r1", Type: "requirement"},
+		{ID: "owner", Type: "plan_task", Attributes: map[string]string{"owner": "architect"}},
+		{ID: "part", Type: "plan_task", Attributes: map[string]string{"parent": "dispatch://ACME-1/spec#b-owner@v3"}},
+		{ID: "scoped", Type: "plan_task", Attributes: map[string]string{"parent": "dispatch://ACME-1/spec#b-r1@v3"}},
+		{ID: "cited", Type: "plan_task", Attributes: map[string]string{
+			"serves": "dispatch://ACME-1/spec#b-r1@v2 dispatch://ACME-1/artifact/other-md#b-r%5F2@v4",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]RequirementRef{nil, nil, {{Issue: "ACME-1", Block: "r1", Version: 3}},
+		{{Issue: "ACME-1", Block: "r1", Version: 2}, {Issue: "ACME-1", Slug: "other-md", Block: "r_2", Version: 4}}}
+	var got [][]RequirementRef
+	for _, task := range p.Tasks {
+		got = append(got, task.Requirements)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("requirement citations = %+v, want %+v", got, want)
+	}
+	if _, err := FromBlocks("plan", "dispatch://ACME-1/spec", 9, []Block{
+		{ID: "bad", Type: "plan_task", Attributes: map[string]string{"serves": "dispatch://ACME-1/spec#b-r1@v0"}},
+	}); err == nil || !strings.Contains(err.Error(), "serves") {
+		t.Fatalf("invalid version pin: %v, want refusal naming serves", err)
 	}
 }
 

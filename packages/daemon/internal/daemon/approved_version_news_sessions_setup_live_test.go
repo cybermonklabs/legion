@@ -32,7 +32,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -223,11 +222,10 @@ func sessionsAwait(t *testing.T, what string, within time.Duration, ready func()
 // register (store.Transact), as a fact the daemon applies writes them, as part one's seed does. Each
 // member is recorded in its tree, in its phase, holding an admission slot, on an open pull request
 // unless it stands in admitted, and its tree's lifecycle is opened under the workflow. A root whose
-// deployment gates spec holds its gate open at version 1, which the person approved on Dispatch
-// too, and its architect's row of the told record says so (seedArchitectTold). Each role is then
-// started by part one's startRoles, which raises its entry and, for a phase worker, writes its
-// issue's holder row from that gate; a child's own architect is started by the child's first
-// phase start, as every started child's is, which raises no entry. The start's row is taken off
+// approval-enabled deployment holds approved version 1 on Dispatch and in the local store.
+// startRoles raises each worker's entry from that baseline. A child's first phase start
+// also queues its architect without raising an entry.
+// The start's row is taken off
 // the outbox (takeStart), and so are the other rows a child's first phase start queued
 // (takeFirstPhase), and the claim is written as that start leaves it (seedClaim), once the
 // lifecycles are open. No role prompt file is written below the state directory: such a file is
@@ -246,6 +244,9 @@ func (r *sessionsRun) seed() {
 			if member.spec != "" {
 				r.approve(member.spec, 1)
 			}
+			if member.verification != "" {
+				r.approve(member.verification, 1)
+			}
 		}
 	}
 	number, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
@@ -255,12 +256,10 @@ func (r *sessionsRun) seed() {
 	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
 	// each start written through it is the row the daemon's own admission writes.
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	one := 1
 	var starts map[claim.Token]record.SuperviseRequest
-	var differences []string
 	var firstPhase map[string][]string
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
+		starts, firstPhase = map[claim.Token]record.SuperviseRequest{}, map[string][]string{}
 		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
@@ -300,27 +299,29 @@ func (r *sessionsRun) seed() {
 				return err
 			}
 		}
-		for i, member := range r.members {
+		for _, member := range r.members {
+			if err := seedVersionNewsWorkStart(ctx, tx, member.key, !gated); err != nil {
+				return err
+			}
 			if !gated || member.spec == "" {
 				continue
 			}
-			// The opening the architect's row is checked against is read before the gate row is
-			// written, so the probe meets a tree whose gate has never opened.
-			path, err := toldAtFirstOpening(ctx, tx, engine, issues[i], member.spec)
-			if err != nil {
+			for step, document := range map[record.DesignStep]string{
+				record.DesignStepSpec: member.spec, record.DesignStepCriteria: member.verification,
+			} {
+				if document == "" {
+					continue
+				}
+				if _, err := r.records.RecordDesignApproval(ctx, tx, member.key, document, step, 1, record.EventMark{}); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `insert into design_openings (issue) values ($1) on conflict do nothing`, member.key); err != nil {
 				return err
 			}
-			if err := r.records.PutGate(ctx, tx, record.DesignGate{
-				Issue: member.key, Step: record.DesignStepSpec, ArtifactID: member.spec, LatestVersion: 1, ApprovedVersion: &one, EverOpened: true,
-			}); err != nil {
+			if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
+				values ($1, 'architect', $2::jsonb, false, now())`, member.key, sessionsArchitectTook); err != nil {
 				return err
-			}
-			differs, err := seedArchitectTold(ctx, tx, member.key, path)
-			if err != nil {
-				return err
-			}
-			if differs != "" {
-				differences = append(differences, differs)
 			}
 		}
 		for i, member := range r.members {
@@ -354,9 +355,6 @@ func (r *sessionsRun) seed() {
 	}); err != nil {
 		t.Fatalf("seed the trees through the daemon's start path: %v", err)
 	}
-	if len(differences) > 0 {
-		t.Fatalf("setup: %s", strings.Join(differences, "; "))
-	}
 	for _, member := range r.members {
 		if member.parent == "" {
 			if _, err := r.st.OpenTreeLifecycle(ctx, r.project, member.key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -373,8 +371,7 @@ func (r *sessionsRun) seed() {
 				"the seed took them off the outbox", member.key, strings.Join(taken, ", "))
 		}
 		if gated && member.spec != "" {
-			r.note("%s's architect took %s at its tree's first opening, in a row written by hand and the same as the row that opening writes",
-				member.key, sessionsArchitectTook)
+			r.note("%s's architect has the baseline %s from the previous run", member.key, sessionsArchitectTook)
 		}
 	}
 }
@@ -383,48 +380,6 @@ func (r *sessionsRun) seed() {
 // deployment gates spec once its gate opened at version 1 of the spec: that version, as the row
 // prints it.
 const sessionsArchitectTook = `{"spec": 1}`
-
-// seedArchitectTold writes the architect's row of the told record of root by hand, as its tree's
-// first opening leaves it, and answers how it differs from path, the row that opening writes
-// (toldAtFirstOpening), "" where it does not. The opening takes the row's baseline at the version
-// it approves (workflow's putGateTold), so the approval of version 1 that Dispatch carries is news
-// to nobody. It settles no opening on the row: a tree whose root holds no gate row has no step
-// closed by a row of its own, so its standing gate reads open before the opening as after it, and
-// no opened message goes (tellGateMoved). The seed writes the gate open without that opening, so
-// the start path writes no such row here.
-func seedArchitectTold(ctx context.Context, tx pgx.Tx, root string, path versionNewsTold) (string, error) {
-	differs, err := seedToldRow(ctx, tx, root, "architect", sessionsArchitectTook, "the architect's told row of "+root, path)
-	if err != nil {
-		return "", err
-	}
-	if len(differs) == 0 {
-		return "", nil
-	}
-	return fmt.Sprintf("the architect's row of the told record of %s: %s, where the start path writes the row at its tree's first opening, "+
-		"at version 1 of its spec", root, strings.Join(differs, ", ")), nil
-}
-
-// toldAtFirstOpening is the architect's row of the told record the daemon writes for root at its
-// tree's first opening, read in a savepoint of tx that is rolled back once the row is read
-// (toldInSavepoint). It is read while root holds no gate row, so the tree has never opened. In the
-// savepoint the architect's registration of spec at version 1 is applied as the daemon applies it
-// (workflow.Engine.Apply), carrying the person's approval of that version as register_gate reads it
-// from Dispatch (intake.GateRegistered): that registration opens the gate, which writes the row. It
-// is applied in a fact of its own, settled in the savepoint, as intake's settle applies a fact
-// (workflow.Engine.OpenFact, workflow.Engine.SettleFact).
-func toldAtFirstOpening(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, root record.Issue, spec string) (versionNewsTold, error) {
-	return toldInSavepoint(ctx, tx, "the architect's told row of "+root.Key+" at its first opening", func(probe pgx.Tx) (versionNewsTold, error) {
-		fact := engine.OpenFact(ctx)
-		if _, err := engine.Apply(fact, probe, intake.GateRegistered{Issue: root.Key, Step: record.DesignStepSpec, ArtifactID: spec,
-			Version: 1, DispatchVersion: 1, ApprovedVersion: 1}); err != nil {
-			return versionNewsTold{}, fmt.Errorf("register version 1 of the spec of %s, approved: %w", root.Key, err)
-		}
-		if err := engine.SettleFact(fact, probe); err != nil {
-			return versionNewsTold{}, fmt.Errorf("settle the registration of version 1 of the spec of %s: %w", root.Key, err)
-		}
-		return heldTold(ctx, probe, root.Key, "architect")
-	})
-}
 
 // takeStart takes off the outbox the one start the daemon's start path queued in tx for role on
 // issue, and answers it. Part two's claims are launches the daemon before the boot began, so that

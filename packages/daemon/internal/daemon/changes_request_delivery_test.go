@@ -22,21 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's changes request whose notice waits in the outbox is published only while it is
-// still the person's word (dispatch://INFRA-3136/spec R2). The workflow asks when it queues the
-// notice (workflow's tellChanges), and the delivery asks again of the gates as they stand when it
-// runs (readNoticeTree's stillOwed): the row's first attempt finds no session holding the
-// architect's role, as while its pod is released or relaunching, and waits; the person's approval
-// lands; the next attempt runs. The review and the approval reach the engine as Dispatch's
-// artifact events do, and a gate's move to another document as register_gate's registration does,
-// so the rows are the ones the workflow writes.
-//
-// Where the person approved the reviewed version after the request, the request's row finishes
-// with nothing published and one line naming the row, the issue and both versions, and the
-// approval's own notice behind it still goes. The controls are a request no approval followed,
-// one that came after the person's approval, and one on a document the step's gate has since left
-// for another, which the person approved at the version reviewed: each is published, since only
-// an approval of the document reviewed can answer the review.
+// An already-queued changes request on an upgraded store is delivered only while its
+// document's retained approval evidence shows that it still stands.
 func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 19, 9, 0, 0, 0, time.UTC)
@@ -56,10 +43,13 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 		queued, waited []intake.Fact
 		published      []record.NoticeKind
 		superseded     bool
+		current        bool
 	}{
 		{name: "the person approved the reviewed version after the request",
 			queued: []intake.Fact{changes}, waited: []intake.Fact{approved},
 			published: []record.NoticeKind{"design-approved"}, superseded: true},
+		{name: "the current approval table alone records approval after the request",
+			queued: []intake.Fact{changes}, superseded: true, current: true},
 		{name: "no approval followed the request",
 			queued:    []intake.Fact{changes},
 			published: []record.NoticeKind{"design-changes-requested"}},
@@ -81,8 +71,7 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 				t.Fatalf("register the spec gate at version 3: %v", err)
 			}
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps}, quietLogger(), workflowtest.Core)
-			applyFacts(t, pool, engine, tc.queued)
+			seedLegacyReviewHistory(t, pool, time.Now(), tc.queued...)
 			request := soleNoticeRow(t, pool, "design-changes-requested")
 			wantQueued := record.Notice{Kind: "design-changes-requested", Version: 3,
 				Reason: changes.Reason, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec",
@@ -107,7 +96,15 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 				t.Fatalf("published %v to the architect on the attempt no session holds its role; want the request's row %d waiting", published, request.id)
 			}
 
-			applyFacts(t, pool, engine, tc.waited)
+			seedLegacyReviewHistory(t, pool, clock, tc.waited...)
+			if tc.current {
+				if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := records.RecordDesignApproval(ctx, tx, approved.Key, approved.ArtifactID, record.DesignStepSpec, approved.Version, approved.Mark)
+					return err
+				}); err != nil {
+					t.Fatalf("record the current approval without editing the historical gate: %v", err)
+				}
+			}
 			publisher.setAbsent()
 			for run := 0; run < 5 && outboxRowsOfKind(t, pool, "LEGION-1", record.OutboxKindNotice) > 0; run++ {
 				clock = clock.Add(time.Hour)
@@ -136,33 +133,43 @@ func TestAQueuedChangesNoticeAnApprovalFollowedIsNotPublished(t *testing.T) {
 	}
 }
 
-// movedGate is the registration that moves LEGION-1's spec step from the document the tests'
-// changes request is of (artifact-1) to another (artifact-2), whose version 3 register_gate's
-// read found the person approved at approved: the version the request reviewed, on a document it
-// did not review. The step's reference stays dispatch://LEGION-1/spec through the move.
-func movedGate(approved time.Time) intake.GateRegistered {
-	return intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "artifact-2", Version: 3,
-		DispatchVersion: 3, ApprovedVersion: 3,
-		ApprovedMark: record.EventMark{Seq: 9, At: approved}, ReviewedBy: alice}
+func movedGate(approved time.Time) intake.DispatchArtifact {
+	return intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-2", Version: 3,
+		Kind: intake.DispatchArtifactApproved, Mark: record.EventMark{Seq: 9, At: approved}, Actor: alice}
 }
 
-// applyFacts applies each fact to engine as its source does: a registration as register_gate's
-// call, every other fact as Dispatch's event, each under an id of its own.
-func applyFacts(t *testing.T, pool *store.Pool, engine *workflow.Engine, facts []intake.Fact) {
+// Populate the gate and queued notice as they could stand on an earlier release.
+// Only the current delivery and generation-clear paths run against this fixture.
+func seedLegacyReviewHistory(t *testing.T, pool *store.Pool, queuedAt time.Time, reviews ...intake.Fact) {
 	t.Helper()
-	for _, fact := range facts {
-		var source, id string
-		switch fact := fact.(type) {
-		case intake.DispatchArtifact:
-			source, id = "dispatch", fmt.Sprintf("artifact-%s-%d", fact.Kind, fact.Mark.Seq)
-		case intake.GateRegistered:
-			source, id = "api", "register-"+fact.ArtifactID
-		default:
-			t.Fatalf("no source of the tests applies a %T", fact)
-		}
-		result, err := intake.ApplyFact(context.Background(), pool, source, id, fact, engine)
-		if err != nil || result.Refusal != nil {
-			t.Fatalf("apply %s = %#v, %v", id, result, err)
+	records := record.NewStore()
+	for _, review := range reviews {
+		fact := review.(intake.DispatchArtifact)
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			gate := record.DesignGate{Issue: fact.Key, Step: record.DesignStepSpec, ArtifactID: fact.ArtifactID, LatestVersion: fact.Version}
+			notice := record.Notice{Version: fact.Version, Review: fact.Mark, Actor: fact.Actor.Name(),
+				Ref: "dispatch://" + fact.Key + "/spec", Artifact: fact.ArtifactID, Reason: fact.Reason}
+			switch fact.Kind {
+			case intake.DispatchArtifactApproved:
+				gate.ApprovedVersion, gate.ApprovedMark = new(fact.Version), fact.Mark
+				gate.EverOpened = true
+				notice.Kind = "design-approved"
+			case intake.DispatchArtifactChangesRequested:
+				gate.ToldChangesVersion, gate.ToldChangesMark, gate.ToldChangesReason = new(fact.Version), fact.Mark, fact.Reason
+				notice.Kind = "design-changes-requested"
+			default:
+				return fmt.Errorf("unexpected legacy review kind %s", fact.Kind)
+			}
+			if err := records.PutGate(ctx, tx, gate); err != nil {
+				return err
+			}
+			row, err := record.NewOutboxRow(fact.Key, notice, queuedAt)
+			if err != nil {
+				return err
+			}
+			return records.Enqueue(ctx, tx, row)
+		}); err != nil {
+			t.Fatalf("seed legacy review on %s: %v", fact.ArtifactID, err)
 		}
 	}
 }
@@ -224,9 +231,7 @@ func soleNoticeRow(t *testing.T, pool *store.Pool, kind record.NoticeKind) queue
 // and the document reviewed, which the relay copied from the request's own notice. The row's
 // first attempt finds no session holding the controller's role, and waits; the person's approval
 // of the version reviewed lands; the registered controller session takes the role and the next
-// attempt runs. The review and the approval reach the engine as Dispatch's artifact events do,
-// and a gate's move to another document as register_gate's registration does, on a running tree
-// whose architect's claim failed, so every row is one the workflow and the relay write.
+// The fixture models the review and notice rows left by the earlier release.
 //
 // Where the approval followed the request, the request's row finishes with nothing published and
 // one line naming the row, the issue, the root, the ref and both versions, and the approval's own
@@ -302,8 +307,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			clock := reviewed.Add(time.Hour)
 			now := func() time.Time { return clock }
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
-			applyFacts(t, pool, engine, tc.queued)
+			seedLegacyReviewHistory(t, pool, clock, tc.queued...)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
@@ -329,7 +333,7 @@ func TestAChangesRequestRelayedToTheControllerIsNotToldOnceApproved(t *testing.T
 			if !tc.keptFirst {
 				clock = clock.Add(time.Minute)
 			}
-			applyFacts(t, pool, engine, tc.waited)
+			seedLegacyReviewHistory(t, pool, clock, tc.waited...)
 			if tc.keptFirst {
 				if err := runner.RunOnce(ctx); err != nil {
 					t.Fatalf("the run that relays the approval: %v", err)
@@ -415,7 +419,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.ClearGeneration(ctx, tx, *issue, at)
+		return engine.ClearGeneration(ctx, tx, *issue)
 	}
 	for _, tc := range []struct {
 		name string
@@ -454,7 +458,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
 				Repositories: testRepositories, Steps: steps, Clock: now},
 				slog.New(slog.NewTextHandler(&cleared, nil)), workflowtest.Core)
-			applyFacts(t, pool, engine, []intake.Fact{changes})
+			seedLegacyReviewHistory(t, pool, clock, changes)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architect := supervise.StateWorking
@@ -490,7 +494,7 @@ func TestAQueuedChangesRequestAClearFindsApprovedIsToldToNobody(t *testing.T) {
 
 			clock = clock.Add(time.Minute)
 			if tc.approved {
-				applyFacts(t, pool, engine, []intake.Fact{approved})
+				seedLegacyReviewHistory(t, pool, clock, approved)
 			}
 			var held record.OutboxRow
 			if tc.leased {
@@ -609,7 +613,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			if err != nil {
 				return err
 			}
-			return engine.ClearGeneration(ctx, tx, *issue, at)
+			return engine.ClearGeneration(ctx, tx, *issue)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -628,7 +632,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
 				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
-			applyFacts(t, pool, engine, []intake.Fact{changes})
+			seedLegacyReviewHistory(t, pool, clock, changes)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
@@ -664,7 +668,7 @@ func TestAKeptAndARelayedChangesRequestStandAlikeOnceTheGateLeavesTheirDocument(
 			}
 
 			clock = clock.Add(time.Minute)
-			applyFacts(t, pool, engine, []intake.Fact{movedGate(reviewed.Add(5 * time.Minute))})
+			seedLegacyReviewHistory(t, pool, clock, movedGate(reviewed.Add(5*time.Minute)))
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return tc.clear(ctx, tx, engine, clock)
 			}); err != nil {

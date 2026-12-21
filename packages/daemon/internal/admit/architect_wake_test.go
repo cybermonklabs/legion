@@ -49,10 +49,8 @@ type architectWakeFixture struct {
 	awaiting *record.Awaiting
 	// carried records a hand-over row at the root's generation, which is what says the root
 	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
-	carried bool
-	// registered gives the root a design-gate row its architect registered, which is what the
-	// gate arm reads the absence of.
-	registered bool
+	carried     bool
+	workStarted bool
 	// admittedAt is the moment the root's admission slot records (record.Slot.AdmittedAt).
 	admittedAt time.Time
 	// entry is the entry the architect's phases row names, and raisedAt when the transition
@@ -106,9 +104,9 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 				t.Fatalf("record %s as a root a hand-over created: %v", f.key, err)
 			}
 		}
-		if f.registered {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: f.key, ArtifactID: "artifact-" + f.key, LatestVersion: 1}); err != nil {
-				t.Fatalf("record the design gate %s registered: %v", f.key, err)
+		if f.workStarted {
+			if err := records.RecordWorkStart(ctx, tx, f.key, f.generation, record.WorkStart{At: fixedNow}); err != nil {
+				t.Fatalf("record work start for %s: %v", f.key, err)
 			}
 		}
 	})
@@ -518,10 +516,7 @@ func TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry(t *testing.T) 
 		"this root differs from the quiet one in its Dispatch status alone, so the status is what the first arm reads")
 }
 
-// The roots the reading leaves alone: one whose architect confirmed the task of its entry inside
-// the bound, and one whose architect registered its design gate. Each is the base fixture with
-// the one field its case names, so a root that went quiet because its fixture never stood up
-// would prove nothing.
+// A confirmed task inside the bound and a recorded work start each prevent their own stall.
 func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -537,12 +532,12 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			why: "a turn of the claim took the task, so the architect took what it was sent",
 		},
 		{
-			name: "a gate registered inside the gate bound",
+			name: "the owner completed the design",
 			change: func(f *architectWakeFixture) {
-				f.registered = true
+				f.workStarted = true
 				f.admittedAt, f.raisedAt, f.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
 			},
-			why: "the gate arm reads a root with no step of its design gate registered, and this root registered one",
+			why: "the owner recorded design completion",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -562,6 +557,29 @@ func TestNoArchitectWakeIsRaisedForARootThatIsMovingAlong(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestArchitectDesignStallStopsAtWorkStartNotAtGateRegistration(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	root := architectWakeRoot("LEGION-824")
+	root.admittedAt, root.raisedAt, root.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
+	seedArchitectWakeRoot(t, pool, root)
+	seedGate(t, pool, record.DesignGate{Issue: root.key, ArtifactID: "artifact-" + root.key, LatestVersion: 1})
+
+	assertArms := func(want []record.ArchitectStallArm) {
+		t.Helper()
+		inTx(t, pool, func(tx pgx.Tx) {
+			got, err := admission.ArchitectStallArmsOf(t.Context(), tx, root.key)
+			if err != nil || !slices.Equal(got, want) {
+				t.Fatalf("architect stall arms = %v, %v; want %v", got, err, want)
+			}
+		})
+	}
+	assertArms([]record.ArchitectStallArm{record.ArchitectSlowBeforeGate})
+	seedWorkStart(t, pool, root.key, root.generation, fixedNow)
+	assertArms(nil)
 }
 
 // The first arm counts a task a let-go took back from a turn (supervise.Delivery.Interrupted) only

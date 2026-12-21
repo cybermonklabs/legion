@@ -1011,12 +1011,8 @@ func TestArtifactsReadsWhatEachArtifactIsOnTheIssueAndItsLatestVersion(t *testin
 	}
 }
 
-// A document's reviews are read as Dispatch lists them, newest first: each one's version, state,
-// actor, time, the reason it gave (none for an approval given with nothing beside it, whether
-// Dispatch sends a null or leaves the field out) and its kind, `person` on each. The answer holds
-// no `carries_version`, so CarryKnown is false on each, as on a review stored before Dispatch
-// recorded carries. The approval request Dispatch sends beside them is read by nothing, so it is
-// not decoded. A document Dispatch does not know is its 404 (Missing).
+// A list can mix null and absent reasons. A missing carries_version is distinct from null,
+// and the ask that was answered stays attached to the approval.
 func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
@@ -1048,7 +1044,7 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 	want := []Review{
 		{Version: 4, State: "approved", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 13, 18, 0, 0, 123456000, time.UTC),
-			Kind: new("person")},
+			AskID: "ask-approval", Kind: new("person")},
 		{Version: 3, State: "changes_requested", Actor: Actor{Kind: "user", ID: "alice"}, At: time.Date(2026, 11, 12, 9, 30, 0, 0, time.UTC),
 			Reason: "name the rollback path", Kind: new("person")},
 		{Version: 2, State: "approved", Actor: Actor{Kind: "session", ID: "ses_architect"}, At: time.Date(2026, 11, 11, 6, 0, 0, 0, time.UTC),
@@ -1059,6 +1055,47 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 	if _, err := client.Reviews(context.Background(), "artifact-404"); !Missing(err) {
 		t.Fatalf("reviews of an unknown document = %v, want Dispatch's 404", err)
+	}
+}
+
+func TestDesignStartBasisReadsTheNewestReviewTimeOfEachHighestApprovedVersion(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v2/issues/LEGION-8", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, map[string]any{"key": "LEGION-8", "primary_artifact_id": "spec", "verification_artifact_id": "verification"})
+	})
+	mux.HandleFunc("GET /api/v1/artifacts/{id}/reviews", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("id") {
+		case "spec":
+			_, _ = w.Write([]byte(`[
+				{"version": 7, "state": "changes_requested", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-16T00:00:00Z"},
+				{"version": 6, "state": "approved", "kind": "plan_review", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-15T00:00:00Z"},
+				{"version": 4, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-14T00:00:00Z"},
+				{"version": 5, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"alice"}, "created_at": "2026-11-12T00:00:00Z"},
+				{"version": 5, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"bob"}, "created_at": "2026-11-13T00:00:00Z"}
+			]`))
+		case "verification":
+			_, _ = w.Write([]byte(`[
+				{"version": 3, "state": "approved", "kind": "person", "actor": {"kind":"user","id":"bob"}, "created_at": "2026-11-11T00:00:00Z"}
+			]`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	basis, err := ReadDesignStartBasis(t.Context(), New(server.URL, server.Client().Transport), "LEGION-8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := DesignStartBasis{
+		Spec: "spec", Verification: "verification", SpecApproved: 5, VerificationApproved: 3,
+		SpecApprovedAt:         time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
+		VerificationApprovedAt: time.Date(2026, 11, 11, 0, 0, 0, 0, time.UTC),
+	}
+	if basis != want {
+		t.Fatalf("design start basis = %+v, want %+v", basis, want)
 	}
 }
 

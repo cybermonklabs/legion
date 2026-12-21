@@ -150,6 +150,17 @@ func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
 }
 
+func (r *childArchitectRig) reportDesign(key string) {
+	r.t.Helper()
+	issue := readIssue(r.t, r.pool, key)
+	if issue == nil || issue.Phase != phase.Admitted || issue.WorkStart != nil {
+		r.t.Fatalf("before its design report, %s stands at %+v, want an admitted issue with no report", key, issue)
+	}
+	r.apply(fmt.Sprintf("design:%s:%d", key, issue.Generation), intake.DesignCompleted{Issue: key, Generation: issue.Generation,
+		Start: record.WorkStart{At: time.Now(), Generation: issue.Generation, Claim: mustClaimToken(r.t, key, claim.RoleArchitect),
+			Session: "ses-child-architect", Summary: "Design complete", Report: `{"summary":"Plan the change."}`}})
+}
+
 // complete is a phase worker's completion as the completion route applies it (applyCompletion):
 // through the runner first, then the mirror, the engine and admission, keyed by its id.
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
@@ -287,16 +298,8 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
-// Every door a child comes through starts its own architect when it starts the child's first
-// phase, and that architect is told what it owns at its launch. The child is released by the
-// architect above it (release_children's own write of todo), run again by that architect
-// (rerun_child's write of todo on a done child), set todo by a person under a live tree, or freed
-// by the close of the issue it waited on. Each door's facts go through the daemon's own handlers,
-// the rows they write through the real outbox runner, and the architect's launch through its
-// claim's machine: the start creates and spawns the child's architect claim, on the child and in
-// the root's tree, and the first notice published to that architect is its catch-up, naming the
-// child and every issue under it. A child that waits for the issue it is held by gets no architect
-// while it waits: the architect starts with the child's first phase and not with its entry.
+// A child needs its own architect for design before any phase worker can start.
+// The child's architect hears only its own branch of the tree.
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -340,10 +343,14 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.apply("blocker-done", intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
 			Title: doorBlocker, Rank: "Z"})
-		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
-			t.Fatalf("the child stands at %s once %s is done, want planning", got.Phase, doorBlocker)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || rig.architectStarts(doorChild) != 1 {
+			t.Fatalf("the child stands at %s once %s is done, want admitted with one architect start and no planner until the design report", got.Phase, doorBlocker)
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+		rig.reportDesign(doorChild)
+		if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Planning {
+			t.Fatalf("the child stands at %s after its architect completed the design, want planning", got.Phase)
+		}
 	})
 }
 
@@ -403,6 +410,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+			rig.reportDesign(doorChild)
+			rig.drain()
 
 			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
 			var started, waiting []record.Notice

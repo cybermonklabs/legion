@@ -108,7 +108,7 @@ func TestTheObservedViewIsTheWholeStatesMembersAtEveryContract(t *testing.T) {
 	// the key, and a body below treeContract without `admission.trees`.
 	var seqHeld, seqServed, treesHeld int
 	seqAdded := entryNumber(stateSeqContract)
-	for i, state := range stateFixtures(t) {
+	for i, state := range stateFixtures(t, false) {
 		for _, caller := range callerKinds {
 			for _, contract := range observedContracts() {
 				if !caller.reaches(contract) {

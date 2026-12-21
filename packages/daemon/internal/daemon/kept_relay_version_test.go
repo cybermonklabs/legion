@@ -19,24 +19,17 @@ import (
 // catch-up and relayed to the controller (record.RelayParkedDecision), and the two must get one
 // answer to whether the request is still the person's word (dispatch://INFRA-3136/spec R2: one
 // rule, asked by every sender). The request is on version 1 of the spec, at Dispatch's mark 12.
-// The gate then learns, by a registration, that the person approved version 2 at Dispatch's mark
-// 10: an approval of a later version than the one the request reviewed, which the one rule reads
-// as the person's word in the request's place (classify.ReviewSuperseded: approved > version),
-// though Dispatch marked it before the request. The generation is then cleared, of the tree or of
-// the issue alone, which asks the kept row and the queued relay before it deletes the gates
-// (workflow.Engine.ClearGeneration). Both are superseded: the kept row is forgotten and the relay
-// is dropped. A kept row that records no version is asked at the gate's approved version and by
-// its mark alone, so the request's later mark makes it stand while its relay, which carries the
-// request's version, is dropped: one request, two answers.
+// The upgraded store holds the person's approval of version 2 at mark 10.
+// A clear drops the pending request and relay because the approved version is newer,
+// even though the approval's mark precedes the request.
 func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt(t *testing.T) {
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	changes := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactChangesRequested, Version: 1, Reason: "name the rollback path",
 		Actor: alice, Mark: record.EventMark{Seq: 12, At: reviewed}}
-	laterApproval := intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "artifact-1", Version: 2,
-		DispatchVersion: 2, ApprovedVersion: 2,
-		ApprovedMark: record.EventMark{Seq: 10, At: reviewed.Add(-time.Minute)}, ReviewedBy: alice}
+	laterApproval := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1", Version: 2,
+		Kind: intake.DispatchArtifactApproved, Mark: record.EventMark{Seq: 10, At: reviewed.Add(-time.Minute)}, Actor: alice}
 	for _, tc := range []struct {
 		name  string
 		clear func(context.Context, pgx.Tx, *workflow.Engine, time.Time) error
@@ -49,7 +42,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			if err != nil {
 				return err
 			}
-			return engine.ClearGeneration(ctx, tx, *issue, at)
+			return engine.ClearGeneration(ctx, tx, *issue)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,7 +61,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			steps := config.DesignGateRootIssues.Steps()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION",
 				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
-			applyFacts(t, pool, engine, []intake.Fact{changes})
+			seedLegacyReviewHistory(t, pool, clock, changes)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
@@ -109,7 +102,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 			}
 
 			clock = clock.Add(time.Minute)
-			applyFacts(t, pool, engine, []intake.Fact{laterApproval})
+			seedLegacyReviewHistory(t, pool, clock, laterApproval)
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return tc.clear(ctx, tx, engine, clock)
 			}); err != nil {

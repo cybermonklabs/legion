@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -101,10 +102,13 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	r.childStatusWrite(4, "todo", "acme/tools")
 	rerun := recordOf(t, r.pool, r.records, rerunChildKey)
 	r.correctedOn(rerun, "acme/tools", "release/v7.1", "acme/tools", "acme/widgets")
-	if rerun.Generation != 2 || rerun.Phase != phase.Planning {
-		t.Fatalf("the rerun child is at generation %d in %s, want its next run (generation 2) planning on the corrected repository",
-			rerun.Generation, rerun.Phase)
+	if rerun.Generation != 2 || rerun.Phase != phase.Admitted || rerun.WorkStart != nil {
+		t.Fatalf("the rerun child is at %+v, want the new run admitted on the corrected repository, waiting for design", rerun)
 	}
+	owner := mustClaimToken(t, rerunChildKey, claim.RoleArchitect)
+	applyFact(t, r.pool, "api", "rerun-design-complete", intake.DesignCompleted{Issue: rerunChildKey, Generation: rerun.Generation,
+		Start: record.WorkStart{At: time.Now(), Generation: rerun.Generation, Claim: owner, Session: "ses-child-architect",
+			Summary: "Design complete", Report: `{"summary":"Plan the corrected repository."}`}}, r.engine, r.admission)
 	planners := 0
 	for _, start := range sweptStarts(t, r.pool, rerunChildKey) {
 		if start.role == claim.RolePlanner && start.task != "" {

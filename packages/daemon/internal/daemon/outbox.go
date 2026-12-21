@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,13 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchblocks"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -123,13 +120,7 @@ type outbox struct {
 	// gitOrigin is where the daemon's own clones and fetches reach a repository (config.Config's
 	// GitOrigin, which attach sets): the zero origin, GitHub, for a runner a test builds by hand.
 	gitOrigin workspace.GitOrigin
-	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
-	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
-	// child's catch-up states none), whose standing gate a root's facts read
-	// (classify.StandingGate), and whose kept approval pair a root architect's start task names. A
-	// hand-over writes its catch-up through the engine, with the engine's own steps. A test that
-	// builds the runner by hand and leaves it nil holds the list of a deployment that gates no
-	// step: the single step spec, which no person approves (record.RequiredSteps).
+
 	gatedSteps []record.DesignStep
 	// engine is the workflow engine, which attach sets: a hand-over of what a tree keeps writes its
 	// catch-up through it and tells the owner its owed acceptance after it (workflow's
@@ -1444,10 +1435,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		// a lingering tree — the decisions it named are settled here (settleKept), reading from the
 		// claim what became of the task: the run itself is over, and what it did is on the claim.
 		return r.settleKept(ctx, row, value, false)
-	case record.GateSeed:
-		return r.seedGate(ctx, row, value)
-	case record.PendingBasisSeed:
-		return r.seedPendingBasis(ctx, row, value)
 	case record.ReparentSeed:
 		return r.seedReparent(ctx, row, value)
 	case record.LingerClose:
@@ -1764,10 +1751,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// Somebody moved the issue after the row read it, so the write this row carries is
 	// superseded and the row finishes having written nothing. A kind with something of its own
 	// to settle when that happens — a hand-over's fence — has just settled it above, which is
-	// why the shared answer is taken after the rule rather than before it. A set-back finishes
-	// with the seeds the move may owe (finishUnwrittenReading).
+	// why the shared answer is taken after the rule rather than before it.
 	if statusMoved(payload, issue) {
-		return r.finishUnwrittenReading(ctx, row, payload)
+		return nil
 	}
 	if over, err := r.overAcceptance(ctx, row, payload, issue); err != nil || over {
 		return err
@@ -1881,7 +1867,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status != payload.ObservedStatus {
 			r.log.Info("outbox status write finished without writing: its issue was moved to another status after the row read it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status, "observed", payload.ObservedStatus, "dispatch", read.Status)
-			return r.finishUnwrittenReading(ctx, row, payload)
+			return nil
 		}
 		wanted, err := rule.stillWanted(ctx, r, row, payload, read)
 		if err != nil || !wanted {
@@ -2136,7 +2122,7 @@ func (reassertRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 	if issue.LastSeq <= payload.ObservedSeq {
 		return true, nil
 	}
-	return r.setBackStands(ctx, row, payload)
+	return r.setBackOwed(ctx, row, payload)
 }
 
 func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
@@ -2145,18 +2131,7 @@ func (reassertRule) stillWanted(ctx context.Context, r *outbox, row record.Outbo
 	// kept (workflow's keepStatus), and the issue's being out of the workflow in Dispatch's eyes
 	// is the very thing being undone. What is left is the question of the first attempt, asked
 	// again of the events that came since.
-	return r.setBackStands(ctx, row, payload)
-}
-
-// setBackStands answers setBackOwed for payload, the set-back row carries. Where that set-back has
-// no write left to make, the row finishes here, with the seeds that the events setBackOwed read may
-// owe (finishUnwritten).
-func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, error) {
-	owed, events, err := r.setBackOwed(ctx, row, payload)
-	if err != nil || owed {
-		return owed, err
-	}
-	return false, r.finishUnwritten(ctx, row, events)
+	return r.setBackOwed(ctx, row, payload)
 }
 
 // setBackOwed says whether the set-back payload still has a write to make: no event after the
@@ -2173,134 +2148,25 @@ func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payloa
 // ISSUE_CHANGED, and the retry asks this again. For that reason the first attempt asks this only
 // when that read shows an event after the write the row undoes (reassertRule.firstAttempt). A row
 // with no sequence, which an earlier release queued, is owed its write as that release judged it,
-// and reads no events. It answers the events it read, nil where it read none.
-func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, []json.RawMessage, error) {
+// and reads no events.
+func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, error) {
 	if payload.ObservedSeq == 0 {
-		return true, nil, nil
+		return true, nil
 	}
 	events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
 	if err != nil {
-		return false, nil, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
+		return false, fmt.Errorf("read the Dispatch events of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
 	change, err := intake.FirstStatusChange(events, false)
 	if err != nil {
-		return false, nil, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
+		return false, fmt.Errorf("read a Dispatch event of %s after %d before its set-back: %w", row.Issue, payload.ObservedSeq, err)
 	}
 	if change == nil {
-		return true, events, nil
+		return true, nil
 	}
 	r.log.Info("outbox set-back finished without writing: the issue's status changed after the write it undoes",
 		"row", row.ID, "issue", row.Issue, "seq", change.Seq, "actor", change.Actor.Name())
-	return false, events, nil
-}
-
-// finishUnwrittenReading is finishUnwritten for a path that holds none of the issue's events: a
-// set-back (record.ReassertStatusRow) that finds the issue moved to a third status (statusMoved,
-// writeStatus) reads the events after the write it undoes (payload.ObservedSeq) once here. The
-// rule's first attempt (reassertRule.firstAttempt) can have read them already, through
-// setBackStands, but it gives none of them to this path. Every other kind finishes as it does,
-// settle's finish deleting the row, and reads nothing, and so does a set-back with no sequence,
-// which an earlier release queued and for which setBackOwed reads no events either. A read that
-// fails is logged, and the row finishes the same way, queuing no seed, rather than retrying while
-// it holds the issue's later status rows.
-func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) error {
-	if payload.Kind != record.ReassertStatusRow || payload.ObservedSeq == 0 {
-		return nil
-	}
-	events, err := r.dispatch.EventsAfter(ctx, row.Issue, payload.ObservedSeq)
-	if err != nil {
-		r.log.Warn("outbox set-back finished without writing and queued no seed: the issue's events after the write it undoes could not be read",
-			"row", row.ID, "issue", row.Issue, "after", payload.ObservedSeq, "error", err)
-		return nil
-	}
-	return r.finishUnwritten(ctx, row, events)
-}
-
-// finishUnwritten finishes row, a set-back that writes nothing, where events, the issue's Dispatch
-// events after the write it undoes, end on a person's move to an accepted status: the newest event
-// of them that changed the status (intake.NewestStatusChangeTo) is a user's, neither a session's
-// nor the daemon's, to a status record.AcceptedStatus takes. In that one transaction it deletes the
-// row under the lease this run holds (record.Store.FinishLeasedOutbox) and queues the pending-basis
-// seed of each step waiting on the issue (queueWaitingSeeds), so the seed reads Dispatch again;
-// settle's finish that follows finds the row finished and deletes nothing. Such a move's event may
-// never reach the daemon, and the one seed a cue queued before it may have read the status the
-// set-back was over and found no acceptance (workflow's pendingBasisRead); nothing else would read
-// the wait again. Its read is a fact of its own, or the same read left unspent, so it is no
-// duplicate. The seed's verdict reads the copy of Dispatch before its own read
-// (record.SeedAcceptance), so a seed queued on any other finish could take the copy's stale session
-// retro for an acceptance. Where the person's move is the newest change, the status the seed reads
-// is the person's.
-//
-// A newest change that is a session's, or one to a status that accepts nothing, queues no seed and
-// finishes the row as every other row finishes, through settle's finish: a session's change gets a
-// set-back of its own when its event arrives, and a session's retro alone accepts nothing. So do
-// events of which one does not decode (intake.NewestStatusChangeTo's error), which is logged: the
-// row would otherwise fail on every attempt, holding the issue's later status rows. A lease that no
-// longer holds the row (record.ErrOutboxLeaseLost) means the row is gone, dropped by the change's
-// own event (workflow's retireSupersededSetBacks) or by another path that has done what the wait
-// needs, or that another lane claimed it after this lease lapsed and finishes it itself, so this
-// run queues nothing. The status repair reads the queued seeds after the pending status writes, so
-// it sees one of the two rows whichever side of this commit it reads (workflow's correctStatuses,
-// rule 8).
-func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, events []json.RawMessage) error {
-	change, err := intake.NewestStatusChangeTo(events)
-	if err != nil {
-		r.log.Warn("outbox set-back finished without writing and queued no seed: an event of the issue after the write it undoes could not be read",
-			"row", row.ID, "issue", row.Issue, "error", err)
-		return nil
-	}
-	if change == nil || !change.Actor.Person() || !record.AcceptedStatus(change.Status) {
-		return nil
-	}
-	var deleted bool
-	var queued int
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		deleted, queued = false, 0
-		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
-			if errors.Is(err, record.ErrOutboxLeaseLost) {
-				return nil
-			}
-			return err
-		}
-		deleted = true
-		var err error
-		queued, err = r.queueWaitingSeeds(ctx, tx, row.Issue)
-		return err
-	}); err != nil {
-		return fmt.Errorf("finish the set-back of %s and queue the seeds of the steps waiting on it: %w", row.Issue, err)
-	}
-	if deleted {
-		r.log.Info("outbox set-back finished without writing under a person's move to an accepted status, and queued the seeds of the steps waiting on its issue",
-			"row", row.ID, "issue", row.Issue, "seq", change.Seq, "status", change.Status, "actor", change.Actor.Name(), "seeds", queued)
-	}
-	return nil
-}
-
-// queueWaitingSeeds queues, in tx, the pending-basis seed of each step of another root that waits,
-// closed, on a request of issue (workflow.PendingOn), as the boot queues them (queueBasisSeeds): each
-// carries its root's generation, read from the root's record in this daemon's own project, and a
-// root of another project, or one out of the workflow or whose tree lingers (record.Stopped), gets
-// none, as queueBasisSeedsOfOtherProjects reads them. It answers how many it queued.
-func (r *outbox) queueWaitingSeeds(ctx context.Context, tx pgx.Tx, issue string) (int, error) {
-	gates, err := workflow.PendingOn(ctx, r.records, tx, issue)
-	if err != nil || len(gates) == 0 {
-		return 0, err
-	}
-	keys := make([]string, 0, len(gates))
-	for _, gate := range gates {
-		keys = append(keys, gate.Issue)
-	}
-	roots, err := r.records.IssuesOf(ctx, tx, r.dispatchProject, slices.Compact(keys))
-	if err != nil {
-		return 0, err
-	}
-	generations := make(map[string]uint64, len(roots))
-	for _, root := range roots {
-		if !record.Stopped(root) {
-			generations[root.Key] = root.Generation
-		}
-	}
-	return queueBasisSeeds(ctx, r.records, tx, gates, generations, r.now().UTC())
+	return false, nil
 }
 
 // refused leaves nothing behind: the status the record kept is unchanged by a refusal, and the
@@ -2958,10 +2824,9 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
 // reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
-// records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
-// approval that the told standing alone withheld from a text published under its key before that
-// telling, which the delivery marks before each such publish (withheldKept), and whose row it
-// leaves kept; one a newer catch-up superseded hands them to a fresh catch-up instead
+// records the telling and settles its claims (toldKept, settleTold), preserving an
+// approval that an earlier release marked as omitted. A superseded row hands its claims
+// to a fresh catch-up instead
 // (supersededKept), since the newer one was composed without them; one that finishes any other
 // way leaves them claimed until its row's deletion releases them, for the architect's next ready
 // to name. However the row ends, a catch-up that told its decisions in any run forgets them here
@@ -3053,7 +2918,7 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // released pod is not woken for it (wakeForDelivery), a later notice of the same architect, the
 // approval's own design-approved notice among them, is not held behind it (earlierNoticeFor),
 // and a tree whose architect stopped with it would not relay it to the controller either
-// (parkDecision also asks workflow.NoticeSuperseded). One window is left: an approval that commits
+// (parkDecision independently rechecks approval). One window is left: an approval that commits
 // between that read and the publish, which reaches the architect after the request it answered.
 //
 // A catch-up is published as the issues its architect owns stand at this delivery, not as they
@@ -3071,13 +2936,8 @@ func (r *outbox) wakeRan(row record.OutboxRow, notice record.Notice) {
 // because the fence compares the row's Generation and Launch with the row's issue and its
 // architect's claim as they are now, and a payload composed from the issue now would compare the
 // issue with itself and never be superseded. So Generation and Launch stay the row's. So does
-// Kept: the row's own queueing claimed those decisions for this row (workflow.EnqueueNaming), and
-// the settling that follows the publish (settleTold, supersededKept) is keyed to what the row
-// claimed, not to what a read at delivery would name. The one thing the settling takes from the
-// read is whether Decided leaves out the kept approval because the told standing alone withholds
-// it (recomposedCatchUp.withheld). That is marked under the key before the publish, on every
-// attempt whose text withholds it until the key is told (withheldKept, which says why the mark
-// does not wait for the answer).
+// Kept: the row's own queueing claimed those decisions, and settlement is keyed to
+// what the row claimed, not to what a later read would name.
 func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	if r.notices == nil {
 		return errors.New("notice executor has no Envoy publisher")
@@ -3110,7 +2970,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return fmt.Errorf("the architect of %s: %w", row.Issue, err)
 	}
-	var withheld bool
 	if payload.CatchUp != nil {
 		held := r.supervisedClaim(architect).Claim
 		if catchUpSuperseded(*payload.CatchUp, held, &issue) {
@@ -3145,7 +3004,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		delivered := *payload.CatchUp
 		delivered.CatchUpTree, delivered.Decided = recomposed.tree, recomposed.decided
 		payload.CatchUp, payload.Reason = &delivered, recomposed.reason
-		withheld = recomposed.withheld
 	}
 	// The architect whose stop_task stopped the task is answered by its own call, so a
 	// task-stopped notice that names it finishes here, and the one the issue's notices reach is
@@ -3245,11 +3103,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 				architect, row.ID, earlier, due.Format(time.RFC3339)))
 		}
 		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
-	}
-	if withheld {
-		if err := r.withheldKept(ctx, tree.root.Key, key); err != nil {
-			return err
-		}
 	}
 	// The owner's claim is read before the publish of an owner-step, and the publish answers the
 	// session the listener forwarded it to; which of the two the step's run records is
@@ -4516,11 +4369,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// wake of a tree root's architect for a finding that retro publishes (RetroWake) on the tree's
 	// open retros (retroWakeHolds).
 	var check *record.ProductionCheck
-	// roleRun is the run the start's claim runs, or last ran, at the issue's generation (startEntry,
-	// record.Store.RunOfClaim), read once for the entry fence below; the design gate's fence of a
-	// first phase reads its move from the same run (firstPhaseStart). A start the fence does not
-	// read it for, and an architect's start, keep the zero run.
-	var roleRun record.Run
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
@@ -4623,7 +4471,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// (supervise.Claim.GivenEntry).
 		if payload.Entry > 0 && payload.Phase != "" {
 			var entry int64
-			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
+			if entry, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
 				return err
 			}
 			if !entryHolds(payload.Entry, entry) {
@@ -4785,7 +4633,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if finished, err := r.startOnStepSuspension(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
-		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
+		if err := r.waitForWorkStart(ctx, issue, payload, token); err != nil {
+			return err
+		}
+		if err := r.waitForImplementationApproval(ctx, issue, payload, token, machine); err != nil {
+			return err
+		}
+		news, finished, err := r.startNewsOf(ctx, row, issue, payload, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
@@ -5641,63 +5495,18 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
 }
 
-// childArchitectFirstStart says whether payload is the start of issue's own architect that a
-// child's first phase start queues (workflow's childArchitectStart, from gateOpened): the
-// architect's role, on an issue that is not its tree's root, naming no phase and queued for more
-// than news. Its task is empty, or the request's (workflow's requestedTask) where the issue stands
-// on its next change (record.OnNextChange): childArchitectStart gives the start that task while
-// the open next change carries a request for new work, as it does when a request starts a child's
-// next change in a running tree. That task is known by the label the request's instruction holds
-// (workflow.RequestInstructionLabel), not by its whole text: such a start can wait under a parked
-// tree across a release of the daemon, and a release that edits the instruction must still know
-// it. A start with any other task is no such start. Other rows of that shape — a failed
-// architect's revive (workflow's reviveArchitect), a released one's resume (releaseResume) — start
-// a claim that exists, so supervise asks this only of a start that found none, which is the one
-// that creates the claim.
-//
-// A start queued for news alone (record.SuperviseRequest.News) has the same shape, since the
-// reconcile queues an architect's with no phase (the daemon's settleNews), and it is no first
-// start. It carries news to a claim that already holds its role, and creates none: one that
-// reaches no claim finishes (newsOnlyRefusal). The news stays owed on the record, and the
-// reconcile the entry sweep queues (queueOwedDesignNews) tells it once a claim holds the role, since
-// the start that creates or revives a child's architect (workflow's childArchitectStart) carries no
-// news. Read as a first start it would wait on its backoff while the tree lingers, its root waits
-// in the line, or the child's branch row is queued, where it should finish.
-//
-// The first start waits on the row's backoff, where every other start of a member of a tree that
-// lingers finishes without acting, for as long as the tree lingers (record.Issue.Lingers) or its
-// root waits in the line for the tree to be opened again (record.QueuedRoot), and then for as long
-// as a branch row of the child is still queued, which the re-admission queues newer than this start
-// (startRoot). Finishing it would leave the child with no architect of its own for the rest of its
-// run, because nothing queues the start again: a re-admission brings back a member's own architect
-// only where it holds a claim (admit's startMidPhaseMembers), and the child's later phase starts
-// revive only a claim that failed (workflow's reviveArchitect). The child's notices would go to the
-// architect above it (record.OwningArchitect) to its close, which R2 of dispatch://INFRA-3915 keeps
-// only for a child started before that change (plan D9), and this child's first phase start did
-// queue the start.
-//
-// The linger is read as Lingers reads it, a deadline armed, and not as one still running at the
-// moment (record.Lingering), since a tree can run again after its deadline: a root past it is
-// re-admitted all the same (record.Issue.Readmittable reads Lingers), even before the expiry
-// applies, which itself waits for any open production check of the tree (workflow's
-// lingerExpired); and a parked root whose expiry closed the tree hands over only its merging
-// members, so its later re-admission resumes every other member where it stood. The root waiting
-// in the line is read beside it because a re-admission clears the linger at once (admit's
-// readmit) while the tree is opened only by the promotion that gives the root its slot.
-//
-// So the row ends in one of three ways: the tree runs again and the child's branch row finishes,
-// and the start creates and spawns the claim as every first start of a child's architect does; the
-// child is handed over, adopted into a live tree or taken as a root of its own, each of which moves
-// it to a later generation, and supervise's generation fence finishes the start; or the child
-// leaves the workflow, and the fence on its own status finishes it. Its one cost is a parked tree
-// that is never re-admitted: the row retries at the backoff's 64-second cap for as long as it
-// stands, two reads each try (the child and its root), and only a child whose tree left the
-// workflow between its first phase start and that start's run ever has such a row.
+// Losing the child's first architect start would leave nobody to report its
+// design: reopening a tree resumes claims but cannot resume a missing one.
+// Both design starts and first starts queued by older releases must wait for
+// the tree to run and the child's branch to exist. A news-only row cannot
+// create a claim and therefore must not wait here.
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {
 	if payload.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) || payload.Phase != "" || payload.News {
 		return false
 	}
-	return payload.Task == "" || record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
+	// A design launch can already carry a task while the child is still admitted.
+	return payload.Task == "" || issue.Phase == phase.Admitted && issue.WorkStart == nil && payload.Entry == 0 ||
+		record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 
 // stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still
@@ -5966,11 +5775,11 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 		}
 		waits := root.Lingers()
 		if !waits {
-			lifecycle, gate, err := record.RootFacts(ctx, r.records, tx, *root, r.gatedSteps)
+			lifecycle, err := record.RootLifecycle(ctx, r.records, tx, *root)
 			if err != nil {
 				return err
 			}
-			waits = record.QueuedRoot(*root, lifecycle, gate)
+			waits = record.QueuedRoot(*root, lifecycle)
 		}
 		if waits {
 			waitsFor = fmt.Sprintf("the tree of %s to run again", root.Key)
@@ -6745,420 +6554,15 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	return nil
 }
 
-// seedGate reads the document a gate was registered on and applies what Dispatch shows there
-// (seedGateDocument), then, for a step an ancestor's approval opened, the ancestor's reviews of the
-// version that approval is of (seedGateBasis). The root's own document is read first: a newer
-// version of it closes the step and ends its basis, and a step that no longer stands on a basis
-// reads no ancestor. Neither read moves a step that stands open on an ancestor's approval except
-// as the root's own document moves it (dispatch://INFRA-3320, R3): the read of the registered
-// version returns at it, and a person's changes request on the ancestor's version, made after the
-// approval, is passed on with the step left open.
-func (r *outbox) seedGate(ctx context.Context, row record.OutboxRow, payload record.GateSeed) error {
-	if r.dispatch == nil {
-		return errors.New("gate seed executor has no Dispatch client")
-	}
-	if err := r.seedGateDocument(ctx, row, payload); err != nil {
-		return err
-	}
-	return r.seedGateBasis(ctx, row, payload)
-}
-
-// seedGateDocument reads the issue the row names, then the approval of the document the gate seed
-// names, and applies what it finds as the event that would have carried it.
-func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, payload record.GateSeed) error {
-	// The issue is read before the approval, as register_gate reads it, so every event the
-	// approval's read does not show has a later sequence than the issue's last_seq (since): Dispatch
-	// gives an issue's events their sequence in commit order. A failed read is the row's error, as
-	// a failed read of the approval is, and the seed is retried on its backoff. The read's own time
-	// is taken before the approval too, so the verdict it carries is marked no earlier than the
-	// moment Dispatch gave it.
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
-	if err != nil {
-		return fmt.Errorf("read Dispatch issue %s before the approval of %s: %w", row.Issue, payload.ArtifactID, err)
-	}
-	since, readAt := issue.LastSeq, r.now().UTC()
-	approval, err := r.dispatch.Approval(ctx, payload.ArtifactID)
-	if err != nil {
-		return fmt.Errorf("read Dispatch approval %s: %w", payload.ArtifactID, err)
-	}
-	// The version Dispatch holds is the current one, even one the architect did not see: approved
-	// there, the gate opens at it; changes requested on it, the gate closes with the reason, which
-	// tells the architect unless the gate already records that review as told; otherwise a later
-	// version still moves the gate to it, closed. A review carries its place in the issue's Dispatch
-	// event log (Seq, At), which identifies it in the told record, places it against a root's wait,
-	// and names it in the fact's id, so a second registration of one version in one generation,
-	// whose seed reads a newer review, is not dropped as the first seed's. A version carries no
-	// place; it says instead whether the read showed the approval request waiting on the agent
-	// (RequestWaitsOnAgent), as a newer version leaves it, which is what lets it answer a root
-	// waiting on its gate. A document Dispatch shows below the version the seed was queued at has a
-	// gate above any version Dispatch wrote (a daemon that registered the caller's version unchecked
-	// could record one), so the seed resets the gate to Dispatch's version with what it read there
-	// (intake.GateAboveDispatch). A review also names its reviewer, since the seed is not fenced on
-	// the tree's linger and its review may meet a parked tree.
-	//
-	// The fact is a read (intake.DispatchArtifact.Latest), so a row in hash mode that a Dispatch
-	// sending no digest field reads returns to version mode (R3 of dispatch://INFRA-6065). What it
-	// records is the one rule register_gate applies too (intake.ReadApproval), so the two record
-	// the same of one Dispatch body. Where Dispatch sends digest_owed, the read is of its verdict
-	// (R3, "A read"): the approval it shows, at the version approved (approval.version), never the
-	// latest, with the review's mark and its reviewer, or a changes request of the latest version
-	// as above, or else the latest version; and, where no digest is owed, the verdict at the latest
-	// version (dispatch.Approval.Stands), marked by the read as register_gate marks its own: the
-	// issue's last_seq read before the approval (since) and the read's own time, each raised to the
-	// review's where Dispatch's runs ahead, so no review the read shows is marked after the
-	// verdict, and every event the read does not show, a review whose transaction began before the
-	// read and committed after it among them, has a later sequence and is ordered after the
-	// verdict, in either order the two reach the row. A Dispatch that gives no sequence leaves the
-	// read's time alone, which record.EventMark.After orders as it did before Dispatch kept the
-	// sequence. Such a read is applied whatever it shows, so a read of the version registered still
-	// gives the verdict, a false one among them.
-	//
-	// The fact is keyed by the issue Dispatch names the document on, so the read of a carried
-	// copy's document reaches the copy as its old root's event does (workflow's copyTakes), and the
-	// old root's own gate as its own. Such a copy is never reset: the old root's versions move on
-	// their own, past any the copy holds. Its verdict's sequence floor is the newest review the read
-	// shows (approval.Seq), a place in the old root's event log, where an event the read did not
-	// show, an approval among them, commits with a higher sequence; the issue read is of the copy,
-	// whose last_seq is no place in that log, so it stays out of the floor.
-	carried := approval.IssueKey != "" && approval.IssueKey != row.Issue
-	read := intake.ReadApproval(approval, since, readAt, carried)
-	// An approval Dispatch does not record as a person's reads as none: the seed logs it, once for
-	// this read, before it decides anything.
-	shown := approval
-	shown.IssueKey = cmp.Or(approval.IssueKey, row.Issue)
-	intake.LogRefusedApproval(r.log, payload.ArtifactID, shown)
-	verdict := approval.DigestOwed != nil
-	if read.Kind == intake.DispatchArtifactVersion && !verdict && approval.LatestVersion == payload.Version {
-		return nil
-	}
-	// The fact is Dispatch's record of the review the read shows, so it carries that review's kind
-	// and carry as the read gave them (intake.ApprovalRead), which every reader of the fact reads
-	// (intake.DispatchArtifact.OpensGate, Carry, PersonApproval).
-	fact := intake.DispatchArtifact{Key: cmp.Or(approval.IssueKey, row.Issue), ArtifactID: payload.ArtifactID, Kind: read.Kind, Version: read.Version,
-		Reason: read.Reason, Mark: read.Mark, Actor: read.Actor, Latest: approval.LatestVersion, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
-		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
-		ReviewKind: read.ReviewKind, CarriesVersion: read.CarriesVersion, CarryKnown: read.CarryKnown}
-	found := ""
-	if verdict {
-		// The id names the latest version too: a read of an approval below it carries its version
-		// apart from the latest. It names no part of the verdict's mark, so a later read that finds
-		// the same review, digest and verdict is the same fact, whatever its time and since.
-		found = fmt.Sprintf(":latest:%d", approval.LatestVersion) + approval.DigestFound()
-	}
-	if approval.LatestVersion < payload.Version && !carried {
-		id := fmt.Sprintf("gate-above:%s:%d:%s:%s:%d:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, payload.Version, fact.Kind, fact.Version, fact.Mark.ID()) + found
-		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.GateAboveDispatch{Generation: payload.Generation, Above: payload.Version, Read: fact}, r.handlers...); err != nil {
-			return fmt.Errorf("reset the gate of %s to the version Dispatch holds: %w", row.Issue, err)
-		}
-		return nil
-	}
-	id := fmt.Sprintf("gate-seed:%s:%d:%s:%s:%s:%d:%d", row.Issue, payload.Generation, payload.Step, payload.ArtifactID, fact.Kind, fact.Version, fact.Mark.ID()) + found
-	// A version fact carries no mark, so its id also says whether the read showed the request with
-	// the agent: a later seed of the same version that finds it moved there is another fact, not a
-	// duplicate of one that answered nothing.
-	if fact.Kind == intake.DispatchArtifactVersion && fact.RequestWaitsOnAgent {
-		id += ":with-agent"
-	}
-	_, err = intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
-	if err != nil {
-		return fmt.Errorf("apply approved gate seed for %s: %w", row.Issue, err)
-	}
-	return nil
-}
-
-// seedGateBasis reads, for the step of the row's issue the seed names when it stands open on an
-// ancestor's approval (record.DesignGate.OnBasis) on the document the seed names, the ancestor's
-// reviews of the version the basis names, and applies each person's changes request on it that
-// Dispatch recorded after the approval the step opened on (workflow.BasisChangesRequest, the test
-// the live event passes too), oldest first, with the reason the person gave, as a fact of its own
-// (intake.BasisChangesRead): a changes request whose event came between register_gate's read and
-// the registration's commit, or never came, still reaches the root's architect and the
-// ancestor's, naming that reason. The workflow tells each review once, whatever else carried it,
-// and leaves the step open. A step on no basis, or on a basis no such review stands on, reads
-// nothing more. The document's approval is read as well, for the sequence of the newest review,
-// which the review list does not carry.
-func (r *outbox) seedGateBasis(ctx context.Context, row record.OutboxRow, payload record.GateSeed) error {
-	step := payload.Step.OrSpec()
-	var gate *record.DesignGate
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, row.Issue)
-		if held, ok := gates[step]; ok {
-			gate = &held
-		}
-		return err
-	}); err != nil {
-		return fmt.Errorf("read the design gate of %s: %w", row.Issue, err)
-	}
-	if gate == nil || !gate.OnBasis() || gate.ArtifactID != payload.ArtifactID {
-		return nil
-	}
-	basis := *gate.Basis
-	reviews, err := r.dispatch.Reviews(ctx, basis.ArtifactID)
-	if err != nil {
-		return fmt.Errorf("read Dispatch reviews of %s, the basis of %s: %w", basis.ArtifactID, row.Issue, err)
-	}
-	var asked []dispatch.Review
-	for _, review := range slices.Backward(reviews) {
-		if workflow.BasisChangesRequest(*gate, review.State == "changes_requested", review.Version, review.Actor, record.EventMark{At: review.At}) {
-			asked = append(asked, review)
-		}
-	}
-	if len(asked) == 0 {
-		return nil
-	}
-	approval, err := r.dispatch.Approval(ctx, basis.ArtifactID)
-	if err != nil {
-		return fmt.Errorf("read Dispatch approval %s, the basis of %s: %w", basis.ArtifactID, row.Issue, err)
-	}
-	for _, review := range asked {
-		read := basisReview(review, approval)
-		id := fmt.Sprintf("basis-changes:%s:%d:%s:%s:%d:%d", row.Issue, payload.Generation, step, basis.ArtifactID, basis.Version, read.Mark.ID())
-		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.BasisChangesRead{Issue: row.Issue, Step: step, Generation: payload.Generation,
-			BasisArtifactID: basis.ArtifactID, BasisVersion: basis.Version, Changes: read}, r.handlers...); err != nil {
-			return fmt.Errorf("apply the gate seed's read of the basis of %s: %w", row.Issue, err)
-		}
-	}
-	return nil
-}
-
-// basisReview is review as a seed's fact carries it (intake.BasisReview): its time, who gave it
-// and the reason it gave, and, where it is the review the document's approval shows, that
-// approval's sequence, which the review list does not carry.
-func basisReview(review dispatch.Review, approval dispatch.Approval) intake.BasisReview {
-	read := intake.BasisReview{Mark: record.EventMark{At: review.At}, Actor: review.Actor, Reason: review.Reason}
-	if approval.Version != nil && *approval.Version == review.Version && approval.State == review.State && approval.At.Equal(review.At) {
-		read.Mark.Seq = approval.Seq
-	}
-	return read
-}
-
-// seedPendingBasis reads, for the row's issue, a root whose step waits, closed, on an ancestor's
-// approval request (record.PendingBasisSeed), Dispatch's state of the ancestor's document and
-// issue, and of the request's close where the document's approval shows it closed (readBasis),
-// and applies the read as a fact of its own (intake.PendingBasisRead), never the gate seed's, so
-// the read reaches the root's step alone and not the ancestor's own gate. It is the one read that
-// opens such a wait, and it ends one on what Dispatch shows; an event no session made, of the
-// ancestor's issue, while the copy of Dispatch shows it in retro (workflow's endPendingOnLeave),
-// and a parent's move to awaiting_children (workflow's endsAcceptedBases), end one in the
-// transaction of the act that makes them and queue no seed. The registration queues it, the boot
-// queues it for every such step, every other event that is a cue for the step queues it
-// (workflow's pendingBasisCue), and so does a set-back that finishes without writing under a
-// person's move to an accepted status
-// (finishUnwritten), whose event may never reach the daemon. The workflow judges it by its one
-// verdict (workflow's judgeBasisRead): the person's approval of the version, as the document's
-// latest review of its latest version, opens the step on an ancestor that still meets R1's first
-// condition, and a changes request on that version, a newer version of the document, the request
-// no longer open, which the end names with whoever closed it, or the ancestor's leave ends the
-// wait. The workflow applies the fact only while the step still waits on that request and
-// registration in that generation, so a read of a wait that has opened or ended since changes
-// nothing. The fact's id names the step, the request, the registration it reads for (the seed's
-// RegisteredAt, which record.PendingBasisSeedOf normalized once as it queued the seed) and what the
-// read found (basisReadFound, and the version a carry opens, carryFound, computed once together
-// and read by the id and by each line below), so the same read again of the same wait is a
-// duplicate, while a read of a later registration on the same request or a read that finds
-// anything else, another closer included, is a fact of its own. A read that finds what an earlier
-// read of the same wait found is that duplicate, which ApplyFact drops before any handler runs, so
-// no workflow line follows it; the seed writes one line of its own for it, naming what it found,
-// since the same silence otherwise hides every seed whose world did not change, a step whose
-// ancestor a status write had just put back among them. The one exception is a read that changed
-// nothing while the ancestor status it read is one the daemon sets back: the workflow leaves that
-// fact unspent (intake.Result.Unspent), so the same read once that set-back is gone is judged
-// again, and the seed writes a line for it too. A failed read, of any of the four, is the row's
-// error, and the row is retried on its backoff (permanentRefusal names no pending-basis seed): no
-// event waits on it.
-func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, payload record.PendingBasisSeed) error {
-	if r.dispatch == nil {
-		return errors.New("pending-basis seed executor has no Dispatch client")
-	}
-	read, opens, err := readBasis(ctx, r.dispatch, payload, r.log)
-	if err != nil {
-		return err
-	}
-	fact := intake.PendingBasisRead{Issue: row.Issue, Step: payload.Step, Generation: payload.Generation, RegisteredAt: payload.RegisteredAt,
-		ArtifactID: payload.ArtifactID, BasisArtifactID: payload.BasisArtifactID, BasisVersion: payload.BasisVersion, Ask: payload.Ask, Read: read}
-	found := basisReadFound(read) + carryFound(opens, payload.BasisVersion)
-	id := fmt.Sprintf("pending-basis:%s:%d:%s:%s:%d:%s:%d:%s", row.Issue, payload.Generation, payload.Step, payload.Ask, payload.RegisteredAt.UnixMicro(),
-		payload.BasisArtifactID, payload.BasisVersion, found)
-	result, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...)
-	if err != nil {
-		return fmt.Errorf("apply the pending-basis seed of %s: %w", row.Issue, err)
-	}
-	switch {
-	case result.Duplicate:
-		r.log.Info("outbox pending-basis seed read what an earlier read of the same wait found, so its fact is a duplicate and changes nothing",
-			"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask, "basis", payload.BasisArtifactID,
-			"basis_version", payload.BasisVersion, "ancestor", read.Approval.IssueKey, "ancestor_status", read.Ancestor.Status,
-			"found", found)
-	case result.Unspent:
-		r.log.Info("outbox pending-basis seed read a status the daemon sets back and changed nothing, so its fact is left unspent and the same read is judged again",
-			"row", row.ID, "issue", row.Issue, "step", payload.Step, "ask", payload.Ask, "basis", payload.BasisArtifactID,
-			"basis_version", payload.BasisVersion, "ancestor", read.Approval.IssueKey, "ancestor_status", read.Ancestor.Status,
-			"found", found)
-	}
-	return nil
-}
-
-// readBasis is Dispatch's state now of what seed's step waits on, closed (intake.BasisRead): the
-// approval of the ancestor's document the seed names, and the issue Dispatch names the document
-// on, read as register_gate reads it. Where that approval shows the request the step waits on no
-// longer open with no approval of the version (workflow.RequestClosed), and there alone, it reads
-// that request by its id as well (dispatch.Client.Ask), for who closed it and how
-// (intake.BasisRead.Closed): every other read makes two calls of Dispatch and this one three. A
-// request the third call shows still open is no close Dispatch shows: its approval and its ask
-// were read either side of a reopen that restored it, so that read is an error, and the seed's
-// next run reads all three again.
-//
-// Only a person's approval, or Dispatch's carry of one, opens the step. An approval the read shows
-// that is no person's (intake.RefusedApproval) is logged with log right after the approval read,
-// before the next read (intake.NotAPersonsApprovalLine), so the line is written whatever follows:
-// a later read that fails, or a fact the workflow drops. Where the approval is a person's standing
-// carry at a version above the basis version that carries a version below it
-// (dispatch.CarryReadsReviews), it reads the document's reviews once (intake.BasisRead.Reviews),
-// for dispatch.CarryOpens to find whether Dispatch carried the same approval onto the basis
-// version. The two reads are two requests, so a review committed between them can stand before
-// the carry: where the list's newest review is not the approval read's carry
-// (dispatch.Approval.Shows), that newest review is logged where it is an approval that is no
-// person's, and the read is an error, so the seed applies nothing and its next run reads again.
-// Otherwise each approval that is no person's which the scan passes over is logged, naming that
-// review. It answers, beside the read, whether the carry opens the step (dispatch.CarryOpens,
-// asked once of the read), for the fact's id (carryFound).
-func readBasis(ctx context.Context, client dispatch.Client, seed record.PendingBasisSeed, log *slog.Logger) (intake.BasisRead, bool, error) {
-	approval, err := client.Approval(ctx, seed.BasisArtifactID)
-	if err != nil {
-		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch approval %s: %w", seed.BasisArtifactID, err)
-	}
-	intake.LogRefusedApproval(log, seed.BasisArtifactID, approval)
-	var reviews []dispatch.Review
-	if dispatch.CarryReadsReviews(approval, seed.BasisVersion) {
-		if reviews, err = client.Reviews(ctx, seed.BasisArtifactID); err != nil {
-			return intake.BasisRead{}, false, fmt.Errorf("read Dispatch reviews of %s, below its carry to version %d: %w", seed.BasisArtifactID, *approval.Version, err)
-		}
-		if len(reviews) == 0 || !approval.Shows(reviews[0]) {
-			if len(reviews) > 0 {
-				intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, reviews[0])
-			}
-			return intake.BasisRead{}, false, fmt.Errorf("Dispatch's reviews of %s moved since its approval read: the newest review is not the carry to version %d that read showed",
-				seed.BasisArtifactID, *approval.Version)
-		}
-	}
-	// A read with no reviews is decided by the approval alone, and its scan passes over nothing.
-	opens, passed := dispatch.CarryOpens(approval, reviews, seed.BasisVersion)
-	for _, review := range passed {
-		intake.LogRefusedReview(log, approval.IssueKey, seed.BasisArtifactID, review)
-	}
-	ancestor, err := client.IssueRow(ctx, approval.IssueKey)
-	if err != nil {
-		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch issue %s, the ancestor whose document %s is: %w", approval.IssueKey, seed.BasisArtifactID, err)
-	}
-	read := intake.BasisRead{Approval: approval, Ancestor: intake.AncestorRead{Status: ancestor.Status, HandedOver: ancestor.HandedOver}, Reviews: reviews}
-	if !workflow.RequestClosed(approval, seed.BasisVersion, seed.Ask) {
-		return read, opens, nil
-	}
-	ask, err := client.Ask(ctx, seed.Ask)
-	if err != nil {
-		return intake.BasisRead{}, false, fmt.Errorf("read Dispatch ask %s, the approval request of version %d of %s that its approval shows closed: %w",
-			seed.Ask, seed.BasisVersion, seed.BasisArtifactID, err)
-	}
-	if ask.State == "open" {
-		return intake.BasisRead{}, false, fmt.Errorf("Dispatch shows approval request %s of version %d of %s open, though the document's approval shows it closed",
-			seed.Ask, seed.BasisVersion, seed.BasisArtifactID)
-	}
-	read.Closed = &intake.BasisClose{Actor: ask.ClosedBy, State: ask.State}
-	return read, opens, nil
-}
-
-// basisReadFound names what read found, for the id of the fact that carries it: the document's
-// approval state, its latest version, the version and the place of its latest review and who gave
-// it, the request open on it, the ancestor's status and label, for a read of the request's close,
-// who closed it and its state, and what the read found of Dispatch's hash gate where Dispatch
-// sends it (dispatch.Approval.DigestFound). Two reads that name the same found the same, which the
-// workflow judges alike.
-func basisReadFound(read intake.BasisRead) string {
-	approval := read.Approval
-	version := 0
-	if approval.Version != nil {
-		version = *approval.Version
-	}
-	closer, closed := "", ""
-	if read.Closed != nil {
-		closer, closed = read.Closed.Actor.Name(), read.Closed.State
-	}
-	return fmt.Sprintf("%s:%d:%d:%d:%s:%s:%s:%t:%s:%s", approval.State, approval.LatestVersion, version, record.EventMark{Seq: approval.Seq, At: approval.At}.ID(),
-		approval.By.Name(), approval.AskID, read.Ancestor.Status, read.Ancestor.HandedOver, closer, closed) + approval.DigestFound()
-}
-
-// carryFound names, for the id of the fact that carries a read, the version Dispatch's carry of a
-// person's approval opens: `:carry-opens:<version>` where the read's carry opens the step waiting
-// on version (opens, readBasis's dispatch.CarryOpens), and nothing where it does not, so two reads
-// that agree in everything basisReadFound names and decide differently on the carry are two facts,
-// and a read that shows no such carry keeps the id it always had.
-func carryFound(opens bool, version int) string {
-	if opens {
-		return fmt.Sprintf(":carry-opens:%d", version)
-	}
-	return ""
-}
-
-// seedReparent reads, for the row's issue, a root that ran as a tree of its own and that a person
-// made a child of a live tree (record.ReparentSeed), whether R1's path is open on its new parent
-// (dispatch://INFRA-3320, R1 and R2; reparentBasisVersion), and applies what it read as a fact
-// (intake.ReparentRead), whose workflow handler posts the message on the root and tells the
-// architect of the parent's tree. The read decides only the words: a parent R1's path is closed
-// on gets today's words. The fact's id is the row's, so a run of the same row again is a
-// duplicate, and the seed of a later move is a fact of its own.
+// seedReparent delivers a notice already queued by an earlier daemon.
+// A new move queues the notice with its own fact, with no approval read.
 func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload record.ReparentSeed) error {
-	if r.dispatch == nil {
-		return errors.New("re-parent seed executor has no Dispatch client")
-	}
-	version, err := r.reparentBasisVersion(ctx, payload.Parent)
-	if err != nil {
-		return err
-	}
 	id := fmt.Sprintf("reparent-seed:%s:%d", row.Issue, row.ID)
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.ReparentRead{Issue: row.Issue, Parent: payload.Parent, Tree: payload.Tree,
-		Ran: payload.Ran, BasisVersion: version}, r.handlers...); err != nil {
+		Ran: payload.Ran}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the re-parent seed of %s: %w", row.Issue, err)
 	}
 	return nil
-}
-
-// reparentBasisVersion is the version of parent's primary document that R1's path can rest a
-// child root on, 0 where the path is closed: parent carries the legion label, Dispatch shows it
-// not accepted (record.AcceptedStatus), a person's approval of its primary document
-// (dispatch.Approval.ByPerson) stands for its latest version (dispatch.Approval.Stands), whatever
-// version that person approved, and that latest version marks a requirement block that names an
-// id, as register_gate reads one (dispatchblocks.RequirementIDs). The version is that latest one,
-// the version a basis names (api's registrationBasis). An approval that is no person's closes the
-// path, and is logged (intake.NotAPersonsApprovalLine) before the read answers 0.
-func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
-	issue, err := r.dispatch.IssueRow(ctx, parent)
-	if err != nil {
-		return 0, fmt.Errorf("read Dispatch issue %s, a new parent: %w", parent, err)
-	}
-	if !dispatch.CarriesLegionLabel(issue.Labels) || record.AcceptedStatus(issue.Status) || issue.PrimaryArtifactID == "" {
-		return 0, nil
-	}
-	approval, err := r.dispatch.Approval(ctx, issue.PrimaryArtifactID)
-	if err != nil {
-		return 0, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
-	}
-	if intake.LogRefusedApproval(r.log, issue.PrimaryArtifactID, approval) {
-		return 0, nil
-	}
-	// An approval that stands is approved, in either mode (dispatch.Approval.Stands), and an
-	// approved one that is no person's returned above, so one that stands here is a person's.
-	if !approval.Stands() {
-		return 0, nil
-	}
-	version := approval.LatestVersion
-	markdown, err := r.dispatch.DocumentVersion(ctx, issue.PrimaryArtifactID, version)
-	if err != nil {
-		return 0, fmt.Errorf("read version %d of %s, the primary document of %s: %w", version, issue.PrimaryArtifactID, parent, err)
-	}
-	if len(dispatchblocks.RequirementIDs(markdown)) == 0 {
-		return 0, nil
-	}
-	return version, nil
 }
 
 // linger is a tree's linger coming due (record.LingerClose): the expiry is applied once, under the
@@ -7181,55 +6585,6 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 		return fmt.Errorf("apply linger expiration for %s: %w", row.Issue, err)
 	}
 	return nil
-}
-
-// gateSnapshot is the design gate of an issue's tree as one read of the record holds it
-// (readGateSnapshot): the tree root's rows by step (gates), whether they hold the gate closed
-// (closed), and, where the read was asked for it and the rows hold the gate open, the tree's root
-// (root), nil where the record holds no issue of the tree. The read of Dispatch that follows an
-// open gate reads its steps and the root's generation from it (designGateStandsInDispatch).
-type gateSnapshot struct {
-	gates  map[record.DesignStep]record.DesignGate
-	closed bool
-	root   *record.Issue
-}
-
-// readGateSnapshot reads the design gate of the issue's tree in one read-only transaction. The
-// gate holds the merger's start (supervise): the gate is the tree root's, so every member of the
-// tree reads the same rows, and it is closed when a step the tree is gated on holds a row no
-// approval has opened (classify.StandingGate, the first such step in the configured order). The
-// steps are the deployment's and a criteria row the root's architect registered beside a
-// deployment of spec alone (record.TreeSteps), so a new version of that Verification document
-// holds the merger as a new spec version does. A tree with no row for a step — nothing registered
-// one, or the project's design gate is off, which registers it approved — holds nothing on that
-// step: nobody can be waiting on a document the record does not know. It is read just before the
-// row acts, as every other fence of a row is. withRoot reads the tree's root in the same
-// transaction where the rows hold the gate open, for a caller that reads Dispatch next.
-func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
-	var snapshot gateSnapshot
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if snapshot.gates, err = r.records.GatesOf(ctx, tx, issue.Tree); err != nil {
-			return err
-		}
-		_, snapshot.closed = classify.StandingGate(r.gatedSteps, snapshot.gates)
-		if snapshot.closed || !withRoot {
-			return nil
-		}
-		snapshot.root, err = r.records.Issue(ctx, tx, issue.Tree)
-		return err
-	}); err != nil {
-		return gateSnapshot{}, fmt.Errorf("read the design gate of %s: %w", issue.Tree, err)
-	}
-	return snapshot, nil
-}
-
-// designGateClosed says whether the record shows the design gate of the issue's tree closed
-// (readGateSnapshot), for a caller that reads no Dispatch after it: a held message's wake of a
-// released role that is no merger (deliverHeld).
-func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, false)
-	return snapshot.closed, err
 }
 
 // outboxStartStands applies the run fence to an outbox operation. Only a start with no work may
@@ -7265,19 +6620,14 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 //     agent such a suspension holds, and one it may not reach finishes it, since the start that
 //     brings that agent back carries the news. The generation, the phase, the workflow and the
 //     linger have fenced it before this, as they fence any start.
-//  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
-//     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
-//     claim finishes rather than waits: a merger's start waits too while its news is not recorded
-//     (mergerWaitsForTheDesignGate).
-//  3. Every phase start (an entry's work, the held phase's retry among them) and every news-only
-//     start carries the news its role is owed, read from the record as it stands now
+//  2. A phase start or news-only start carries the news its role is owed when it is ready,
 //     (newsForStart), with no Dispatch read: an item whose change set is not recorded is left
 //     owed. A news-only start the record owes nothing now finishes. Any other start carries its
 //     own text alone.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
+	machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
-		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
+		entry, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
 			return startNews{}, false, err
 		}
@@ -7286,9 +6636,6 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 				"role", payload.Role, "why", why)
 			return startNews{}, true, nil
 		}
-	}
-	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
-		return startNews{}, false, err
 	}
 	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
@@ -7302,192 +6649,6 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 		return startNews{}, true, nil
 	}
 	return news, false, nil
-}
-
-// designGateHoldsStart is the fence of a start the design gate holds (R4 of dispatch://INFRA-6065):
-// nil for every other start, and for one the gate lets act. Those starts are a merger's start,
-// which waits while its tree's gate is closed or its news unrecorded and then on Dispatch's
-// approval (mergerWaitsForTheDesignGate), and each member's first phase (firstPhaseStart, over
-// roleRun, the run of the start's claim the executor read), which the waiting line gives only while the
-// gate is open (record.Waiting), and which waits here while the record reads it closed
-// (readGateSnapshot) and then on Dispatch's approval (designGateStandsInDispatch). A merger's
-// start queued for news alone (record.SuperviseRequest.News) is a merger already at work, which
-// reads no Dispatch again (R3): it waits on the record alone (mergerHeldOnTheRecord). Of the work
-// in progress only the merge waits on a closed gate, so no other start reads the gate here.
-func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {
-	switch {
-	case payload.Role == claim.RoleMerger && payload.News:
-		_, err := r.mergerHeldOnTheRecord(ctx, issue, false)
-		return err
-	case payload.Role == claim.RoleMerger:
-		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
-	}
-	if !firstPhaseStart(payload, roleRun) {
-		return nil
-	}
-	if len(r.gatedSteps) == 0 {
-		if issue.WorkStart == nil {
-			return wait.Errorf("the first phase of %s waits for its architect's design report", issue.Key)
-		}
-		return nil
-	}
-	snapshot, err := r.readGateSnapshot(ctx, issue, true)
-	if err != nil {
-		return err
-	}
-	if snapshot.closed {
-		return wait.Errorf("the first phase of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
-	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
-}
-
-// firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
-// (startEntry), rather than a field of the start: a start that names
-// a phase and the entry its task is of, that hands the role no entry it already stood on
-// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
-// that entry, raised by the move out of admitted
-// (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
-// makes. A later phase's start was raised from the phase before it, the return out of
-// awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
-// start of no entry raises none, so none of them is a first phase. The executor reads run for
-// every start that names a phase and an entry (its entry fence), so this reads nothing.
-func firstPhaseStart(payload record.SuperviseRequest, run record.Run) bool {
-	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
-		return false
-	}
-	return run.Entry.Entry == payload.Entry && run.Entry.From == phase.Admitted
-}
-
-// mergerWaitsForTheDesignGate is the one role fence a start carries: the merger merges nothing
-// while its tree's design gate is closed, because a new version of the spec is with its reviewer
-// and what may merge is what that review decides (dispatch://INFRA-714/spec R5). It answers a
-// wait error for a merger start the gate holds, which leaves the start on the row's backoff as a
-// check start waits on its look (checkLookHolds), and nil for every other role and an open gate.
-// The gate opening releases the row's next try, and tells every phase worker of the tree and the
-// root's architect as well (workflow's tellGateMoved). The record is read first
-// (mergerHeldOnTheRecord), and only a gate the record shows open is read in Dispatch too
-// (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
-// the daemon can hold it while Dispatch does not show the approval standing.
-//
-// Every held message to a released merger (deliverHeld: a merge-queue removal, and a merge
-// forward's hold and landed) reads this same rule before it wakes it, so no such message brings
-// back a merger that its own start would hold.
-func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, role claim.Role) error {
-	if role != claim.RoleMerger {
-		return nil
-	}
-	snapshot, err := r.mergerHeldOnTheRecord(ctx, issue, true)
-	if err != nil {
-		return err
-	}
-	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the merger of "+issue.Key)
-}
-
-// mergerHeldOnTheRecord is the merger's fence as the record reads it: a wait while its tree's
-// design gate is closed (readGateSnapshot), and while the merger's member is owed news of the
-// approved design that no start can carry yet, its change set not recorded, read or unavailable,
-// or its earlier version neither read nor recorded unread with no reconcile of the tree pending
-// (mergerNewsUnrecorded): a merger released without the change list could merge before it reads
-// what changed. That wait ends within the design_changes row's bounded attempts, since a pair
-// Dispatch cannot read is recorded unavailable, and a review history it cannot read is recorded
-// unread (designChangesAttempts), and the start then carries the news (newsForStart). It returns
-// the gate it read, with the tree's root where withRoot asks for it, for the read of Dispatch
-// that follows.
-func (r *outbox) mergerHeldOnTheRecord(ctx context.Context, issue record.Issue, withRoot bool) (gateSnapshot, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, withRoot)
-	if err != nil {
-		return gateSnapshot{}, err
-	}
-	if snapshot.closed {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for the design gate of %s to open", issue.Key, issue.Tree)
-	}
-	unrecorded, err := r.mergerNewsUnrecorded(ctx, issue)
-	if err != nil {
-		return gateSnapshot{}, err
-	}
-	if unrecorded {
-		return gateSnapshot{}, wait.Errorf("the merger of %s waits for what changed in the approved design of %s to be recorded", issue.Key, issue.Tree)
-	}
-	return snapshot, nil
-}
-
-// designGateStandsInDispatch is the read of Dispatch a start the design gate holds makes once the
-// record shows the gate open, just before the row acts, as each other fence of a start row is
-// read (R4 of dispatch://INFRA-6065); what names the start in its wait and its errors. For each
-// step the tree is gated on (record.TreeSteps) that the tree's root registered, it reads the
-// document's approval (dispatch.Client.Approval, under the client's own bound), and the start
-// acts only where each read shows the approval standing (dispatch.Approval.Stands). A read that
-// shows it not standing holds the start (a wait, on the row's backoff) and queues the gate seed of
-// that step, whose read closes the record and tells the tree, unless that seed is still pending
-// (record.EnqueueGateSeed), so a start held try after try queues one. A read that fails, does not
-// answer in time, or answers anything but the document — a 5xx, a 404, a body that does not
-// decode — is the row's error, so the start is held on its backoff and the row's failure is
-// logged with the reason, and it never starts.
-//
-// A step that stands open on an ancestor's approval (record.DesignGate.OnBasis) is not read: R5
-// decides it, on the ancestor's own document. Neither is a carried copy (record.DesignGate.Carried):
-// its document belongs to the old tree, and nothing on it closes the copy (workflow's copyTakes).
-// A copy a daemon from before that column carried is known by Dispatch naming its document on
-// another issue than the row's, the test the workflow makes of a copy (Departure D3): the step is
-// logged and passed over, neither held nor seeded. A tree with no registered row of a gated step,
-// and a deployment that gates no step, read nothing. The read only holds a start: it never opens
-// a gate the record holds closed, which its callers read first, in the snapshot they pass, whose
-// rows name the steps read and whose root names the generation of each seed.
-func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Issue, snapshot gateSnapshot, what string) error {
-	var read []record.DesignGate
-	for _, step := range record.TreeSteps(r.gatedSteps, snapshot.gates) {
-		if gate, registered := snapshot.gates[step]; registered && !gate.OnBasis() && !gate.Carried {
-			read = append(read, gate)
-		}
-	}
-	if len(read) == 0 {
-		return nil
-	}
-	if r.dispatch == nil {
-		return fmt.Errorf("%s waits on a read of Dispatch's approval of the design gate of %s, and the outbox has no Dispatch client", what, issue.Tree)
-	}
-	root := snapshot.root
-	if root == nil {
-		return fmt.Errorf("%s waits on the design gate of %s, which the record holds no issue of", what, issue.Tree)
-	}
-	var held []string
-	for _, gate := range read {
-		step := gate.Step.OrSpec()
-		approval, err := r.dispatch.Approval(ctx, gate.ArtifactID)
-		if err != nil {
-			return fmt.Errorf("%s waits on Dispatch's approval of %s, the %s document of %s, which it could not read: %w", what, gate.ArtifactID, step, gate.Issue, err)
-		}
-		if approval.IssueKey != "" && approval.IssueKey != gate.Issue {
-			r.log.Info("outbox start passes over a gated step whose document Dispatch names on another issue, as a carried copy's", "issue", issue.Key,
-				"tree", issue.Tree, "step", step, "artifact", gate.ArtifactID, "document_issue", approval.IssueKey)
-			continue
-		}
-		if approval.Stands() {
-			continue
-		}
-		var queued bool
-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			queued, err = record.EnqueueGateSeed(ctx, tx, r.records, gate.Issue,
-				record.GateSeed{ArtifactID: gate.ArtifactID, Step: step, Version: gate.LatestVersion, Generation: root.Generation}, r.now().UTC())
-			return err
-		}); err != nil {
-			return fmt.Errorf("queue the gate seed of the %s step of %s: %w", step, gate.Issue, err)
-		}
-		owed := approval.OwesDigest()
-		r.log.Info("outbox start waits: Dispatch does not show the approval of a gated step standing", "issue", issue.Key, "tree", issue.Tree,
-			"step", step, "artifact", gate.ArtifactID, "state", approval.State, "latest_version", approval.LatestVersion, "digest_owed", owed, "seed_queued", queued)
-		why := fmt.Sprintf("Dispatch shows the approval of %s, the %s document of %s, %s at its latest version %d", gate.ArtifactID, step, gate.Issue, approval.State, approval.LatestVersion)
-		if owed {
-			why += ", and owes that version's digest"
-		}
-		held = append(held, why)
-	}
-	if len(held) == 0 {
-		return nil
-	}
-	return wait.Errorf("%s waits for Dispatch to show the approval of each gated document standing: %s", what, strings.Join(held, "; "))
 }
 
 // roleWaitsForItsPod is the fence a start carries where the issue's live pod was built without
@@ -8101,23 +7262,21 @@ func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt tim
 }
 
 // startEntry reads the entry of the start's actual claim, not another task's latest role entry.
-func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (int64, record.Run, error) {
+func (r *outbox) startEntry(ctx context.Context, issue record.Issue, role claim.Role, token claim.Token) (int64, error) {
 	var entry int64
-	var run record.Run
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		if role == claim.RoleArchitect {
 			var err error
-			entry, run, err = roleEntryTx(ctx, tx, r.records, issue.Key, role)
+			entry, _, err = roleEntryTx(ctx, tx, r.records, issue.Key, role)
 			return err
 		}
-		var err error
-		run, _, err = r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
+		run, _, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
 		entry = run.Entry.Entry
 		return err
 	}); err != nil {
-		return 0, record.Run{}, fmt.Errorf("read the entry of %s's claim %s: %w", issue.Key, token, err)
+		return 0, fmt.Errorf("read the entry of %s's claim %s: %w", issue.Key, token, err)
 	}
-	return entry, run, nil
+	return entry, nil
 }
 
 // roleEntryTx reads an issue-wide role entry for the architect or the unique merger.

@@ -291,14 +291,16 @@ type createdIssue struct {
 	LastSeq int64  `json:"last_seq"`
 }
 
-// approvedIssue creates an issue of the run titled title with its spec, which the person then
-// approves at its version 1, and answers the issue as Dispatch created it and the spec's id. The
-// rigs seed each issue's gate open on that spec before the daemon boots, so the gate stands on a
-// real approved document: the read before each start the design gate holds reads it (the outbox's
-// designGateStandsInDispatch), as the owner's rig reads its specs (newOwnerStepsRig). The approval
-// comes before the caller's own write of the issue, whose answer carries the sequence the store
-// records, so the boot's catch-up replays none of it.
+// Approve documents before seeding the mirror's sequence so the startup exercises
+// the same read of Dispatch that an implementation start makes after an upgrade.
 func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
+	r.t.Helper()
+	created, spec := r.issueWithApprovedSpec(title)
+	r.approveVerification(created.Key)
+	return created, spec
+}
+
+func (r *stepRecordsRig) issueWithApprovedSpec(title string) (createdIssue, string) {
 	r.t.Helper()
 	var created struct {
 		createdIssue

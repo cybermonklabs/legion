@@ -59,8 +59,8 @@ import (
 // Every record is built by lineIssue (project_test), this package's one builder of a record
 // with the fields each judgement of the pass reads.
 func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
+	t.Parallel()
 	opened := projectedAt.Add(-2 * time.Hour)
-	approved := 1
 	// The member its architect held from its retro, and the root a person parked. Neither
 	// field is lineIssue's to write: a hold names the phase the work stands at
 	// (record.StandsAt), and a linger is the deadline a root carries while the tree it closed
@@ -91,17 +91,14 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			// The two queued roots of the line, the second of them held by a link as well.
 			lineIssue("LEGION-200", "LEGION-200", "todo", phase.Admitted, "D"),
 			lineIssue("LEGION-201", "LEGION-201", "todo", phase.Admitted, "E"),
-			// The tree whose gate has opened and whose own first phase waits for the Dispatch
-			// children under it, one of which waits for the parent above it in turn.
-			lineIssue("LEGION-300", "LEGION-300", "in_progress", phase.Admitted, "F"),
+			// The root's design is done. Its first phase waits for its open children.
+			withCompletedDesign(lineIssue("LEGION-300", "LEGION-300", "in_progress", phase.Admitted, "F"), opened),
 			lineIssue("LEGION-301", "LEGION-300", "todo", phase.Admitted, "G"),
 			// The second such tree, whose child LEGION-601 both halves hold at once: the open
 			// Dispatch children below it, and a link of its own that is not done.
-			lineIssue("LEGION-600", "LEGION-600", "in_progress", phase.Admitted, "N"),
+			withCompletedDesign(lineIssue("LEGION-600", "LEGION-600", "in_progress", phase.Admitted, "N"), opened),
 			lineIssue("LEGION-601", "LEGION-600", "todo", phase.Admitted, "O"),
-			// The issue the lists do not place: the record holds it in the workflow under the
-			// word design_gate — it is the root of its own tree, and this fixture records no gate
-			// row for that root, so record.TreeGate.Open() is false of it.
+			// The issue is still in the workflow but has no slot, owed start or recorded hold.
 			lineIssue("LEGION-401", "LEGION-401", "in_progress", phase.Implementing, "I"),
 			// The four that carry no answer: at work, held in a slot, done, and on the backlog.
 			lineIssue("LEGION-500", "LEGION-500", "in_progress", phase.Implementing, "J"),
@@ -135,27 +132,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			{Issue: "LEGION-500", Index: 1, AdmittedAt: opened},
 			{Issue: "LEGION-501", Index: 2, AdmittedAt: opened},
 		},
-		// Each of the first two trees runs with its design gate approved, which is what makes a
-		// first phase of theirs a member of the line the children-first wait then holds back.
-		// LEGION-700's tree runs on its own record alone, since every member of it carries a
-		// run already; LEGION-710's lifecycle stands open beside it and its tree runs nothing,
-		// because its root lingers.
+		// LEGION-710's lifecycle stays open while the linger prevents its tree from running.
 		lifecycles: []string{"LEGION-300", "LEGION-600", "LEGION-700", "LEGION-710"},
-		gates: map[string]map[record.DesignStep]record.DesignGate{
-			// A root at accepting has opened its gate; without this row LEGION-110 would read
-			// design_gate's sentence.
-			"LEGION-100": {record.DesignStepSpec: {Issue: "LEGION-100", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 6, At: opened}, EverOpened: true}},
-			"LEGION-300": {record.DesignStepSpec: {Issue: "LEGION-300", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-			"LEGION-600": {record.DesignStepSpec: {Issue: "LEGION-600", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 8, At: opened}, EverOpened: true}},
-			// LEGION-700's root at accepting has opened its gate too; without this row every
-			// member of its tree would read design_gate in the held list, and LEGION-703 that
-			// word's sentence rather than at_work's.
-			"LEGION-700": {record.DesignStepSpec: {Issue: "LEGION-700", Step: record.DesignStepSpec,
-				LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 9, At: opened}, EverOpened: true}},
-		},
 		mirror: []record.DispatchIssueRow{
 			{Key: "LEGION-110", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900", "LEGION-901"}},
 			{Key: "LEGION-201", Project: "LEGION", Status: "todo", Blockers: []string{"LEGION-900"}},
@@ -273,8 +251,8 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 			Reason: "Its own first phase waits for the open issues below it: LEGION-602 and LEGION-603. " +
 				"It waits on LEGION-900, which is not done."},
 		"LEGION-401": {State: api.WhyUnlisted,
-			Reason: "The design gate of its tree stands shut: LEGION-401 waits for a person's approval of each gated " +
-				"step's document at its current version, and the daemon starts no issue of that tree until it opens."},
+			Reason: "The daemon holds it in the workflow, and it stands in neither the issues at work nor the waiting line, " +
+				"so no slot has been offered to it. No rule of the held list says what it waits for."},
 		// The two past their review that nothing is working on, each served its held word's
 		// sentence: the one its architect held from its retro reads unclassified, since at_work's
 		// sentence says the workers run and the ladder gives that word to no held issue, and the

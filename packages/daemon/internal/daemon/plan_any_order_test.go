@@ -316,6 +316,8 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	// Two titles of the in-flight run, which Dispatch takes as two issues of no near-copy title.
 	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
 		created, spec := r.approvedIssue(title)
+		owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
+		plan := owner.documentOf(created.Key, "plan.md", planOf("implementer", "reviewer"))
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 		// The seed writes no row of run_retros, so the run walks the line of the release before.
 		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
@@ -323,7 +325,7 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 		r.issues = append(r.issues, issue.walkIssue)
 		r.github.open("legion/"+issue.key, issue.number)
 		r.seedInFlight(issue, phase.Reviewing, status, created, spec)
-		r.seedPlanInReviewing(issue)
+		r.seedPlanInReviewing(issue, plan)
 		r.walks = append(r.walks, issue)
 	}
 	r.control, r.walks = r.walks[1], r.walks[:1]
@@ -350,11 +352,11 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 // implementing), which that release keeps on the task and not on the implementer's phases row,
 // each step with the type of its role, the step each phases row ran, and the claims' plugin
 // contract, the owner's plan's.
-func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {
+func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue, artifact string) {
 	r.t.Helper()
 	key := issue.key
 	r.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 1, 'owner', $2, $3, now() - interval '4 hours')`, key, "plan-"+key, string(r.tokenOf(key, claim.RoleArchitect)))
+		values ($1, 1, 1, 'owner', $2, $3, now() - interval '4 hours')`, key, artifact, string(r.tokenOf(key, claim.RoleArchitect)))
 	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass, rounds, backward_moves)
 		values ($1, 1, 'a', 1, $2, 'running', 'step', 2, 1, 1, '{"reviewing-implementing": 1}')`, key, releaseBeforeTaskText)
 	r.exec(`insert into plan_steps (issue, generation, task, position, role, type)

@@ -164,7 +164,7 @@ func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 	if root.Lingers() {
 		return false, nil
 	}
-	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
+	running, err := record.TreeRunning(ctx, e.store, tx, *root)
 	return !running, err
 }
 

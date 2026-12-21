@@ -837,7 +837,7 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 			return true, err
 		}
 	}
-	lifecycle, gate, err := record.RootFacts(ctx, e.store, tx, *root, e.cfg.Steps)
+	lifecycle, err := record.RootLifecycle(ctx, e.store, tx, *root)
 	if err != nil {
 		return false, err
 	}
@@ -846,7 +846,7 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 		return false, err
 	}
 	holds := slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == root.Key })
-	return !record.AwaitsPromotion(*root, lifecycle, gate, holds), nil
+	return !record.AwaitsPromotion(*root, lifecycle, holds), nil
 }
 
 // mergeCanLand says whether member's merge, which awaits its landing in the tree root lingers, can

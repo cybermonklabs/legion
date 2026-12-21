@@ -539,12 +539,10 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 		clear func(pgx.Tx) error
 	}{
 		{name: "ClearGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{name: "ClearTreeGeneration", clear: func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1448,12 +1446,10 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{"a new generation of the issue", "LEGION-293", func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{"a new generation of the tree", "LEGION-294", func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1631,12 +1627,10 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{name: "a new generation of the issue clears it", key: "LEGION-290", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
 			return NewStore().ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
@@ -3746,12 +3740,10 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 		write func(tx pgx.Tx) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{"ClearTreeGeneration", func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx) error { return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation) }},
 		{"a PutStanding of a whole new record", func(tx pgx.Tx) error {
@@ -4171,12 +4163,10 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		kept bool
 	}{
 		{name: "ClearGeneration", write: func(tx pgx.Tx) error {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
 		}},
 		{name: "ClearChangeGeneration", write: func(tx pgx.Tx) error {
 			return records.ClearChangeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation)
@@ -4220,8 +4210,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 	t.Run("a cleared row that did not merge", func(t *testing.T) {
 		st := seed(t, PullRequestClosed, time.Time{})
 		inTx(t, st, func(tx pgx.Tx) {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
-			must(t, err)
+			must(t, records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing))
 		})
 		merge, history := read(t, st)
 		if merge.Merged() {
@@ -4284,12 +4273,10 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			return err
 		}},
 		{name: "ClearGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{name: "ClearTreeGeneration", write: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 		{name: "ClearChangeGeneration", write: func(tx pgx.Tx, issue Issue) error {
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
@@ -4576,13 +4563,11 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 		clear func(tx pgx.Tx, issue string) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx, issue string) error {
-			_, err := records.ClearGeneration(ctx, tx, issueFixture(issue), forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issueFixture(issue), forgetNothing)
 		}},
 		// Each issue is its own tree's root, so its tree's clear covers it alone.
 		{"ClearTreeGeneration", func(tx pgx.Tx, issue string) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue, issueFixture(issue).Generation, forgetNothing)
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue string) error {
 			return records.ClearChangeGeneration(ctx, tx, issue, issueFixture(issue).Generation)

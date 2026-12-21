@@ -680,7 +680,7 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
 	{Value: string(record.HeldChildrenFirst), Since: heldContract},
-	{Value: string(record.HeldDesignGate), Since: heldContract},
+	{Value: "design_gate", Since: heldContract},
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},

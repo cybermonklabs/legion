@@ -14,6 +14,7 @@ import { LEGION_PHASES, type LegionClaimState } from "@legion/contracts/legion-a
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import { z } from "zod";
 import { CatchUpRefusal } from "./catch-up-refusal";
+import { designCompletionForm } from "./design-completion-form";
 import type { CutRead, PresentAnswer } from "./dispatch-capture";
 import { goTime } from "./dispatch-replay";
 import { unchangedDocuments } from "./gated-documents";
@@ -29,7 +30,6 @@ import {
   UNREPRESENTED_PHASES,
   UNSEEDED_PHASES,
 } from "./rebuild-case";
-import { registerGateForm } from "./register-gate-forms";
 import { WorldGate, type WorldIssue } from "./scored-runs-contracts";
 import { contentText, entriesUpTo, TextContent } from "./transcript";
 
@@ -328,8 +328,7 @@ const DAEMON_SENDER = "agent";
  * rebuild.ts readTask walks it too: the newest `envoy-message` entry the daemon sent
  * (DAEMON_SENDER) whose card's summary is `catch-up on <owner>`, with the entry's time and the
  * card, its content's text (transcript.ts contentText); each tool call the session's assistant made
- * after that catch-up, or before any, in the transcript's order, which its caller reads for
- * `register_gate` (registerGateForm), which parses eval code, so only those are kept; and each
+ * after that catch-up, or before any, to check whether the owner reported design complete; and each
  * resting-root notice the daemon sent the session (RESTING_ROOT_NOTICE) with its card's summary and
  * time, whenever it came, which its caller times against the catch-up: the transcript's order of
  * two entries of one time decides nothing, and a notice is kept by its own time alone.
@@ -698,13 +697,8 @@ async function noRestingRoot(
  *   card the stage does not read or that states what the world does not seed (readCatchUpCard);
  * - a new launch of the owner, a change of the owner issue's `claim.architect` that Dispatch
  *   recorded in (T, `at`] and that starts a launch (newLaunch), refuses the case, since that launch's
- *   catch-up can state other values. So does the owner's own `register_gate` call in (T, `at`],
- *   since no record shows a gate's registration, in the forms registerGateForm reads: the `legion`
- *   tool called by its name; a `write` to `xd://legion`; and an eval cell that reaches the tool
- *   through `tool.legion`, `tool["legion"]`, `tool.legion?.()`, Python's `getattr(tool, "legion")`,
- *   a `legion` variable, a `tool` member no literal names or a `write` to `xd://legion`, and not
- *   through an alias, `Reflect.get`, a helper or built text (javascriptReaches, pythonReaches). So
- *   does a resting-root notice the session received after T, since the roots resting on an issue
+ *   catch-up can state other values. A call reporting `design_complete` can start work the earlier
+ *   catch-up did not report. A resting-root notice after T means the roots resting on an issue
  *   the owner owns changed; a root that can rest at `at` on an issue the owner owns that the daemon
  *   holds in the workflow, which no notice after T need show (noRestingRoot); and, where the owner
  *   is the root, a change of a document the root's gate rows follow between T and `at`, or an
@@ -766,10 +760,10 @@ export async function catchUpRecord(
     );
   for (const call of marks.calls) {
     if (call.instant <= last.instant) continue;
-    const form = registerGateForm(call.name, call.args);
+    const form = designCompletionForm(call.name, call.args);
     if (form !== undefined)
       throw new CatchUpRefusal(
-        `the owner's own register_gate call between its last catch-up and the moment: the session called it at ${call.at} ${form}, after the catch-up of ${last.at} and by the moment ${at}`
+        `the owner may have reported design complete at ${call.at} ${form}, after the catch-up of ${last.at} and by the moment ${at}`
       );
   }
   const resting = marks.resting.find((notice) => notice.instant > last.instant);

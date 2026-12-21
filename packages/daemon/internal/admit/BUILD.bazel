@@ -158,7 +158,6 @@ go_test(
         "parked_owed_start_test.go",
         "pass_record_test.go",
         "pause_test.go",
-        "pending_basis_awaiting_test.go",
         "person_stopped_test.go",
         "phases_up_to_review_test.go",
         "plan_carry_test.go",

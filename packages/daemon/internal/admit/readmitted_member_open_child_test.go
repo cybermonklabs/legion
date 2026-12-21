@@ -24,7 +24,7 @@ const rmOpenChild = "LEGION-310"
 // brings its mid-phase members back (admit's startMidPhaseMembers, workflow's StartPromotedWorker),
 // and a member with an open Dispatch child under it gets no role back. It moves to
 // awaiting_children holding the start of the phase it stands in, whichever run brings it back —
-// the pass that finds the tree running once its design gate opened first, or the root's promotion
+// the pass that finds the current work-start receipt first, or the root's promotion
 // — with no start of any role of it, nothing that stops or wakes one, and no start of its step.
 // That holds for the implementing member, whose phase worker the return starts, and for the member
 // in accepting, whose role is an architect that no phase start brings back (workflow's
@@ -38,9 +38,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		name  string
 		first func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
-		{name: "the design gate opens first", first: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-			registerApprovedSpec(t, pool, admission, "root-gate")
-		}},
+		{name: "work start comes first", first: completeReadmittedRootDesign},
 		{name: "the promotion comes first", first: promoteRoot},
 	} {
 		for _, row := range []struct {
@@ -122,7 +120,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 			member.ChildrenWaitedAt = &fixedNow
 			putIssue(t, pool, member)
 			seedMirrorChild(t, pool, rmOpenChild, "backlog", rmImplementing)
-			registerApprovedSpec(t, pool, admission, "root-gate")
+			completeReadmittedRootDesign(t, pool, admission)
 
 			moveChild(t, pool, admission, "child-done", rmOpenChild, rmImplementing, "done", 2)
 
@@ -355,7 +353,7 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 			if member, starts := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || len(starts) != 0 {
 				t.Fatalf("the member %s before the pass = phase %s with starts %+v; want implementing with its start delivered: the case's premise", rmImplementing, member.Phase, starts)
 			}
-			openRootGate(t, pool)
+			seedReadmittedRootWorkStart(t, pool)
 
 			spPass(t, pool, admission)
 

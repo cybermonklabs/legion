@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -81,6 +82,41 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		must(t, err)
 		if recorded != nil {
 			t.Fatalf("%s is recorded as %#v, want no record: the fixture must hold a plan of an issue the daemon has not recorded", unrecorded, recorded)
+		}
+	})
+}
+
+func TestImplementationCitationsSurvivePlanCarries(t *testing.T) {
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
+	tasks[0].Requirements = []plan.RequirementRef{{Issue: planIssue, Block: "r1", Version: 3}}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+		putPlan(t, tx, v, tasks, steps)
+		must(t, records.CarryPlan(ctx, tx, planIssue, issue.Generation, issue.Generation+1, false))
+		must(t, records.CarryPlan(ctx, tx, planIssue, issue.Generation, issue.Generation+2, true))
+		for gen := issue.Generation; gen <= issue.Generation+2; gen++ {
+			id := taskOf(t, tx, planIssue, gen, tasks[0].Task).ID
+			at := TaskPlace{Kind: PlaceStep, Position: 1}
+			token, err := claim.NewToken("legion", planIssue, claim.RoleImplementer)
+			must(t, err)
+			run, err := records.StartRun(ctx, tx, id, at, RunStart{Claim: token, StartedAt: planGivenAt,
+				Record: func(StepRef) StepRecord {
+					return StepRecord{Task: tasks[0].Task, Step: 1, Kind: PlaceStep, Role: string(claim.RoleImplementer),
+						Type: string(plan.TypeImplementation), Agent: string(token), Generation: gen, StartedAt: &planGivenAt}
+				}})
+			must(t, err)
+			typ, document, version, cited, err := ImplementationTask(ctx, tx, run.Ref)
+			must(t, err)
+			if typ != plan.TypeImplementation || document != v.ArtifactID || version != 4 ||
+				!reflect.DeepEqual(cited, []plan.RequirementRef{{Issue: planIssue, Block: "r1", Version: 3}}) {
+				t.Fatalf("generation %d read %v %s@v%d %+v, want the original plan's pinned requirement", gen, typ, document, version, cited)
+			}
+			_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+			must(t, err)
 		}
 	})
 }
@@ -210,8 +246,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		}
 		// The clear is required to be handed a forget (KeptForget), which runs here over no
 		// decision and no queued request: the issue keeps and queues none.
-		_, err = NewStore().ClearGeneration(ctx, tx, issue, forgetNothing)
-		must(t, err)
+		must(t, NewStore().ClearGeneration(ctx, tx, issue, forgetNothing))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		if got := entry(tx); got.Entry != 2 || got.Task != "" {
@@ -1009,8 +1044,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 			var before, after string
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&before))
 
-			_, err = records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing)
-			must(t, err)
+			must(t, records.ClearTreeGeneration(ctx, tx, root.Key, root.Generation-1, forgetNothing))
 
 			must(t, tx.QueryRow(ctx, untouched, root.Key, converted, outside).Scan(&after))
 			if after != before {
@@ -1040,8 +1074,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 		run  func(pgx.Tx, Issue) error
 	}{
 		{"ClearGeneration", func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx, issue Issue) error {
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
@@ -1091,8 +1124,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 					root := issueFixture(issue.Tree)
 					root.Parent, root.Generation = nil, issue.Generation+1
 					seedAt(t, tx, root, phase.Admitted)
-					_, err = records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-					must(t, err)
+					must(t, records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing))
 					got, err = records.ReturnCounts(ctx, tx, issue.Key, issue.Generation, "default")
 					if err != nil || !reflect.DeepEqual(got, counts) {
 						t.Fatalf("the new generation's counts after its tree returns = %+v, %v, want native counts %+v", got, err, counts)

@@ -385,6 +385,8 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		keep := func() { once.Do(func() { close(kept) }) }
 		t.Cleanup(keep)
 		r.tune = func(o *overrides) {
+			// A missed turn-end activity report must not hold adoption forever after reboot.
+			o.clock = nil
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 			o.finalsWaitBegan = func([]claim.Token) { keep() }
 		}
@@ -1027,19 +1029,20 @@ func (r *stepRecordsRig) waitUsedRead(what string, holds func(usedRead) bool) us
 	return found
 }
 
-// waitEmptyRead waits for the daemon's log to say that a read of token's calls gave no totals for
-// reason, and answers the first such line. The failure names each such line the log holds.
+// Use the latest read: an earlier fact can time out on the same claim without
+// being the completion or check the test just drove.
 func (r *stepRecordsRig) waitEmptyRead(token claim.Token, reason string) emptyRead {
 	r.t.Helper()
 	var found emptyRead
 	what := fmt.Sprintf("a read of %s that gave no totals for %q", token, reason)
 	waitRead(r, what, "the daemon's log", 50*time.Millisecond, func() ([]emptyRead, error) { return r.emptyReads(), nil }, func(lines []emptyRead) error {
-		i := slices.IndexFunc(lines, func(line emptyRead) bool { return line.Claim == string(token) && line.Reason == reason })
-		if i < 0 {
-			return fmt.Errorf("the reads that gave none are %+v", lines)
+		for _, line := range slices.Backward(lines) {
+			if line.Claim == string(token) && line.Reason == reason {
+				found = line
+				return nil
+			}
 		}
-		found = lines[i]
-		return nil
+		return fmt.Errorf("the reads that gave none are %+v", lines)
 	})
 	return found
 }

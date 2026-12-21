@@ -1,0 +1,5 @@
+kind: Removed
+body: Removed register_gate at daemon contract entry 20261221085142. An architect reports design complete with handoff_complete. Dispatch keeps the issue’s approvals.
+time: 2026-12-21T12:08:57.558273651Z
+custom:
+    Issue: pr11628

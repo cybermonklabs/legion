@@ -58,14 +58,14 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 	}
 	switch entry.Part {
 	case record.PartReturned:
-		came := ""
+		came, timePrefix := "", " at "
 		switch entry.Kind {
 		case record.LineReturning:
 			came = "Its work came back"
 		case record.LineAnswered:
 			came = "A person answered it, and its work came back"
 		case record.LineFirstPhase:
-			came = "Its design gate opened"
+			came, timePrefix = "Legion records its design as complete", ". Its return time is "
 		case record.LineWaitingOnIssue:
 			var waits []string
 			if len(entry.Waits) > 0 {
@@ -80,7 +80,7 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 			}
 		}
 		if !entry.Since.IsZero() {
-			came += " at " + entry.Since.UTC().Format(time.RFC3339)
+			came += timePrefix + entry.Since.UTC().Format(time.RFC3339)
 		}
 		// A mark that still stands with nothing left to wait on: its blockers closed while the
 		// cap was full, and it now takes the next free slot like the rest of its part.

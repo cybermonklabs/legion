@@ -219,7 +219,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err != nil || root == nil {
 		return false, err
 	}
-	if running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || !running {
+	if running, err := record.TreeRunning(ctx, e.store, tx, *root); err != nil || !running {
 		return false, err
 	}
 	// The task held for the issues beneath the parent is the one that stands held for them

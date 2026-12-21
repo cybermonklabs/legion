@@ -1,32 +1,15 @@
 package daemon
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Dispatch events TestAForgedDispatchEventAppliesNothing forges, stored, apply as Dispatch
-// stores them, each after one read of the event by its issue and its id: a person's approval
-// opens the gated root's step; a person's answer answers the root's wait on the ask; an
-// issue.updated records its sequence, and the root's next real event applies. What applies is the
-// stored event, never the delivered payload: an issue.updated whose stored status and sequence
-// differ from the delivered ones records the stored ones; an envelope whose event_id names a
-// stored issue.updated while its payload, dedupe_key and source_event_id copy a stored approval of
-// the same root applies the issue.updated alone, under its own id, and the approval stays
-// unapplied until its own envelope comes; an answer delivered as a session's and stored as the
-// person's is the person's answer, and the converse is a session's close; and a changes request
-// delivered as a person's with one reason and stored as a session's with another closes the step,
-// as a changes request on the approved version does whoever made it, and the root's architect is
-// told the stored reason and maker.
-//
-// The roots' gate seeds run at boot, while the fake shows each document with no review, and from
-// then on the fake holds every read of the gated roots' documents.
+// The stored Dispatch event wins over a forged or divergent bus envelope. This drives
+// approvals, issue updates, question answers, and a changes request through the same consumer.
 func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -37,20 +20,18 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		r.gatedRoot(key, "spec-"+key, 1)
 	}
 	r.gatedRoot(changes, "spec-"+changes, 4)
-	gated = append(gated, changes)
 	for _, key := range []string{asked, personsAnswer, sessionsAnswer} {
 		r.waitingOnAsk(key, "ask-"+key)
 	}
-	architect, err := claim.NewToken(r.project, changes, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.notices.holds(string(architect), "ses_architect")
-	r.boot()
-	r.waitSeeded(record.OutboxKindGateSeed, gated...)
-	for _, key := range gated {
-		r.board.holdDocument("spec-" + key)
-	}
+	appliedChanges := make(chan intake.DispatchArtifact, 1)
+	r.boot(func(o *overrides) {
+		o.dropConsumedEvent = func(fact intake.Fact) bool {
+			if artifact, ok := fact.(intake.DispatchArtifact); ok && artifact.Key == changes && artifact.Kind == intake.DispatchArtifactChangesRequested {
+				appliedChanges <- artifact
+			}
+			return false
+		}
+	})
 
 	// readOnce fails the test unless the fake was read once for event, under its own issue.
 	readOnce := func(t *testing.T, event busEvent) {
@@ -60,12 +41,12 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		}
 	}
 
-	t.Run("an artifact.approved naming a person opens the gate", func(t *testing.T) {
+	t.Run("an artifact.approved naming a person records the approval", func(t *testing.T) {
 		event := r.approval(approved, "spec-"+approved, 1, 2, busPerson)
 		r.store(event)
 		r.applied(event)
-		if gate := r.gate(approved); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval Dispatch stores", approved, gateShown(gate))
+		if !recordedApproval(t, r.st.Pool(), approved, "spec-"+approved, 1) {
+			t.Fatalf("%s has no record of the person's stored approval", approved)
 		}
 		readOnce(t, event)
 	})
@@ -128,8 +109,8 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		envelope["event_id"] = fmt.Sprintf("dispatch-%d", b.ID)
 		envelope["trace_id"] = envelope["event_id"]
 		r.handled(r.publishEnvelope(subject, envelope))
-		if gate := r.gate(copied); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed: the envelope names B, an issue.updated, whatever its payload copies", copied, gateShown(gate))
+		if recordedApproval(t, r.st.Pool(), copied, "spec-"+copied, 1) {
+			t.Fatalf("%s recorded the copied approval payload even though the envelope names an issue update", copied)
 		}
 		if r.processed(a.ID) {
 			t.Fatalf("processed_events holds dispatch-%d, A's, want it free for A's own envelope", a.ID)
@@ -141,8 +122,8 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 			t.Fatalf("the fake's reads of event %d = %v, want one, under %s", b.ID, reads, copied)
 		}
 		r.applied(a)
-		if gate := r.gate(copied); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s after A's own envelope = %s, want it open", copied, gateShown(gate))
+		if !recordedApproval(t, r.st.Pool(), copied, "spec-"+copied, 1) {
+			t.Fatalf("%s did not record the stored approval on its own envelope", copied)
 		}
 	})
 
@@ -179,33 +160,24 @@ func TestADispatchEventThatDispatchStoresApplies(t *testing.T) {
 		opened := r.approval(changes, "spec-"+changes, 4, 2, busPerson)
 		r.store(opened)
 		r.applied(opened)
-		if gate := r.gate(changes); !record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it open on the person's approval of version 4 before the changes request", changes, gateShown(gate))
+		if !recordedApproval(t, r.st.Pool(), changes, "spec-"+changes, 4) {
+			t.Fatalf("%s did not record the person's approval before the changes request", changes)
 		}
 		stored := r.event(changes, "artifact.changes_requested", 3, busSession, reviewPayload("spec-"+changes, 4, busSession)).with(map[string]any{"reason": "stored"})
 		r.store(stored)
 		delivered := stored.with(map[string]any{"reason": "delivered", "actor": busPerson})
 		delivered.Actor = busPerson
 		r.handled(r.publish(delivered))
-		if gate := r.gate(changes); record.GateOpen(gate) {
-			t.Fatalf("the spec step of %s = %s, want it closed by the changes request on its approved version", changes, gateShown(gate))
+		if !recordedApproval(t, r.st.Pool(), changes, "spec-"+changes, 4) {
+			t.Fatalf("%s lost the person's recorded approval on a later changes request", changes)
 		}
-		if lines := r.lines("workflow: design gate closed", map[string]any{"issue": changes}); len(lines) != 1 {
-			t.Fatalf("design gate closed lines of %s = %v, want one", changes, lines)
-		}
-		var told map[string]any
-		testwait.Eventually(t, "the root architect's design-changes-requested notice", func() bool {
-			for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(architect)) {
-				var payload map[string]any
-				if err := json.Unmarshal([]byte(published.Payload), &payload); err == nil && payload["kind"] == "design-changes-requested" {
-					told = payload
-					return true
-				}
+		select {
+		case fact := <-appliedChanges:
+			if fact.Reason != "stored" || fact.Actor.Name() != actorName(busSession) {
+				t.Fatalf("consumer used %q from %s, want the reason and author from the stored request", fact.Reason, fact.Actor.Name())
 			}
-			return false
-		})
-		if told["reason"] != "stored" || told["actor"] != actorName(busSession) {
-			t.Fatalf("the notice told = reason %q actor %q, want the stored reason %q and maker %q", told["reason"], told["actor"], "stored", actorName(busSession))
+		default:
+			t.Fatal("the stored request did not reach the consumer")
 		}
 		readOnce(t, stored)
 	})

@@ -149,7 +149,7 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 			want: "roles not given their phase entry, and roots a wake names: 6 — " +
 				"LEGION-400 architect: entry 1, given 1, the architect took nothing; " +
 				"LEGION-401 architect: entry 2, given 1, the architect's claim cannot be reached; " +
-				"LEGION-402 architect: entry 1, given 1, the root is slow before its gate; " +
+				"LEGION-402 architect: entry 1, given 1, the architect did not report design complete; " +
 				"LEGION-403 architect: entry 1, given 1, the architect took nothing, the architect's claim cannot be reached; " +
 				"LEGION-404 architect: the architect's claim cannot be reached; " +
 				"LEGION-405 architect: entry 2, given 1, the architect's claim cannot be reached\n",

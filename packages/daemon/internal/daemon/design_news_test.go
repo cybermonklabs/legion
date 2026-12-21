@@ -108,6 +108,10 @@ type newsReconcileRig struct {
 }
 
 func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
+	return newNewsReconcileRigAt(t, 5)
+}
+
+func newNewsReconcileRigAt(t *testing.T, approved int) *newsReconcileRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -124,14 +128,11 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	openTree(t, pool, "LEGION", reconcileRoot)
-	// The root stands in reviewing until a case records it where it needs it: its gate row needs
-	// its record first.
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.inTx(func(tx pgx.Tx) error {
-		return records.PutGate(r.ctx, tx, record.DesignGate{Issue: reconcileRoot, Step: record.DesignStepSpec, ArtifactID: reconcileDoc,
-			LatestVersion: 5, ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 30}, EverOpened: true})
+		return seedNewsApproval(r.ctx, tx, reconcileRoot, reconcileDoc, record.DesignStepSpec, approved)
 	})
-	r.told(reconcileRoot, record.AudienceArchitect, 5)
+	r.told(reconcileRoot, record.AudienceArchitect, approved)
 	return r
 }
 
@@ -140,6 +141,26 @@ func (r *newsReconcileRig) inTx(write func(pgx.Tx) error) {
 	if err := store.Transact(r.ctx, r.pool, func(_ context.Context, tx pgx.Tx) error { return write(tx) }); err != nil {
 		r.t.Fatalf("write the record: %v", err)
 	}
+}
+
+func (r *newsReconcileRig) memberDrafts(tx pgx.Tx, root record.Issue) ([]memberDraft, error) {
+	facts, err := record.TreeNewsFacts(r.ctx, r.records, tx, r.runner.gatedSteps, root.Tree)
+	if err != nil {
+		return nil, err
+	}
+	return readTreeMembers(r.ctx, tx, r.records, facts, record.NewNewsClaims(root, &facts))
+}
+
+func seedNewsApproval(ctx context.Context, tx pgx.Tx, issue, artifact string, step record.DesignStep, version int) error {
+	_, err := tx.Exec(ctx, `insert into design_approvals (issue, document, step, version, legacy_news_key)
+		values ($1, $2, $3, $4, true) on conflict do nothing`, issue, artifact, step, version)
+	return err
+}
+
+func citeNewsFixture(ctx context.Context, tx pgx.Tx, member, source string) error {
+	_, err := tx.Exec(ctx, `update plan_tasks set requirements = jsonb_build_array(jsonb_build_object('issue', $2::text, 'block', 'r2'))
+		where issue = $1 and requirements is null`, member, source)
+	return err
 }
 
 // member records key in the tree in phase at, the tree's root when it is reconcileRoot, the child
@@ -152,6 +173,7 @@ func (r *newsReconcileRig) member(key, parent string, at phase.Phase) record.Iss
 		issue.Parent = &parent
 	}
 	putOutboxIssue(r.t, r.pool, r.records, issue)
+	r.inTx(func(tx pgx.Tx) error { return citeNewsFixture(r.ctx, tx, key, reconcileRoot) })
 	return issue
 }
 
@@ -235,7 +257,8 @@ func (r *newsReconcileRig) machine(issue string, role claim.Role, state supervis
 func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 	r.t.Helper()
 	changes := record.DesignChanges{VersionPair: pair, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
-		Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}}}
+		Sections: []record.SectionChange{{Heading: "Design", Change: "changed"}},
+		Blocks:   []record.BlockChange{{ID: "r2", Type: "requirement", Change: "changed"}}}
 	if reason != "" {
 		changes = record.DesignChanges{VersionPair: pair, State: record.DesignChangesUnavailable, Reason: reason, ReadAt: time.Now().UTC()}
 	}
@@ -411,12 +434,15 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.told(reconcileRoot, record.AudienceArchitect, 4)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 			// The build with the route answers from the attempt after the refused ones; each call
 			// is counted in changes before it is answered.
 			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 				if len(r.client.changes) > tc.refused {
 					return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
-						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}, nil
+						Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+						Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}}, nil
 				}
 				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v1/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
 			}
@@ -447,8 +473,12 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 			if len(r.client.changes) != attempts {
 				t.Fatalf("Dispatch was asked %d times, want once an attempt, %d", len(r.client.changes), attempts)
 			}
-			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
+			want := []string{reconcileRoot + "/architect@"}
+			if tc.state == record.DesignChangesRead {
+				want = append([]string{reconcileRoot + "/reviewer@reviewing"}, want...)
+			}
+			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, want) {
+				t.Fatalf("news-only starts = %v, want %v", got, want)
 			}
 		})
 	}
@@ -464,6 +494,8 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.told(reconcileRoot, record.AudienceArchitect, 4)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 ARTIFACT_NOT_FOUND: artifact not found",
 			dispatch.ErrDocumentNotFound, reconcileDoc)
@@ -480,8 +512,8 @@ func TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry(t
 	if len(r.client.changes) != 1 {
 		t.Fatalf("Dispatch was asked %d times, want once", len(r.client.changes))
 	}
-	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-		t.Fatalf("the news-only starts = %v, want the reviewer's: an unavailable pair is told with its reason", got)
+	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
+		t.Fatalf("news-only starts = %v, want only the owner told why the comparison was unavailable", got)
 	}
 }
 
@@ -496,6 +528,8 @@ func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRet
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.told(reconcileRoot, record.AudienceArchitect, -1)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	r.client.before = func(string, int) (int, error) {
 		return 0, fmt.Errorf("%w: ARTIFACT_NOT_FOUND: artifact not found", dispatch.ErrDocumentNotFound)
 	}
@@ -514,20 +548,20 @@ func TestAReviewHistoryOfADocumentDispatchNoLongerHoldsIsRecordedUnreadWithNoRet
 	if len(r.client.history) != 1 || len(r.client.changes) != 0 {
 		t.Fatalf("Dispatch was asked the history %d times and a change set %d times, want once and none", len(r.client.history), len(r.client.changes))
 	}
-	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-		t.Fatalf("the news-only starts = %v, want the reviewer's: an unread history is told with its reason", got)
+	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
+		t.Fatalf("news-only starts = %v, want only the owner told why the history was unread", got)
 	}
 }
 
-// Any other failed read is ridden out on the row's backoff: the attempt returns the error, so the
-// outbox retries it, and records nothing; the row's third attempt records the pair unavailable with
-// the last error instead, so the news goes and a merger held for it is released.
+// Failed reads have bounded retries and are news for the owner, not evidence of affected work.
 func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.told(reconcileRoot, record.AudienceArchitect, 4)
+	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	r.client.answer = func(record.VersionPair) (dispatch.ArtifactChanges, error) {
 		return dispatch.ArtifactChanges{}, errors.New("dispatch: 500 INTERNAL: the database is restarting")
 	}
@@ -554,17 +588,13 @@ func TestARunOfFailedReadsIsRetriedThenRecordedUnavailable(t *testing.T) {
 	if len(r.client.changes) != designChangesAttempts {
 		t.Fatalf("Dispatch was asked %d times, want once an attempt, %d", len(r.client.changes), designChangesAttempts)
 	}
-	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-		t.Fatalf("the news-only starts = %v, want the reviewer's", got)
+	if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
+		t.Fatalf("news-only starts = %v, want only the owner's", got)
 	}
 }
 
-// A change of ask blocks alone tells nobody anything of the work: each holder's told version,
-// and the root architect's, rises straight to the approved one, and nothing is sent. The one
-// exception is a holder owed the opening (the gate closed on that version, the holder was told so,
-// and a person approved it later): it is owed a task with the opening and the words that nothing its
-// issue holds changed, so its news-only start is queued, and its told version waits for that task's
-// confirmation.
+// Ask-only changes advance the recorded versions without waking workers. A pending historical
+// opening still goes to its holder, independently of that comparison.
 func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -590,8 +620,8 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 			t.Fatalf("%s's %s took %d after an ask-only change, want it raised to 5", reconcileRoot, audience, took)
 		}
 	}
-	if took, _ := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec); took != 4 {
-		t.Fatalf("%s's holder, owed the opening, took %d, want 4 until the task that tells it is confirmed", reconcileChild, took)
+	if child := r.toldOf(reconcileChild, record.AudienceHolder); !child.OpeningOwed || child.Versions[record.DesignStepSpec] != 5 {
+		t.Fatalf("%s's holder = %+v, want version 5 raised silently, with the opening still owed", reconcileChild, child)
 	}
 	starts := r.newsStarts()
 	if got := startsTo(starts); !reflect.DeepEqual(got, []string{reconcileChild + "/implementer@implementing"}) {
@@ -603,13 +633,11 @@ func TestADecisionOnlyChangeRaisesWhatEachHolderTookAndSendsNothing(t *testing.T
 		t.Fatalf("run the news-only start: %v", err)
 	}
 	task, news := pendingNews(t, machine)
-	for _, want := range []string{"The design gate of LEGION-600 opened", "Nothing your issue holds changed since version 4, which your phase took."} {
-		if !strings.Contains(task, want) {
-			t.Fatalf("the task = %q, want it to say %q", task, want)
-		}
+	if !strings.Contains(task, "Design approval opened work on LEGION-600.") {
+		t.Fatalf("the task = %q, want the opening notice", task)
 	}
-	if strings.Contains(task, "Sections:") || len(news.Openings) != 1 || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
-		t.Fatalf("the task = %q carrying %+v, want no change list, the opening and the one item", task, news)
+	if strings.Contains(task, "Sections:") || len(news.Openings) != 1 || len(news.Items) != 0 {
+		t.Fatalf("the task = %q carrying %+v, want the historical opening and no scoped work change", task, news)
 	}
 }
 
@@ -628,7 +656,9 @@ func TestAnUnchangedVersionRaisesWhatEachWorkingHolderTookAndSendsNoNews(t *test
 		starts []string
 	}{
 		{name: "an unchanged version", answer: dispatch.ArtifactChanges{Unchanged: true}, took: 5, starts: []string{}},
-		{name: "a changed section", answer: dispatch.ArtifactChanges{Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}},
+		{name: "a changed requirement", answer: dispatch.ArtifactChanges{
+			Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}},
+			Blocks:   []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}},
 			took: 4, starts: []string{reconcileRoot + "/architect@", reconcileRoot + "/reviewer@reviewing", reconcileChild + "/implementer@implementing"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -690,8 +720,8 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			r.member(reconcileRoot, "", phase.Reviewing)
-			r.told(reconcileRoot, record.AudienceHolder, -1)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.told(reconcileRoot, record.AudienceArchitect, -1)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 			r.client.before = func(artifact string, version int) (int, error) {
 				if artifact != reconcileDoc || version != 5 {
 					return 0, fmt.Errorf("asked the history of %s before %d, want %s before 5", artifact, version, reconcileDoc)
@@ -703,8 +733,8 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 				t.Fatalf("reconcile the tree's news: %v", err)
 			}
 
-			if took, known := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); !known || took != tc.before {
-				t.Fatalf("the holder's told version = %d (known %t), want %d written from the review history", took, known, tc.before)
+			if took, known := r.toldOf(reconcileRoot, record.AudienceArchitect).Took(record.DesignStepSpec); !known || took != tc.before {
+				t.Fatalf("owner's told version = %d (known %t), want %d written from the review history", took, known, tc.before)
 			}
 			if len(r.client.history) != 1 || len(r.client.changes) != tc.readsSets {
 				t.Fatalf("Dispatch was asked the history %d times and the change set %d times, want once and %d", len(r.client.history), len(r.client.changes), tc.readsSets)
@@ -713,8 +743,8 @@ func TestAnUnknownBaselineIsReadFromTheReviewHistoryIntoTheToldRow(t *testing.T)
 			if changes, held := r.recorded(pair); !held || changes.State != record.DesignChangesRead || (tc.before == 0 && len(changes.Sections)+len(changes.Blocks) != 0) {
 				t.Fatalf("the recorded change set of %+v = %+v (held %t), want it recorded read", pair, changes, held)
 			}
-			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/reviewer@reviewing"}) {
-				t.Fatalf("the news-only starts = %v, want the reviewer's", got)
+			if got := startsTo(r.newsStarts()); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
+				t.Fatalf("news-only starts = %v, want the owner's", got)
 			}
 
 			// A second reconcile reads the history no more: the row knows the version now.
@@ -913,7 +943,7 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 		t.Fatalf("run the architect's news-only start: %v", err)
 	}
 	task, news := pendingNews(t, machine)
-	for _, want := range []string{"changed for LEGION-601, which you hold in accepting:", "sign LEGION-601 off with `sign_off`"} {
+	for _, want := range []string{"changed for LEGION-601, which you hold in accepting:", "Accept only work that meets them."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the architect's task = %q, want the holder form to say %q", task, want)
 		}
@@ -938,8 +968,7 @@ func TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther(t *testing.T) {
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: quiet, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: quiet, Title: quiet, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: quiet})
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: quiet, Step: record.DesignStepSpec, ArtifactID: "artifact-700",
-			LatestVersion: 5, ApprovedVersion: new(5), EverOpened: true}); err != nil {
+		if err := seedNewsApproval(r.ctx, tx, quiet, "artifact-700", record.DesignStepSpec, 5); err != nil {
 			return err
 		}
 		if err := r.records.RaiseTold(r.ctx, tx, quiet, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 5}), time.Now()); err != nil {

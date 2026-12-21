@@ -2047,10 +2047,9 @@ export const dispatchToolSpecs = [
       " Previous text remains in the event log. Only the asking session can edit it; answered or " +
       "resolved asks cannot be edited. An ask that lives as an `ask` block in a document is written " +
       "in the document too, changing only the fields you name - pass urgency alone and the " +
-      "question's wording, formatting, links and comment anchors are untouched - so the edit " +
-      "writes a document version and closes a spec's design gate until that version is approved; " +
-      "text the block cannot carry back unchanged is refused, naming the field - an option label " +
-      'containing ": ", the separator between a label and its description, is one example.',
+      "question's wording, formatting, links and comment anchors are untouched. The edit writes " +
+      "a document version. The tool refuses text the block cannot carry back unchanged and names " +
+      'the field. An option label containing ": ", the separator between a label and its description, is one example.',
     arguments: (z) => ({
       ask: z
         .string()
@@ -2849,9 +2848,7 @@ export const dispatchToolSpecs = [
       "person's answer, resolve or decline is its whole change. If text that a person was editing " +
       "in the browser is settled into the same version, the approval does not carry, and the " +
       "request goes back to its agent. A close's version carries none, so the " +
-      "approval reads stale until the reopen's version carries it. A new " +
-      "version of a Legion root spec closes its armed design gate until a human approves it; a " +
-      "carried approval reopens it too. " +
+      "approval reads stale until the reopen's version carries it. " +
       "Refused, with nothing sent, while the document holds an open ask block, even when a " +
       "human asked for approval: the refusal names each block; ask the human to answer or waive " +
       "it first. " +

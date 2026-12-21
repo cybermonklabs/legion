@@ -171,32 +171,6 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	return busArchitect{root: key, session: session, secret: registered.Secret}
 }
 
-// registerGate is the architect's register_gate call with body, under a grant minted for it now,
-// as its `legion` tool mints one per operation: the status, and the refusal's code ("" for a 200).
-func (r *busRig) registerGate(t *testing.T, architect busArchitect, body map[string]any) (int, string) {
-	t.Helper()
-	status, answer := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: architect.root, Issue: architect.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant on %s = %d %s, want 200", architect.root, status, answer)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(answer, &granted); err != nil {
-		t.Fatalf("decode the grant: %v", err)
-	}
-	call := maps.Clone(body)
-	call["grantId"], call["issue"] = granted.GrantID, architect.root
-	status, answer = r.d.request(http.MethodPost, "/legion/v1/gates/register", call, false)
-	if status == http.StatusOK {
-		return status, ""
-	}
-	var failure api.Failure
-	if err := json.Unmarshal(answer, &failure); err != nil {
-		t.Fatalf("decode register_gate's refusal %s: %v", answer, err)
-	}
-	return status, failure.Code
-}
-
 // seed runs body in one transaction against the daemon's own database.
 func (r *busRig) seed(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
@@ -235,13 +209,12 @@ func (r *busRig) seedRoot(issue record.Issue, gates ...record.DesignGate) {
 	}
 }
 
-// gatedRoot records key at admitted with its spec step closed at version of artifact, which the
-// fake shows at that version with no review (showDraft): the gate seed that the boot queues reads
-// it and changes nothing.
+// gatedRoot gives the Dispatch stand-in the issue's authoritative primary document.
 func (r *busRig) gatedRoot(key, artifact string, version int) {
 	r.t.Helper()
 	r.showDraft(artifact, version)
-	r.seedRoot(r.rootAt(key, phase.Admitted), record.DesignGate{Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
+	r.seedRoot(r.rootAt(key, phase.Admitted))
+	r.board.placeParked(key, "in_progress", artifact)
 }
 
 // showDraft shows artifact at its latest version latest with no review, as Dispatch answers GET
@@ -258,15 +231,6 @@ func (r *busRig) outboxCount(key string, kind record.OutboxKind) int {
 		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
 	}
 	return n
-}
-
-// waitSeeded waits until the outbox holds no row of kind for any of keys: the seeds that their
-// registration and the boot queued have run.
-func (r *busRig) waitSeeded(kind record.OutboxKind, keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		testwait.Eventually(r.t, fmt.Sprintf("the %s rows of %s to run", kind, key), func() bool { return r.outboxCount(key, kind) == 0 })
-	}
 }
 
 // busEvent is one Dispatch event as Dispatch's feed stores it: its global id, its issue, its

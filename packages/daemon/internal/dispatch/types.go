@@ -911,6 +911,7 @@ type Review struct {
 	Actor   Actor
 	At      time.Time
 	Reason  string
+	AskID   string
 	// Kind is the review's kind: nil only where Dispatch's record holds no `kind` key; where the
 	// key is present, a pointer to the string it holds, and a pointer to the empty string where it
 	// holds null or any value that is no string.

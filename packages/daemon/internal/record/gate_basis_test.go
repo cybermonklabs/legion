@@ -430,6 +430,17 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 				if got := SpecGate(gates); !reflect.DeepEqual(got, &tc.want) {
 					t.Fatalf("the moved step reads back as %#v, want %#v", got, tc.want)
 				}
+				if tc.name == "a person's approval" {
+					_, err := ImportLegacyDesignApprovals(ctx, tx, issue.Project)
+					must(t, err)
+					var version, seq int
+					var historical bool
+					err = tx.QueryRow(ctx, `select version, approval_seq, legacy_news_key from design_approvals where issue = $1 and document = 'artifact-208'`, key).Scan(&version, &seq, &historical)
+					must(t, err)
+					if version != 4 || seq != 50 || !historical {
+						t.Fatalf("imported version %d, sequence %d, historical credit %t; want version 4, sequence 50, and historical credit", version, seq, historical)
+					}
+				}
 				if _, err := tx.Exec(ctx, `delete from design_gates where issue = $1`, key); err != nil {
 					t.Fatal(err)
 				}

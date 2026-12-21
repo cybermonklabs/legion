@@ -232,8 +232,7 @@ func TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder(t *testing.T) {
 	assertWaiting(t, pool, []string{"LEGION-C"})
 }
 
-// A child is its tree's: under a root handed to Legion, a child needs no label of its own. It joins
-// the root's tree and takes no slot, as every child does.
+// An unlabeled child in a live tree starts its architect before it needs a slot for its first step.
 func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -246,7 +245,10 @@ func TestAnUnlabeledChildOfAnAdmittedRootRunsInItsTree(t *testing.T) {
 		t.Fatalf("unlabeled child = %#v, want it in LEGION-1's tree", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{"LEGION-2"})
+	if starts := startsOf(t, pool, "LEGION-2"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("starts of the unlabeled child = %+v, want only its architect without a slot", starts)
+	}
 }
 
 // Taking the label off a waiting root drops it from the line, as moving it out of todo does, and
@@ -501,7 +503,7 @@ func TestPromotingAWaitingRootReentersAChildStrandedWhileItsLabelWasOff(t *testi
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, "LEGION-750", "A")
-	const root, child = "LEGION-WAIT", "LEGION-CHILD"
+	const root, child = "LEGION-WAIT", "LEGION-123"
 	parent := root
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1})
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})

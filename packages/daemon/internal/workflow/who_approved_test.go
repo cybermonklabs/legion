@@ -62,7 +62,7 @@ func gateShown(gate record.DesignGate) string {
 // every notice and every other row the outbox holds stay as the registration left them. A
 // session's approval of the root's own document, while its step waits on an ancestor's request,
 // ends no pending basis either: the step still waits on that request, closed, and nobody is told.
-func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
+func TestOnlyAPersonsApprovalOrItsCarryRecordsApprovalEvidence(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "alice"}
 	session := dispatch.Actor{Kind: "session", ID: "session-other"}
@@ -94,13 +94,10 @@ func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
 			pool := migratedPool(t)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			seedGatedTree(t, pool)
-			apply("registration", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 2, DispatchVersion: 2})
+			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 2})
 			before, held := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec], outboxHeld(t, pool)
-			if record.GateOpen(before) {
-				t.Fatalf("the spec step after its registration = %s, want it closed at version 2", gateShown(before))
-			}
 			approval := intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactApproved, Version: 2, Mark: askSeq(9),
-				Actor: tc.by, ReviewKind: tc.kind, CarryKnown: !tc.noKey}
+				Actor: tc.by, ReviewKind: tc.kind, CarryKnown: !tc.noKey, Issue: &dispatch.Issue{Key: gatedRoot, PrimaryArtifactID: gateDoc}}
 			if tc.carry {
 				// Dispatch's carry onto version 2 of the approval of version 1.
 				approval.CarriesVersion = new(1)
@@ -109,20 +106,20 @@ func TestOnlyAPersonsApprovalOrItsCarryOpensAGate(t *testing.T) {
 			apply("approval", approval)
 
 			after := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
-			if tc.opens {
-				if !record.GateOpen(after) || after.ApprovedVersion == nil || *after.ApprovedVersion != 2 {
-					t.Fatalf("the spec step = %s, want it open on the approval of version 2", gateShown(after))
-				}
-				if opened := noticesOfKind(t, pool, gatedRoot, "design-approved"); len(opened) != 1 || opened[0].Version != 2 {
-					t.Fatalf("design-approved notices = %#v, want one of version 2", opened)
-				}
-				return
+			var approved bool
+			if err := pool.QueryRow(t.Context(), `select exists (
+				select 1 from design_approvals where issue = $1 and document = $2 and step = 'spec' and version = 2
+			)`, gatedRoot, gateDoc).Scan(&approved); err != nil {
+				t.Fatalf("read the recorded design approval: %v", err)
+			}
+			if approved != tc.opens {
+				t.Fatalf("approval of version 2 recorded = %t, want %t", approved, tc.opens)
 			}
 			if !reflect.DeepEqual(after, before) {
-				t.Fatalf("the spec step = %s, want it as the registration left it, %s: an approval that is no person's changes nothing", gateShown(after), gateShown(before))
+				t.Fatalf("legacy gate = %s, want it unchanged at %s", gateShown(after), gateShown(before))
 			}
-			if now := outboxHeld(t, pool); !reflect.DeepEqual(now, held) {
-				t.Fatalf("the outbox holds %v, want %v as the registration left it: an approval that is no person's tells nobody and queues nothing", now, held)
+			if now := outboxHeld(t, pool); !tc.opens && !reflect.DeepEqual(now, held) {
+				t.Fatalf("untrusted approval changed the outbox: before %v, after %v", held, now)
 			}
 		})
 	}

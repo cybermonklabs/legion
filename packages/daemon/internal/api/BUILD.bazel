@@ -117,6 +117,7 @@ go_library(
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
         "contract_20261221082901_work-start.go",
+        "contract_20261221085142_gate-registration-removed.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -125,7 +126,6 @@ go_library(
         "escalation.go",
         "fact_apply.go",
         "freshsession.go",
-        "gate_basis.go",
         "handoff.go",
         "handoff_position.go",
         "handoff_rating.go",
@@ -202,7 +202,6 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchblocks",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
@@ -293,6 +292,7 @@ go_test(
         "credentials_test.go",
         "daemon_contract_header_test.go",
         "defects_test.go",
+        "design_completion_test.go",
         "dispatch_credential_test.go",
         "entry_fixtures_test.go",
         "entry_run_test.go",
@@ -301,9 +301,8 @@ go_test(
         "failurerecord_test.go",
         "fresh_session_step_test.go",
         "freshsession_test.go",
-        "gate_basis_test.go",
         "gate_basis_wire_test.go",
-        "gate_step_test.go",
+        "gate_register_removed_test.go",
         "gated_steps_test.go",
         "handler_chain_test.go",
         "handoff_base_test.go",
@@ -332,7 +331,6 @@ go_test(
         "handoff_tasks_test.go",
         "handoff_test.go",
         "harness_test.go",
-        "hash_gate_test.go",
         "held_test.go",
         "hold_reason_test.go",
         "intake_giveups_test.go",
@@ -442,7 +440,6 @@ go_test(
         "wave_release_adopt_test.go",
         "wave_release_blocked_test.go",
         "wave_release_todo_test.go",
-        "who_approved_test.go",
         "why_and_line_fields_test.go",
         "why_state_test.go",
         "work_start_test.go",
@@ -457,7 +454,6 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
-        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
         "//packages/daemon:tree",  # keep

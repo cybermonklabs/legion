@@ -209,6 +209,19 @@ func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
 	return created.Artifact.ID
 }
 
+func (r *stepRecordsRig) approveVerification(key string) {
+	r.t.Helper()
+	var issue struct {
+		Verification string `json:"verification_artifact_id"`
+	}
+	r.person(http.MethodGet, "/api/v1/issues/"+key, nil, http.StatusOK, &issue)
+	if issue.Verification == "" {
+		owner := &ownerStepsRig{stepRecordsRig: r}
+		issue.Verification = owner.documentOf(key, "verification.md", "# Verification\n\nReview the behavior this issue exercises.\n")
+	}
+	r.person(http.MethodPost, "/api/v1/artifacts/"+issue.Verification+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+}
+
 // registerPlan is the architect of the walk's issue giving Legion version of the document artifact
 // as the issue's plan (registerPlanOf).
 func (r *ownerStepsRig) registerPlan(artifact string, version int) (int, string) {
@@ -237,41 +250,27 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 	return artifact
 }
 
-// openGate is the opening of the walk's issue's gate (firstStep), which must start first.
+// openGate checks the first phase that starts after the owner reports the approved design.
 func (r *ownerStepsRig) openGate(first phase.Phase) {
 	r.t.Helper()
 	if got := r.firstStep(); got != first {
-		r.t.Fatalf("%s's gate opened and its first step is %s, want %s", r.key, got, first)
+		r.t.Fatalf("%s started its first step at %s, want %s", r.key, got, first)
 	}
 }
 
-// firstStep completes the design after the spec is approved and returns the phase that starts.
+// firstStep approves the spec, completes the design as the owner and returns the first phase.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
+	r.approveVerification(r.key)
 	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
-	}
-	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
+	r.d.completeIssueDesign(r.key, r.worker(claim.RoleArchitect).grant())
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted after its design report", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to start its first phase", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	return phase.Phase(stands)
-}
-
-func reportOwnerDesign(t *testing.T, d *daemon, grant string) {
-	t.Helper()
-	status, body := d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: grant, DesignComplete: true, Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("report owner design: %d %s, want 200", status, body)
-	}
 }
 
 // stepPhase is the phase a step of a plan runs as, which a step word names by its role.

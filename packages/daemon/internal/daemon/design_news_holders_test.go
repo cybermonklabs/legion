@@ -424,7 +424,7 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 		if err != nil {
 			return err
 		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+		drafts, err = r.memberDrafts(tx, *root)
 		return err
 	})
 	for _, draft := range drafts {
@@ -460,7 +460,8 @@ func (r *newsReconcileRig) runningPlan(tasks ...runningTask) map[string][]record
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: task.id, PlanVersion: 2,
-			BlockText: "Build " + task.id + ".", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.at}})
+			BlockText: "Build " + task.id + ".", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: task.at},
+			Requirements: []planwords.RequirementRef{{Issue: reconcileRoot, Block: "r2"}}})
 		parsed, err := planwords.ParseSteps(task.steps)
 		if err != nil {
 			r.t.Fatalf("parse the steps %q: %v", task.steps, err)
@@ -637,11 +638,11 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					}
 					return nil
 				})
-				laterEntry, _, err := r.runner.startEntry(r.ctx, *member, join.later, wantToken)
+				laterEntry, err := r.runner.startEntry(r.ctx, *member, join.later, wantToken)
 				if err != nil {
 					t.Fatalf("read the later step's entry: %v", err)
 				}
-				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
+				leadEntry, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
 				if err != nil {
 					t.Fatalf("read the first step's entry: %v", err)
 				}
@@ -667,7 +668,7 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				laterHolder, laterHeld = holders[laterAgent]
 				holdsAt("after the first step's report", laterHolder, laterHeld, join.later, override, 3, "a")
 				member = readIssue(t, r.pool, reconcileRoot)
-				leadEntry, _, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
+				leadEntry, err = r.runner.startEntry(r.ctx, *member, join.lead, lead)
 				if err != nil || leadEntry != 2 {
 					t.Fatalf("after the first step's report, its last run's entry = %d, %v; want 2", leadEntry, err)
 				}

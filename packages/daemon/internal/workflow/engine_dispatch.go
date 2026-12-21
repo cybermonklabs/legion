@@ -16,32 +16,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	// A status change anyone but the daemon made retires each set-back of the issue it supersedes
-	// (retireSupersededSetBacks) before anything below reads them: the pending-basis cue, which
-	// takes no status the daemon sets back as acceptance, and the record's fences, at which an event
-	// a listing has already recorded stops.
+	// Retire superseded status repairs even if a listing already applied this event.
 	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
-	}
-	// The issue may be an ancestor that steps of other roots wait on, closed, whatever tree it is
-	// in or none, so this, which ends the wait of each step its event is a cue for where the event
-	// is a person's and the copy of Dispatch shows the ancestor in retro, and queues the
-	// pending-basis seed of each other one (endPendingOnLeave, readBasisLater), runs before the
-	// record's own fences and before an unrecorded issue's return. The event of a sign_off's own
-	// retro write is no cue (signOffWriteAhead).
-	if !signOffWriteAhead(issue, fact) {
-		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-			return intake.Result{}, err
-		}
 	}
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
 	if issue == nil {
-		// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
-		// records no child (intake.DispatchIssue.OutdatedBy): it would record the issue as that older
-		// event showed it. Its cue above ran, as a recorded issue's older event's does before the
-		// record's own fence below.
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
 		}
@@ -410,7 +392,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		// lifecycle still stands open: where no tree runs, an outside session's write is a person's
 		// move, which is the whole of the question.
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
+		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue); err != nil || !admitted && !waiting {
 			return false, err
 		}
 	}

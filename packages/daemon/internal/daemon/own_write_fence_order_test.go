@@ -271,13 +271,8 @@ func fenceOrderRequests(t *testing.T, r *causalRig) []string {
 	return requests
 }
 
-// newFenceOrderRig starts closed and merged for the outbox proof. The acceptance proof first
-// accepts a real controller request through the route and its event, and answers the delivery-rank
-// read admission asked for (ranked), so the change the request started leaves admitted for its
-// first phase as the daemon's reader would have it. It then stands that change at its owner's
-// acceptance (standAtAcceptance), at a real needs_review reading, with the request still carried. A
-// todo there reasserts status; it must not invent a second request (the causal matrix's same
-// oracle).
+// The acceptance fixture opens a next change through the real controller route so the sign-off
+// and the racing status write contend while the same request is still carried.
 func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	t.Helper()
 	d, client, rootSeq := causalDispatch(t)
@@ -299,6 +294,7 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	settleOwedPasses(t, r.pool, r.handlers...)
 	r.ranked()
 	r.started(mnwChild, 2, claim.RoleController)
+	r.reportDesign(mnwChild)
 	sequence := d.patch(mnwChild, map[string]any{"status": "needs_review"})
 	standAtAcceptance(t, r, sequence)
 	return r

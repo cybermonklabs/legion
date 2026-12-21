@@ -260,7 +260,7 @@ func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil || root == nil {
 		return false, err
 	}
-	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	return record.TreeLive(ctx, e.store, tx, *root)
 }
 
 // requestDoor is the engine's door of a request for new work (D17): a todo on an issue in

@@ -56,9 +56,7 @@ type Config struct {
 	// under the fact lock those acts' facts wait for (correctStatuses). Nil, as in every engine a
 	// test builds without one, has no acceptance under way.
 	IssueLocks *issuelock.Locks
-	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
-	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
-	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
+	// Steps describe the deployment's approval requirement and its legacy approval records.
 	Steps  []record.DesignStep
 	Linger time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
@@ -369,20 +367,10 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.dispatchIssue(ctx, tx, fact)
 	case intake.DesignCompleted:
 		return e.designCompleted(ctx, tx, fact)
-	case intake.GateRegistered:
-		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:
 		return e.dispatchArtifact(ctx, tx, fact)
-	case intake.GateAboveDispatch:
-		return e.gateAboveDispatch(ctx, tx, fact)
-	case intake.PendingBasisRead:
-		return e.pendingBasisRead(ctx, tx, fact)
-	case intake.BasisChangesRead:
-		return e.basisChangesRead(ctx, tx, fact)
 	case intake.ReparentRead:
 		return e.reparentRead(ctx, tx, fact)
-	case intake.GateRequestFound:
-		return e.gateRequestFound(ctx, tx, fact)
 	case intake.CatchUpApplied:
 		return e.catchUpApplied(ctx, tx, fact)
 	case intake.DispatchAskOpened:

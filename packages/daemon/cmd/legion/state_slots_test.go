@@ -43,7 +43,6 @@ const slotsProject = "ACME"
 // project is stopped, so it hands the projection no stranded claims.
 type slotsStateSource struct {
 	store *store.Store
-	steps []record.DesignStep
 	cap   int
 	now   time.Time
 }
@@ -57,7 +56,7 @@ func (s slotsStateSource) State(ctx context.Context, tx pgx.Tx) (api.State, []su
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: slotsProject, Steps: s.steps,
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: slotsProject,
 		Claims: claims, HolderClaims: record.HolderClaimsOf(claims), Now: s.now, Cap: s.cap})
 	if err != nil {
 		return api.State{}, nil, err
@@ -319,7 +318,7 @@ func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	// the operator's bearer, which every state read presents (contract entry 20261130025255).
 	const operatorToken = "operator-bearer-for-slots-tests"
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-		State: slotsStateSource{store: st, steps: steps, cap: slotCap, now: now}, StateTransactions: st.Pool(),
+		State: slotsStateSource{store: st, cap: slotCap, now: now}, StateTransactions: st.Pool(),
 		Project: projectToken, DispatchProject: slotsProject, OperatorToken: operatorToken, Log: quiet,
 	}).Handler)
 	t.Cleanup(server.Close)

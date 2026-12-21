@@ -179,46 +179,40 @@ func TestAClosedAskKeepsItsTurnAndARestoredAskReopensOnIt(t *testing.T) {
 // gateDoc is the document LEGION-208's design gate is registered on in these tests.
 const gateDoc = "artifact-208"
 
-// Every act of a person that would answer a root waiting on them is recorded on the ask's row, by
-// the one rule (personAct): an answer or a resolution, of a question or of an approval request of
-// another document than the gate's, a resolution of a request of the gate's document, and a reply
-// that does not leave the ask with the person, a comment on a closed ask among them. A person's
-// answer of a request of the gate's document is a review, recorded through its own artifact event;
-// a person's reply on their own turn and a session's act are no person's act. The live answer of a
-// root waiting on the person reads the same rule against the gate's document: the act answers the
-// wait exactly when the mirror records it.
+// Approval activity is preserved in the ask mirror, but only ordinary questions
+// can answer the root's wait.
 func TestAPersonsActIsRecordedWhereverItWouldAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		act   intake.Fact
-		acted bool
+		name     string
+		act      intake.Fact
+		recorded bool
+		answered bool
 	}{
-		{name: "an answer of a question", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "a resolution of a question", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "an answer of another document's request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: "artifact-plan", State: "answered", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "a resolution of the gate's request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: gateDoc, State: "resolved", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "a comment on a closed ask", act: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-x", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "a reply handing the ask to the agent", act: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-x", WaitingOn: "agent", Actor: askPerson, Mark: askSeq(20)}, acted: true},
-		{name: "an answer of the gate's request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: gateDoc, State: "answered", Actor: askPerson, Mark: askSeq(20)}},
+		{name: "an answer of a question", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(20)}, recorded: true, answered: true},
+		{name: "a resolution of a question", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: askSeq(20)}, recorded: true, answered: true},
+		{name: "an answer of another document's request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: "artifact-plan", State: "answered", Actor: askPerson, Mark: askSeq(20)}, recorded: true},
+		{name: "a resolution of a design approval request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: gateDoc, State: "resolved", Actor: askPerson, Mark: askSeq(20)}, recorded: true},
+		{name: "a comment on a closed ask", act: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-x", Actor: askPerson, Mark: askSeq(20)}, recorded: true, answered: true},
+		{name: "a reply handing the ask to the agent", act: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-x", WaitingOn: "agent", Actor: askPerson, Mark: askSeq(20)}, recorded: true, answered: true},
+		{name: "an answer of the design approval request", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskApproval, Artifact: gateDoc, State: "answered", Actor: askPerson, Mark: askSeq(20)}, recorded: true},
 		{name: "a person's reply on their own turn", act: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-x", WaitingOn: "human", Actor: askPerson, Mark: askSeq(20)}},
 		{name: "a session's answer", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "answered", Actor: askOutsider, Mark: askSeq(20)}},
 		{name: "settlement's retraction", act: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-x", Kind: record.AskQuestion, State: "resolved", Actor: dispatch.SettlementActor, Mark: askSeq(20)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, apply := askRig(t)
-			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 2})
 			seedAt(t, pool, awaitingRoot(15), phase.AwaitingPerson)
 			apply("act", tc.act)
 			got := mirroredAsk(t, pool, "ask-x")
 			if got == nil {
 				t.Fatal("the act left no mirror row")
 			}
-			if acted := got.PersonActSeq(gateDoc) == 20; acted != tc.acted {
-				t.Fatalf("%s left the newest person's act at %d, want a person's act recorded: %t", tc.name, got.PersonActSeq(gateDoc), tc.acted)
+			if mark := max(got.PersonSeq, got.PersonAnswerSeq); (mark == 20) != tc.recorded {
+				t.Fatalf("%s: mirror recorded a person's act at %d, want an act at 20: %t", tc.name, mark, tc.recorded)
 			}
-			if answered := recordedRoot(t, pool).Awaiting.AnsweredAt != nil; answered != tc.acted {
-				t.Fatalf("%s answered the root's wait: %t, want %t", tc.name, answered, tc.acted)
+			if answered := recordedRoot(t, pool).Awaiting.AnsweredAt != nil; answered != tc.answered {
+				t.Fatalf("%s answered the root's wait: %t, want %t", tc.name, answered, tc.answered)
 			}
 		})
 	}
@@ -255,61 +249,6 @@ func TestOnlyARootsAsksAreMirrored(t *testing.T) {
 	}
 }
 
-// A registration writes the mirror row of the approval request its read found open, as the read
-// found it, at the sequence the read began at: an approval request of the registered document,
-// open, on the turn the read gave. A hand-back at or below that sequence, delivered after, is
-// older than the row and changes nothing, and a later note moves it. The registration binds
-// nothing on the gate: the row is the request's own.
-func TestARegistrationMirrorsTheRequestItReadAtItsSequence(t *testing.T) {
-	t.Parallel()
-	pool, apply := askRig(t)
-	apply("register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2,
-		RequestAsk: "ask-approval", Since: askSeq(10)})
-	want := record.RootAsk{Issue: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Open: true, Seq: 10, WaitingOn: "human",
-		WaitingOnSeq: 10}
-	if got := mirroredAsk(t, pool, "ask-approval"); got == nil || *got != want {
-		t.Fatalf("request row = %#v, want %#v", got, want)
-	}
-	apply("late-hand-back", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, WaitingOn: "human",
-		Actor: askArchitect, Mark: askSeq(9)})
-	if got := mirroredAsk(t, pool, "ask-approval"); *got != want {
-		t.Fatalf("request row after an event the read covered = %#v, want %#v", *got, want)
-	}
-	apply("note", intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-approval", WaitingOn: "agent", Actor: askArchitect, Mark: askSeq(11)})
-	if got := mirroredAsk(t, pool, "ask-approval"); got.WaitingOn != "agent" || got.WaitingOnSeq != 11 || got.Seq != 11 {
-		t.Fatalf("request row after a later note = %#v, want it on the agent's turn at 11", got)
-	}
-
-	other, applyOther := askRig(t)
-	applyOther("register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2,
-		RequestAsk: "ask-approval", RequestWaitsOnAgent: true, Since: askSeq(10)})
-	if got := mirroredAsk(t, other, "ask-approval"); got == nil || got.WaitingOn != "agent" || !got.Open {
-		t.Fatalf("request row read waiting on the agent = %#v, want it open on the agent's turn", got)
-	}
-}
-
-// A registration that changes no gate (one older than the gate's newest version, or one whose read
-// predates the review the gate holds) still mirrors the request its read found open: the row is
-// the request's, and the read's write is fenced by the read's own sequence.
-func TestARegistrationThatChangesNoGateStillMirrorsItsRequest(t *testing.T) {
-	t.Parallel()
-	want := record.RootAsk{Issue: "LEGION-208", Ask: "ask-r", Kind: record.AskApproval, Artifact: gateDoc, Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 10}
-	for name, first := range map[string]intake.Fact{
-		"older than the gate's version": intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 3, DispatchVersion: 3, Since: askSeq(12)},
-		"before the gate's review":      intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 2, Reason: "no", Mark: askSeq(11)},
-	} {
-		pool, apply := askRig(t)
-		if _, ok := first.(intake.DispatchArtifact); ok {
-			apply("register-first", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, Since: askSeq(5)})
-		}
-		apply("first", first)
-		apply("register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-r", Since: askSeq(10)})
-		if got := mirroredAsk(t, pool, "ask-r"); got == nil || *got != want {
-			t.Errorf("%s: request row = %#v, want %#v", name, got, want)
-		}
-	}
-}
-
 // A version that moves an approval request past the version handed to the person moves the
 // request to its agent's turn through the request's own ask.edited event, whichever request it is:
 // an older move than the turn the row holds changes nothing, and the document's artifact.version
@@ -317,7 +256,7 @@ func TestARegistrationThatChangesNoGateStillMirrorsItsRequest(t *testing.T) {
 func TestAVersionMovesTheRequestThroughItsOwnEdit(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	apply("register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-approval", Since: askSeq(10)})
+	apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, AuthorSession: askArchitect.ID, Mark: askSeq(10)})
 	apply("old-move", intake.DispatchApprovalMoved{Key: "LEGION-208", Ask: "ask-approval", Artifact: gateDoc, Mark: askSeq(9)})
 	apply("version", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3, Mark: askSeq(12)})
 	if got := mirroredAsk(t, pool, "ask-approval"); !got.WithHuman() || got.WaitingOnSeq != 10 {
@@ -336,7 +275,7 @@ func TestAVersionMovesTheRequestThroughItsOwnEdit(t *testing.T) {
 func TestASecondRequestAfterAChangesRequestIsTrackedByItsOwnEvents(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)
-	apply("register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-1", Since: askSeq(10)})
+	apply("open-1", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-1", Kind: record.AskApproval, Artifact: gateDoc, AuthorSession: askArchitect.ID, Mark: askSeq(10)})
 	apply("answer-1", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-1", Kind: record.AskApproval, Artifact: gateDoc, State: "answered", Actor: askPerson, Mark: askSeq(11)})
 	apply("changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: gateDoc, Kind: intake.DispatchArtifactChangesRequested, Version: 2, Reason: "no", Mark: askSeq(12)})
 	apply("v3", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3, Mark: askSeq(13)})
@@ -347,32 +286,12 @@ func TestASecondRequestAfterAChangesRequestIsTrackedByItsOwnEvents(t *testing.T)
 		t.Errorf("ask-2 after version 4 = %#v, want it on the agent's turn since 15, as Dispatch shows it", *got)
 	}
 	if got := mirroredAsk(t, pool, "ask-1"); got.Open || got.WaitingOn != "human" || got.WaitingOnSeq != 10 {
-		t.Errorf("ask-1 after version 4 = %#v, want it closed with the turn the registration read", *got)
+		t.Errorf("ask-1 after version 4 = %#v, want it closed with its original turn", *got)
 	}
 	apply("answer-2", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-2", Kind: record.AskApproval, Artifact: gateDoc, State: "answered", Actor: askPerson, Mark: askSeq(16)})
-	gate := recordedGate(t, pool)
 	one, two := mirroredAsk(t, pool, "ask-1"), mirroredAsk(t, pool, "ask-2")
-	if one.PersonActSeq(gate.ArtifactID) != 0 || two.PersonActSeq(gate.ArtifactID) != 0 || !one.GateRequestOf(gate.ArtifactID) || !two.GateRequestOf(gate.ArtifactID) {
-		t.Errorf("the same review counts %d on ask-1 and %d on ask-2, want neither a person's act", one.PersonActSeq(gate.ArtifactID), two.PersonActSeq(gate.ArtifactID))
-	}
-}
-
-// A version that moves the request after register_gate's read but is applied before the
-// registration leaves the request on its agent's turn: the registration's older read never rolls
-// the move back, whichever order the two arrive in.
-func TestAMoveAppliedBeforeTheRegistrationKeepsTheAgentsTurn(t *testing.T) {
-	t.Parallel()
-	register := intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-1", Since: askSeq(11)}
-	move := intake.DispatchApprovalMoved{Key: "LEGION-208", Ask: "ask-1", Artifact: gateDoc, Mark: askSeq(12)}
-	want := record.RootAsk{Issue: "LEGION-208", Ask: "ask-1", Kind: record.AskApproval, Artifact: gateDoc, Open: true, Seq: 11, WaitingOn: "agent", WaitingOnSeq: 12}
-	for name, facts := range map[string][]intake.Fact{"move-first": {move, register}, "register-first": {register, move}} {
-		pool, apply := askRig(t)
-		for i, fact := range facts {
-			apply(fmt.Sprintf("fact-%d", i), fact)
-		}
-		if got := mirroredAsk(t, pool, "ask-1"); got == nil || *got != want {
-			t.Errorf("%s: request row = %#v, want %#v", name, got, want)
-		}
+	if one == nil || two == nil || one.PersonAnswerSeq != 11 || two.PersonAnswerSeq != 16 || one.Open || two.Open {
+		t.Errorf("closed approval request rows = %+v, %+v, want their own answers at 11 and 16", one, two)
 	}
 }
 
@@ -492,22 +411,26 @@ func TestARestoredAskAfterAReplyOnItsCloseReopensWithThePerson(t *testing.T) {
 	}
 }
 
-// A person's answer of an approval request of the gate's document is a review, never a person's
-// act on the ask, whether the registration is applied before the answer or after: a person may
-// approve before the architect registers, and the row carries its document from the answer itself.
-func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
+func TestAnApprovalRequestAnswerDoesNotAnswerAnOrdinaryQuestion(t *testing.T) {
 	t.Parallel()
-	register := intake.GateRegistered{Issue: "LEGION-208", ArtifactID: gateDoc, Version: 2, DispatchVersion: 2, RequestAsk: "ask-approval", Since: askSeq(10)}
+	opened := intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, Mark: askSeq(10)}
 	answer := intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-approval", Kind: record.AskApproval, Artifact: gateDoc, State: "answered", Actor: askPerson, Mark: askSeq(11)}
-	for name, facts := range map[string][]intake.Fact{"register-first": {register, answer}, "answer-first": {answer, register}} {
-		pool, apply := askRig(t)
-		for i, fact := range facts {
-			apply(fmt.Sprintf("fact-%d", i), fact)
-		}
-		row, gate := mirroredAsk(t, pool, "ask-approval"), recordedGate(t, pool)
-		if row.PersonActSeq(gate.ArtifactID) != 0 || row.PersonAnswerSeq != 11 || row.Artifact != gateDoc {
-			t.Fatalf("%s: the gate's request row = %#v, want its answer at 11 kept and no person's act on it", name, *row)
-		}
+	for name, facts := range map[string][]intake.Fact{"open-first": {opened, answer}, "answer-first": {answer, opened}} {
+		t.Run(name, func(t *testing.T) {
+			pool, apply := askRig(t)
+			seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 4)
+			for i, fact := range facts {
+				apply(fmt.Sprintf("fact-%d", i), fact)
+			}
+			waiting := recordedRoot(t, pool).Awaiting
+			if waiting == nil || waiting.Ask != "ask-q" || waiting.AnsweredAt != nil {
+				t.Fatalf("ordinary question = %+v, want it unanswered", waiting)
+			}
+			if row := mirroredAsk(t, pool, "ask-approval"); row == nil || row.PersonAnswerSeq != 11 || row.Artifact != gateDoc || row.Open {
+				t.Fatalf("approval request row = %+v, want it closed by the mirrored answer", row)
+			}
+		})
 	}
 }
 

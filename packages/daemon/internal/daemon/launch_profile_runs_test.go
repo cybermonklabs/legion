@@ -110,7 +110,9 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 		kept := make(chan struct{})
 		keep := sync.OnceFunc(func() { close(kept) })
 		t.Cleanup(keep)
+		tune := r.tune
 		r.tune = func(o *overrides) {
+			tune(o)
 			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
 		}
 		// The restart boots the daemon with that seam; the planner's first launch now reads as an
@@ -270,7 +272,11 @@ func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepR
 		environ = tmuxBootEnviron(proof.cfg.StateDir, toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
 			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
 	}
-	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ)
+	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ, func(r *stepRecordsRig) {
+		// After a restart, a worker may wait for an architect's turn-end activity report.
+		// The adoption deadline must still fire when that architect sends no report.
+		r.tune = func(o *overrides) { o.clock = nil }
+	})
 }
 
 // asLegacyTranscript leaves a stopped daemon's claim and launch as an earlier legacy release

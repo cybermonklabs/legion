@@ -2,12 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The gated root and the parked root of the readers table, and their documents.
+// The live approval and parked handover each use their authoritative primary document.
 const (
 	whoRoot      = "LEGION-900"
 	whoDoc       = "artifact-900"
@@ -66,14 +66,37 @@ func whoMakers() []whoMaker {
 // sequence 9.
 func (m whoMaker) fact(key, artifact string, version int) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: version, Actor: m.actor,
-		ReviewKind: m.kind, CarriesVersion: m.carries, CarryKnown: true, Mark: record.EventMark{Seq: 9, At: basisAt(9)}}
+		ReviewKind: m.kind, CarriesVersion: m.carries, CarryKnown: true, Mark: record.EventMark{Seq: 9, At: reviewFixtureTime(9)}}
 }
 
-// approval is the maker's approval of version, at latest version latest, as Dispatch's artifact
-// read answers it.
-func (m whoMaker) approval(version, latest int) dispatch.Approval {
-	return dispatch.Approval{State: "approved", Version: new(version), LatestVersion: latest, By: m.actor, Kind: m.kind, CarriesVersion: m.carries,
-		CarryKnown: true, At: basisAt(9), Seq: 9, Primary: true}
+func reviewFixtureTime(hour int) time.Time {
+	return time.Date(2026, 11, 20, hour, 0, 0, 0, time.UTC)
+}
+
+// listed is the maker's review of version in state, made at at, as Dispatch's review list answers
+// it.
+func (m whoMaker) listed(state string, version int, at time.Time) map[string]any {
+	review := map[string]any{"version": version, "state": state, "actor": map[string]any{"kind": m.actor.Kind, "id": m.actor.ID},
+		"created_at": at.Format(time.RFC3339Nano), "reason": nil, "carries_version": nil}
+	if m.kind != nil {
+		review["kind"] = *m.kind
+	}
+	if m.carries != nil {
+		review["carries_version"] = *m.carries
+	}
+	if state == "changes_requested" {
+		review["reason"] = "name the rollback path"
+	}
+	return review
+}
+
+// reviewList is reviews, newest first, as GET /api/v1/artifacts/{id}/reviews answers them.
+func reviewList(reviews ...map[string]any) string {
+	raw, err := json.Marshal(append([]map[string]any{}, reviews...))
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
 }
 
 // line is the rule's line that names the maker's review of version, as whoLines spells it.
@@ -95,9 +118,7 @@ func whoLines(t *testing.T, logs *syncBuffer) []string {
 	return lines
 }
 
-// whoStore is a store of its own holding key, a root admitted in its own running tree, gated on
-// its spec at version 2 of artifact, with the workflow's engine over it writing to log.
-func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool, record.Store, *workflow.Engine) {
+func whoStore(t *testing.T, log *slog.Logger, key string) (*store.Pool, record.Store, *workflow.Engine) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -106,26 +127,18 @@ func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool
 		putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 		openTree(t, pool, "LEGION", key)
-		putOutboxGate(t, pool, records, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: 2})
 	}
 	return pool, records, engine
 }
 
-// whoGate is key's spec step, open or closed.
-func whoGate(t *testing.T, pool *store.Pool, records record.Store, key string) string {
+func recordedApproval(t *testing.T, pool *store.Pool, key, artifact string, version int) bool {
 	t.Helper()
-	var gate *record.DesignGate
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := records.GatesOf(ctx, tx, key)
-		gate = record.SpecGate(gates)
-		return err
-	}); err != nil || gate == nil {
-		t.Fatalf("read the spec step of %s: %v, %v", key, gate, err)
+	var approved bool
+	if err := pool.QueryRow(t.Context(), `select exists
+		(select 1 from design_approvals where issue = $1 and document = $2 and version = $3)`, key, artifact, version).Scan(&approved); err != nil {
+		t.Fatalf("read %s's approval of %s: %v", key, artifact, err)
 	}
-	if record.GateOpen(*gate) {
-		return "open"
-	}
-	return "closed"
+	return approved
 }
 
 // whoSite is one row of the readers table: a site that reads who approved, driven through its
@@ -146,23 +159,7 @@ type whoSite struct {
 // of a `plan_review`. Each row drives its site through its entry point, one cell for each maker,
 // and each cell asserts the site's outcome and the rule's line (intake.NotAPersonsApprovalLine):
 // one naming the review for a maker that is no person, none for a person's approval or its carry.
-// The rows: the live artifact.approved of a gated root's spec, applied by the workflow
-// (dispatchArtifact); the gate seed's read of the document's approval (intake.ReadApproval); a
-// person's handover of a parked labelled root, prepared (prepareArtifact, which reads the parked
-// listing for a person's own approval alone) and applied (personHandover), whose one line is the
-// live fact's; the pending-basis seed's read of the ancestor's approval of the basis version
-// (judgeBasisRead), the ancestor at work; the re-parent seed's read of the new parent's approval of
-// its latest version, which names R1's path only for a person's; the pending-basis seed's reviews
-// read of a person's carry, where the maker's approval of the basis version is a review the scan
-// passes over, by another person for the person's columns; the same seed's check that the reviews'
-// newest is the approval read's carry, where that newest review agrees with the carry in
-// everything but its maker and kind, so it is the carry for a person's columns alone and the seed
-// reads again for every other; the design news's baseline (ApprovedVersionBefore through
-// resolveBaselines, over the real client), whose history holds the maker's approval of 4 above a
-// person's approval of 3; and register_gate's reads, through the daemon's own API as the root's
-// architect calls it (registerGateRows): its read of the root's document (documentOfIssue) and
-// registrationBasis's four reads, each with the refusal or the basis its cell names, and the rows
-// of a review two reads show, which each of them logs.
+// The sites are the live approval, handover of a parked root, and design news's review-history read.
 func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T) {
 	t.Parallel()
 	opensFor := func(open, closed string) func(whoMaker) string {
@@ -174,25 +171,19 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 		}
 	}
 	sites := []whoSite{
-		{name: "the live approval of a gated root's spec", version: 2, want: opensFor("open", "closed"),
+		{name: "the live approval of the root's primary document", version: 2, want: opensFor("recorded", "not recorded"),
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
-				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-9", m.fact(whoRoot, whoDoc, 2), engine); err != nil {
+				pool, _, engine := whoStore(t, log, whoRoot)
+				fact := m.fact(whoRoot, whoDoc, 2)
+				fact.Issue = &dispatch.Issue{Key: whoRoot, PrimaryArtifactID: whoDoc}
+				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-9", fact, engine); err != nil {
 					t.Fatalf("apply the approval: %v", err)
 				}
-				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
-			}},
-		{name: "the gate seed's read", version: 2, want: opensFor("open", "closed"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
-				client := &basisDispatch{approvals: map[string]dispatch.Approval{whoDoc: m.approval(2, 2)}, owners: map[string]string{whoDoc: whoRoot},
-					issues: map[string]dispatch.Issue{whoRoot: {Key: whoRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: 8}}}
-				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-				if err := runner.execute(context.Background(), mustOutboxRow(t, whoRoot,
-					record.GateSeed{ArtifactID: whoDoc, Step: record.DesignStepSpec, Version: 2, Generation: 1}, time.Now())); err != nil {
-					t.Fatalf("execute the gate seed: %v", err)
+				outcome := "not recorded"
+				if recordedApproval(t, pool, whoRoot, whoDoc, 2) {
+					outcome = "recorded"
 				}
-				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
+				return outcome, whoLines(t, logs)
 			}},
 		{name: "a person's handover of a parked labelled root", version: 2,
 			want: func(m whoMaker) string {
@@ -202,7 +193,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				return "queued=false listings=0"
 			},
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, "", "")
+				pool, records, engine := whoStore(t, log, "")
 				client := &eventLogDispatch{}
 				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
 					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoParkedDoc, LastSeq: 8}}
@@ -223,84 +214,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				}
 				return fmt.Sprintf("queued=%t listings=%d", pending, client.parkedReads["LEGION"]), whoLines(t, logs)
 			}},
-		{name: "the pending-basis seed's read of the ancestor's approval", version: 2, want: opensFor("open", "pending"),
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
-				outcome := opensFor("open", "pending")(m)
-				return outcome, runBasisSeedRow(t, basisSeedRow{waits: 2, approval: m.approval(2, 2), outcome: outcome, reads: -1})
-			}},
-		{name: "the re-parent seed's read of the new parent's approval", version: 7, want: opensFor("R1's path", "today's words"),
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, "", "")
-				client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"}}
-				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
-				client.approval = m.approval(7, 7)
-				client.approval.IssueKey = reparentParent
-				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-				putOutboxIssue(t, pool, records, record.Issue{Key: reparentParent, Tree: reparentParent, Project: "LEGION", Title: "parent", Phase: phase.Planning,
-					Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
-					DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-				openTree(t, pool, "LEGION", reparentParent)
-				putOutboxIssue(t, pool, records, record.Issue{Key: reparentedRoot, Tree: reparentedRoot, Project: "LEGION", Title: "a tree of its own",
-					Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "Z", HandedOver: true, TakenBack: true,
-					ToldParent: reparentParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-				if err := runner.execute(context.Background(), mustOutboxRow(t, reparentedRoot,
-					record.ReparentSeed{Parent: reparentParent, Tree: reparentParent, Ran: reparentRan}, time.Now())); err != nil {
-					t.Fatalf("execute the re-parent seed: %v", err)
-				}
-				messages := reparentOutbox(t, pool, `select payload->>'body' from outbox where kind = 'dispatch_message' and issue = $1 order by id`, reparentedRoot)
-				if len(messages) == 1 && strings.Contains(messages[0], "with register_gate's basis") {
-					return "R1's path", whoLines(t, logs)
-				}
-				return "today's words", whoLines(t, logs)
-			}},
-		{name: "the pending-basis seed's reviews read of a person's carry", version: 5, want: opensFor("open", "open"),
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
-				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
-				// The maker's approval of the basis version, by another person for a person's column,
-				// so the scan passes over it whoever made it.
-				maker := dispatch.Review{Version: 5, State: "approved", Actor: m.actor, At: basisAt(7), Kind: m.kind, CarriesVersion: m.carries, CarryKnown: true}
-				if maker.Actor.Kind == "user" && maker.Actor.ID != "" {
-					maker.Actor.ID = basisOtherPerson.ID
-				}
-				reviews := []dispatch.Review{carry6of4, maker, seedReview(5, "approved", basisSeedPerson, "person", 4, basisAt(5)),
-					seedReview(4, "approved", basisSeedPerson, "person", 0, basisAt(3))}
-				lines := runBasisSeedRow(t, basisSeedRow{waits: 5, approval: basisRead(carry6of4, 6), reviews: reviews, outcome: "open", reads: 1})
-				// The line names the review the scan passed over, which is another person's where the
-				// column's actor is the person's: the column's own name stands for it.
-				for i, line := range lines {
-					lines[i] = strings.Replace(line, ":"+basisOtherPerson.ID+" ", ":smoke ", 1)
-				}
-				return "open", lines
-			}},
-		{name: "the pending-basis seed's check that its reviews' newest is the read's carry", version: 6,
-			want: func(m whoMaker) string {
-				if headAgrees(m) {
-					return "open"
-				}
-				return "read again"
-			},
-			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {
-				carry6of4 := seedReview(6, "approved", basisSeedPerson, "person", 4, basisAt(9))
-				// The newest review agrees with the read's carry in its version, state,
-				// carries_version and time; its maker and kind are the column's, the person's own
-				// actor standing for a person's columns.
-				head := carry6of4
-				head.Actor, head.Kind = m.actor, m.kind
-				if head.Actor.Kind == "user" && head.Actor.ID != "" {
-					head.Actor.ID = basisSeedPerson.ID
-				}
-				row := basisSeedRow{waits: 5, approval: basisRead(carry6of4, 6), reads: 1, outcome: "open", reviews: []dispatch.Review{head,
-					seedReview(5, "approved", basisSeedPerson, "person", 4, basisAt(5)), seedReview(4, "approved", basisSeedPerson, "person", 0, basisAt(3))}}
-				outcome := "open"
-				if !headAgrees(m) {
-					row.fails, row.outcome, outcome = true, "pending", "read again"
-				}
-				lines := runBasisSeedRow(t, row)
-				for i, line := range lines {
-					lines[i] = strings.Replace(line, ":"+basisSeedPerson.ID+" ", ":smoke ", 1)
-				}
-				return outcome, lines
-			}},
 		{name: "the design news's baseline", version: 4, want: opensFor("took 4", "took 3"),
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				rig := newNewsReconcileRig(t)
@@ -308,7 +221,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				rig.member(reconcileRoot, "", phase.Reviewing)
 				rig.told(reconcileRoot, record.AudienceHolder, -1)
 				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
-				history := reviewList(m.listed("approved", 4, basisAt(6)), whoMakers()[0].listed("approved", 3, basisAt(5)))
+				history := reviewList(m.listed("approved", 4, reviewFixtureTime(6)), whoMakers()[0].listed("approved", 3, reviewFixtureTime(5)))
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					if req.Method != http.MethodGet || req.URL.Path != "/api/v1/artifacts/"+reconcileDoc+"/reviews" {
 						t.Errorf("Dispatch request = %s %s, want the review history of %s", req.Method, req.URL.Path, reconcileDoc)
@@ -349,16 +262,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			}
 		})
 	}
-	t.Run("register_gate's reads", func(t *testing.T) {
-		t.Parallel()
-		registerGateRows(t, whoMakers())
-	})
-}
-
-// headAgrees says whether the head the pending-basis seed's head-check row builds for maker is the
-// approval read's carry: the person's own actor of kind person.
-func headAgrees(m whoMaker) bool {
-	return m.actor.Kind == "user" && m.actor.ID != "" && m.kind != nil && *m.kind == "person"
 }
 
 // historyDispatch is changeSetDispatch with its review history read by the real client

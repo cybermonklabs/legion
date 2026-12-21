@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -225,23 +224,22 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
 	openTree(t, pool, "CAPTURE", root)
 	seedTickMirror(t, pool, root, "in_progress", 1)
-	putOutboxGate(t, pool, record.NewStore(), record.DesignGate{Issue: root, ArtifactID: "artifact-1", LatestVersion: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: "CAPTURE", Seq: 5,
 			Status: record.Carry("backlog"), Parent: record.Carry(root), Blockers: record.Carry[[]string](nil)})
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().RecordWorkStart(ctx, tx, root, 1, record.WorkStart{At: time.Now(), Generation: 1})
+	}); err != nil {
+		t.Fatalf("record %s's design completion while its child is open: %v", root, err)
+	}
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {

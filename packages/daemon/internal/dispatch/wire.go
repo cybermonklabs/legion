@@ -173,10 +173,8 @@ type issueArtifactResponse struct {
 	} `json:"versions"`
 }
 
-// reviewResponse is one review of a document's review list as Dispatch answers it, the request it
-// answered and its content digests left undecoded. Kind and CarriesVersion are each the raw value
-// of their key, nil where the review holds no such key, so an absent key reads apart from a
-// present null (DecodeReviewKind, DecodeCarriesVersion).
+// reviewResponse is one review of a document. Decode kind and carry from raw JSON to preserve
+// the distinction between an absent key and an explicit null.
 type reviewResponse struct {
 	Version        int             `json:"version"`
 	State          string          `json:"state"`
@@ -184,6 +182,7 @@ type reviewResponse struct {
 	CarriesVersion json.RawMessage `json:"carries_version"`
 	Actor          actor           `json:"actor"`
 	Reason         *string         `json:"reason"`
+	AskID          *string         `json:"ask_id"`
 	CreatedAt      time.Time       `json:"created_at"`
 }
 

@@ -1528,18 +1528,15 @@ func TestRunRelaunchesAStaleAddressChargingNothing(t *testing.T) {
 	}
 }
 
-// Every architect's addressing joins the models a role of its plan can name (ModelsFragment): the
-// deployment's listed models, each in the file's order, or the fragment of a deployment that lists
-// none. The fragment follows the rest of the addressing; a root architect's addressing then ends
-// with its design gate's line, then the project's production check, and a sub-architect's with the
-// production check alone. No other launch is told the models.
+// Architect launches receive the models their plan may name, in deployment order.
+// The design policy applies to each issue's architect, root or child.
 func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	gate := DesignApprovalFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(models []string, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
@@ -1560,7 +1557,7 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 		t.Errorf("the root architect's addressing = %q, want it to end with %q: the models, then the design gate's line and the production check", root, want)
 	}
 	reversed := addressing([]string{"m-two", "m-one"}, "S1-2", claim.RoleArchitect)
-	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
+	if want := " " + ModelsFragment([]string{"m-two", "m-one"}) + " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(reversed, want) {
 		t.Errorf("a sub-architect's addressing under models [m-two m-one] = %q, want it to end with %q", reversed, want)
 	}
 	if two, one := strings.Index(reversed, "m-two"), strings.Index(reversed, "m-one"); two < 0 || one < two {
@@ -1593,7 +1590,7 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
 	}
 	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
+	gate := DesignApprovalFragment(config.DesignGateRootIssues.Steps())
 	addressing := func(roles []config.Role, issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)

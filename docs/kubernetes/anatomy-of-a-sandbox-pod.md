@@ -784,7 +784,7 @@ The daemon keeps the mark in step in three places:
 
 **The fencing counter (`legion.dev/gateway-class-seq`).**
 Every issue pod template and controller pod template the daemon writes carries `legion.dev/gateway-class-seq` as a decimal integer:
-`1` or more for a recorded issue (`issues.gateway_class_seq`, monotonic per record), `0` for an issue Sandbox that maps to no record of this project, and the running daemon's boot id (`RecordBoot` / `RecordWorkflowBoot`) for the controller's pod so each boot writes a higher counter than any earlier boot.
+`1` or more for a recorded issue (`issues.gateway_class_seq`, monotonic per record), `0` for an issue Sandbox that maps to no record of this project, and the running daemon's boot id (`RecordBoot`) for the controller's pod so each boot writes a higher counter than any earlier boot.
 A template with no such annotation (a pod an earlier release made) reads as `-1`, below every counter a daemon write carries.
 Every patch tests the Sandbox's UID and the counter it read (or `resourceVersion` when the template carries no counter), so a write from an older read never overwrites a newer mark.
 The record's counter rises on each class change (`PutStanding`) and whenever a writer sees a template whose counter is above the record's or whose label disagrees with the record at the same counter (`RaiseGatewayClass`), such as an out-of-band edit or a template counter kept across a rollback and roll forward.

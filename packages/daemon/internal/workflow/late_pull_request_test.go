@@ -319,5 +319,5 @@ func clearLateGeneration(t *testing.T, tx pgx.Tx, at time.Time) error {
 	if err != nil {
 		return err
 	}
-	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue, at)
+	return testEngine(config.DesignGateRootIssues, nil).ClearGeneration(t.Context(), tx, *issue)
 }

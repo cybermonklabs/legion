@@ -317,8 +317,9 @@ type madeIssue struct {
 // past their events. It adds the issue to the run's issues and answers it as Dispatch made it.
 func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	r.t.Helper()
-	created, spec := r.approvedIssue(issue.title)
+	created, spec := r.issueWithApprovedSpec(issue.title)
 	r.documents(created.Key, issue)
+	r.approveVerification(created.Key)
 	status := "in_progress"
 	if issue.reviewing {
 		status = "needs_review"
@@ -391,18 +392,30 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	writePrompt(t, r.cfg, reviewer)
 }
 
-// childFiled files a child under the walk's issue and reports its design as its own architect.
-// GitHub opens the child's pull request after planning begins.
+// childFiled files a child, approves its design documents, and reports completion as
+// the child's architect. GitHub opens the child's pull request after planning begins.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
 	t := r.t
 	t.Helper()
 	root := r.key
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": child.title, "parent": root}, http.StatusCreated, &created)
+	var created struct {
+		createdIssue
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": r.cfg.Project, "title": child.title, "parent": root,
+		"spec": "Build and verify the change described by this child issue.",
+	}, http.StatusCreated, &created)
+	if created.PrimaryArtifactID == "" {
+		t.Fatalf("Dispatch created %s with no primary document", created.Key)
+	}
 	r.documents(created.Key, child)
+	r.approveVerification(created.Key)
+	r.person(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/reviews",
+		map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: child.title, number: child.number})
-	reportOwnerDesign(t, r.d, r.workerOf(created.Key, claim.RoleArchitect).grant())
+	r.d.completeIssueDesign(created.Key, r.workerOf(created.Key, claim.RoleArchitect).grant())
 	r.waitPhaseOf(created.Key, phase.Planning)
 	r.standIn.open(child.number, claim.IssueBranch(created.Key), child.head)
 	opened := r.publishPull(child.number, "opened")

@@ -18,8 +18,7 @@
 // hears every document event Dispatch publishes over JetStream, as it does in production. Each
 // role the proof acts as speaks the daemon's worker stream as `legion worker-shim` speaks it
 // (shimwire frames) and calls the daemon's HTTP routes as the plugin does: registration,
-// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_gate,
-// handoff_complete and request_backward_move.
+// readiness, turn-end activity, grants, handoff completion and backward moves.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
@@ -114,11 +113,11 @@ import (
 // names.
 const (
 	versionNewsA2  = "a2-the-reviewer-is-told-the-changed-sections"
-	versionNewsA1  = "a1-one-request-opens-both-rows"
+	versionNewsA1  = "a1-approval-opens-the-completed-design"
 	versionNewsA3  = "a3-a-checks-change-reaches-accepting-and-implementing"
 	versionNewsA5  = "a5-the-tester-passes-and-the-reviewer-is-told"
 	versionNewsA6  = "a6-a-merged-root-is-told-nothing"
-	versionNewsA7  = "a7-the-merger-waits-then-reads-the-opening"
+	versionNewsA7  = "a7-the-merger-starts-with-a-draft"
 	versionNewsR6  = "r6-only-the-root-is-told-of-its-checks"
 	versionNewsOff = "off-the-daemon-sends-nothing"
 )
@@ -328,6 +327,12 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.pullsGitHub()
+	if os.Getenv("LEGION_E2E_WITHHOLD_APPROVED_NEWS") == "1" {
+		key := r.trees["a2"].root().key
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			return row.Issue == key && row.Kind == record.OutboxKindDesignChanges
+		}
+	}
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
@@ -409,15 +414,15 @@ func versionNewsGitHub(t *testing.T, pulls map[int]versionNewsPull) string {
 func (r *versionNewsLive) rootIssuesFixture() {
 	architect, implementer, tester := claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	reviewer, merger := claim.RoleReviewer, claim.RoleMerger
-	r.tree("a2", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
-	r.tree("a2-unmoved", false, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
+	r.tree("a2", true, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
+	r.tree("a2-unmoved", true, false, versionNewsMember{phase.Reviewing, []claim.Role{architect, reviewer}})
 	r.tree("a1", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}})
 	r.tree("a3-accepting", true, false, versionNewsMember{phase.Accepting, []claim.Role{architect}})
 	r.tree("a3-implementing", true, true, versionNewsMember{phase.Implementing, []claim.Role{architect, implementer}})
 	r.tree("a5", true, false, versionNewsMember{phase.Testing, []claim.Role{architect, tester}})
 	r.tree("a5-child", true, false, versionNewsMember{phase.Admitted, []claim.Role{architect}},
 		versionNewsMember{phase.Testing, []claim.Role{tester}})
-	r.tree("a6", false, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
+	r.tree("a6", true, false, versionNewsMember{phase.Merging, []claim.Role{architect, merger}},
 		versionNewsMember{phase.Reviewing, []claim.Role{reviewer}})
 	r.tree("a7", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
 	r.tree("a7-open", true, false, versionNewsMember{phase.Retro, []claim.Role{architect, implementer}})
@@ -941,39 +946,14 @@ func (c *versionNewsClaimant) backward(to phase.Phase, reason string) (int, api.
 	return c.call("/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: c.grant(), To: to, Reason: reason})
 }
 
-// register is the architect's register_gate of step's document of its tree at version, failing
-// the run unless the daemon takes it.
-func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.DesignStep, artifact string, version int) {
+func (r *versionNewsLive) completeDesign(architect *versionNewsClaimant) {
 	r.t.Helper()
-	status, failure := architect.call("/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: architect.grant(), Issue: architect.issue, ArtifactID: artifact, Version: version, Step: step,
-	})
-	if status != http.StatusOK {
-		r.fail("the architect's register_gate of %s's %s document %s at version %d = %d %s: %s, want 200",
-			architect.issue, step, artifact, version, status, failure.Code, failure.Error)
-	}
-	r.note("POST /legion/v1/gates/register: %s's %s document %s at version %d, taken", architect.issue, step, artifact, version)
-}
-
-func (r *versionNewsLive) reportDesign(architect *versionNewsClaimant) {
-	r.t.Helper()
-	// The negative control copies this driver into a daemon that predates the design report.
-	var hasWorkStart bool
-	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = 'issues' and column_name = 'work_start'
-	)`).Scan(&hasWorkStart); err != nil {
-		r.fail("read whether the daemon records design completion: %v", err)
-	}
-	if !hasWorkStart {
-		return
-	}
 	status, failure := architect.call("/legion/v1/handoff/complete", map[string]any{
-		"grantId": architect.grant(), "designComplete": true, "summary": "Design complete.",
-		"report": `{"summary":"Use the issue plan."}`,
+		"grantId": architect.grant(), "designComplete": true, "summary": "Design complete",
+		"report": `{"summary":"The design and verification are ready."}`,
 	})
 	if status != http.StatusOK {
-		r.fail("the architect's design report for %s = %d %s: %s, want 200", architect.issue, status, failure.Code, failure.Error)
+		r.fail("complete the design of %s = %d %s: %s, want 200", architect.issue, status, failure.Code, failure.Error)
 	}
 }
 
@@ -1024,42 +1004,42 @@ func (r *versionNewsLive) approve(artifact string, want int) {
 	r.note("POST /api/v1/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
 }
 
-// openTree is the setup each tree's step makes first, as its architect and its person make it
-// before any of its work starts: the architect asks for one approval of the tree's documents and
-// registers each (the Verification document first, then the spec), and the person approves; the
-// gate opens at version 1 of every document.
+// openTree gives a mid-run fixture the initial approval on Dispatch.
 func (r *versionNewsLive) openTree(tree *versionNewsTree) {
 	r.t.Helper()
 	architect := r.claimant(tree.root(), claim.RoleArchitect)
 	r.requestApproval(architect, tree)
-	if tree.verification != "" {
-		r.register(architect, record.DesignStepCriteria, tree.verification, 1)
-	}
-	r.register(architect, record.DesignStepSpec, tree.spec, 1)
 	r.approve(tree.spec, 1)
-	r.awaitSteps(tree, "the gate of "+tree.root().key+" open at version 1", func(views map[record.DesignStep]api.GatedStepView) bool {
-		for _, step := range tree.steps() {
-			if view := views[step]; view.Status != api.GatedStepApproved || view.CurrentVersion != 1 {
-				return false
-			}
+	r.awaitApproval(tree.root().key, tree.verification, 1)
+	r.awaitDesignOpen(tree.root().key)
+	r.held("the initial design of %s is approved and its opening is recorded", tree.root().key)
+}
+
+func (r *versionNewsLive) awaitDesignOpen(key string) {
+	r.t.Helper()
+	r.await("the design opening of "+key, versionNewsWait, func() (bool, string) {
+		var opened bool
+		err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from design_openings where issue = $1)`, key).Scan(&opened)
+		if err != nil {
+			r.fail("read the design opening of %s: %v", key, err)
 		}
-		return len(views) == len(tree.steps())
+		return opened, "opening not recorded"
 	})
-	r.held("the setup approval opened the gate of %s at version 1 of %s", tree.root().key, versionNewsStepNames(tree.steps()))
 }
 
-// versionNewsStepNames is steps as a check names them.
-func versionNewsStepNames(steps []record.DesignStep) string {
-	names := make([]string, len(steps))
-	for i, step := range steps {
-		names[i] = string(step)
-	}
-	return strings.Join(names, " and ")
+func (r *versionNewsLive) awaitApproval(key, artifact string, version int) {
+	r.t.Helper()
+	r.await(fmt.Sprintf("the approval of %s's document %s at version %d", key, artifact, version), versionNewsWait, func() (bool, string) {
+		var recorded bool
+		err := r.st.Pool().QueryRow(r.t.Context(), `select exists
+			(select 1 from design_approvals where issue = $1 and document = $2 and version = $3)`, key, artifact, version).Scan(&recorded)
+		if err != nil {
+			r.fail("read the recorded approval of %s: %v", artifact, err)
+		}
+		return recorded, "approval not recorded"
+	})
 }
 
-// newVersion is the architect writing a new version of the step's document of its tree through
-// Dispatch's edit route, replacing find with with, and fails unless Dispatch stored version want.
-// Under a gated step it waits for the daemon to hold the step's row closed at that version.
 func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignStep, find, with string, want int) {
 	r.t.Helper()
 	architect := r.claimant(tree.root(), claim.RoleArchitect)
@@ -1080,55 +1060,6 @@ func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignSt
 		r.fail("the architect's edit of %s's %s document %s stored version %+v, want version %d", tree.root().key, step, artifact, edited.Version, want)
 	}
 	r.note("POST /api/v1/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
-	if len(r.cfg.Gates.Design) == 0 {
-		return
-	}
-	r.awaitSteps(tree, fmt.Sprintf("the %s row of %s closed at version %d", step, tree.root().key, want), func(views map[record.DesignStep]api.GatedStepView) bool {
-		view := views[step]
-		return view.CurrentVersion == want && view.Status != api.GatedStepApproved
-	})
-}
-
-// awaitSteps waits for the root's gated steps, as GET /legion/v1/state shows them, to satisfy
-// ready.
-func (r *versionNewsLive) awaitSteps(tree *versionNewsTree, what string, ready func(map[record.DesignStep]api.GatedStepView) bool) map[record.DesignStep]api.GatedStepView {
-	r.t.Helper()
-	var views map[record.DesignStep]api.GatedStepView
-	r.await(what, versionNewsWait, func() (bool, string) {
-		views = r.gatedSteps(tree.root().key)
-		return ready(views), fmt.Sprintf("gatedSteps %s", versionNewsSteps(views))
-	})
-	return views
-}
-
-// gatedSteps is key's gatedSteps in GET /legion/v1/state, by step.
-func (r *versionNewsLive) gatedSteps(key string) map[record.DesignStep]api.GatedStepView {
-	r.t.Helper()
-	views := map[record.DesignStep]api.GatedStepView{}
-	for _, view := range r.stateIssue(key).GatedSteps {
-		views[view.Step] = view
-	}
-	return views
-}
-
-// versionNewsSteps is gated steps as a note says them.
-func versionNewsSteps(views map[record.DesignStep]api.GatedStepView) string {
-	var said []string
-	for _, step := range record.DesignSteps {
-		view, ok := views[step]
-		if !ok {
-			continue
-		}
-		approved := "none"
-		if view.ApprovedVersion != nil {
-			approved = strconv.Itoa(*view.ApprovedVersion)
-		}
-		said = append(said, fmt.Sprintf("%s %s at version %d, approved %s", step, view.Status, view.CurrentVersion, approved))
-	}
-	if len(said) == 0 {
-		return "none"
-	}
-	return "[" + strings.Join(said, "; ") + "]"
 }
 
 // stateIssue is key as GET /legion/v1/state shows it now.

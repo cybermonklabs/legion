@@ -270,34 +270,29 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	root := record.Issue{
 		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
 		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
+		GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-q"},
 	}
 	putIssue(t, pool, root)
 	seedLifecycle(t, pool, root.Key)
 	takeSlot(t, pool, root.Key)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
-		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
-			t.Fatalf("seed the closed gate: %v", err)
-		}
 		// The row the start that began this wait left: the architect stands on entry 2.
 		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
-			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Register your spec.", EntryRaisedAt: handedBackAt}); err != nil {
+			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Check the owner's answer.", EntryRaisedAt: handedBackAt}); err != nil {
 			t.Fatalf("record the architect row of the wait: %v", err)
 		}
 	})
 
-	applyFact(t, pool, admission, "approved-gate",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice})
+	applyFact(t, pool, admission, "answered", answeredBy("ask-q", 11))
 
 	if resumed := issue(t, pool, root.Key); resumed.Awaiting != nil {
 		t.Fatalf("the answered root = %#v, want its wait ended by the promotion that resumed it", resumed)
 	}
 	row := raisedArchitectRow(t, pool, root.Key, 3)
 	answeredAt := fixedNow
-	answered := record.Awaiting{GateVersion: 3, Artifact: "artifact-root", AnsweredAt: &answeredAt,
-		AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3",
-		AnsweredDocument: &record.AnsweredDocument{Version: 3, Artifact: "artifact-root", Step: record.DesignStepSpec}}
+	answered := record.Awaiting{Ask: "ask-q", AnsweredAt: &answeredAt,
+		AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	if !sameWait(row.EntryAwaiting, answered) {
 		t.Fatalf("%s's architect row after the resume keeps the wait %+v, want %+v: its task names the answer, which the root's record no "+
 			"longer holds, so a lost start is built again from it", root.Key, row.EntryAwaiting, answered)

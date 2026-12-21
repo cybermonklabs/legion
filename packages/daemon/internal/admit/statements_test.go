@@ -80,9 +80,8 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // admission asks the database is paid by each of them. It asks the same number of statements
 // however many slots the project holds: a statement per slotted issue cost a project running
 // hundreds of trees hundreds of round trips on each fact, and the Dispatch consumer, whose events
-// are mostly facts of recorded issues, fell behind. Each fact counted here writes a record — the
-// document version writes the first root's registered gate — and is held to having run the pass,
-// so its count is a pass's. Finished trees' slots are still released in slot order, by the next
+// mostly write recorded issues, fell behind. Each fact counted here writes a record
+// and must run a pass. Finished trees' slots are still released in slot order, by the next
 // pass — the tick's here, since the records below are seeded without a fact — whatever order the
 // records come in, and another project's slot in the shared table is neither released nor
 // counted.
@@ -106,7 +105,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		name string
 		fact intake.Fact
 	}{
-		{"a document version of a slotted root", intake.DispatchArtifact{Key: slottedKey(0), ArtifactID: "spec", Kind: intake.DispatchArtifactVersion, Version: 2}},
+		{"an owner completes design", designCompletion(t, testProject, slottedKey(0), 1)},
 		{"an observation of a slotted root", intake.DispatchIssue{Key: slottedKey(0), Seq: 5, Type: "issue.updated", Status: "in_progress",
 			Title: slottedKey(0), Rank: "A0000", HandedOver: handed, ResolvedRepo: "acme/widgets"}},
 		{"an observation of an issue Legion does not record", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
@@ -139,9 +138,6 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 				}
 			}
 		}
-		// The document the version fact names is the first root's registered spec, at the
-		// version before the fact's, so the fact writes the gate and its pass is counted.
-		seedGate(t, pool, record.DesignGate{Issue: slottedKey(0), ArtifactID: "spec", LatestVersion: 1})
 		sent := make([]int64, len(facts))
 		for i, tc := range facts {
 			counter.sent.Store(0)

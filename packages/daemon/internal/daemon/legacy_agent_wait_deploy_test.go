@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -101,45 +99,53 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 		t.Fatal(err)
 	}
 	waited := time.Now().Add(-time.Hour).UTC()
-	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
-	running := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning, Place: running},
-		{Issue: key, Generation: 1, Task: "y", PlanVersion: 1, BlockText: "Do y.", State: record.TaskRunning, Place: running},
-		{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.", Needs: []string{"x", "y"}, State: record.TaskWaiting},
-	}
-	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
-		{Issue: key, Generation: 1, Task: "x", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "y", Position: 1, Role: "tester", AgentKey: "k", Type: planmodel.TypeTesting},
-		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
-	})
+	xBranch, yBranch := claim.TaskBranchOfGive(key, "x", 1), claim.IssueBranch(key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, handed_over,
+			repo, default_branch, github_repo, rank, last_dispatch_seq, dispatch_status)
+			values ($1, $1, 'LEGION', 'root', 'testing', 1, 'in_progress', true, 'acme/widgets', 'main', 'acme/widgets', 'U', 0, 'in_progress')`, key); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: "LEGION", Tree: key, Title: "root", Phase: phase.Testing, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Testing); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ($1, 1, 1, 'owner', 'plan-artifact', $2, $3)`, key, string(architect), waited.Add(-time.Hour)); err != nil {
 			return err
 		}
-		for i, task := range []string{"x", "y"} {
-			stored, err := records.Plan(ctx, tx, key, 1)
-			if err != nil {
-				return err
-			}
-			row, _ := stored.TaskOf(task)
-			branch, err := records.AssignTaskBranch(ctx, tx, row.ID)
-			if err != nil {
-				return err
-			}
-			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
-				Number: 44 + i, Task: task, Generation: 1, Branch: branch, HeadSHA: "head-" + task, Failing: []string{}}); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position, branch, step_wait, step_wait_since)
+			values ($1, 1, 'x', 1, 'Do x.', '{}', 'running', 'step', 1, $2, '', null),
+			       ($1, 1, 'y', 1, 'Do y.', '{}', 'running', 'step', 1, $3, 'agent', $4),
+			       ($1, 1, 'z', 1, 'Do z.', '{x,y}', 'waiting', '', 0, '', '', null)`, key, xBranch, yBranch, waited); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, 1, 'x', 1, 'tester', 'testing', 'k', 'k'),
+			       ($1, 1, 'y', 1, 'tester', 'testing', 'k', 'k'),
+			       ($1, 1, 'z', 1, 'reviewer', 'review', '', 'reviewer')`, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, 'k', 'k', 1)`, key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task)
+			values ($1, 1, $2, false), ($1, 1, $3, false)`, key, xBranch, yBranch); err != nil {
+			return err
+		}
+		start := workflow.StepID(key, 1, record.StepPlace{Task: "x", Kind: record.PlaceStep, Place: 1}, 1)
+		if _, err := tx.Exec(ctx, `insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
+				record, entry, entry_task, given_task, plan_artifact, plan_version, branch, role)
+			values ($1, 1, 'x', 'step', 1, 1, $2, $3, 'open',
+				jsonb_build_object('id', $4::text, 'task', 'x', 'kind', 'step', 'step', 1, 'generation', 1, 'role', 'tester', 'type', 'testing', 'agent', $2::text),
+				1, 'Test x.', 'Test x.', 'plan-artifact', 1, $5, 'tester')`, key, string(k), waited, start, xBranch); err != nil {
+			return err
+		}
+		for _, pr := range []record.PullRequest{
+			{Issue: key, Repo: "acme/widgets", Number: 44, Generation: 1, Branch: xBranch, HeadSHA: "head-x", HeadUpdatedAt: waited, State: record.PullRequestOpen},
+			{Issue: key, Repo: "acme/widgets", Number: 45, Generation: 1, Branch: yBranch, HeadSHA: "head-y", HeadUpdatedAt: waited, State: record.PullRequestOpen},
+		} {
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `update plan_tasks set step_wait = 'agent', step_wait_since = $2 where issue = $1 and generation = 1 and task = 'y'`,
-			key, waited)
-		return err
+		return nil
 	}); err != nil {
 		t.Fatalf("seed %s with y's wait for k as a release before the core wrote it: %v", key, err)
 	}

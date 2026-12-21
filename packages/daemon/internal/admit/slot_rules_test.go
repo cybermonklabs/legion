@@ -215,19 +215,14 @@ func TestSlotPerPhase(t *testing.T) {
 	// are held where they stand by a reason of their own.
 	admission := quiet(t, 16)
 
-	// Tree 1: its root at admitted with its design gate opened, and one member in each phase
-	// that keeps a row.
+	// Tree 1: an admitted root that finished design, and one member in each phase that keeps a row.
 	slotTree(t, pool, true)
 	root := issue(t, pool, "LEGION-1")
 	root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "in_progress", "in_progress"
 	putIssue(t, pool, root)
+	seedLegacyWorkStart(t, pool, root.Key)
 	takeSlot(t, pool, "LEGION-1")
-	// The root's own first phase could start on this very pass — its gate is open, so no cap can
-	// hold it back — which would move it out of the phase this case is about. An open Dispatch
-	// child holds it at admitted instead (record.LineFacts.ChildWaits). That wait is also why it
-	// is the one started issue here holding no row: an issue the daemon started and that waits
-	// on another issue gives its row back (INFRA-3036), and the state names it under
-	// admission.blocked, read below beside the rows.
+	// The open child holds the root at admitted and makes it give its slot back.
 	seedMirror(t, pool, "LEGION-1", "in_progress")
 	seedMirrorChild(t, pool, "LEGION-99", "backlog", "LEGION-1")
 

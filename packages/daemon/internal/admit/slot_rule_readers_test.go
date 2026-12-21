@@ -1006,7 +1006,7 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 		if err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, acmeProject, issues, config.DesignGate("").Steps(), rule); err != nil {
+		if facts, err = record.ReadLineFactsUnder(ctx, tx, records, acmeProject, issues, rule); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if _, facts, line, held, err = blockers.JudgeLine(ctx, tx, records, acmeProject, issues, record.OwnSlots(issues, slots), facts, nil, fixedNow); err != nil {
@@ -1141,7 +1141,7 @@ func whyWord(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, key string)
 	var state string
 	inTx(t, pool, func(tx pgx.Tx) {
 		projected, err := projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(),
-			Project: acmeProject, Steps: config.DesignGate("").Steps(), Now: fixedNow, SlotRule: rule})
+			Project: acmeProject, Now: fixedNow, SlotRule: rule})
 		if err != nil {
 			t.Fatalf("project the state: %v", err)
 		}

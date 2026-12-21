@@ -25,7 +25,7 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return intake.Result{}, err
 	}
@@ -123,7 +123,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err != nil || root == nil {
 		return err
 	}
-	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	live, err := record.TreeLive(ctx, e.store, tx, *root)
 	if err != nil || !live {
 		return err
 	}
@@ -145,7 +145,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.EndOpenRetro(ctx, tx, child, record.RetroEndTodo); err != nil {
 		return err
 	}
-	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
+	if err := e.ClearGeneration(ctx, tx, child); err != nil {
 		return err
 	}
 	// The new run is the child's re-admission where a person or the controller moved it back to

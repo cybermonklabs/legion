@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 const toldColumns = `issue, audience, agent, session, versions, opening_owed, opening_seq, opening_mark, told_at`
@@ -66,28 +69,24 @@ type ToldAgent struct {
 	BeforeOf func() (claim.Agent, error)
 }
 
-// gateApprovals is the approved version of each step whose design_gates row holds an approval, as
-// a JSON object by step, over the rows a statement selects: the versions a baseline starts from.
-const gateApprovals = `coalesce(jsonb_object_agg(step, approved_version) filter (where approved_version is not null), '{}'::jsonb)`
+func newsApprovalRows(root, cited string) string {
+	return `select approval.issue, step, document, max(version) as version,
+		case when approval.issue = ` + root + ` and bool_or(legacy_news_key)
+			then step else step || ':' || document end as credit
+		from design_approvals approval join issues i on i.key = approval.issue
+		where i.tree = ` + root + cited + ` group by approval.issue, step, document`
+}
 
-// BaselineTold writes the record the architect's entry starts from: the approved version of each
-// step whose gate row root holds an approval, written where issue holds no architect's row yet, and
-// a row already there is left as it stands: the baseline is the version the work started from, and
-// a later baseline would hide the news of every version approved since. A step whose row holds no
-// approval is left out, which is a version the record does not know (DesignTold.Took). The versions
-// are read in the statement that writes them, from the rows the caller's transaction holds, so the
-// baseline is the gate as that transaction leaves it: the write that opens the tree's gate for the
-// first time (workflow's putGateTold), or the hand-over of a gate to a re-admitted root (admit's
-// readmit). A row of a step that is not one of DesignSteps, a `decisions` row an earlier release
-// wrote, is left out, as every read of the gate rows leaves it (Postgres.GatesOf), so the row it
-// writes takes no version of that step.
+func newsBaseline(root, cited string) string {
+	return `select coalesce(jsonb_object_agg(credit, version), '{}'::jsonb) from (` + newsApprovalRows(root, cited) + `) approvals`
+}
+
+// BaselineTold never replaces a recorded baseline: a later approval would conceal owed news.
 func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root string, at time.Time) error {
 	if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, versions, opening_owed, told_at)
-		select $1::text, 'architect', `+gateApprovals+`, false, $3::timestamptz
-		from design_gates where issue = $2::text
-		  and step = any($4::text[]) -- kept for one release: design-gate-rows
-		on conflict (issue, audience, agent) do nothing`, issue, root, at, StepNames(DesignSteps)); err != nil {
-		return fmt.Errorf("write the baseline %s's architect takes from %s's gate: %w", issue, root, err)
+		select $1::text, 'architect', (`+newsBaseline("$2::text", "")+`), false, $3::timestamptz
+		on conflict (issue, audience, agent) do nothing`, issue, root, at); err != nil {
+		return fmt.Errorf("write the baseline %s's architect takes from %s's approvals: %w", issue, root, err)
 	}
 	return nil
 }
@@ -101,9 +100,7 @@ func (s *Postgres) BaselineTold(ctx context.Context, tx pgx.Tx, issue, root stri
 // was lost), and its record is then written, replaced where it stands, from the record of the agent
 // of its task's step that ran last before it (agent.BeforeOf); where its task ran none, or that
 // agent has no record, from the issue's own record (agent "", DesignTold.Agent); and where there is
-// none either, from the approved versions root's gate holds now, as the architect's is
-// (BaselineTold). So a name a new session takes never inherits what the old session took, and a
-// fresh agent starts from what the agent before it on its task took.
+// none either, from the trusted approved versions available at the new entry.
 //
 // A caller names no session for a claim whose session is another agent's than the entering step's
 // (workflow's baselineTold, supervise.Claim.SessionOfAnotherAgent): two agents can run in one claim
@@ -167,15 +164,17 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		}
 	}
 	if source == nil {
+		cited := ` or approval.issue in (select citation.ref->>'issue' from plan_tasks t
+			join issues owner on (owner.key, owner.generation) = (t.issue, t.generation)
+			cross join lateral jsonb_array_elements(t.requirements) as citation(ref)
+			where t.issue = $1::text and coalesce(citation.ref->>'slug', '') = '')`
 		if _, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
-			select $1::text, 'holder', $2::text, $3::text, `+gateApprovals+`, false, 0, $4::timestamptz
-			from design_gates where issue = $5::text
-			  and step = any($6::text[]) -- kept for one release: design-gate-rows
+			select $1::text, 'holder', $2::text, $3::text, (`+newsBaseline("$5::text", cited)+`), false, 0, $4::timestamptz
 			on conflict (issue, audience, agent) do update set session = excluded.session, versions = excluded.versions,
 				unreached = '[]'::jsonb, opening_owed = excluded.opening_owed, opening_seq = excluded.opening_seq,
 				opening_mark = 0, told_at = excluded.told_at`,
-			issue, string(agent.Name), agent.Session, at, root, StepNames(DesignSteps)); err != nil {
-			return fmt.Errorf("write the record %s's fresh agent %s starts from %s's gate: %w", issue, agent.Name, root, err)
+			issue, string(agent.Name), agent.Session, at, root); err != nil {
+			return fmt.Errorf("write the record %s's fresh agent %s starts from %s's approvals: %w", issue, agent.Name, root, err)
 		}
 		return nil
 	}
@@ -307,20 +306,7 @@ func (s *Postgres) FillTold(ctx context.Context, tx pgx.Tx, issue string, audien
 	return nil
 }
 
-// TreeNewsFacts is what OwedNews reads of tree, as tx finds the record: the deployment's steps, the
-// root's gate rows, every member with the root among them, their told rows, their open runs
-// (Store.OpenRuns, in one read for the whole tree), and whether each member's pull request has
-// merged, read from the pull request's own state whatever phase the member stands in, in one
-// read for the whole tree (Store.PullRequestsOf). A merge into another issue's branch
-// (PullRequest.MergedIntoIssueBase) is no merge of the member, which is not merged.
-// Every reader of a tree's owed news reads its facts here, so the opening, a phase move, the
-// reconcile, a start, the merger's hold, the sweep and the root architect's summary weigh one rule
-// over one read.
-func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, tree string) (NewsFacts, error) {
-	gates, err := store.GatesOf(ctx, tx, tree)
-	if err != nil {
-		return NewsFacts{}, err
-	}
+func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, _ []DesignStep, tree string) (NewsFacts, error) {
 	members, err := store.TreeIssues(ctx, tx, tree)
 	if err != nil {
 		return NewsFacts{}, err
@@ -346,7 +332,118 @@ func TreeNewsFacts(ctx context.Context, store Store, tx pgx.Tx, steps []DesignSt
 		pr := requests[member.Key]
 		merged[member.Key] = IssueMerged(&pr)
 	}
-	return NewsFacts{Steps: steps, Gates: gates, Members: members, Told: told, Merged: merged, Runs: runs}, nil
+	var scopes map[StepRef][]plan.RequirementRef
+	cited := map[string]bool{}
+	if len(runs) > 0 {
+		scopes, err = runningNewsScopes(ctx, tx, keys, runs)
+		if err != nil {
+			return NewsFacts{}, err
+		}
+		for _, refs := range scopes {
+			for _, ref := range refs {
+				if ref.Slug == "" {
+					cited[ref.Issue] = true
+				}
+			}
+		}
+	}
+	approvals, err := approvedNews(ctx, tx, tree, slices.Collect(maps.Keys(cited)))
+	if err != nil {
+		return NewsFacts{}, err
+	}
+	return NewsFacts{Approvals: approvals, Members: members, Told: told, Merged: merged, Runs: runs, Scopes: scopes}, nil
+}
+
+func approvedNews(ctx context.Context, tx pgx.Tx, tree string, cited []string) (map[DesignStep]NewsApproval, error) {
+	rows, err := tx.Query(ctx, newsApprovalRows("$1::text", ` or approval.issue = any($2::text[])`), tree, cited)
+	if err != nil {
+		return nil, fmt.Errorf("read approved design news of %s: %w", tree, err)
+	}
+	result := make(map[DesignStep]NewsApproval)
+	var approval NewsApproval
+	var key DesignStep
+	if _, err := pgx.ForEachRow(rows, []any{&approval.Issue, &approval.Step, &approval.Artifact, &approval.Version, &key}, func() error {
+		result[key] = approval
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read approved design news of %s: %w", tree, err)
+	}
+	return result, nil
+}
+
+// A task can retain its citations through a plan revision that changed other tasks. A task
+// revised after a run started cannot retroactively change which requirements that run serves.
+func runningNewsScopes(ctx context.Context, tx pgx.Tx, issues []string, runs []Run) (map[StepRef][]plan.RequirementRef, error) {
+	rows, err := tx.Query(ctx, `select t.issue, t.generation, t.task, p.artifact_id, t.plan_version, t.requirements
+		from plan_tasks t join issue_plans p on (p.issue, p.generation, p.version) = (t.issue, t.generation, t.plan_version)
+		join issues i on (i.key, i.generation) = (t.issue, t.generation)
+		where t.issue = any($1) and t.requirements is not null and exists (
+			select 1 from step_starts r where (r.issue, r.generation, r.task) = (t.issue, t.generation, t.task)
+				and r.run = 'open' and r.plan_artifact = p.artifact_id and r.plan_version >= t.plan_version)`, issues)
+	if err != nil {
+		return nil, fmt.Errorf("read running design news scopes: %w", err)
+	}
+	type scopedTask struct {
+		issue, task string
+		generation  int64
+	}
+	type projection struct {
+		artifact string
+		version  int
+		refs     []plan.RequirementRef
+	}
+	byTask := make(map[scopedTask]projection)
+	var key scopedTask
+	var scope projection
+	var raw []byte
+	if _, err := pgx.ForEachRow(rows, []any{&key.issue, &key.generation, &key.task, &scope.artifact, &scope.version, &raw}, func() error {
+		scope.refs = nil
+		if err := json.Unmarshal(raw, &scope.refs); err != nil {
+			return fmt.Errorf("read requirements of %s's task %s: %w", key.issue, key.task, err)
+		}
+		byTask[key] = scope
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read running design news scopes: %w", err)
+	}
+	result := make(map[StepRef][]plan.RequirementRef)
+	for _, run := range runs {
+		key := scopedTask{run.Ref.Issue(), run.Ref.Task().String(), int64(run.Ref.Generation())}
+		scope := byTask[key]
+		if len(scope.refs) > 0 && scope.artifact == run.PlanArtifact && scope.version <= run.PlanVersion {
+			result[run.Ref] = scope.refs
+		}
+	}
+	return result, nil
+}
+
+const citingNewsRuns = `select i.tree, citation.ref->>'issue' as source
+	from issues i
+	join step_starts r on r.issue = i.key and r.generation = i.generation and r.run = 'open'
+	join plan_tasks t on (t.issue, t.generation, t.task) = (r.issue, r.generation, r.task) and t.plan_version <= r.plan_version
+	join issue_plans p on (p.issue, p.generation, p.version, p.artifact_id) = (r.issue, r.generation, t.plan_version, r.plan_artifact)
+	cross join lateral jsonb_array_elements(t.requirements) as citation(ref)
+	where i.project = $1 and i.tree <> '' and coalesce(citation.ref->>'slug', '') = ''`
+
+func TreesCitingDesign(ctx context.Context, tx pgx.Tx, project, sourceIssue string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select distinct tree from (`+citingNewsRuns+`) cited where source = $2 order by tree`, project, sourceIssue)
+	if err != nil {
+		return nil, fmt.Errorf("read trees citing %s's approved design: %w", sourceIssue, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func ApprovedNewsTrees(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select i.tree from issues i
+		where i.project = $1 and i.tree <> '' and (exists (select 1 from design_approvals a where a.issue = i.key)
+			or exists (select 1 from design_news_told t where t.issue = i.key and t.opening_owed))
+		union select tree from (`+citingNewsRuns+`) cited
+		where exists (select 1 from design_approvals a where a.issue = cited.source)
+		order by tree`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read trees with approved design news: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // designNewsNotBegun is the rule of a reconcile of tree $2's news (kind $1) that has not begun to

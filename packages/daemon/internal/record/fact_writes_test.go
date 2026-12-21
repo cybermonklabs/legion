@@ -136,32 +136,26 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a clear of its generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
+			must(t, store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing))
 		}, marks: true},
 		{name: "a clear of its tree's generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing))
 		}, marks: true},
 		{name: "a clear of its tree's generation that raises the tree's run alone", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing))
 		}, marks: true},
 		{name: "control: a clear of the tree of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing)
-			must(t, err)
+			must(t, store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing))
 		}},
-		{name: "a clear that deletes a gate alone", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+		{name: "a clear leaves legacy gate records unchanged", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutGate(ctx, tx, gate))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
-		}, marks: true},
+			must(t, store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing))
+		}},
 		{name: "control: a clear of a generation that holds nothing", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
-			must(t, err)
+			must(t, store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing))
 		}},
 		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
 		// (clearPullRequests), and the snapshot's writer names the issue.

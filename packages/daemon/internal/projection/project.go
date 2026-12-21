@@ -46,10 +46,6 @@ type Inputs struct {
 	// block carries beside the lists judged under it (blockers.JudgeAdmission), and which the slots
 	// reading names beside the slots in use (record.SlotsReadingOf, api.Admission.Slots).
 	Cap int
-	// Steps are the design-gate steps the deployment gates (config.Gates.Steps). Each root's
-	// view answers the steps its tree is gated on, which these steps and the root's gate rows
-	// make (record.TreeSteps); the empty list gates none.
-	Steps []record.DesignStep
 	// Experiments are the project's declared experiments (config.Project.ExperimentsDeclared),
 	// whose order each issue's `assignments` ride in (assignmentViews); the empty list declares
 	// none, and every answer a record still holds then rides in the experiments' names.
@@ -63,11 +59,8 @@ type Inputs struct {
 	// project's live claims (internal/daemon's source.Record), and judges liveness by the rule the
 	// quiet measure reads.
 	ClaimsOf func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	// Stranded are the claims the daemon judges nothing will wake (workflow.Stranded), handed
-	// in because that judgement reads the gated steps and the released wakes over the store and
-	// this package may not read internal/workflow: it is what says an issue's work has stopped
-	// on its worker rather than on its place in a queue (whyStates), and the caller reads it in
-	// the same transaction, so the state is still one snapshot. Nil is nothing stranded.
+	// The caller reads stranded claims in the same snapshot so whyStates can distinguish a
+	// stopped worker from a wait for admission.
 	Stranded []supervise.Claim
 	// Reports is each claim's latest capability report, by claim (LEGION-663): a claim with one
 	// shows it whatever its incarnation — the view carries the reporting process's, for a reader
@@ -108,7 +101,6 @@ type ObservedInputs struct {
 	Store   record.Store
 	Project string
 	Cap     int
-	Steps   []record.DesignStep
 	Claims  []supervise.Claim
 	Now     time.Time
 }
@@ -210,21 +202,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	for _, check := range openChecks {
 		checks[check.Issue] = append(checks[check.Issue], checkView(check))
 	}
-	// The five facts each issue's view reads of its own rows — its phase rows, its open runs, its
-	// entry runs, its pull requests and its design gates — are each read in one statement before the
-	// loop below, which looks each issue up in the answers and makes no statement of its own: the
-	// entry runs and the gates of every issue the state lists, and the open runs and the pull requests
-	// of every issue it shows (shownKeys). Each bulk read answers an issue what its read by key
-	// answers it of what this state reads (record.Store.AllPhases beside Phases, OpenRuns and
-	// EntryRuns of many issues at once, ProjectionPullRequests beside PullRequestSetsOf,
-	// MergePullRequest and PullRequestOfTask, Gates beside GatesOf), and leaves the rest out: the
-	// phase rows are read for the issues of project alone, as the assignments above are, with only the
-	// columns this state reads of them (record.Store.AllPhases); the open runs name the role that
-	// works each issue's phase and the worker on each role's step (the claim of the run the role
-	// works, below), and the entry runs each role's row now; and ProjectionPullRequests loads none of
-	// what each pull request remembers of its settled heads, since the state shows none of it and
-	// writes no record back. An issue holding no row has no entry, which reads as the empty list, the
-	// empty set, the nil merge, no task's pull request and the empty gates.
+	// Keep the view's reads in bulk. Entry runs choose each role's current row, while open runs
+	// identify the worker on each visible step. Pull requests need none of their settled heads:
+	// the state neither shows that history nor writes the records back.
 	phases, err := in.Store.AllPhases(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
@@ -266,10 +246,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		return api.State{}, err
 	}
 	entriesByIssue := byIssue(entryRuns)
-	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
-	if err != nil {
-		return api.State{}, err
-	}
 	// The refusal for good of each issue's branch row at the generation it stands in now, in one
 	// statement for the project's issues (record.Store.BranchRefusals), by issue.
 	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
@@ -291,7 +267,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// cap readers make (record.HoldersOf), so the number the state gives is the number the pass
 	// admitted under. It is read before the claims, since a reader of one issue's claims
 	// (Inputs.ClaimsOf) reads its tree's members only where the judgement names its tree live.
-	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}
@@ -595,28 +571,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 				}
 			}
 		}
-
-		gates := gatesOf[issue.Key]
-		gate := record.SpecGate(gates)
-		if gate != nil {
-			view.DesignGate = &api.GateView{
-				ArtifactID:      gate.ArtifactID,
-				CurrentVersion:  gate.LatestVersion,
-				ApprovedVersion: gate.ApprovedVersion,
-			}
-		}
-		// The tree's gate as this root stands in it, one entry for each step the tree is gated on
-		// (record.TreeSteps): each step the deployment gates, and criteria where the root's
-		// architect registered its Verification document beside a deployment that gates spec and
-		// not criteria, since that row holds the tree as the spec's does. Only a root holds gate
-		// rows — a child's work is held at its root's steps — so a child answers no entry at all
-		// rather than one unregistered step for each the deployment gates. The entries are the
-		// tree's steps and not the rows: a row of a step the deployment no longer gates is kept in
-		// the record, where a deployment that gates it again reads its true state, and is in no
-		// entry here, since it holds nothing (classify.DesignGatesOpen).
-		if issue.Key == issue.Tree {
-			view.GatedSteps = api.GatedStepViewsOf(record.TreeSteps(in.Steps, gates), gates)
-		}
 		if open := checks[issue.Key]; len(open) > 0 {
 			view.ProductionChecks = open
 			view.Check = &open[len(open)-1]
@@ -703,10 +657,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
 			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
 		}
-		// The moment the work came back is on a member of the returned part alone, and even
-		// there the record may not know it — a gate approved by a registration that read no
-		// event carries no moment (record.TreeGate.OpenedAt) — so the wire carries `since`
-		// where the entry has one and nothing where it has none.
 		if !entry.Since.IsZero() {
 			since := entry.Since
 			view.WaitingLine.Since = &since
@@ -889,7 +839,7 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, in.Steps, slots, in.Cap, in.Now)
+	judged, err := blockers.JudgeAdmission(ctx, in.Tx, in.Store, in.Project, slots, in.Cap, in.Now)
 	if err != nil {
 		return api.State{}, err
 	}

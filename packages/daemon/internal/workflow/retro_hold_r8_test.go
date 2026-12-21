@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -129,9 +128,7 @@ func retryRefusedWith(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, mes
 	}
 }
 
-// heldForARestingRoot is P (LEGION-100), walking `implementer reviewer`, held before its retro by
-// the reviewer's pass while R (LEGION-208), a view root of its own tree, has its spec step waiting
-// on P's open approval request ask-100, and by nothing else.
+// The ancestor's last step passed, but the approved dependency still holds its retro.
 func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -142,17 +139,13 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
 		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
 	reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
-	// R, a view on P, admitted in its own tree as seedGatedTree records it, its spec step waiting
-	// on P's approval request.
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 1, ViewOf: basisAncestor})
 	seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	seedTreeLifecycle(t, pool, gatedRoot)
 	seedArchitectClaim(t, pool, gatedRoot)
-	waiting := pendingBasis()
-	waiting.RegisteredAt = basisEngineNow
-	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
+	seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *approvedBasis()))
 
 	approvesReviewOf(t, pool, engine, basisAncestor)
 
@@ -160,27 +153,15 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A parent whose plan has no acceptance step passes its last step while a root of another tree
-// rests on its approval (dispatch://INFRA-3320 R8): P (LEGION-100) walks `implementer reviewer`,
-// and R (LEGION-208), a view root of its own tree, has its spec step waiting on P's open approval
-// request. The checks of the issues under an ancestor prove its requirements together, so P is
-// accepted only after R, which no sign-off reads on such a plan. So the reviewer's pass holds P
-// before its retro: held from retro for its children, accepted by nothing, R's wait on P's request
-// standing, and P's architect told once which root holds it, in the words of the sign-off's
-// refusal. A retry of the hold is refused naming R. R's leave of the workflow ends the hold with
-// nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree. The
-// release accepts P (record.Accepted), so it ends the wait of every step of another root on P's
-// request (startMove): here LEGION-207's, a root out of the workflow that holds nothing, whose step
-// still waits as a release that ended no such wait at a root's leave left it (a rollback, then
-// this release again).
+// The leave of an approved dependency must release the ancestor's held retro in the same fact.
 func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	t.Parallel()
 	pool, engine := heldForARestingRoot(t)
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
-		t.Fatalf("R's spec step after P's hold = %#v, want it still waiting on ask-100: nothing accepted P", gate)
+	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.RestsOnApprovedIssue(basisAncestor) {
+		t.Fatalf("R's spec step = %#v, want an approved dependency on %s", gate, basisAncestor)
 	}
 	if ended := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(ended) != 0 {
-		t.Fatalf("R was told %+v, want no basis-ended notice: its wait on P stands", ended)
+		t.Fatalf("R was told %+v, want no basis-ended notice", ended)
 	}
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: "LEGION-100 passed its last step, and Legion holds it before its retro " +
 		"while these roots that rest on its approval are still in the workflow: LEGION-208 (its spec step, in admitted). " +
@@ -204,52 +185,14 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	if got := issueOf(t, pool, engine, basisAncestor); got.Hold != nil || !record.Accepted(got) {
 		t.Fatalf("P after R left = %s with hold %+v, want its retro started and P accepted", got.Phase, got.Hold)
 	}
-	if gate := gatesOf(t, pool, leftWaiting)[record.DesignStepSpec]; gate.Basis != nil {
-		t.Fatalf("the spec step of %s after P's release = %#v, want its wait on ask-100 ended: the release accepts P", leftWaiting, gate)
+	if gate := gatesOf(t, pool, leftWaiting)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
+		t.Fatalf("the legacy pending row of %s was changed by P's release: %#v", leftWaiting, gate)
 	}
 	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
 		t.Fatalf("R's leave wrote %d starts of P's retro, want one", len(starts))
 	}
 	if got := noticesOf(t, pool, basisAncestor, "retro-held"); len(got) != 1 {
 		t.Fatalf("P was told %d retro-held notices in all, want the one of its hold", len(got))
-	}
-}
-
-// A parent held before its retro by a root that rests on its approval, and by nothing else, is
-// released once that root's step stops waiting on its approval request while the root stays in
-// the workflow (dispatch://INFRA-3320 R8): here a session closes P's request ask-100 with no
-// approval, which queues R's pending-basis seed, and the seed's read of Dispatch, which shows the
-// request closed, ends R's wait (tellPendingEnded) and leaves R's step resting on nothing. That
-// fact writes no issue of P's tree, so its settle reads P's tree only because the end names P to
-// it (restEnded), and P's retro starts in that fact, with nobody acting.
-func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
-	t.Parallel()
-	pool, engine := heldForARestingRoot(t)
-	apply := applyFacts(t, pool, engine)
-
-	if result := apply("request-closed", intake.DispatchAskClosed{Key: basisAncestor, Ask: "ask-100", Kind: record.AskApproval,
-		Artifact: basisDoc, State: "resolved", Actor: dispatch.Actor{Kind: "session", ID: "session-other"}, Mark: askSeq(61)}); result.Refusal != nil {
-		t.Fatalf("the close of ask-100 was refused: %+v", result.Refusal)
-	}
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
-		t.Fatalf("R's spec step after the close = %#v, want it still waiting: the close queues its seed and ends nothing", gate)
-	}
-	if result := apply("request-closed-read", closedBy(dispatch.Actor{Kind: "session", ID: "session-other"}, ancestorAtWork)); result.Refusal != nil {
-		t.Fatalf("the seed's read of the closed request was refused: %+v", result.Refusal)
-	}
-
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; gate.Basis != nil || gate.RestsOnIssue(basisAncestor) {
-		t.Fatalf("R's spec step after the close = %#v, want its wait ended and resting on nothing", gate)
-	}
-	if root := issueOf(t, pool, engine, gatedRoot); !record.InWorkflow(root) {
-		t.Fatalf("R after the close = %s, want it still in the workflow: only its wait on P ended", root.Phase)
-	}
-	assertWalksAt(t, pool, engine, basisAncestor, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-	if got := issueOf(t, pool, engine, basisAncestor); got.Hold != nil || !record.Accepted(got) {
-		t.Fatalf("P after the end of R's wait = %s with hold %+v, want its retro started and P accepted", got.Phase, got.Hold)
-	}
-	if starts := startsIn(t, pool, basisAncestor, claim.RoleImplementer, phase.Retro); len(starts) != 1 {
-		t.Fatalf("the end of R's wait wrote %d starts of P's retro, want one", len(starts))
 	}
 }
 

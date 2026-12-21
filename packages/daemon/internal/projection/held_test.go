@@ -77,6 +77,7 @@ func shutGate(root string) map[record.DesignStep]record.DesignGate {
 // their slot back for a wait keep theirs there while they stand in waiting.
 func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	opened := projectedAt.Add(-time.Hour)
+	completed := &record.WorkStart{At: opened, Generation: 1}
 	answeredAt := projectedAt.Add(-30 * time.Minute)
 	releasedAt := projectedAt.Add(-45 * time.Minute)
 
@@ -94,27 +95,23 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	queuedRoot := treeRoot("LEGION-130", "todo", phase.Admitted)
 	underQueued := treeRoot("LEGION-140", "todo", phase.Admitted)
 	underQueued.Parent, underQueued.Ancestry = record.ParentOf("LEGION-130"), []string{"LEGION-130"}
-	// A root that handed work to a person, holding the slot its wait keeps, and a member of its
-	// tree: the daemon starts no issue of the tree before that root resumes. The root's gate
-	// stands open, so the word its member reads is the wait and nothing else.
+	// The root keeps its slot while it waits on a person. Its member must wait for it to resume.
 	askingRoot := treeRoot("LEGION-150", "in_progress", phase.AwaitingPerson)
 	askingRoot.Awaiting = &record.Awaiting{Ask: "ask-q", Since: record.EventMark{Seq: 5}}
 	askingMember := treeMember("LEGION-151", "LEGION-150", "LEGION-150", "todo", phase.Admitted)
-	// A root at admitted whose architect is revising the design, holding its slot under a shut
-	// gate, and a member of its tree.
-	gatedRoot := treeRoot("LEGION-160", "todo", phase.Admitted)
-	gatedMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
-	// A running tree under an open gate: its root waits for the one open child Dispatch shows
-	// under it, so the admission pass has taken its slot back for that wait and marked it
-	// (admit.releaseSlotsForWaits, record.Issue.ReleasedForWaitAt), and its members carry five of
-	// the words: LEGION-171 dispatch_blocker, LEGION-172 at_work, LEGION-173 accepted_ancestor,
-	// LEGION-174 unclassified and LEGION-176 close_waits. LEGION-172 stands in merging with no live
-	// binding, so it holds no slot. The daemon has accepted it (record.Accepted), so LEGION-173
+	// An older gate row shows a later draft, but does not hold the child.
+	draftRoot := treeRoot("LEGION-160", "in_progress", phase.Planning)
+	draftMember := treeMember("LEGION-161", "LEGION-160", "LEGION-160", "todo", phase.Admitted)
+	// The root gave its slot back for a child wait. Its members cover dispatch_blocker,
+	// at_work, accepted_ancestor, unclassified and close_waits.
+	// LEGION-172 stands in merging with no live binding, so it holds no slot.
+	// The daemon has accepted it (record.Accepted), so LEGION-173
 	// cannot start while LEGION-172 stands there. LEGION-174 is at work in implementing, a phase
 	// that keeps a slot, but holds no row and is not in the line. LEGION-175 is at work with a slot.
 	// LEGION-176, merged and waiting in verifying for its close, holds no slot and reads
 	// close_waits (record.HeldCloseWaits).
 	openRoot := treeRoot("LEGION-170", "todo", phase.Admitted)
+	openRoot.WorkStart = completed
 	openRoot.ReleasedForWaitAt = &releasedAt
 	blockedChild := treeMember("LEGION-171", "LEGION-170", "LEGION-170", "todo", phase.Admitted)
 	merging := treeMember("LEGION-172", "LEGION-170", "LEGION-170", "needs_review", phase.Merging)
@@ -125,6 +122,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	// A second running tree, whose root an unfinished Dispatch link names, so the pass has taken
 	// its slot back for that wait as well, and whose member waits for a child nobody has released.
 	linkedRoot := treeRoot("LEGION-180", "todo", phase.Admitted)
+	linkedRoot.WorkStart = completed
 	linkedRoot.ReleasedForWaitAt = &releasedAt
 	parentOfOpen := treeMember("LEGION-181", "LEGION-180", "LEGION-180", "todo", phase.Admitted)
 	// A root a person answered, which waits in the line on the slot its wait kept.
@@ -139,16 +137,15 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	childAtWork := treeMember("LEGION-196", "LEGION-195", "LEGION-195", "in_progress", phase.Implementing)
 	stoppedTask := treeRoot("LEGION-197", "needs_review", phase.Held)
 	stoppedTask.Hold = &record.Hold{From: phase.Merging, Reason: record.HoldTaskStopped}
-	// A running tree under an open gate whose sub-parent held a phase start because a child of it
-	// is still open: it stands in awaiting_children, holding no slot, and its held-by is that open
-	// child, LEGION-187, which Dispatch shows at todo under it (record.LineFacts.StartedParentWaits).
+	// The sub-parent waits on LEGION-187 and keeps no slot.
 	waitingRoot := treeRoot("LEGION-185", "todo", phase.Admitted)
+	waitingRoot.WorkStart = completed
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
 
 	store := projectionStore{
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
-			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
+			askingRoot, askingMember, draftRoot, draftMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
 			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
@@ -195,7 +192,6 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-120", Reason: record.HeldLabelOff},
 		{Issue: "LEGION-140", Reason: record.HeldAncestry, HeldBy: []string{"LEGION-130"}},
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
-		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
 		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-173", Reason: record.HeldAcceptedAncestor, HeldBy: []string{"LEGION-172"}},
@@ -225,10 +221,9 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		t.Fatalf("admission.active = %#v, want %#v: every issue holding a slot row, the roots a hold keeps out of the line among them, and neither root that gave its slot back for a wait",
 			got.Admission.Active, wantActive)
 	}
-	// The root at admitted waiting for its first slot comes first; then the two roots that gave
-	// their slot back for a wait and the root a person answered, the work that came back, oldest
-	// first; the root waiting for its tree to be opened starts after them.
-	wantWaiting := []string{"LEGION-185", "LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130"}
+	// The root with a work-start receipt returns before the two released roots and the answered
+	// root. The queued root and the child waiting for its first phase follow them.
+	wantWaiting := []string{"LEGION-185", "LEGION-170", "LEGION-180", "LEGION-190", "LEGION-130", "LEGION-161"}
 	if !reflect.DeepEqual(got.Admission.Waiting, wantWaiting) {
 		t.Fatalf("admission.waiting = %#v, want %#v", got.Admission.Waiting, wantWaiting)
 	}
@@ -353,9 +348,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 		want  api.HeldIssue
 	}{
 		{
-			// tree_closed before design_gate: the daemon starts no issue of a closed tree, whatever
-			// its gate says.
-			name: "a closed tree under a shut gate",
+			name: "a closed tree with a newer design draft",
 			store: projectionStore{
 				issues: []record.Issue{treeRoot("LEGION-1", "done", phase.Done),
 					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
@@ -393,10 +386,7 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			want:  api.HeldIssue{Issue: "LEGION-1", Reason: record.HeldLabelOff},
 		},
 		{
-			// root_awaiting_person before design_gate: the daemon starts no issue of such a tree
-			// before the root resumes, which comes before anything its architect does to the
-			// design.
-			name: "a root that waits on a person whose gate is also shut",
+			name: "a root waiting on a person with a newer design draft",
 			store: projectionStore{
 				issues: []record.Issue{func() record.Issue {
 					root := treeRoot("LEGION-1", "in_progress", phase.AwaitingPerson)
@@ -474,22 +464,6 @@ func TestTheHeldReasonIsTheFirstThatIsTrue(t *testing.T) {
 			},
 			issue: "LEGION-2",
 			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldUnclassified},
-		},
-		{
-			// The control: one word only is true of this member — its tree runs, its root holds
-			// its slot and waits on nobody, no link and no child holds it, no ancestor above it
-			// is accepted and it keeps a slot where it stands — so the order decides nothing and
-			// it must read that word.
-			name: "a member under a shut gate and nothing else",
-			store: projectionStore{
-				issues: []record.Issue{treeRoot("LEGION-1", "todo", phase.Admitted),
-					treeMember("LEGION-2", "LEGION-1", "LEGION-1", "todo", phase.Admitted)},
-				slots:      slotted,
-				lifecycles: []string{"LEGION-1"},
-				gates:      map[string]map[record.DesignStep]record.DesignGate{"LEGION-1": shutGate("LEGION-1")},
-			},
-			issue: "LEGION-2",
-			want:  api.HeldIssue{Issue: "LEGION-2", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-1"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

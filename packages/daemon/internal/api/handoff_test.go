@@ -315,6 +315,14 @@ func (h *harness) complete(req HandoffCompleteRequest) *httptest.ResponseRecorde
 
 func reportDesignComplete(t *testing.T, h *harness, owner liveClaim) {
 	t.Helper()
+	if h.handoffs != nil {
+		if _, present := h.handoffs.issues[owner.issue]; !present {
+			if h.handoffs.issues == nil {
+				h.handoffs.issues = make(map[string]dispatch.Issue)
+			}
+			h.handoffs.issues[owner.issue] = dispatch.Issue{Key: owner.issue}
+		}
+	}
 	if answer := h.complete(HandoffCompleteRequest{
 		GrantID: owner.grant(t), DesignComplete: true, Summary: "Design is complete", Report: `{"summary":"Start the issue's work."}`,
 	}); answer.Code != http.StatusOK {

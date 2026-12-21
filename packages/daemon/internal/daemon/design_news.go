@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -20,69 +22,35 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// designChangesAttempts is how many attempts of one design_changes row read from Dispatch before
-// the reconcile gives up on a read and records why: a pair's change set is recorded unavailable
-// with the last error, and a question of the review history is recorded unread with it
-// (record.DesignHistoryUnread). A failure Dispatch may stop giving is ridden out on the row's
-// backoff, and a run of three, with about three seconds of backoff between the first and the last
-// (fault.Backoff), is no longer a moment's fault. Recording it is what lets the news go,
-// naming why the change list, or the version the holder last took, could not be read, and what
-// releases a merger held for it (mergerWaitsForTheDesignGate). An unread history is still asked
-// again by every later reconcile, since a read that failed says nothing about the document, and
-// nothing is told from it while such a reconcile is pending (readNewsRecorded).
+// Bound Dispatch reads so a failed comparison can be reported to the owner.
 const designChangesAttempts = 3
 
-// designChanges runs one design_changes row: the reconcile of its tree's news of the approved
-// design (record.DesignNewsReconcile), whose issue is the tree's root. It does five things, in
-// order, each against the record as it stands when that step runs:
-//
-//  1. In one read transaction, it reads what the tree owes (record.OwedNews over
-//     record.TreeNewsFacts).
-//  2. For each pair of versions an owed item needs whose change set is not recorded, it reads
-//     Dispatch. An item whose told row knows no version of its step first asks Dispatch's review
-//     history which version a person approved before its To (dispatch.Client.ApprovedVersionBefore,
-//     0 where none was), at every reconcile, whatever an earlier one recorded, and the version it
-//     answers is written into the told row itself (step 3), so every later reader names the same
-//     pair. A pair from version 0 has no earlier version to compare, and Dispatch's route refuses
-//     it, so it is recorded read with no change listed, which the news says as a first approval,
-//     and Dispatch is not asked.
-//  3. In one write transaction, it records each change set it read (record.Store.PutDesignChanges),
-//     each version the review history answered (record.Store.FillTold), clearing what the record
-//     held of that history as unread (record.Store.ClearDesignHistoryUnread), and each history it
-//     gave up on (record.Store.PutDesignHistoryUnread). A failed read is recorded unavailable or
-//     unread, or returned for the row to retry, as giveUpReason answers. The told row of a
-//     question recorded unread is left knowing no version. A read that failed says nothing about
-//     the document, so it is never written as version 0, which says no version was approved
-//     before: the news says the version could not be read, and why (workflow.RenderNews), and the
-//     next reconcile asks the history again, nothing being told from the unread row while that
-//     one is pending (readNewsRecorded). So every read this row makes ends within its bounded
-//     attempts, and a merger held for the news is released then (mergerWaitsForTheDesignGate).
-//  4. In one transaction under the fact lock (intake.SerializeFacts), it settles each owed member
-//     (settleNews).
-//  5. In that same transaction, it settles the tree root's architect row, and queues the root
-//     architect's news-only start when that row is owed.
-//
-// A root the record no longer holds owes nothing, and the row finishes. So does a tree owed
-// nothing at the first step, with no lock taken: every write that leaves news owed queues a
-// reconcile of its own, or finds one waiting (record.QueueDesignNews), and this row, running, does
-// not stand in for it (record.Store.DesignNewsWaiting), which holds a waiting row so no lane claims
-// it before that write commits. A tree owed an opening alone (record.OwedNews) names no pair of
-// versions, so it reads nothing of Dispatch or of the recorded change sets, and goes straight to
-// the settling.
+// A comparison is between immutable approved versions. A failed history read is not
+// evidence of a first approval; it stays separate so a later reconcile can retry it.
 func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error {
 	if r.dispatch == nil {
 		return errors.New("design_changes executor has no Dispatch client")
 	}
 	var root *record.Issue
 	var owed record.TreeNews
+	criteria := map[string]string{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if root, err = r.records.Issue(ctx, tx, row.Issue); err != nil || root == nil {
 			return err
 		}
 		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, root.Tree)
+		if err != nil {
+			return err
+		}
+		clear(criteria)
+		for _, source := range facts.Approvals {
+			if source.Step == record.DesignStepCriteria {
+				criteria[source.Artifact] = source.Issue
+			}
+		}
 		owed = record.OwedNews(facts)
-		return err
+		return nil
 	}); err != nil {
 		return fmt.Errorf("read what the tree of %s owes of its approved design: %w", row.Issue, err)
 	}
@@ -106,7 +74,7 @@ func (r *outbox) designChanges(ctx context.Context, row record.OutboxRow) error 
 			return fmt.Errorf("read the recorded change sets of the tree of %s: %w", root.Tree, err)
 		}
 	}
-	read, readErr := r.readChangeSets(ctx, row, baselines.pairs, recorded)
+	read, readErr := r.readChangeSets(ctx, row, baselines.pairs, recorded, criteria)
 	if len(read) > 0 || len(baselines.fills) > 0 || len(baselines.unread) > 0 {
 		at := r.now().UTC()
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -222,7 +190,7 @@ func (r *outbox) resolveBaselines(ctx context.Context, row record.OutboxRow, ite
 // Dispatch is not asked. A failed read records the pair unavailable, or is returned beside every
 // set that was read, as giveUpReason answers.
 func (r *outbox) readChangeSets(ctx context.Context, row record.OutboxRow, pairs []record.VersionPair,
-	recorded map[record.VersionPair]record.DesignChanges) ([]record.DesignChanges, error) {
+	recorded map[record.VersionPair]record.DesignChanges, criteria map[string]string) ([]record.DesignChanges, error) {
 	at := r.now().UTC()
 	var read []record.DesignChanges
 	var failed error
@@ -235,8 +203,15 @@ func (r *outbox) readChangeSets(ctx context.Context, row record.OutboxRow, pairs
 			continue
 		}
 		answer, err := r.dispatch.ArtifactChanges(ctx, pair.ArtifactID, pair.From, pair.To)
+		var changes record.DesignChanges
 		if err == nil {
-			read = append(read, changesFromDispatch(pair, answer, at))
+			changes = changesFromDispatch(pair, answer, at)
+			if issue := criteria[pair.ArtifactID]; issue != "" {
+				err = r.addOldAndNewCheckRequirementLinks(ctx, issue, &changes)
+			}
+		}
+		if err == nil {
+			read = append(read, changes)
 		} else if reason, giveUp := r.giveUpReason(row, err, "it"); giveUp {
 			read = append(read, record.DesignChanges{VersionPair: pair, State: record.DesignChangesUnavailable, Reason: reason, ReadAt: at})
 		} else {
@@ -244,6 +219,38 @@ func (r *outbox) readChangeSets(ctx context.Context, row record.OutboxRow, pairs
 		}
 	}
 	return read, failed
+}
+
+func (r *outbox) addOldAndNewCheckRequirementLinks(ctx context.Context, issue string, changes *record.DesignChanges) error {
+	if !slices.ContainsFunc(changes.Blocks, func(block record.BlockChange) bool { return block.Type == record.CheckBlockType }) {
+		return nil
+	}
+	for _, version := range [2]int{changes.From, changes.To} {
+		doc, err := r.dispatch.PlanDocument(ctx, changes.ArtifactID, version)
+		if err != nil {
+			return fmt.Errorf("read requirement links of %s version %d: %w", changes.ArtifactID, version, err)
+		}
+		if doc.ArtifactID != changes.ArtifactID || doc.IssueKey != issue || doc.Version != version {
+			return fmt.Errorf("the requirement links did not come from %s's document %s at version %d", issue, changes.ArtifactID, version)
+		}
+		for _, block := range doc.Blocks {
+			if block.Type != record.CheckBlockType {
+				continue
+			}
+			at := slices.IndexFunc(changes.Blocks, func(change record.BlockChange) bool {
+				return change.Type == record.CheckBlockType && change.ID == block.ID
+			})
+			if at < 0 {
+				continue
+			}
+			for word := range strings.FieldsSeq(block.Attributes["serves"]) {
+				if ref, ok := stepplan.ParseRequirementRef(word); ok && !slices.Contains(changes.Blocks[at].Requirements, ref) {
+					changes.Blocks[at].Requirements = append(changes.Blocks[at].Requirements, ref)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // designReadErrorInFull is the message of the lines that carry, in parts, the whole error of a
@@ -316,16 +323,7 @@ const (
 	settleSend
 )
 
-// settlementOf is what the reconcile does for one told row owed items, given what is recorded:
-// settleLater while the record cannot yet tell some item (newsRecorded.change); settleRaise, which
-// raises the row past items, when no pair changed anything of the work
-// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) and the row owes
-// no opening; and settleSend otherwise. An item whose review history could not be read is sent,
-// never raised: nothing says what changed since the version its holder took. A pair that changed
-// no work, owed with the opening, is sent, not raised: the gate closed on that version, the holder
-// was told it closed, and a person approved it later, so the holder is owed the opening as a task,
-// with the words that nothing its issue holds changed and no change list (workflow.RenderNews),
-// since no role message carried that opening.
+// An unread history is news for the owner, but it is not evidence that a particular task changed.
 func settlementOf(items []record.NewsItem, recorded newsRecorded, openingOwed bool) newsSettlement {
 	workUnchanged := true
 	for _, item := range items {
@@ -436,47 +434,17 @@ func readNewsRecorded(ctx context.Context, tx pgx.Tx, records record.Store, asks
 func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 	if pair, known := item.Pair(); known {
 		changes, recorded := n.changes[pair]
-		return workflow.NewsChange{Step: item.Step, Changes: changes}, recorded
+		return workflow.NewsChange{Step: record.NewsSourceStep(item.Step), Changes: changes}, recorded
 	}
 	unread, recorded := n.unread[item.Question()]
 	if !recorded {
 		return workflow.NewsChange{}, false
 	}
-	return workflow.NewsChange{Step: item.Step, HistoryUnread: &unread}, true
+	return workflow.NewsChange{Step: record.NewsSourceStep(item.Step), HistoryUnread: &unread}, true
 }
 
-// settleNews is the reconcile's fourth and fifth steps (designChanges): in one transaction under
-// the fact lock, it reads again what tree owes, the change sets recorded and the review histories
-// recorded unread that stand (readNewsRecorded), and settles each told row owed news (settlementOf),
-// each agent of a member on its own record (record.OwedNews):
-//
-//   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
-//     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes by a news-only start to the claim of its stored run
-//     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
-//     or a claim that cannot take news leaves the news for the start that brings it back;
-//   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
-//     owner walk over the architect claims the record holds: its own architect while that claim
-//     holds its role, else the nearest one above it whose claim does, else the tree root's), and
-//     the news of its accepting step's agent goes to that architect's claim, in the holder form, by
-//     that claim's one news-only start;
-//   - an agent no claim can be named for (record.NewsClaims.HolderOf) is logged and told at its
-//     next start;
-//   - the tree root's architect row is settled the same way, and its news goes by the root
-//     architect's news-only start, which also carries the holder form of each member in accepting
-//     the root architect owns;
-//   - a row that owes the opening alone, while the gate stands open (record.OwedNews: the prompt
-//     whose turn confirmed its task was rendered before the opening became owed, or carried an
-//     earlier opening that a close and a reopening replaced), is sent the same way: its task leads
-//     with the opening and says nothing more.
-//
-// A tree that lingers, a member out of the workflow, one that merged, or one whose phase has no
-// holder is owed nothing (record.OwedNews), so nothing is queued for it. Each start reads again,
-// when it runs, what it carries and whether it may reach its claim (the start executor's
-// newsForStart and newsOnlyRefusal), since the record can move before then. The lines that say
-// what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a settlement
-// that rolls back says nothing, and one whose commit reply is lost says it once the store says it
-// committed.
+// Prepare starts for the claims that still hold affected work. A queued or untaken task
+// keeps its turn; the pending news stays with its recipient's record.
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
 	now := r.now().UTC()
 	if err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -503,17 +471,29 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 		// settled. A row raised or left for later queues no start, so its holder is never read.
 		var sendTo []record.ToldKey
 		for _, news := range owed.Members {
-			switch settlementOf(news.Items, recorded, record.ToldRow(facts.Told, news.Issue, record.AudienceHolder, news.Agent).OpeningOwed) {
-			case settleLater:
-				continue
-			case settleRaise:
-				if err := r.records.RaiseTold(ctx, tx, news.Issue, record.AudienceHolder, news.Agent, news.Items, now); err != nil {
+			opening := record.ToldRow(facts.Told, news.Issue, record.AudienceHolder, news.Agent).OpeningOwed
+			send := opening
+			var skipped []record.NewsItem
+			for _, item := range news.Items {
+				change, ready := recorded.change(item)
+				if !ready || change.HistoryUnread != nil {
+					continue
+				}
+				if facts.Approvals[item.Step].Affects(news.Requirements, change.Changes) {
+					send = true
+				} else {
+					skipped = append(skipped, item)
+				}
+			}
+			if len(skipped) > 0 {
+				if err := r.records.RaiseTold(ctx, tx, news.Issue, record.AudienceHolder, news.Agent, skipped, now); err != nil {
 					return err
 				}
 				raised++
-				continue
 			}
-			sendTo = append(sendTo, record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent})
+			if send {
+				sendTo = append(sendTo, record.ToldKey{Issue: news.Issue, Audience: record.AudienceHolder, Agent: news.Agent})
+			}
 		}
 		if owed.ArchitectOwed() {
 			switch settlementOf(owed.Architect, recorded, record.ToldRow(facts.Told, root.Key, record.AudienceArchitect, "").OpeningOwed) {
@@ -602,25 +582,7 @@ type startNews struct {
 	roundNamed bool
 }
 
-// newsForStart is the news a start of role on issue carries, read from the record in one read
-// transaction when the start runs, with no Dispatch read: the items record.OwedNews owes the told
-// rows the claim speaks for (owedToClaim), and the opening where its row owes it and the standing
-// gate is open, rendered by the one render every task of news goes through (renderNews), so the
-// news the start carries is exactly what its task names. An item the record cannot tell yet — its
-// change set not recorded, or, where its told row knows no version, that version neither read from
-// the review history nor recorded unread with no reconcile of its tree pending (readNewsRecorded)
-// — is left out and stays owed, for the reconcile or a later start to carry. An item it attaches
-// with its review history unread carries that history's reason and time
-// (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
-// whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
-// round after the news where the task ends with them (renderNews); a start that carries nothing
-// delivers its own text.
-//
-// A news-only start names its round from its selected stored run (workflow.RoundTask), after the
-// news. The built-in reviewer gets the commit and entry sentences. A custom review-type step of
-// the deployment or plan gets its own previous reviewed commit, or another agent's review named
-// as such. RoundNamed keeps the claim's send from adding them again.
+// A phase start can carry recorded news, but it never waits for Dispatch to resolve it.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -668,7 +630,6 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFacts, issue record.Issue, role claim.Role,
 	token claim.Token) ([]record.DeliveryNewsItem, []record.DeliveryOpening, error) {
 	owed := record.OwedNews(facts)
-	open := record.TreeGate{Steps: facts.Steps, Rows: facts.Gates}.Open()
 	var items []record.DeliveryNewsItem
 	var openings []record.DeliveryOpening
 	tell := func(key record.ToldKey, news []record.NewsItem) {
@@ -677,7 +638,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 			items = append(items, record.DeliveryNewsItem{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Step: item.Step,
 				Artifact: item.ArtifactID, From: item.From, To: item.To})
 		}
-		if open && told.OpeningOwed {
+		if told.OpeningOwed {
 			openings = append(openings, record.DeliveryOpening{Issue: key.Issue, Audience: key.Audience, Agent: told.Agent, Seq: told.Opening})
 		}
 	}
@@ -711,59 +672,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 	return items, openings, nil
 }
 
-// mergerNewsUnrecorded says whether an agent of issue is owed news of the approved design that no
-// start can carry yet: the reconcile would leave it owed (settlementOf's settleLater), since an
-// owed item's change set is not recorded, read or unavailable, or its earlier version is unknown to
-// the record and its review history has no unread row that stands: none is recorded, or a
-// reconcile of the tree is pending, which reads that history again (readNewsRecorded). A merger
-// released without it could merge before it reads what changed, or be told a failure the pending
-// reconcile would replace, so its start waits (mergerWaitsForTheDesignGate). The wait ends within
-// the design_changes row's bounded attempts, since a pair Dispatch cannot read is recorded
-// unavailable, and a review history it cannot read is recorded unread (designChangesAttempts).
-func (r *outbox) mergerNewsUnrecorded(ctx context.Context, issue record.Issue) (bool, error) {
-	var unrecorded bool
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		facts, err := record.TreeNewsFacts(ctx, r.records, tx, r.gatedSteps, issue.Tree)
-		if err != nil {
-			return err
-		}
-		var asks newsAsks
-		var members []record.MemberNews
-		for _, member := range record.OwedNews(facts).Members {
-			if member.Issue != issue.Key {
-				continue
-			}
-			members = append(members, member)
-			asks.add(issue.Tree, member.Items...)
-		}
-		if len(members) == 0 {
-			return nil
-		}
-		recorded, err := readNewsRecorded(ctx, tx, r.records, asks, r.now)
-		if err != nil {
-			return err
-		}
-		for _, member := range members {
-			if settlementOf(member.Items, recorded, false) == settleLater {
-				unrecorded = true
-				break
-			}
-		}
-		return nil
-	}); err != nil {
-		return false, fmt.Errorf("read whether the merger of %s is owed news no start can carry yet: %w", issue.Key, err)
-	}
-	return unrecorded, nil
-}
-
-// queueOwedDesignNews is the sweep's backstop for news of the approved design, run on the entry
-// sweep's tick (tickEntrySweep): every tree of the project with a gate (record.Store.GatedIssues)
-// that record.OwedNews owes anything gets a design_changes row, unless one is queued and not yet
-// running (record.QueueDesignNews). It catches what nothing else queued a row for: a fact the
-// daemon missed while it was down, an item a send dropped, a restart's task a claim kept rather
-// than took a new one (the outbox's keepsStartTask), and a told row that moved under a running
-// reconcile. What each tree owes is read in one read transaction outside the fact lock; the rows
-// are queued in one transaction that takes it, as every other writer of the row does.
+// The sweep recovers owed news independently of intake, including credit a delivery gave back.
 //
 // While the project is paused it queues nothing, as the entry sweep's gate answers no then
 // (admit's OwesEntryWork, decision 11 of dispatch://INFRA-3759). The pause holds every start a
@@ -782,7 +691,7 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 		if err != nil || (found && !pause.Ended()) {
 			return err
 		}
-		roots, err := w.records.GatedIssues(ctx, tx, w.dispatchProject)
+		roots, err := record.ApprovedNewsTrees(ctx, tx, w.dispatchProject)
 		if err != nil {
 			return err
 		}

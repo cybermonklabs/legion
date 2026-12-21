@@ -51,7 +51,7 @@ import {
 import { itemsOf } from "./owner-cases-items";
 import { ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
-import type { PlanTask } from "./plan-tasks";
+import { type PlanTask, planTasks } from "./plan-tasks";
 import type { PartEnd } from "./run-files";
 import { OWNER_CASES } from "./run-names";
 import { clauseOf, PLAN_PARSER_CASES, planOf } from "./scored-run-fixtures";
@@ -2972,6 +2972,21 @@ describe("the cells", () => {
     parent,
     body: "Build and review on Claude.",
   });
+  const citedTask = (serves: string, parent?: string) =>
+    planTasks([
+      {
+        id: "build",
+        type: "plan_task",
+        from: 0,
+        to: 6,
+        markdown: "Build.",
+        attributes: [
+          { name: "steps", value: "implementer reviewer" },
+          { name: "serves", value: serves },
+          ...(parent === undefined ? [] : [{ name: "parent", value: parent }]),
+        ],
+      },
+    ]);
   /** Each cause for which Legion's daemon refuses a whole plan (plan.FromBlocks), a plan the run
    * writes that holds that cause alone, and the same plan with the cause undone. A plan of
    * markdown is stored as the case's parser stores it; `tasks` plant the record of a plan whose
@@ -3025,6 +3040,21 @@ describe("the cells", () => {
         plan: `# Plan\n\n${taskOf("#build", "implementer reviewer", `${ref}#b-review`)}\n${taskOf("#review", "implementer reviewer")}`,
       },
     },
+    {
+      cause: "malformed-serves",
+      refused: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: citedTask(
+          "dispatch://INFRA-5690/spec#b-r1 dispatch://INFRA-5690/artifact/spec-md#b-r%5F2@v0"
+        ),
+      },
+      taken: {
+        plan: planOf("implementer reviewer", "Build."),
+        tasks: citedTask(
+          "dispatch://INFRA-5690/spec#b-r1 dispatch://INFRA-5690/artifact/spec-md#b-r%5F2@v2"
+        ),
+      },
+    },
   ];
   // Catches: a cause of plan.FromBlocks the scorer does not count, so a run whose plan never
   // reaches Legion is counted by its clauses; a cause counted for a plan Legion takes; or a refused
@@ -3075,6 +3105,35 @@ describe("the cells", () => {
       });
     });
   }
+
+  test("requirement citations are checked for parts of owned tasks but not for elements", () => {
+    const runs = mapRuns();
+    const parts = citedTask("dispatch://INFRA-5690/spec#b-r1@v0", `${ref}#b-owner`);
+    for (const [n, value] of ["", "architect"].entries()) {
+      const owner = planTasks([
+        {
+          id: "owner",
+          type: "plan_task",
+          from: 0,
+          to: 6,
+          markdown: "Plan.",
+          attributes: [{ name: "owner", value }],
+        },
+      ]);
+      const { refused } = scored(
+        plant(runs, {
+          n: n + 1,
+          events: [
+            { read: plansRoute },
+            { plan: planOf("implementer reviewer", "Build."), tasks: [...parts, ...owner] },
+          ],
+        })
+      );
+      expect(refused).toEqual(
+        value === "" ? [] : [{ issue: "INFRA-5690", cause: "malformed-serves" }]
+      );
+    }
+  });
 
   // Catches: an arm's line that gives an item's passes alone, so its fails, its splits and its
   // pending runs cannot be told apart; or one that names pending runs when none remain.

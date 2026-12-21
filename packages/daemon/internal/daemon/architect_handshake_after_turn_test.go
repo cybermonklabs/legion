@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -124,7 +123,7 @@ func (r *mainPathRig) rootView() api.Issue {
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		state, err = projection.Project(r.ctx, projection.Inputs{
-			Tx: tx, Store: r.records, Project: mainPathProject, Steps: config.DesignGateRootIssues.Steps(),
+			Tx: tx, Store: r.records, Project: mainPathProject,
 			Claims: []supervise.Claim{r.machine().Claim()}, Now: time.Now().UTC(),
 		})
 		return err

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // newsRoot is the root of the tree every case of OwedNews's table stands on.
@@ -31,26 +32,53 @@ func newsMember(key string, at phase.Phase) Issue {
 	return member
 }
 
-// newsGate is a row of step at its document's latest version, approved at approved (0 for none).
-func newsGate(step DesignStep, latest, approved int) DesignGate {
+func newsApproval(step DesignStep, version int) NewsApproval {
 	document := newsSpecDoc
 	if step == DesignStepCriteria {
 		document = newsCriteriaDoc
 	}
-	gate := DesignGate{Issue: newsRoot, Step: step, ArtifactID: document, LatestVersion: latest, EverOpened: true}
-	if approved > 0 {
-		gate.ApprovedVersion = new(approved)
-	}
-	return gate
+	return NewsApproval{Issue: newsRoot, Step: step, Artifact: document, Version: version}
 }
 
-// newsRows is gates by step.
-func newsRows(gates ...DesignGate) map[DesignStep]DesignGate {
-	rows := map[DesignStep]DesignGate{}
-	for _, gate := range gates {
-		rows[gate.Step] = gate
+func newsRows(approvals ...NewsApproval) map[DesignStep]NewsApproval {
+	rows := make(map[DesignStep]NewsApproval, len(approvals))
+	for _, approval := range approvals {
+		rows[approval.Step] = approval
 	}
 	return rows
+}
+
+var rootCitation = []plan.RequirementRef{{Issue: newsRoot, Block: "outcome"}}
+
+func citingRuns(facts NewsFacts) NewsFacts {
+	facts.Scopes = make(map[StepRef][]plan.RequirementRef)
+	for _, member := range facts.Members {
+		for _, step := range member.Running {
+			run, open := RunOfStep(facts.Runs, member.Key, step)
+			if !open {
+				at := step.At
+				if at == (TaskPlace{}) {
+					at = step.Place
+				}
+				run.Ref = StepRef{task: TaskID{issue: member.Key, generation: member.Generation, id: step.Task}, kind: at.Kind, place: at.Position}
+				if step.RunsAsAgent != "" {
+					run.Claim, _ = claim.AgentToken("legion", member.Key, step.RunsAsAgent)
+				}
+				facts.Runs = append(facts.Runs, run)
+			}
+			facts.Scopes[run.Ref] = rootCitation
+		}
+	}
+	return facts
+}
+
+func expectNewsScope(owed TreeNews) TreeNews {
+	for i := range owed.Members {
+		if len(owed.Members[i].Items) > 0 {
+			owed.Members[i].Requirements = rootCitation
+		}
+	}
+	return owed
 }
 
 // holderTook and architectTook are the told rows of issue's holder and of the root's architect.
@@ -78,16 +106,8 @@ func criteriaNews(from *int, to int) NewsItem {
 	return NewsItem{Step: DesignStepCriteria, ArtifactID: newsCriteriaDoc, From: from, To: to}
 }
 
-// OwedNews is the one rule for what a tree owes of its approved design, and each row of this table
-// is one of its conditions: the step must be one the tree is gated on, the standing gate open, the
-// approved version above what the holder took or a version the record does not know, the step one
-// that concerns the member, the member in the workflow with a phase someone holds in a tree that
-// does not linger, and its pull request not merged. A row that owes the opening while the gate
-// stands open is owed that opening, with no item where it is owed none. The root architect's row is
-// weighed on its own rule beside the members'. Each member owed nothing is named with the first
-// reason that holds (UntoldReason), the hold of the gate or the linger last.
+// Status and delivery credits still apply after a draft ceases to hold approved news.
 func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
-	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
 	until := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
 	lingering := newsMember(newsRoot, phase.Merging)
@@ -110,8 +130,8 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		want  TreeNews
 	}{
 		{
-			name: "a spec change owes every member with a holder, and the root architect",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			name: "a spec change owes each citing task and the owner",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Testing), newsMember(sibling, phase.Reviewing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4}), holderTook(sibling, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -125,29 +145,31 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			},
 		},
 		{
-			name: "a criteria change owes the root alone and no child",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 3, 3)),
+			name: "verification candidates need the changed checks' requirement links before delivery",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 3)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})}},
 			want: TreeNews{
-				Members:   []MemberNews{{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(new(2), 3)}}},
+				Members: []MemberNews{
+					{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(new(2), 3)}},
+					{Issue: child, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(new(2), 3)}},
+				},
 				Architect: []NewsItem{criteriaNews(new(2), 3)},
-				Untold:    map[string]UntoldReason{child: UntoldNotConcerned},
 			},
 		},
 		{
-			name: "the standing gate closed by a new version owes nothing",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 6, 5)),
+			name: "the absence of trusted approval owes nothing",
+			facts: NewsFacts{
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
+			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldTaken, child: UntoldTaken}},
 		},
 		{
-			name: "a row owing the opening alone while the gate stands open is owed that opening",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			name: "a pending opening is still owed after upgrade",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Testing)},
 				Told: []DesignTold{owingTheOpening(architectTook(map[DesignStep]int{DesignStepSpec: 5})),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
@@ -159,41 +181,45 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			},
 		},
 		{
-			name: "a row owing the opening is owed nothing while the gate stands closed",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 6, 5)),
+			name: "a pending opening does not require an independent approval lookup",
+			facts: NewsFacts{
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Testing)},
 				Told: []DesignTold{owingTheOpening(architectTook(map[DesignStep]int{DesignStepSpec: 5})),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
 					owingTheOpening(holderTook(child, map[DesignStep]int{DesignStepSpec: 5}))}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldTaken, child: UntoldTaken}},
+			want: TreeNews{Members: []MemberNews{{Issue: child, Phase: phase.Testing}}, ArchitectOpening: true,
+				Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
 		},
 		{
-			name: "the first of two approvals owes nothing",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 3, 2)),
+			name: "an approved spec is owed independently of verification",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
-			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldHeldBack, child: UntoldHeldBack}},
+			want: TreeNews{Architect: []NewsItem{specNews(new(4), 5)}, Members: []MemberNews{
+				{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5)}},
+				{Issue: child, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(nil, 2), specNews(new(4), 5)}},
+			}},
 		},
 		{
-			name: "the second of two approvals owes both, once",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 3, 3)),
+			name: "the owner can take both approved documents together",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 3)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
 			want: TreeNews{
 				Members: []MemberNews{
-					{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5), criteriaNews(new(2), 3)}},
-					{Issue: child, Phase: phase.Implementing, Items: []NewsItem{specNews(new(4), 5)}},
+					{Issue: newsRoot, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(new(2), 3), specNews(new(4), 5)}},
+					{Issue: child, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(nil, 3), specNews(new(4), 5)}},
 				},
-				Architect: []NewsItem{specNews(new(4), 5), criteriaNews(new(2), 3)},
+				Architect: []NewsItem{criteriaNews(new(2), 3), specNews(new(4), 5)},
 			},
 		},
 		{
 			name: "admitted, awaiting_person, done and held owe nothing",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.AwaitingPerson), newsMember(child, phase.Admitted), heldImplementing, done},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4}), holderTook(sibling, map[DesignStep]int{DesignStepSpec: 4}),
@@ -202,7 +228,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "a parent in awaiting_children owes nothing, for a reason of its own beside held's",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.AwaitingChildren), heldImplementing},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(sibling, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -210,7 +236,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "a member whose status a person moved out of the workflow owes nothing",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), backlogged},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -218,7 +244,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "a merged root in merging, a member held from merging and one still reviewing whose pull request merged owe nothing",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Merging), heldFromMerging, newsMember(sibling, phase.Reviewing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4}), holderTook(sibling, map[DesignStep]int{DesignStepSpec: 4})},
@@ -226,19 +252,20 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldMerged, child: UntoldMerged, sibling: UntoldMerged}},
 		},
 		{
-			name: "a change to the checks alone on a merged root reaches its architect and nobody else",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 3, 3)),
+			name: "a merged root's owner still receives verification news",
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 3)),
 				Members: []Issue{newsMember(newsRoot, phase.Merging), newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
 					holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 5})},
 				Merged: map[string]bool{newsRoot: true}},
 			want: TreeNews{Architect: []NewsItem{criteriaNews(new(2), 3)},
-				Untold: map[string]UntoldReason{newsRoot: UntoldMerged, child: UntoldNotConcerned}},
+				Members: []MemberNews{{Issue: child, Phase: phase.Implementing, Items: []NewsItem{criteriaNews(nil, 3)}}},
+				Untold:  map[string]UntoldReason{newsRoot: UntoldMerged}},
 		},
 		{
 			name: "a lingering tree owes nothing, its architect included",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{lingering, newsMember(child, phase.Implementing)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -246,7 +273,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "an unknown baseline owes, with no version to start from",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Admitted), newsMember(child, phase.Implementing), newsMember(sibling, phase.Testing)},
 				Told:    []DesignTold{holderTook(sibling, map[DesignStep]int{})}},
 			want: TreeNews{
@@ -260,21 +287,21 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "a version taken while none was approved owes from 0",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2)),
 				Members: []Issue{newsMember(child, phase.Implementing)},
 				Told:    []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 2}), holderTook(child, map[DesignStep]int{DesignStepSpec: 0})}},
 			want: TreeNews{Members: []MemberNews{{Issue: child, Phase: phase.Implementing, Items: []NewsItem{specNews(new(0), 2)}}}},
 		},
 		{
 			name: "a member released after the approval is not owed it: its baseline is that version",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Admitted), newsMember(child, phase.Planning)},
 				Told:    []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(child, map[DesignStep]int{DesignStepSpec: 5})}},
 			want: TreeNews{Architect: []NewsItem{specNews(new(4), 5)}, Untold: map[string]UntoldReason{newsRoot: UntoldAdmitted, child: UntoldTaken}},
 		},
 		{
 			name: "accepting is held by the member's owning architect, the root's or a sub-architect's",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Accepting), newsMember(child, phase.Accepting)},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -285,7 +312,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 		},
 		{
 			name: "a step of a role the deployment defines is held by the role of the running step, as a phase of Legion's own workers is",
-			facts: NewsFacts{Steps: specOnly, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)),
 				Members: []Issue{newsMember(newsRoot, phase.Implementing), checking},
 				Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 5}),
 					holderTook(child, map[DesignStep]int{DesignStepSpec: 4})}},
@@ -293,15 +320,15 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 				Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
 		},
 		{
-			name: "a deployment that gates no step owes nothing",
-			facts: NewsFacts{Gates: newsRows(newsGate(DesignStepSpec, 5, 5)),
+			name: "a task takes no news when no approved document was recorded",
+			facts: NewsFacts{
 				Members: []Issue{newsMember(newsRoot, phase.Implementing)},
 				Told:    []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 4}), holderTook(newsRoot, map[DesignStep]int{DesignStepSpec: 4})}},
 			want: TreeNews{Untold: map[string]UntoldReason{newsRoot: UntoldTaken}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := OwedNews(tc.facts); !reflect.DeepEqual(got, tc.want) {
+			if got := OwedNews(citingRuns(tc.facts)); !reflect.DeepEqual(got, expectNewsScope(tc.want)) {
 				t.Fatalf("OwedNews = %+v, want %+v", got, tc.want)
 			}
 		})
@@ -324,11 +351,11 @@ func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
 		told.Agent = agent
 		return told
 	}
-	facts := NewsFacts{Steps: []DesignStep{DesignStepSpec}, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)), Members: []Issue{member},
-		Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), took("p", 4), took("q", 5)}}
+	facts := citingRuns(NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)), Members: []Issue{member},
+		Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), took("p", 4), took("q", 5)}})
 
 	want := TreeNews{Members: []MemberNews{{Issue: newsRoot, Agent: "p", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}}}
-	if got := OwedNews(facts); !reflect.DeepEqual(got, want) {
+	if got := OwedNews(facts); !reflect.DeepEqual(got, expectNewsScope(want)) {
 		t.Fatalf("OwedNews = %+v, want %+v: p's record lacks version 5 and q's holds it", got, want)
 	}
 	if got, owed := OwedNews(facts).MemberOf(newsRoot, "q"); owed {
@@ -355,7 +382,7 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 	must(t, err)
 	critic, err := claim.AgentToken("legion", newsRoot, "critic")
 	must(t, err)
-	facts := NewsFacts{Steps: []DesignStep{DesignStepSpec}, Gates: newsRows(newsGate(DesignStepSpec, 5, 5)), Members: []Issue{member},
+	facts := NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5)), Members: []Issue{member},
 		Told: []DesignTold{architectTook(map[DesignStep]int{DesignStepSpec: 5}), took("", 5), took("p", 5), took("q", 4),
 			took("checker", 4), took("critic", 5)},
 		Runs: []Run{
@@ -363,7 +390,7 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 			storedReaderRun(t, tx, newsRoot, StepPlace{Task: "b", Kind: PlaceStep, Place: 1}, "critic", critic, 2),
 		}}
 	want := TreeNews{Members: []MemberNews{{Issue: newsRoot, Agent: "checker", Phase: phase.Step, Items: []NewsItem{specNews(new(4), 5)}}}}
-	if got := OwedNews(facts); !reflect.DeepEqual(got, want) {
+	if got := OwedNews(citingRuns(facts)); !reflect.DeepEqual(got, expectNewsScope(want)) {
 		t.Fatalf("OwedNews = %+v, want %+v: each stored claim keeps its own record despite the plan's names", got, want)
 	}
 }
@@ -393,7 +420,6 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		told.OpeningMark = mark
 		return told
 	}
-	steps := []DesignStep{DesignStepSpec, DesignStepCriteria}
 	architect := architectTook(map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})
 	doneChild := newsMember(child, phase.Done)
 	doneRoot := newsMember(newsRoot, phase.Done)
@@ -404,15 +430,15 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 	}{
 		{
 			name: "a merged child whose implementer took the approved spec",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 4, 4), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 4), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{doneChild}, Merged: map[string]bool{child: true},
 				Told: []DesignTold{architect, took(child, "", map[DesignStep]int{DesignStepSpec: 3, DesignStepCriteria: 1}),
 					took(child, "implementer", map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1})}},
-			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldNotConcerned}},
+			want: TreeNews{Untold: map[string]UntoldReason{child: UntoldMerged}},
 		},
 		{
 			name: "a done root whose records each took one step's approved version",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{doneRoot},
 				Told: []DesignTold{architect, took(newsRoot, "", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 1}),
 					took(newsRoot, "implementer", map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 2})}},
@@ -420,7 +446,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "a done child whose merger's record took the opening its implementer's still owes",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{doneChild},
 				Told: []DesignTold{architect, written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2})), 1),
 					written(took(child, "merger", map[DesignStep]int{DesignStepSpec: 5, DesignStepCriteria: 2}), 2)}},
@@ -428,7 +454,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "a child waiting on a person whose implementer's record owes the opening its planner's never owed",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
 				Told: []DesignTold{architect, written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
 					written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
@@ -436,7 +462,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "records tied at the highest mark, the later one owing the opening",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
 				Told: []DesignTold{architect, written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 2),
 					written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
@@ -444,7 +470,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "records tied at the highest mark, the earlier one owing the opening",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
 				Told: []DesignTold{architect, written(owingTheOpening(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2),
 					written(took(child, "planner", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 2)}},
@@ -452,7 +478,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "an agent that comes back on its own record after a settlement by another agent",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{newsMember(child, phase.AwaitingPerson)},
 				Told: []DesignTold{architect, written(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
 					written(owingTheOpening(took(child, "tester", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
@@ -460,7 +486,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "a merge that GitHub already made",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 2, 2), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 2), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{doneChild}, Merged: map[string]bool{child: true},
 				Told: []DesignTold{architect, written(took(child, "implementer", map[DesignStep]int{DesignStepSpec: 1, DesignStepCriteria: 2}), 1),
 					written(owingTheOpening(took(child, "tester", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 2})), 2)}},
@@ -468,7 +494,7 @@ func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.
 		},
 		{
 			name: "a done child none of whose records took the approved spec",
-			facts: NewsFacts{Steps: steps, Gates: newsRows(newsGate(DesignStepSpec, 5, 5), newsGate(DesignStepCriteria, 2, 2)),
+			facts: NewsFacts{Approvals: newsRows(newsApproval(DesignStepSpec, 5), newsApproval(DesignStepCriteria, 2)),
 				Members: []Issue{doneChild},
 				Told: []DesignTold{architect, took(child, "", map[DesignStep]int{DesignStepSpec: 3}),
 					took(child, "implementer", map[DesignStep]int{DesignStepSpec: 4}), took(child, "tester", map[DesignStep]int{DesignStepSpec: 4})}},

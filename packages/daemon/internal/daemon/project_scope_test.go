@@ -563,57 +563,56 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 				Status: "todo", DispatchStatus: "todo", Rank: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
 				return err
 			}
-			return raw.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-1", LatestVersion: 1})
+			if err := raw.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "spec-1", LatestVersion: 1}); err != nil {
+				return err
+			}
+			return raw.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, HandoffCommit: "old-run"})
 		})
 	}
 	forgetNothing := func(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
 		return nil
 	}
-	gateStands := func(t *testing.T, key string) bool {
+	runFacts := func(t *testing.T, key string, wantHandoff bool) {
 		t.Helper()
-		var stands bool
 		write(t, func(tx pgx.Tx) error {
 			gates, err := raw.GatesOf(ctx, tx, key)
-			stands = record.SpecGate(gates) != nil
-			return err
+			if err != nil {
+				return err
+			}
+			gate := record.SpecGate(gates)
+			if gate == nil || gate.ArtifactID != "spec-1" || gate.LatestVersion != 1 {
+				t.Errorf("legacy gate = %+v, want spec-1 at version 1", gate)
+			}
+			rows, err := raw.Phases(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || (rows[0].HandoffCommit == "old-run") != wantHandoff {
+				t.Errorf("phase rows of %s = %+v, want handoff kept = %t", key, rows, wantHandoff)
+			}
+			return nil
 		})
-		return stands
 	}
 	for _, generation := range []struct {
 		name        string
 		theirs, own string
-		clear       func(tx pgx.Tx, key string) ([]string, error)
+		clear       func(tx pgx.Tx, key string) error
 	}{
-		{"ClearGeneration", "OTHERPROJECT-8", "LEGION-8", func(tx pgx.Tx, key string) ([]string, error) {
+		{"ClearGeneration", "OTHERPROJECT-8", "LEGION-8", func(tx pgx.Tx, key string) error {
 			return records.ClearGeneration(ctx, tx, record.Issue{Key: key, Tree: key}, forgetNothing)
 		}},
-		{"ClearTreeGeneration", "OTHERPROJECT-9", "LEGION-9", func(tx pgx.Tx, key string) ([]string, error) {
+		{"ClearTreeGeneration", "OTHERPROJECT-9", "LEGION-9", func(tx pgx.Tx, key string) error {
 			return records.ClearTreeGeneration(ctx, tx, key, 0, forgetNothing)
 		}},
 	} {
 		t.Run(generation.name, func(t *testing.T) {
 			gated(t, "OTHERPROJECT", generation.theirs)
-			var emptied []string
-			write(t, func(tx pgx.Tx) error {
-				var err error
-				emptied, err = generation.clear(tx, generation.theirs)
-				return err
-			})
+			write(t, func(tx pgx.Tx) error { return generation.clear(tx, generation.theirs) })
 			refused(t, record.OutboxKindDesignGatesPublish, generation.theirs, nil)
-			if len(emptied) != 0 || !gateStands(t, generation.theirs) {
-				t.Errorf("the project's clear of %s answered %q and left its gate standing = %t, want nothing emptied and OTHERPROJECT's gate standing",
-					generation.theirs, emptied, gateStands(t, generation.theirs))
-			}
+			runFacts(t, generation.theirs, true)
 			gated(t, "LEGION", generation.own)
-			write(t, func(tx pgx.Tx) error {
-				var err error
-				emptied, err = generation.clear(tx, generation.own)
-				return err
-			})
-			if !slices.Equal(emptied, []string{generation.own}) || gateStands(t, generation.own) {
-				t.Errorf("the project's clear of %s answered %q and left its gate standing = %t, want its own gate emptied and named",
-					generation.own, emptied, gateStands(t, generation.own))
-			}
+			write(t, func(tx pgx.Tx) error { return generation.clear(tx, generation.own) })
+			runFacts(t, generation.own, false)
 		})
 	}
 }
@@ -756,39 +755,5 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	}
 	if refusal := judged(); refusal != nil {
 		t.Fatalf("the sign-off of LEGION-1 once OTHR-2 is done = %+v, want it taken", refusal)
-	}
-}
-
-// The other order under the one lock every fact of the shared database takes
-// (intake.SerializeFacts): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
-// Dispatch's event of it reaches any mirror, and a registration of OTHR-2 on LEGION-1's approval
-// that read Dispatch before the acceptance's write applies after it. OTHR's daemon reads
-// LEGION-1's record whatever project it is in (record.BasisAcceptance), so the registration is
-// refused BASIS_ACCEPTED and records nothing, as a registration on an ancestor of its own project
-// accepted since its read is (workflow's acceptedBasis).
-func TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	raw := record.NewStore()
-	engine := workflow.New(projectRecords{Store: raw, project: "OTHR"}, workflow.Config{Project: "OTHR", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	putOutboxIssue(t, pool, raw, record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "ancestor", Phase: phase.Retro, Generation: 1,
-		Status: "retro", DispatchStatus: "needs_review", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	openTree(t, pool, "LEGION", "LEGION-1")
-	putOutboxIssue(t, pool, raw, record.Issue{Key: "OTHR-2", Tree: "OTHR-2", Project: "OTHR", Title: "root", Phase: phase.Admitted, Generation: 1,
-		Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, Repo: "acme/gadgets", DefaultBranch: "main", GitHubRepo: "acme/gadgets"})
-	openTree(t, pool, "OTHR", "OTHR-2")
-
-	basis := acrossProjectsBasis()
-	basis.RegisteredAt = time.Time{}
-	result, err := intake.ApplyFact(ctx, pool, "api", "gate:OTHR-2:across", intake.GateRegistered{Issue: "OTHR-2", ArtifactID: "artifact-othr-2", Version: 1,
-		DispatchVersion: 1, Since: record.EventMark{Seq: 5}, Basis: &basis, ViewOf: "LEGION-1"}, engine)
-	if err != nil || result.Refusal == nil || result.Refusal.Code != "BASIS_ACCEPTED" || !strings.Contains(result.Refusal.Message, "LEGION-1") {
-		t.Fatalf("OTHR-2's registration on LEGION-1, which LEGION's daemon records in retro = %+v, %v; want BASIS_ACCEPTED naming LEGION-1", result.Refusal, err)
-	}
-	var gates int
-	if err := pool.QueryRow(ctx, "select count(*) from design_gates where issue = 'OTHR-2'").Scan(&gates); err != nil || gates != 0 {
-		t.Fatalf("design gates of OTHR-2 after the refused registration = %d, %v; want none", gates, err)
 	}
 }

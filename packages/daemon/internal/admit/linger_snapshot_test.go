@@ -124,19 +124,20 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seedSlotted(t, pool, "LEGION-ROOT", "A")
 	parent := "LEGION-ROOT"
+	const child = "LEGION-123"
 	putIssue(t, pool, record.Issue{
-		Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Parent: &parent,
+		Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1,
 	})
 	// The child closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so the listing's todo re-enters it as today.
-	confirmNeverMerged(t, pool, "LEGION-CHILD")
+	confirmNeverMerged(t, pool, child)
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
+		{Key: child, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
 	}, 10, 10, true)
 
-	got := issue(t, pool, "LEGION-CHILD")
+	got := issue(t, pool, child)
 	if got.Generation != 2 || got.Phase != phase.Admitted || got.Status != "todo" {
 		t.Fatalf("reconciled parked child = %#v, want re-entered at generation 2, phase admitted, status todo — not stranded todo at phase done", got)
 	}

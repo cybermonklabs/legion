@@ -351,9 +351,8 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 			if _, err := tx.Exec(ctx, "update issues set generation = generation + 1, tree_generation = generation + 1 where key = 'LEGION-208'"); err != nil {
 				return err
 			}
-			_, err = records.ClearTreeGeneration(ctx, tx, "LEGION-208", root.Generation,
+			return records.ClearTreeGeneration(ctx, tx, "LEGION-208", root.Generation,
 				func(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error { return nil })
-			return err
 		})
 	}
 	h := newReviewAssignHarnessDuring(t, readmit)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The started parents are the issues whose phases have started: each phase from planning to
@@ -38,22 +39,18 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 	}
 	owed := map[string]OwedStart{"LEGION-15": {Issue: "LEGION-15", Phase: phase.Planning}}
 
+	for i := range issues {
+		if issues[i].Key == "LEGION-15" {
+			issues[i].WorkStart = &WorkStart{Generation: 1}
+		}
+	}
 	got := StartedParents(issues, owed)
 	want := []string{"LEGION-1", "LEGION-15", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "LEGION-7", "LEGION-8"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("StartedParents = %v, want %v", got, want)
 	}
-	// The children-first candidates are a judgement of their own: under every tree's open gate
-	// they are the issues at admitted, LEGION-9 among them, which never started and so is no
-	// started parent, and LEGION-15, whose owed start makes it one; no issue in a started phase is
-	// among them.
-	open := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {LatestVersion: 1, ApprovedVersion: new(1)}}}
-	gates := make(map[string]TreeGate, len(issues))
-	for _, issue := range issues {
-		gates[issue.Tree] = open
-	}
-	if candidates := ChildrenFirstCandidates(issues, gates); !slices.Equal(candidates, []string{"LEGION-15", "LEGION-9"}) {
-		t.Fatalf("ChildrenFirstCandidates under open gates = %v, want LEGION-15 and LEGION-9, the issues at admitted", candidates)
+	if candidates := ChildrenFirstCandidates(issues); !slices.Equal(candidates, []string{"LEGION-15"}) {
+		t.Fatalf("ChildrenFirstCandidates = %v, want LEGION-15 alone: LEGION-9 is still designing", candidates)
 	}
 }
 
@@ -64,6 +61,7 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 // started parent with no open child has no entry, and the line's facts carry the judgement
 // (ReadLineFacts) beside a children-first wait that reads none of it.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
+	t.Parallel()
 	const (
 		root       = "LEGION-700" // merging: accepted
 		parent     = "LEGION-701" // a member in accepting, its own children open
@@ -92,8 +90,10 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 		for _, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 		}
-		// The root's gate stands open, so the children-first judgement below reads its tree.
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, Step: DesignStepSpec, ArtifactID: "artifact-700", LatestVersion: 1, ApprovedVersion: new(1)}))
+		// The root's tree stands open, so the children-first judgement below reads its tree.
+		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", root, err)
+		}
 		for _, reading := range []DispatchReading{
 			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
 			{Key: filed, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(parent), Blockers: Carry[[]string](nil)},
@@ -103,18 +103,18 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
 
-		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues, nil)
+		facts, err := ReadLineFacts(ctx, tx, records, "LEGION", issues)
 		must(t, err)
 		want := map[string]ChildWait{parent: {Parent: parent, Open: []OpenChild{{Key: filed, Status: "backlog"}}}}
 		if !reflect.DeepEqual(facts.StartedParentWaits, want) {
 			t.Fatalf("the line's facts carry %+v, want %+v: %s is held under the accepted %s and %s is done",
 				facts.StartedParentWaits, want, heldChild, root, finished)
 		}
-		if !facts.Gates[root].Open() {
-			t.Fatalf("the gate of %s reads closed in the line's facts, want it open", root)
+		if _, live := LiveRoots(issues, facts)[root]; !live {
+			t.Fatalf("the tree of %s is not live", root)
 		}
 		if childWaits := ChildWaitsOf(facts); len(childWaits) != 0 {
-			t.Fatalf("the children-first waits under the open gate = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
+			t.Fatalf("the children-first waits in the open tree = %+v, want none: %s's open child is the started parent's to read, and %s, at admitted, has none",
 				childWaits, parent, heldChild)
 		}
 	})

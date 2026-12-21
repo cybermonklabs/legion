@@ -1,45 +1,49 @@
 package admit
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/config"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A re-admission keeps the approval its gate held, and the gate's clear comes after it, so the
-// kept approval is the only record left of which document the person approved. The start asks the
-// one predicate about that approval of that document (workflow.KeptDecisionsTask, record.KeptApproval
-// .Artifact, dispatch://INFRA-3136/spec R2): an approval of the same version of another document
-// is not the person's word on this one. So the start that names the kept approval must carry the
-// document of the gate it was kept from. A keep that drops the document leaves the start asking of
-// whichever document the gate holds next, and no test of the start's text would see it.
-func TestAReadmissionKeepsTheDocumentOfTheApprovalItKeeps(t *testing.T) {
+func TestAReadmissionPreservesTheApprovedDocumentAndVersion(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	const root, approved, other = "LEGION-208", "artifact-root", "artifact-other"
 	pool := migratedPool(t)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }, Steps: config.DesignGateRootIssues.Steps()}, nil, workflowtest.Core)
-	admission := New(record.NewStore(), engine, 1, testProject, nil)
-	admission.now = func() time.Time { return fixedNow }
-	parkedRoot(t, pool)
+	admission := newAdmission(t, 1, nil)
+	until := fixedNow.Add(time.Hour)
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: root, Phase: phase.Done,
+		Generation: 1, Status: "backlog", LingerUntil: &until, HandedOver: true, Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	seedWorkStart(t, pool, root, 1, fixedNow)
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root",
-			LatestVersion: 4, ApprovedVersion: new(3)}); err != nil {
-			t.Fatalf("put the gate: %v", err)
+		if added, err := record.NewStore().RecordDesignApproval(t.Context(), tx, root, approved, record.DesignStepSpec, 3, record.EventMark{}); err != nil || !added {
+			t.Fatalf("record approved version = %t, %v", added, err)
 		}
 	})
-	readmitRoot(t, pool, admission)
-	starts := architectStartRows(t, pool)
-	if len(starts) != 1 || starts[0].Kept == nil {
-		t.Fatalf("architect starts %#v, want one that names the kept approval", starts)
+
+	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "todo", Title: root, Rank: "A", HandedOver: true}, admission.engine)
+	issue := issue(t, pool, root)
+	if issue.Generation != 2 || issue.WorkStart == nil || issue.WorkStart.Generation != 1 {
+		t.Fatalf("re-admitted root = generation %d with work start %+v; want generation 2 with its original receipt", issue.Generation, issue.WorkStart)
 	}
-	if kept := starts[0].Kept.KeptApproval; kept.Approved != 3 || kept.Latest != 4 || kept.Artifact != "artifact-root" {
-		t.Fatalf("the start's kept approval = %#v, want version 3 of 4 of artifact-root, the document the gate held approved", kept)
-	}
+	inTx(t, pool, func(tx pgx.Tx) {
+		records := record.NewStore()
+		facts, err := record.TreeNewsFacts(t.Context(), records, tx, nil, root)
+		if err != nil {
+			t.Fatalf("read trusted approvals: %v", err)
+		}
+		if got := facts.Approvals[record.DesignStep("spec:"+approved)]; got.Artifact != approved || got.Version != 3 {
+			t.Fatalf("re-admitted root's approved spec = %+v; want version 3 of %s", got, approved)
+		}
+		if same, _, err := records.DesignApproved(t.Context(), tx, root, other, ""); err != nil || same {
+			t.Fatalf("approval of a different document = %t, %v; want false", same, err)
+		}
+	})
 }

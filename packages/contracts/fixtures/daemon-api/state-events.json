@@ -98,13 +98,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -134,14 +127,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -481,13 +467,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -510,13 +489,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -546,14 +518,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -899,13 +864,6 @@
               "updateState": "none"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -928,13 +886,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -964,14 +915,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -1318,13 +1262,6 @@
               "lastTurnStart": "2026-11-18T16:03:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -1347,13 +1284,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -1383,14 +1313,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -1738,13 +1661,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -1767,13 +1683,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -1803,14 +1712,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -2158,13 +2060,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -2191,13 +2086,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 1,
               "length": 1,
@@ -2227,14 +2115,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -2583,13 +2464,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:01:00Z",
@@ -2631,13 +2505,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 2,
               "length": 2,
@@ -2667,14 +2534,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -3023,13 +2883,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:07:00Z",
@@ -3071,13 +2924,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 2,
               "length": 2,
@@ -3107,14 +2953,7 @@
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
-            "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ]
+            "workers": {}
           }
         },
         "pendingStatusWrites": [],
@@ -3463,13 +3302,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:07:00Z",
@@ -3511,13 +3343,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 2,
               "length": 2,
@@ -3893,13 +3718,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:07:00Z",
@@ -3941,13 +3759,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 2,
               "length": 2,
@@ -4337,13 +4148,6 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "slot": {
               "index": 0,
               "admittedAt": "2026-11-18T16:07:00Z",
@@ -4385,13 +4189,6 @@
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {},
-            "gatedSteps": [
-              {
-                "step": "spec",
-                "approvedVersion": null,
-                "status": "unregistered"
-              }
-            ],
             "waitingLine": {
               "place": 2,
               "length": 2,

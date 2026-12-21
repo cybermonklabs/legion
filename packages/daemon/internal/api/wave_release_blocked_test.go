@@ -403,12 +403,8 @@ func TestStartedByReleaseIsAFirstPhaseTheReleaseBegan(t *testing.T) {
 	}
 }
 
-// A child whose detail read Dispatch keeps failing is still released and recorded: the release
-// reads it from the project listing, which carries its status, its parent and its sequence. In a
-// deployment, children already todo under a live root — released earlier, or given their parent
-// link only after their release — were never recorded, and every release_children naming one
-// answered 502 DISPATCH_FAILED "Dispatch read of <child> failed", while Dispatch's own reader read
-// it. The listing is read once for the whole wave.
+// The release still records children whose detail reads fail because the project listing carries
+// their status, parent and sequence. One listing serves the whole wave.
 func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
 	alreadyTodo, unreleased := "LEGION-209", "LEGION-210"
@@ -426,6 +422,12 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
+	for _, key := range []string{alreadyTodo, unreleased} {
+		if !slices.Contains(statuses.reads, "issue:"+key) {
+			t.Fatalf("release never tried the failing detail read of %s: %q", key, statuses.reads)
+		}
+	}
+	clear(statuses.readFails)
 	for key, seq := range map[string]int64{alreadyTodo: 7, unreleased: 8} {
 		reportChildDesignComplete(t, h, releaseRoot, key)
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != seq {

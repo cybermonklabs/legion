@@ -258,6 +258,7 @@ type factDebtKey struct{ admission *Admission }
 type factDebt struct {
 	owes, wrote bool
 	on          pgx.Tx
+	final       finalPass
 }
 
 // addDebt adds an owe, for a record admission reads where wrote says so, to the debt of ctx's

@@ -205,7 +205,17 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 			parent := r.create(asSession, parentTitle, map[string]any{"labels": []string{"legion"}})
 			grant := r.admit(parent.Key)
 			r.ready(parent.Key)
-			r.registerGate(parent.Key, parent.PrimaryArtifactID, grant)
+			// This writer runs only in the pinned producer's archive.
+			status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+				"grantId": grant(), "issue": parent.Key, "artifactId": parent.PrimaryArtifactID, "version": 1,
+			}, false)
+			if status != http.StatusOK {
+				t.Fatalf("register the historical parent gate: %d %s", status, answer)
+			}
+			settled(t, r.d, "record the historical parent gate closed", func(s api.State) bool {
+				gate := s.Issues[parent.Key].DesignGate
+				return gate != nil && gate.ApprovedVersion == nil
+			})
 			operations := []string{
 				"POST /api/v1/issues (project ACME, labels [legion], actor session-smoke)",
 				"PATCH /api/v1/issues/" + parent.Key + " (status todo, person smoke)",
@@ -228,7 +238,7 @@ func TestComposedWorkflowsCaptureWriter(t *testing.T) {
 				r.approve(parent.PrimaryArtifactID)
 				operations = append(operations, approval)
 			}
-			status, answer := r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
+			status, answer = r.d.request(http.MethodPost, "/legion/v1/waves/release", map[string]any{"grantId": grant(), "issues": []string{child.Key}}, false)
 			if status != http.StatusOK {
 				t.Fatalf("release child: %d %s", status, answer)
 			}

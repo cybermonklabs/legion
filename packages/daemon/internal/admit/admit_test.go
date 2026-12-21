@@ -117,7 +117,7 @@ func TestAnOperatorTreeHoldsOnlyItsOwnWorkflowRootsAdmission(t *testing.T) {
 	}
 }
 
-func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
+func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrWorkerStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -125,15 +125,18 @@ func TestApplyFactLeavesEngineRecordedChildWithoutSlotOrEffects(t *testing.T) {
 	parent := "LEGION-ROOT"
 	// It reads back as the workflow's record of a child writes it: its tree generation from its
 	// generation, and its own state admitted, which the workflow's computed standing reads (derivedStanding).
-	child := record.Issue{Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Parent: &parent, Tree: "LEGION-ROOT", Phase: phase.Admitted, OwnState: record.IssueAdmitted, Generation: 1, TreeGeneration: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1}
+	child := record.Issue{Key: "LEGION-123", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Parent: &parent, Tree: "LEGION-ROOT", Phase: phase.Admitted, OwnState: record.IssueAdmitted, Generation: 1, TreeGeneration: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1}
 
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: parent, Rank: child.Rank}, engineStub{store: record.NewStore(), recordChild: &child})
 	if got := issue(t, pool, child.Key); !reflect.DeepEqual(withoutMovement(got), child) {
 		t.Fatalf("child record = %#v, want engine-owned child %#v", got, child)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ROOT", Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
-	assertEffects(t, pool, nil)
+	assertWaiting(t, pool, []string{child.Key})
+	starts := startsOf(t, pool, child.Key)
+	if len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("starts of the engine-recorded child = %+v, want only its architect, without a slot", starts)
+	}
 }
 
 // An issue admitted as a root under a parent the record does not hold is an orphan, logged once. An
@@ -242,7 +245,7 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	readmittedEffects := []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: lingering.Key, payload: record.DesignGatesPublish{Issue: lingering.Key, Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: lingering.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: lingering.Key, payload: record.IssueBranch{Generation: 4}},
 		{kind: record.OutboxKindSupervise, issue: lingering.Key, payload: record.SuperviseRequest{Op: "start", Tree: lingering.Key, Role: claim.RoleArchitect, Generation: 4,
@@ -302,11 +305,11 @@ func TestReadmissionStartsTheTreesMidPhaseChildren(t *testing.T) {
 	// The children's phase-worker starts come after every branch row: the promotion hands each to
 	// the workflow core, which makes it at the fact's settle, in the order the fact handed them.
 	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-210", payload: record.DesignGatesPublish{Issue: "LEGION-210", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-210", payload: record.DesignGatesPublish{Issue: "LEGION-210", Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-211", payload: record.DesignGatesPublish{Issue: "LEGION-211", Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-212", payload: record.DesignGatesPublish{Issue: "LEGION-212", Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -350,8 +353,8 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -405,8 +408,8 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 
 	assertEffects(t, pool, []effect{
-		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Gates: []record.DesignGateDocument{}, Open: new(false)}},
-		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Gates: []record.DesignGateDocument{}, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: root.Key, payload: record.DesignGatesPublish{Issue: root.Key, Open: new(false)}},
+		{kind: record.OutboxKindDesignGatesPublish, issue: "LEGION-209", payload: record.DesignGatesPublish{Issue: "LEGION-209", Open: new(false)}},
 		{kind: record.OutboxKindDispatchStatus, issue: root.Key, payload: record.OrdinaryStatusWrite("in_progress", "todo", "")},
 		{kind: record.OutboxKindIssueBranch, issue: root.Key, payload: record.IssueBranch{Generation: 2}},
 		{kind: record.OutboxKindSupervise, issue: root.Key, payload: record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleArchitect, Generation: 2,
@@ -771,23 +774,19 @@ func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *t
 }
 
 // A generation owns its facts. Generation 1 left an approved pull request that closed unmerged, an
-// implementer two review rounds in, a READY pending, and an approved design gate; the re-admitted
-// generation 2 starts with none of them. Its architect registers the spec again, the approval
-// opens the gate, and planning moves it to implementing, where the implementer's first handoff
-// waits for its own pull request instead of starting the tester on generation 1's. A child's READY
-// the old gate refused goes with the rest: its packet is cleared with the handoffs, so the new
-// gate's approval neither posts a READY with no packet nor moves the child on.
+// implementer two review rounds in and a pending merge packet. The re-admission leaves these
+// facts with the old generation. Work start permits planning, but the next implementation
+// waits for its own pull request instead of starting the tester on the last run's.
 func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// Two slots, so the cap holds nothing back here. The root, whose planning starts when its
-	// new gate opens, takes one at re-admission. The carried child resumes its merger but takes
-	// no slot because it has no live binding (record.KeepsSlot).
+	// Two slots leave room for the root's first phase; the child's merger has no slot binding.
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const key, artifact = "LEGION-4001", "4f2a9c1e-8b3d-4e7f-9a60-2c5d8e1b7f34"
 	until, approved := fixedNow.Add(time.Hour), 1
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "lingering", Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1})
+	seedWorkStart(t, pool, key, 1, fixedNow)
 	const child = "LEGION-2"
 	parent := key
 	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "child", Tree: key, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1})
@@ -816,16 +815,16 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	readmitted := issue(t, pool, key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
-		t.Fatalf("readmitted = %#v, want generation 2, admitted", readmitted)
+	if readmitted.Generation != 2 || readmitted.Phase != phase.Planning || readmitted.WorkStart == nil || readmitted.WorkStart.Generation != 1 {
+		t.Fatalf("readmitted = %#v, want generation 2 planning with the original receipt", readmitted)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
 		if pr, err := records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key)); err != nil || pr != nil {
 			t.Fatalf("generation 2 pull request = %#v, %v; want none", pr, err)
 		}
-		if gates, err := records.GatesOf(context.Background(), tx, key); err != nil || len(gates) != 0 {
-			t.Fatalf("generation 2 gates = %#v, %v; want none until its architect registers", gates, err)
+		if gates, err := records.GatesOf(context.Background(), tx, key); err != nil || gates[record.DesignStepSpec].ArtifactID != artifact {
+			t.Fatalf("legacy gates after re-admission = %#v, %v; want the original archive row left unchanged", gates, err)
 		}
 		rows, err := records.Phases(context.Background(), tx, key)
 		if err != nil {
@@ -842,8 +841,6 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		id   string
 		fact intake.Fact
 	}{
-		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
-		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
@@ -856,7 +853,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}
 	var messages int
 	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = 'dispatch_message'", child).Scan(&messages); err != nil || messages != 0 {
-		t.Fatalf("the child's Dispatch messages = %d, %v; want no READY posted by generation 2's approval", messages, err)
+		t.Fatalf("the child's Dispatch messages = %d, %v; want no READY from the prior generation", messages, err)
 	}
 	if got := issue(t, pool, child); got.Phase != phase.Merging {
 		t.Fatalf("the child is in %s, want it left in merging", got.Phase)
@@ -1065,9 +1062,8 @@ func TestReadmissionDuringANextChangeLeavesNoChangeOpen(t *testing.T) {
 	}
 }
 
-// A root set back to todo is a new generation of the whole tree. Only the root's own generation
-// facts were cleared, so a child re-entered at the new generation still carried the last one's
-// design gate and recorded handoff — and read them as its own.
+// A root set back to todo clears run-specific facts of each tree member. Its legacy
+// approval rows remain available for migration, but do not authorize work.
 func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1080,7 +1076,7 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: "LEGION-CHILD", ArtifactID: "artifact-child", LatestVersion: 2}); err != nil {
 			t.Fatalf("seed the child's gate: %v", err)
 		}
-		// What the child's holders took of the old generation's gate goes with that gate.
+		// A delivery receipt belongs to the generation that received the news.
 		if err := records.RaiseTold(context.Background(), tx, "LEGION-CHILD", record.AudienceHolder, "",
 			[]record.NewsItem{{Step: record.DesignStepSpec, To: 2}}, fixedNow); err != nil {
 			t.Fatalf("seed what the child's holder took: %v", err)
@@ -1110,15 +1106,15 @@ func TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the child's gate: %v", err)
 		}
-		if len(gates) != 0 {
-			t.Errorf("the child kept the last generation's design gate: %#v", gates)
+		if got := gates[record.DesignStepSpec]; got.ArtifactID != "artifact-child" || got.LatestVersion != 2 {
+			t.Errorf("the child's legacy archive row = %#v, want the original document and version", got)
 		}
 		told, err := records.TreeTold(context.Background(), tx, "LEGION-LINGER")
 		if err != nil {
 			t.Fatalf("read what the tree's holders took: %v", err)
 		}
 		if len(told) != 0 {
-			t.Errorf("the child kept what its holder took of the last generation's gate: %#v", told)
+			t.Errorf("the child kept its delivery receipt from the last generation: %#v", told)
 		}
 		phases, err := records.Phases(context.Background(), tx, "LEGION-CHILD")
 		if err != nil {

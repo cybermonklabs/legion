@@ -24,41 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// recordBoot writes this boot's daemon_boot row and its marker (store.Store.RecordWorkflowBoot),
-// and in the same transaction, before those rows, the boot's reset after an earlier release's boot
-// (record.ResetGatesAfterEarlierRelease): where the project's newest
-// earlier boot has no marker, an earlier release, or this release without the workflow, booted
-// since this release's last boot with it, and the reset puts the design gates of the project's
-// issues in version mode, ending no basis and telling nothing, and queues the gate seed of each
-// registered step of each tree in the workflow, whose verdict then tells each change from the
-// standing version mode reads. openWorkflow runs it before the boot's first write of a record and
-// before any fact: the repository backfill, the publications and seeds queued after it, the open
-// of the uncounted runs, the reconcile, the catch-up and the consumers all come after it, and so
-// do the daemon's port, its supervision and the image probe. The boot and the reset commit
-// together, so a boot that fails after this leaves its marked row, which it stamps as it returns
-// (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
-// run takes over the id written here (takeBoot) rather than recording a second row. A boot that
-// cannot write it fails, as the publications after it do. From here the engine holds every merge
-// in merging, every close of an issue in verifying and the opening of its production checks until
-// this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is applied beside the
-// consumers and every fact of the boot comes after this.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
-	var reset record.GateReset
 	startedAt := time.Now().UTC()
-	id, err := st.RecordWorkflowBoot(ctx, w.dispatchProject, startedAt, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt)
-		return err
-	})
+	id, err := st.RecordBoot(ctx, w.dispatchProject, startedAt)
 	if err != nil {
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
 	w.engine.AwaitBoot(w.bootFact(id))
-	if reset.EarlierBoot != 0 {
-		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
-			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
-	}
 	return nil
 }
 

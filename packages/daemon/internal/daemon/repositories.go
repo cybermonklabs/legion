@@ -2847,6 +2847,17 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 		issue := parked[listed].Issue()
 		fact.Issue = &issue
 	}
+	if len(w.gatedSteps) != 0 {
+		issue, err := w.dispatch.IssueRow(ctx, fact.Key)
+		if err != nil {
+			return fact, fmt.Errorf("read the design documents of %s before recording approval of %s: %w", fact.Key, fact.ArtifactID, err)
+		}
+		if fact.Issue == nil {
+			// Only the parked listing can supply the evidence for a person's handover.
+			fact.Issue = &dispatch.Issue{Key: issue.Key, PrimaryArtifactID: issue.PrimaryArtifactID}
+		}
+		fact.Issue.VerificationArtifactID = issue.VerificationArtifactID
+	}
 	if !fact.NeedsEventLog() {
 		return fact, nil
 	}

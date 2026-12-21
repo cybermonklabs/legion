@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -36,6 +37,22 @@ func (s *server) completeDesign(w http.ResponseWriter, r *http.Request, grant cr
 	}
 	start := record.WorkStart{At: at, Generation: issue.Generation, Claim: grant.Claim, Session: architect.Session, Summary: req.Summary, Report: req.Report}
 	fact := intake.DesignCompleted{Issue: issue.Key, Generation: issue.Generation, Start: start}
+	if issue.WorkStart == nil && len(s.steps) != 0 {
+		if s.dispatch == nil {
+			s.writeFailure(w, r, http.StatusServiceUnavailable, "DESIGN_APPROVAL_UNREAD", "Dispatch is unavailable to read the design approvals")
+			return
+		}
+		basis, err := dispatch.ReadDesignStartBasis(r.Context(), s.dispatch, issue.Key)
+		if err != nil {
+			s.writeFailure(w, r, http.StatusServiceUnavailable, "DESIGN_APPROVAL_UNREAD", err.Error())
+			return
+		}
+		if !s.grants.StillMatches(grant, architect) {
+			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+			return
+		}
+		fact.Approvals = basis
+	}
 	key := handoffRecordKey(fmt.Sprintf("design:%s:%d:%s:%q:%q:%q", issue.Key, issue.Generation, grant.Claim, architect.Session, req.Summary, req.Report))
 	if s.factTaken(w, r, key, fact) {
 		s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})

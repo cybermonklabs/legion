@@ -56,8 +56,8 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
 	}
-	if listings := client.listings(); listings != 0 {
-		t.Fatalf("the turn listed the project %d times, want none: two blockers are far under the bound", listings)
+	if listings := client.listings(); listings != 1 {
+		t.Fatalf("the turn listed the project %d times, want one listing for the admitted child's children, in addition to the two external blocker reads", listings)
 	}
 	if processed := tickProcessed(t, pool); processed != 1 {
 		t.Fatalf("processed ticks = %d, want the one tick applied: a read Dispatch answers not-found never costs the turn", processed)

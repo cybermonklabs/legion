@@ -45,9 +45,9 @@
     "held": [
       {
         "issue": "LEGION-209",
-        "reason": "design_gate",
+        "reason": "dispatch_blocker",
         "heldBy": [
-          "LEGION-208"
+          "LEGION-300"
         ]
       }
     ],
@@ -150,13 +150,6 @@
       },
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "slot": {
         "index": 0,
         "admittedAt": "2126-10-06T18:02:11Z",
@@ -179,7 +172,7 @@
       "workers": {},
       "why": {
         "state": "blocked",
-        "reason": "The design gate of its tree stands shut: LEGION-208 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."
+        "reason": "It waits on LEGION-300, which is not done."
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",
@@ -198,13 +191,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "waitingLine": {
         "place": 1,
         "length": 2,
@@ -239,13 +225,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "waitingLine": {
         "place": 2,
         "length": 2,

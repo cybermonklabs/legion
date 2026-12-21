@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -230,22 +229,16 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 	}
 }
 
-// startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the fact lock.
+// The budget tests need a real design completion before the first worker can run.
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	if issue == nil || issue.Phase != phase.Admitted {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(r.ctx, pg.ClassFacts)), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
-			return err
-		}
-		return r.engine.SettleFact(ctx, tx)
-	}); err != nil {
-		r.t.Fatalf("start the first phase of %s: %v", key, err)
-	}
+	applyFact(r.t, r.pool, "api", "design:"+key, intake.DesignCompleted{Issue: key, Generation: issue.Generation,
+		Start: record.WorkStart{At: time.Now(), Generation: issue.Generation, Claim: mustClaimToken(r.t, key, claim.RoleArchitect),
+			Session: "ses-architect", Summary: "Design complete", Report: `{"summary":"Start the first phase."}`}}, r.engine, r.admission)
 }
 
 // startRow is the newest start row queued on issue for role, as the outbox's lane reads it.
@@ -404,8 +397,8 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	if reentered := readIssue(t, r.pool, child); reentered.Generation != 2 || reentered.Phase != phase.Admitted {
 		t.Fatalf("the child moved back to todo stands %s at generation %d, want admitted at generation 2", reentered.Phase, reentered.Generation)
 	}
-	r.startFirstPhase(child)
 	r.run(r.startRow(child, claim.RoleArchitect), 0, architect)
+	r.startFirstPhase(child)
 	r.run(r.startRow(child, claim.RolePlanner), 0, planner)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
@@ -617,6 +610,8 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	rig.reportDesign(doorChild)
+	rig.drain()
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 
@@ -627,15 +622,16 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
 	child := readIssue(t, rig.pool, doorChild)
 	readmitted := child.Readmitted()
-	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Planning {
-		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v, want planning at generation 2 under its re-admission",
-			child.Phase, child.Generation, readmitted)
+	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Admitted || child.WorkStart != nil {
+		t.Fatalf("the child moved back to todo stands %+v, want admitted with a fresh design owed at generation 2 under its re-admission", child)
 	}
 	rig.drain()
 	running := architect.Claim()
 	if !supervise.SaidReady(running.State) || running.Locator == nil {
 		t.Fatalf("the child's architect after the re-admission's start is %s over %+v, want it still running its process", running.State, running.Locator)
 	}
+	rig.reportDesign(doorChild)
+	rig.drain()
 
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})

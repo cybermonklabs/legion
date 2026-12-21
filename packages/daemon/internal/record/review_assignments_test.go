@@ -79,12 +79,10 @@ func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
 		}},
 		{name: "the clear of the issue's generation", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{name: "the clear of the tree's generation", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

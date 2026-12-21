@@ -34,13 +34,6 @@
       "linked": false
     }
   ],
-  "gatedSteps": [
-    {
-      "step": "spec",
-      "approvedVersion": null,
-      "status": "unregistered"
-    }
-  ],
   "slot": {
     "index": 0,
     "admittedAt": "2126-11-22T08:00:00Z",

@@ -350,7 +350,7 @@ func TestArchitectSweepSendRederivesTheTaskAtTheEntryTheRowNames(t *testing.T) {
 				if sent := renderedResume(t, pool, entryIssue, *start.Awaiting); !strings.Contains(sent, "ask-q") {
 					t.Fatalf("the start the sweep sends, rendered as its send renders it, = %q; it does not name the ask the person answered", sent)
 				}
-			} else if want := ArchitectStartTask(ArchitectStart{Root: root, Gate: record.TreeGate{Steps: engine.GatedSteps()}}); start.Task != want ||
+			} else if want := ArchitectStartTask(ArchitectStart{Root: root, RequiresApproval: len(engine.GatedSteps()) != 0}); start.Task != want ||
 				start.Awaiting != nil {
 				t.Fatalf("the start the sweep sends for a row whose task is %q and that keeps no wait = task %q answering %+v; want %q and no wait",
 					tc.stored, start.Task, start.Awaiting, want)

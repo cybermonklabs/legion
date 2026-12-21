@@ -129,7 +129,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 			t.Fatalf("read the claims: %v", err)
 		}
 		state, err := projection.Project(context.Background(), projection.Inputs{
-			Tx: tx, Store: record.NewStore(), Project: acmeProject, Steps: steps, Claims: claims,
+			Tx: tx, Store: record.NewStore(), Project: acmeProject, Claims: claims,
 			HolderClaims: record.HolderClaimsOf(claims), Now: fixedNow, Cap: slotCap,
 		})
 		if err != nil {
@@ -213,7 +213,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 		{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
 		{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
 	}, Held: []record.HeldIssue{
-		{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
+		{Issue: "LEGION-209", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-300"}},
 	}}
 	if !reflect.DeepEqual(notice, want) {
 		t.Fatalf("the tick notice = %#v, want %#v: the tick's lists and no slots reading", notice, want)

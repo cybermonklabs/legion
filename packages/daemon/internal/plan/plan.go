@@ -160,7 +160,8 @@ type Task struct {
 	// the plan document is its one source, read again at the version in force before a later
 	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
 	// (sameParent), so a running task's parent does not change.
-	ParentRef string
+	ParentRef    string
+	Requirements []RequirementRef
 	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
 	// information, not a stored execution handle. Supported refuses it until selection is built.
 	IssueRef string

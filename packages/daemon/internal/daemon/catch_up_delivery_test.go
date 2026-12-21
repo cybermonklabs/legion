@@ -23,9 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// catchUpDelivery is a root architect's catch-up between its queueing and its delivery: the
-// notice tree of LEGION-1, its architect working, and the runner that delivers the row, which
-// states the design gate the shipped deployment gates (the single step spec).
+// catchUpDelivery runs a queued catch-up through the root architect's delivery path.
 type catchUpDelivery struct {
 	pool      *store.Pool
 	records   record.Store
@@ -58,14 +56,6 @@ func (d *catchUpDelivery) write(t *testing.T, what string, write func(ctx contex
 	}
 }
 
-// putSpecGate registers LEGION-1's spec step on artifact at version, as register_gate records it.
-func (d *catchUpDelivery) putSpecGate(t *testing.T, artifact string, version int) {
-	t.Helper()
-	d.write(t, "register the spec gate", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: artifact, LatestVersion: version})
-	})
-}
-
 // deliver leases the one queued catch-up of LEGION-1 and runs it as a lane does, returning the
 // payload the row holds and every notice the run published.
 func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice) {
@@ -81,44 +71,37 @@ func (d *catchUpDelivery) deliver(t *testing.T) (record.Notice, []record.Notice)
 	return queued, published
 }
 
-// The replay of dispatch://INFRA-2819. A catch-up was composed when the architect's claim was ready
-// and delivered from the outbox later; meanwhile the architect registered its design gate again, so
-// the delivered payload reported the gate at version 7 while read_record, five seconds on,
-// reported version 8, registered about fifteen minutes before. The delivery composes the tree
-// again inside its own read (readNoticeTree, workflow.TreeCatchUp), so the catch-up reports the
-// registration it was delivered after: the document and its version, whether the step had a
-// registration when the row was queued or none.
-func TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDeliveredAfter(t *testing.T) {
+func TestACatchUpDeliveredFromALegacyRowOmitsGateState(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		before func(*testing.T, *catchUpDelivery)
-		queued record.CatchUpGate
-	}{
-		{name: "registered at a later version", before: func(t *testing.T, d *catchUpDelivery) { d.putSpecGate(t, "artifact-spec", 7) },
-			queued: record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-spec", Version: 7}},
-		{name: "registered for the first time", before: func(*testing.T, *catchUpDelivery) {},
-			queued: record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Unregistered: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := newCatchUpDelivery(t)
-			tc.before(t, d)
-			keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-			d.putSpecGate(t, "artifact-spec", 8)
+	d := newCatchUpDelivery(t)
+	const root = "LEGION-1"
+	oldGates := []record.CatchUpGate{
+		{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-spec", Version: 7, Approved: 7, Open: true},
+	}
+	legacy := record.Notice{Kind: "catch-up", Role: "architect", Reason: "legacy queue-time reason",
+		CatchUp: &record.CatchUp{Generation: 1, Launch: 1, CatchUpTree: record.CatchUpTree{
+			HandedOver: true, Carried: true, Gates: oldGates, Issues: []record.CatchUpIssue{},
+		}}}
+	enqueueOutbox(t, d.pool, d.records, mustOutboxRow(t, root, legacy, d.now))
+	d.write(t, "seed a frozen gate with a later draft", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.PutGate(ctx, tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
+			ArtifactID: "artifact-spec", LatestVersion: 8, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 1}})
+	})
 
-			queued, published := d.deliver(t)
-			if !reflect.DeepEqual(queued.CatchUp.Gates, []record.CatchUpGate{tc.queued}) {
-				t.Fatalf("the queued catch-up states the gates %+v, want %+v: the row holds the record of its queueing", queued.CatchUp.Gates, tc.queued)
-			}
-			if len(published) != 1 {
-				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
-			}
-			want := record.CatchUpGate{Step: record.DesignStepSpec, Gated: true, Artifact: "artifact-spec", Version: 8}
-			if got := published[0].CatchUp.Gates; !reflect.DeepEqual(got, []record.CatchUpGate{want}) {
-				t.Fatalf("the delivered catch-up states the gates %+v, want %+v: the architect is told the registration the "+
-					"record holds when the notice is delivered, not the one it held when the row was queued", got, want)
-			}
-		})
+	queued, published := d.deliver(t)
+	if !queued.CatchUp.Carried || !reflect.DeepEqual(queued.CatchUp.Gates, oldGates) {
+		t.Fatalf("legacy row lost the gate shape before delivery: %+v", queued.CatchUp)
+	}
+	if len(published) != 1 {
+		t.Fatalf("the delivery published %d notices, want one catch-up", len(published))
+	}
+	delivered := published[0]
+	if len(delivered.CatchUp.Gates) != 0 || delivered.CatchUp.Carried {
+		t.Fatalf("the delivered catch-up reports legacy gate status: %+v", delivered.CatchUp)
+	}
+	if !strings.Contains(delivered.Reason, `Previously approved primary document "artifact-spec", version 7.`) ||
+		strings.Contains(delivered.Reason, "version 8") || strings.Contains(delivered.Reason, legacy.Reason) {
+		t.Fatalf("the catch-up lost the exact previous approval or reported the draft: %q", delivered.Reason)
 	}
 }
 
@@ -189,13 +172,7 @@ func TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered(t *tes
 	}
 }
 
-// Whether a hand-over created the root at its generation (HandedOver) and whether its old root's
-// gate came with it (Carried) are the record's at the delivery, as the gates and the issues are:
-// they tell the architect whether its workers already run their phases and whether it registers a
-// spec of its own, so a catch-up that stated them as they stood at its queueing would send it to
-// decompose a tree that is already running, or to register a gate it carried. Each case moves one
-// of them in the record (handed_over_roots, which workflow.TreeCatchUp reads) between the queueing
-// and the delivery, at the root's own generation, so that nothing supersedes the row.
+// Delivery restates the hand-over that stands in the current generation, not the old gate carry.
 func TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -206,10 +183,10 @@ func TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered(t *testing.T) 
 		{name: "the root is handed over after the queueing",
 			after:  &record.HandedOverRoot{Issue: "LEGION-1", Generation: 1},
 			queued: record.CatchUpTree{}, delivered: record.CatchUpTree{HandedOver: true}},
-		{name: "the handed-over root's gate is carried after the queueing",
+		{name: "the handed-over root's old gate carry does not change the notice",
 			before: &record.HandedOverRoot{Issue: "LEGION-1", Generation: 1},
 			after:  &record.HandedOverRoot{Issue: "LEGION-1", Generation: 1, GateCarried: true},
-			queued: record.CatchUpTree{HandedOver: true}, delivered: record.CatchUpTree{HandedOver: true, Carried: true}},
+			queued: record.CatchUpTree{HandedOver: true}, delivered: record.CatchUpTree{HandedOver: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newCatchUpDelivery(t)
@@ -315,22 +292,33 @@ func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *te
 // with no approval, which names the request.
 func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed(t *testing.T) {
 	t.Parallel()
-	for _, approve := range []bool{true, false} {
-		t.Run(fmt.Sprintf("approved before the delivery: %v", approve), func(t *testing.T) {
+	for _, source := range []string{"none", "legacy gate", "current approval"} {
+		t.Run(source, func(t *testing.T) {
 			d := newCatchUpDelivery(t)
 			ref := "dispatch://LEGION-1/spec"
 			requested := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
-			d.putSpecGate(t, "artifact-1", 3)
+			d.write(t, "record the earlier-release document", func(ctx context.Context, tx pgx.Tx) error {
+				return d.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec,
+					ArtifactID: "artifact-1", LatestVersion: 3})
+			})
 			d.write(t, "keep the person's changes request", func(ctx context.Context, tx pgx.Tx) error {
 				return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: ref,
-					Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: requested, Seq: 10})
+					Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: requested, Seq: 10,
+					Artifact: "artifact-1", Version: 3})
 			})
 			keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-			if approve {
+			approval := record.EventMark{Seq: 12, At: requested.Add(time.Hour)}
+			switch source {
+			case "legacy gate":
 				version := 3
-				d.write(t, "approve version 3", func(ctx context.Context, tx pgx.Tx) error {
+				d.write(t, "record the legacy approval", func(ctx context.Context, tx pgx.Tx) error {
 					return d.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-						LatestVersion: 3, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: 12, At: requested.Add(time.Hour)}})
+						LatestVersion: version, ApprovedVersion: &version, ApprovedMark: approval})
+				})
+			case "current approval":
+				d.write(t, "record the current approval", func(ctx context.Context, tx pgx.Tx) error {
+					_, err := d.records.RecordDesignApproval(ctx, tx, "LEGION-1", "artifact-1", record.DesignStepSpec, 3, approval)
+					return err
 				})
 			}
 			queued, published := d.deliver(t)
@@ -341,9 +329,8 @@ func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowe
 				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 			}
 			delivered := published[0].CatchUp
-			if names := strings.Contains(delivered.Decided, ref); names == approve {
-				t.Fatalf("the delivered catch-up names %q, want the changes request named only while no approval followed it (approved: %v)",
-					delivered.Decided, approve)
+			if want := source == "none"; strings.Contains(delivered.Decided, ref) != want {
+				t.Fatalf("the delivered catch-up names %q, want the changes request named: %t", delivered.Decided, want)
 			}
 			if !reflect.DeepEqual(delivered.Kept, queued.CatchUp.Kept) {
 				t.Fatalf("the delivered catch-up keeps %+v, want what its row claimed, %+v, for the settling", delivered.Kept, queued.CatchUp.Kept)
@@ -355,157 +342,52 @@ func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowe
 	}
 }
 
-// fillWindowSentence is what a catch-up names the kept approval (7, 8) with, fillWindowAsk the
-// person's decision the catch-up of a fill window (fillWindow) names beside it.
 const (
-	fillWindowSentence = "A person approved version 7 of the primary document"
-	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
+	keptReceiptSentence = "A person approved version 7 of the primary document"
+	keptReceiptAsk      = "dispatch://LEGION-1/ask/ask-named"
 )
 
-// fillWindowAsks is the version the queued approval task asks the architect to address.
-func fillWindowAsks(version int) string {
-	return fmt.Sprintf("version %d", version)
-}
-
-// fillWindow is a catch-up of LEGION-1 that waits for its delivery in a fill window. It is queued
-// before the new generation registers the step, so it names the pair (7, 8) beside a person's
-// decision and claims both rows. The step then registers in hash mode on the person's approval of
-// 7, which Dispatch reports current for version 8, and is told open; version 9 is written and owes
-// its digest, which leaves the step told open while its gate reads closed. There the told standing
-// alone withholds the approval (workflow.KeptApprovalWithheld). gate is the spec gate as last
-// written.
-type fillWindow struct {
-	*catchUpDelivery
-	pair record.KeptApproval
-	gate record.DesignGate
-}
-
-func newFillWindow(t *testing.T) *fillWindow {
+func keptReceiptCatchUp(t *testing.T) (*catchUpDelivery, record.KeptApproval) {
 	t.Helper()
-	ctx := context.Background()
-	w := &fillWindow{catchUpDelivery: newCatchUpDelivery(t),
-		pair: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}}
-	w.write(t, "keep the re-admission's approval", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", w.pair)
+	d := newCatchUpDelivery(t)
+	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}
+	d.write(t, "keep the re-admission's approval", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", pair)
 	})
-	keepDecision(t, w.pool, w.records, "LEGION-1", fillWindowAsk, time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
-	keptCatchUp(t, w.pool, w.records, "LEGION-1", 1, w.now)
-	if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); !kept || row.claimedBy == 0 {
-		t.Fatalf("the kept approval after the queueing = %+v (kept %t), want its row claimed by the catch-up", row, kept)
+	keepDecision(t, d.pool, d.records, "LEGION-1", keptReceiptAsk, time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
+	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || row.claimedBy == 0 {
+		t.Fatalf("the queued catch-up did not claim the approval: %+v (kept %t)", row, kept)
 	}
-	// The step registers: Dispatch reports the approval of 7 current for version 8. No digest is
-	// owed, so the write rule tells the step what the gate reads, open.
-	w.gate = record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: w.pair.Artifact, LatestVersion: 8,
-		ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 7}, Verdict: &record.GateVerdict{Version: 8, Current: true}}
-	w.gate.ToldOpen = record.ToldOpenAfter(false, w.gate)
-	if open, err := w.put(ctx, w.gate); err != nil || !record.GateOpen(open) || !record.ToldStanding(open) {
-		t.Fatalf("the gate after the registration = %#v (%v), want it open on the approval of 7, and told open", open, err)
-	}
-	// Version 9 is written and owes its digest, which leaves the standing told as it was.
-	told := record.ToldStanding(w.gate)
-	w.gate.LatestVersion = 9
-	w.gate.ToldOpen = record.ToldOpenAfter(told, w.gate)
-	if window, err := w.put(ctx, w.gate); err != nil || record.GateOpen(window) || !record.ToldStanding(window) || !record.DigestOwed(window) {
-		t.Fatalf("the gate after version 9 = %#v (%v), want it closed and told open while version 9 owes its digest", window, err)
-	}
-	return w
-}
-
-// put writes LEGION-1's spec gate, and returns it as the record holds it.
-func (w *fillWindow) put(ctx context.Context, gate record.DesignGate) (record.DesignGate, error) {
-	var gates map[record.DesignStep]record.DesignGate
-	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := w.records.PutGate(ctx, tx, gate); err != nil {
-			return err
-		}
-		var err error
-		gates, err = w.records.GatesOf(ctx, tx, gate.Issue)
-		return err
+	d.write(t, "import the legacy approval and its unsettled draft", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec,
+			ArtifactID: pair.Artifact, LatestVersion: 9, ApprovedVersion: new(7), ApprovedMark: record.EventMark{Seq: 7},
+			Verdict: &record.GateVerdict{Version: 8, Current: true}, ToldOpen: new(true)})
 	})
-	return gates[record.DesignStepSpec], err
+	return d, pair
 }
 
-// digest writes the digest of version 9, which reports the approval of 7 not current: version 9
-// owes no digest then, so the write rule tells the step what the gate reads, closed. It answers an
-// error rather than failing the test, so that it can be the operation a publish runs
-// (hookPublisher.hook).
-func (w *fillWindow) digest(ctx context.Context) error {
-	told := record.ToldStanding(w.gate)
-	w.gate.Verdict = &record.GateVerdict{Version: 9, Current: false}
-	w.gate.ToldOpen = record.ToldOpenAfter(told, w.gate)
-	closed, err := w.put(ctx, w.gate)
-	if err != nil {
-		return fmt.Errorf("write the digest of version 9: %w", err)
-	}
-	if record.GateOpen(closed) || record.ToldStanding(closed) || record.DigestOwed(closed) {
-		return fmt.Errorf("the gate after the digest of version 9 = %#v, want it closed and told closed", closed)
-	}
-	return nil
-}
-
-// keptUnclaimed fails the test unless the decision the catch-up named is forgotten and the kept
-// approval's row stands as the pair (7, 8), claimed and held by nothing, after the settle; why says
-// why the row stands.
-func (w *fillWindow) keptUnclaimed(t *testing.T, why string) {
-	t.Helper()
-	if left := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(left) != 0 {
-		t.Fatalf("kept after the publish = %s, want nothing: the publish forgets the decision its text named", keptRefs(left))
-	}
-	want := keptApprovalRow{approved: w.pair.Approved, latest: w.pair.Latest}
-	if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); !kept || row != want {
-		t.Fatalf("the kept approval after the settle = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: %s",
-			row, kept, want, why)
-	}
-}
-
-// A catch-up that claimed the kept approval and is delivered in a fill window does not name it,
-// and its row stays kept. The catch-up is queued before the new generation registers the step, so
-// it names the pair (7, 8) beside a person's decision and claims both rows. The step then
-// registers in hash mode on the person's approval of 7, which Dispatch reports current for version
-// 8, and is told open; version 9 is written and owes its digest, which leaves the step told open
-// while its gate reads closed (fillWindow). There the told standing alone withholds the approval
-// (workflow.KeptApprovalWithheld): the delivery writes Decided again without the sentence, and
-// Kept stays the row's. The settle forgets the decision the text named and leaves the approval's
-// row standing, claimed and held by nothing (settleTold). The digest of version 9 then reports
-// the approval not current and the step is told closed, and the next catch-up names the pair at
-// version 9.
-func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T) {
+func TestACatchUpDeliversAndSettlesAKeptApprovalDespiteTheLegacyStanding(t *testing.T) {
 	t.Parallel()
-	w := newFillWindow(t)
-
-	queued, published := w.deliver(t)
-	if queued.CatchUp.Kept == nil || queued.CatchUp.Kept.KeptApproval != w.pair ||
-		!strings.Contains(queued.CatchUp.Decided, fillWindowSentence) || !strings.Contains(queued.CatchUp.Decided, fillWindowAsks(8)) {
-		t.Fatalf("the queued catch-up names %q (kept %+v), want it to ask approval of version 8 and to keep the pair %+v",
-			queued.CatchUp.Decided, queued.CatchUp.Kept, w.pair)
+	d, pair := keptReceiptCatchUp(t)
+	queued, published := d.deliver(t)
+	if queued.CatchUp.Kept == nil || queued.CatchUp.Kept.KeptApproval != pair {
+		t.Fatalf("the queued catch-up holds %+v, want the original receipt %+v", queued.CatchUp.Kept, pair)
 	}
+	mustName(t, "the queued catch-up", queued.CatchUp.Decided, keptReceiptSentence, "version 8", keptReceiptAsk)
 	if len(published) != 1 {
-		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+		t.Fatalf("the delivery published %d notices, want one catch-up", len(published))
 	}
 	delivered := published[0].CatchUp
-	mustNotName(t, "the catch-up delivered in the fill window", delivered.Decided, fillWindowSentence)
-	mustName(t, "the catch-up delivered in the fill window", delivered.Decided, fillWindowAsk)
+	mustName(t, "the delivered catch-up", delivered.Decided, keptReceiptSentence, "version 9", keptReceiptAsk)
 	if !reflect.DeepEqual(delivered.Kept, queued.CatchUp.Kept) {
 		t.Fatalf("the delivered catch-up keeps %+v, want what its row claimed, %+v", delivered.Kept, queued.CatchUp.Kept)
 	}
-	w.keptUnclaimed(t, "the text delivered did not name it")
-
-	if err := w.digest(context.Background()); err != nil {
-		t.Fatal(err)
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); kept {
+		t.Fatalf("the delivered approval was not settled: %+v", row)
 	}
-	keptCatchUp(t, w.pool, w.records, "LEGION-1", 2, w.now)
-	catchUps := catchUpRows(t, w.pool, "LEGION-1")
-	decoded, err := record.DecodeOutboxPayload(catchUps[len(catchUps)-1])
-	if err != nil {
-		t.Fatalf("decode the next catch-up: %v", err)
-	}
-	next := decoded.(record.Notice).CatchUp
-	if next.Launch != 2 {
-		t.Fatalf("the newest catch-up of LEGION-1 is of launch %d, want the one queued after the digest, of launch 2", next.Launch)
-	}
-	mustName(t, "the next catch-up", next.Decided, fillWindowSentence, fillWindowAsks(9))
-	if next.Kept == nil || next.Kept.KeptApproval != w.pair {
-		t.Fatalf("the next catch-up keeps %+v, want the pair as it was kept, %+v", next.Kept, w.pair)
+	if left := keptDecisions(t, d.pool, d.records, "LEGION-1"); len(left) != 0 {
+		t.Fatalf("the delivered ordinary decision was not settled: %v", keptRefs(left))
 	}
 }
 
@@ -556,84 +438,82 @@ func (l *forwardStore) read(key string) (record.Notice, bool) {
 	return notice, stored
 }
 
-// sent is every notice published to the listener, in order, repeats included.
-func (l *forwardStore) sent() []record.Notice {
+func (l *forwardStore) sent() ([]record.Notice, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.Clone(l.publishes)
+	return slices.Clone(l.publishes), len(l.stored)
 }
 
-// A catch-up whose first publish the listener stored, but whose answer the daemon lost, keeps the
-// kept approval that publish withheld, although the retry the daemon sees answered names it. The
-// catch-up is delivered in a fill window (fillWindow), so its text withholds the approval, and the
-// listener answers that publish with an error after it stored the forward: the row retries, and
-// nothing is told. Before the retry, the digest of version 9 reports the approval not current and
-// the step is told closed, so the retry writes Decided again naming the pair at version 9. The
-// listener answers that repeat of the key from the forward it stored, so the architect's session
-// holds only the first text, which withheld the approval. The delivery marked the key withheld
-// before that first publish (withheldKept), so the settle after the telling forgets the decision
-// and leaves the approval's row standing, claimed and held by nothing, for the next start or ready
-// to name (settleTold). A mark written with the telling would answer for the retry's text, which
-// named the approval, and the settle would forget its row untold.
-func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
+func TestACatchUpRetryPreservesAnApprovalOmittedByAnEarlierRelease(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	w := newFillWindow(t)
-	listener := &forwardStore{answers: []error{errors.New(`Post "http://listener/v1/publish": read: connection reset by peer`)}}
-	w.runner.notices = listener
+	ctx := t.Context()
+	d, pair := keptReceiptCatchUp(t)
+	lost := errors.New("the listener stored the forward but the reply was lost")
+	listener := &forwardStore{answers: []error{lost}}
+	d.runner.notices = listener
 
-	leased, queued := leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	key := queued.PublishKey(leased)
-	lost := w.runner.notice(ctx, leased, queued)
-	if lost == nil {
-		t.Fatal("the delivery whose answer was lost finished, want it to fail so that the row retries")
-	}
-	stored, held := listener.read(key)
-	if !held {
-		t.Fatalf("the listener stored no forward under %s", key)
-	}
-	mustNotName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowSentence)
-	mustName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowAsk)
-
-	// The lane retries the row whose run failed, and the digest of version 9 settles the step
-	// before the retry.
-	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
+	leased, queued := leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	older, markKey := queued.Published(leased.ID)
+	publishKey := queued.PublishKey(leased)
+	oldText := *older.CatchUp
+	oldText.Decided = keptReceiptAsk
+	older.CatchUp = &oldText
+	d.write(t, "import the earlier release's pre-publish receipt", func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := d.records.MarkProcessed(ctx, tx, record.KeptApprovalWithheldSource, markKey)
+		if err == nil && !fresh {
+			t.Fatal("the old publish already had a withholding receipt")
+		}
+		return err
 	})
-	if err := w.digest(ctx); err != nil {
-		t.Fatal(err)
+	if _, err := listener.Publish(ctx, "", "", older, publishKey); !errors.Is(err, lost) {
+		t.Fatalf("the old listener returned %v, want the lost reply", err)
 	}
-	leased, queued = leaseCatchUp(t, w.pool, w.records, "LEGION-1", w.now)
-	if err := w.runner.notice(ctx, leased, queued); err != nil {
+	d.write(t, "retry after the upgrade", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, lost.Error(), nil)
+	})
+	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)
+	if err := d.runner.notice(ctx, leased, queued); err != nil {
 		t.Fatalf("retry the catch-up: %v", err)
 	}
-	sent := listener.sent()
-	if len(sent) != 2 {
-		t.Fatalf("the listener was sent %d publishes, want the first and its retry", len(sent))
+	sent, forwarded := listener.sent()
+	if len(sent) != 2 || forwarded != 1 {
+		t.Fatalf("the listener received %d publishes and stored %d forwards, want two attempts at one forward", len(sent), forwarded)
 	}
-	mustName(t, "the retry the daemon saw answered", sent[1].CatchUp.Decided, fillWindowSentence, fillWindowAsks(9))
-	w.keptUnclaimed(t, "the forward the session holds withheld it")
+	mustName(t, "the retry", sent[1].CatchUp.Decided, keptReceiptSentence, "version 9", keptReceiptAsk)
+	stored, found := listener.read(publishKey)
+	if !found || stored.CatchUp.Decided != keptReceiptAsk {
+		t.Fatalf("the session received %+v, want the earlier forward that did not name the approval", stored.CatchUp)
+	}
+	want := keptApprovalRow{approved: pair.Approved, latest: pair.Latest}
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || row != want {
+		t.Fatalf("kept approval after retry = %+v (kept %t), want it still available: %+v", row, kept, want)
+	}
+	if left := keptDecisions(t, d.pool, d.records, "LEGION-1"); len(left) != 0 {
+		t.Fatalf("the ordinary decision from the earlier forward was not settled: %v", keptRefs(left))
+	}
 }
 
-// A catch-up whose owed digest settles while its publish is in flight keeps the kept approval its
-// text withheld. The catch-up is delivered in a fill window (fillWindow), so the attempt the daemon
-// sees answered read the gates before the settle and withholds the approval. During the publish,
-// the digest of version 9 reports the approval not current and the step is told closed, so the
-// gates as the settle finds them are those of an approval the text named. The delivery marked the
-// key withheld before the publish (withheldKept), and the settle reads that mark, not the gates:
-// it forgets the decision the text named and leaves the approval's row standing, claimed and held
-// by nothing (settleTold).
-func TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithheld(t *testing.T) {
+func TestACatchUpDoesNotSpendAReplacementApprovalKeptDuringPublish(t *testing.T) {
 	t.Parallel()
-	w := newFillWindow(t)
-	w.publisher.hook = func() error { return w.digest(context.Background()) }
-
-	_, published := w.deliver(t)
-	w.publisher.ranHook(t)
-	if len(published) != 1 {
-		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
+	d, pair := keptReceiptCatchUp(t)
+	replacement := pair
+	replacement.Approved, replacement.Latest = 8, 10
+	d.publisher.hook = func() error {
+		return store.Transact(t.Context(), d.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return d.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", replacement)
+		})
 	}
-	mustNotName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowSentence)
-	mustName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowAsk)
-	w.keptUnclaimed(t, "the text delivered, read before the digest, did not name it")
+	_, published := d.deliver(t)
+	d.publisher.ranHook(t)
+	if len(published) != 1 {
+		t.Fatalf("the delivery published %d notices, want one catch-up", len(published))
+	}
+	mustName(t, "the published catch-up", published[0].CatchUp.Decided, keptReceiptSentence, keptReceiptAsk)
+	want := keptApprovalRow{approved: replacement.Approved, latest: replacement.Latest}
+	if row, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || row != want {
+		t.Fatalf("kept approval after publishing the earlier receipt = %+v (kept %t), want %+v", row, kept, want)
+	}
+	if left := keptDecisions(t, d.pool, d.records, "LEGION-1"); len(left) != 0 {
+		t.Fatalf("the ordinary decision was not settled: %v", keptRefs(left))
+	}
 }

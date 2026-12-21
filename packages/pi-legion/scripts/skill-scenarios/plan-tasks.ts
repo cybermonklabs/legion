@@ -6,8 +6,7 @@
 import { z } from "zod";
 import { issueKey, nonEmpty } from "./record-values";
 
-/** One `plan_task` block of a stored text (`planTasks`): its id, the values of its `steps` and
- *  `parent` attributes as the parser decodes them, each null where the block names none, and its
+/** One `plan_task` block of a stored text (`planTasks`): its id, its decoded attributes and its
  *  body: the canonical markdown of each content block it holds, a block that holds no other block,
  *  in document order with a blank line between two, leaving out every block a nested `plan_task`
  *  holds. So the body holds neither its own opening or closing line and attributes, nor a
@@ -16,6 +15,8 @@ export const PlanTask = z.strictObject({
   id: z.string(),
   steps: z.string().nullable(),
   parent: z.string().nullable(),
+  serves: z.string().optional(),
+  owner: z.string().optional(),
   body: z.string(),
 });
 export type PlanTask = z.infer<typeof PlanTask>;
@@ -77,11 +78,15 @@ export function planTasks(blocks: readonly TextBlock[]): PlanTask[] {
       if (next === undefined || !holds(block, next)) body.push(block.markdown);
     }
     const attributes = new Map(task.attributes?.map((each) => [each.name, String(each.value)]));
+    const serves = attributes.get("serves");
+    const owner = attributes.get("owner");
     return [
       {
         id: task.id,
         steps: attributes.get("steps") ?? null,
         parent: attributes.get("parent") ?? null,
+        ...(serves === undefined ? {} : { serves }),
+        ...(owner === undefined ? {} : { owner }),
         body: body.join("\n\n"),
       },
     ];

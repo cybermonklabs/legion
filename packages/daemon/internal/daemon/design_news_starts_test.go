@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -181,7 +180,7 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
+				drafts, err = r.memberDrafts(tx, *root)
 				return err
 			})
 			want := workflow.NewsWaitsForTask
@@ -254,9 +253,9 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 	}
 	task, news := pendingNews(t, machine)
 	for _, want := range []string{
-		"A person approved a new version of the design of LEGION-600.",
+		"The approved design of LEGION-600 has a new version.",
 		"The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:",
-		"sign LEGION-601 off with `sign_off`",
+		"Accept only work that meets them.",
 	} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the root architect's task = %q, want it to say %q", task, want)
@@ -343,12 +342,13 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 
 	const accepting = "The approved design of LEGION-600 changed for LEGION-601, which you hold in accepting:"
 	task, news := pendingNews(t, own)
-	for _, want := range []string{accepting, "sign LEGION-601 off with `sign_off`"} {
+	for _, want := range []string{accepting, "Accept only work that meets them."} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("the task of %s's own architect = %q, want it to say %q", reconcileChild, task, want)
 		}
 	}
-	if strings.Contains(task, "A person approved a new version of the design of LEGION-600.") {
+	const summaryHeading = "Each issue of the tree of LEGION-600, with its phase and what it is told:"
+	if strings.Contains(task, summaryHeading) {
 		t.Fatalf("the task of %s's own architect = %q, want no summary of the tree: the summary is the root architect's", reconcileChild, task)
 	}
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
@@ -356,7 +356,7 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 	}
 
 	summary, carried := pendingNews(t, root)
-	if !strings.Contains(summary, "A person approved a new version of the design of LEGION-600.") {
+	if !strings.Contains(summary, summaryHeading) {
 		t.Fatalf("the root architect's task = %q, want its summary of the tree", summary)
 	}
 	if strings.Contains(summary, accepting) {

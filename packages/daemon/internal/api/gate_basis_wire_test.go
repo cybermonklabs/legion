@@ -66,6 +66,29 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 	}
 }
 
+func stateWithLegacyGatedSteps(t *testing.T) State {
+	t.Helper()
+	state := populatedState(t)
+	for key, issue := range state.Issues {
+		if issue.TreeRuns == nil {
+			continue
+		}
+		step := GatedStepView{Step: record.DesignStepSpec, Status: GatedStepUnregistered}
+		switch key {
+		case "LEGION-207":
+			step.Status = GatedStepOpenOnBasis
+			step.Basis = &GatedStepBasis{Issue: "LEGION-200", ArtifactID: "spec-200", Version: 5}
+		case "LEGION-214":
+			step.Status = GatedStepPendingOnBasis
+			step.Basis = &GatedStepBasis{Issue: "LEGION-200", ArtifactID: "spec-200", Version: 6, AskID: "ask-200"}
+		}
+		issue.DesignGate = &GateView{ArtifactID: "spec-" + key, CurrentVersion: 4}
+		issue.GatedSteps = []GatedStepView{step}
+		state.Issues[key] = issue
+	}
+	return state
+}
+
 // A plugin below gateBasisContract reads `gatedSteps[].status` with an enum of the four words
 // before it, and a strict one refuses the whole body for a key it does not name. So a caller
 // below it is served no `treeRuns` on any issue, and no `gatedSteps` on an issue any step of
@@ -81,7 +104,7 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 // basis, whether it states the contract or asks from a pod whose claims record it, which no pod
 // reading counts.
 func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
-	state := populatedState(t)
+	state := stateWithLegacyGatedSteps(t)
 	onBasis := map[string]GatedStepStatus{"LEGION-207": GatedStepOpenOnBasis, "LEGION-214": GatedStepPendingOnBasis}
 	const operator = "192.0.2.1:41000"
 
@@ -108,7 +131,7 @@ func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *
 					t.Errorf("%s is served gatedSteps = %v below %d, want them as the record says: %+v", key, carried, entryNumber(gateBasisContract), want)
 				}
 			}
-			for _, key := range []string{"pullRequest", "check"} {
+			for _, key := range []string{"pullRequest", "check", "designGate"} {
 				if value := behind["LEGION-207"][key]; value == nil {
 					t.Errorf("LEGION-207 is served no %s below %d, want every key of it beside the basis", key, entryNumber(gateBasisContract))
 				}

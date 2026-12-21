@@ -6,11 +6,9 @@
 // scripts/e2e/left-session-claims.sh builds this driver with `-tags e2e` and owns the nats-server it
 // runs against, which it names in LEGION_E2E_NATS_URL; the PostgreSQL is LEGION_TEST_PG_DSN's.
 //
-// Nothing of the release path is stood in for. The rig is the person-handover proofs'
-// (person_handover_scratch_dispatch_test.go), as register_gate_basis_live_test.go runs it: the real
-// Dispatch server this checkout builds, on a database of its own, publishing its events on that
-// broker, and the whole daemon (run, through startDaemonLogging) with dispatch_url at it, reading
-// those events. Dispatch judges a session's claim by that session's record in the Envoy registry,
+// The rig boots the daemon against a real Dispatch (person_handover_scratch_dispatch_test.go).
+// Dispatch publishes its own events on the run's broker and has a separate database.
+// Dispatch judges a session's claim by that session's record in the Envoy registry,
 // which it reads from the listener by id, and it refuses to judge one whose listener does not
 // answer (packages/envoy/internal/dispatch/api/issue_claim.go, fetchHolderLiveness and
 // claimBlockedBy). So the run also starts the Envoy listener this checkout builds, on the same
@@ -115,7 +113,7 @@ func TestLeftSessionClaimsLive(t *testing.T) {
 
 // newLeftSessionClaimsLive starts the listener on the script's broker, then Dispatch on that broker
 // with ENVOY_URL at the listener, and boots the daemon on the rig with a cap of three, one slot for
-// each step's root. The design gate is off so planning does not need a person's approval.
+// each step's root. The project requires no design approval.
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -367,19 +365,20 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
 	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	// The negative control runs this driver inside the older daemon's source tree.
-	if _, hasWorkStart := leftClaimsContractEntry("work-start"); hasWorkStart {
-		status, answer := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
-			"grantId": grant(), "designComplete": true, "summary": "Design complete.",
-			"report": `{"summary":"Use the issue plan."}`,
-		}, false)
-		if status != http.StatusOK {
-			t.Fatalf("the architect's design report for %s = %d; body %s", root.Key, status, answer)
+	// The comparison script overlays only this file onto the earlier build.
+	_, supportsWorkStart := leftClaimsContractEntry("work-start")
+	_, retiredRegistration := leftClaimsContractEntry("gate-registration-removed")
+	if supportsWorkStart || retiredRegistration {
+		if status, answer := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": grant(), "designComplete": true, "summary": "Design complete",
+			"report": `{"summary":"The issue is ready to start."}`,
+		}, false); status != http.StatusOK {
+			t.Fatalf("complete the design of %s = %d %s, want 200", root.Key, status, answer)
 		}
-	} else if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
+	} else if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": grant(), "issue": root.Key, "artifactId": root.PrimaryArtifactID, "version": 1,
 	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
+		t.Fatalf("register the design of %s on the earlier build = %d %s, want 200", root.Key, status, answer)
 	}
 	settled(t, r.d, "start the planning of "+root.Key, func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning

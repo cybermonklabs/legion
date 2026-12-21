@@ -42,6 +42,9 @@ func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
 		if err := r.records.PutPlan(r.ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
+		if err := citeNewsFixture(r.ctx, tx, child.Key, reconcileRoot); err != nil {
+			return err
+		}
 		_, err := seedIssueAt(r.ctx, tx, r.records, child, phase.Step)
 		return err
 	})

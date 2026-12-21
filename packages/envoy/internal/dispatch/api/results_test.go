@@ -628,6 +628,81 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 		"a result of a check whose words were restored", model.CommitAtBasis, false)
 }
 
+func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
+	t.Parallel()
+	const (
+		repo        = "acme/widgets"
+		branch      = "legion/work"
+		pullRequest = 7
+		checkID     = "receipt"
+		firstWords  = "The command exits successfully."
+		newWords    = "The command exits successfully and prints a receipt."
+	)
+	handler, database := resultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESV", repo, "Approve a check change")
+	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		`:::check{#`+checkID+` when="before_merge" branches="`+branch+`" surface="cli" run="go test ./..." negative_control="Break the command and watch the check fail."}`+
+			"\n"+firstWords+"\n:::\n")
+	document := verification.Artifact.ID
+	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
+	approveVersion(t, handler, document, "alice", 1)
+	writeHead(t, database, repo, pullRequest, headCommit, "open", issue.Key)
+
+	recorded := recordResult(t, handler, issue.Key, resultBody(checkID, "pass", headCommit, nil))
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("record the pass of Verification v1: status=%d body=%s", recorded.Code, recorded.Body.String())
+	}
+	original := decodeBody[recordedResult](t, recorded).Result
+	if original.ID == "" || original.CheckVersion != 1 || original.CheckSHA256 == "" {
+		t.Fatalf("recorded result = %+v, want a pass pinned to the check's first version", original)
+	}
+
+	assertStanding := func(stage, answer string, moved bool, counted []string) {
+		t.Run(stage, func(t *testing.T) {
+			read := readResults(t, handler, issue.Key)
+			check := checkOf(t, read, checkID)
+			stands := check.PassStands
+			if !slices.Equal(check.Branches, []string{branch}) || len(stands.Subjects) != 1 {
+				t.Fatalf("check branches = %v, subjects = %+v; want one subject on %s", check.Branches, stands.Subjects, branch)
+			}
+			subject := stands.Subjects[0]
+			if basis := subject.Basis; basis.Kind != model.CheckBasisPullRequest || basis.Commit != headCommit ||
+				basis.PullRequest == nil || *basis.PullRequest != pullRequest || basis.Merged {
+				t.Fatalf("basis = %+v, want open pull request %d at unchanged head %s", basis, pullRequest, headCommit)
+			}
+			if stands.Answer != answer || subject.Answer != answer || !slices.Equal(subject.Results, counted) {
+				t.Errorf("pass_stands = %q, head = %q (%s) from results %v; want %q at both from %v",
+					stands.Answer, subject.Answer, subject.Reason, subject.Results, answer, counted)
+			}
+			result := resultRead(t, read, checkID, original.ID)
+			if result.CheckVersion != 1 || result.CheckSHA256 != original.CheckSHA256 ||
+				result.Verdict != "pass" || result.CommitSHA != headCommit || result.Retracted != nil ||
+				result.CommitStands == nil || result.CommitStands.Answer != model.CommitAtBasis {
+				t.Errorf("result = %+v, want the original unretracted v1 pass still at the same head", result)
+			}
+			if result.CheckWordsMoved == nil {
+				t.Fatal("the result did not say whether the check's words moved")
+			}
+			if *result.CheckWordsMoved != moved {
+				t.Errorf("check_words_moved = %t, want %t", *result.CheckWordsMoved, moved)
+			}
+		})
+	}
+	assertStanding("approved-v1", model.PassStandsYes, false, []string{original.ID})
+
+	reviseDocument(t, handler, document, firstWords, newWords, 2)
+	if markdown := versionMarkdown(t, handler, document, 2); !strings.Contains(markdown, newWords) {
+		t.Fatalf("Verification v2 = %q, want the changed check %q", markdown, newWords)
+	}
+	if reviews := listReviews(t, handler, document); len(reviews) != 1 || reviews[0].Version != 1 || reviews[0].State != "approved" {
+		t.Fatalf("reviews after drafting Verification v2 = %+v, want only the approval of v1", reviews)
+	}
+	assertStanding("draft-v2", model.PassStandsYes, false, []string{original.ID})
+
+	approveVersion(t, handler, document, "alice", 2)
+	assertStanding("approved-v2", model.PassStandsNo, true, nil)
+}
+
 // resultRead is one result of one check as the read answered it.
 func resultRead(t *testing.T, read issueResults, blockID, resultID string) displaymodel.CheckResult {
 	t.Helper()

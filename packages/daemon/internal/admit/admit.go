@@ -443,11 +443,32 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		}
 	}
 	_, tick := fact.(intake.ControllerTick)
-	if err := op.endPass(ctx, tx, released, tick, block); err != nil {
+	if err := op.finishPass(ctx, tx, released, tick, block); err != nil {
 		return intake.Result{}, err
 	}
-	op.endFact(ctx)
 	return intake.Result{Refusal: refusal}, nil
+}
+
+type finalPass struct {
+	op          *operation
+	reads       *int
+	released    []string
+	tick, block bool
+}
+
+func (a *operation) finishPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
+	if debt, ok := ctx.Value(factDebtKey{a.Admission}).(*factDebt); ok {
+		// A member's return can clear MembersOwed before the workflow core writes its start.
+		// Publishing the line between those writes makes it look as if nothing will start it.
+		reads, _ := ctx.Value(factReadsKey{}).(*int)
+		debt.final = finalPass{op: a, reads: reads, released: released, tick: tick, block: block}
+		return nil
+	}
+	if err := a.endPass(ctx, tx, released, tick, block); err != nil {
+		return err
+	}
+	a.endFact(ctx)
+	return nil
 }
 
 // endPass ends each applied fact, boot reconciliation or repository recovery with its readers of
@@ -606,6 +627,15 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	}
 	if err := a.restoreSettledSlots(ctx, tx); err != nil {
 		return err
+	}
+	if debt, ok := ctx.Value(factDebtKey{a}).(*factDebt); ok && debt.final.op != nil {
+		pass := debt.final
+		debt.final = finalPass{}
+		finalCtx := context.WithValue(ctx, factReadsKey{}, pass.reads)
+		if err := pass.op.endPass(finalCtx, tx, pass.released, pass.tick, pass.block); err != nil {
+			return err
+		}
+		pass.op.endFact(finalCtx)
 	}
 	if err := a.oweSettledStarts(ctx, tx); err != nil {
 		return err
@@ -1190,9 +1220,7 @@ type tickReading struct {
 // It makes no read of the line of its own: it reads the pass's final judgement (final, endPass),
 // the one the admission block of the same pass is assembled from, and the candidates are the live
 // issues the daemon holds in the workflow, which record.HeldList takes out of them itself
-// (record.InWorkflow). The silent list is read from the same read's issues and line facts, as the
-// read took them before the judgement added to them, so its tree gates are the gates the blocked
-// list is judged from and nothing is read twice in this one transaction.
+// (record.InWorkflow). The silent list uses the same snapshot of the issue records.
 //
 // The slots reading beside the three lists is assembled from that same judgement of the line and
 // those same two lists (slotsReading), so the reading the controller is told and the lists it is
@@ -1211,7 +1239,7 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 	if err != nil {
 		return tickReading{}, err
 	}
-	silent, err := a.silentWorkers(ctx, tx, judged.issues, judged.facts)
+	silent, err := a.silentWorkers(ctx, tx, judged.issues)
 	if err != nil {
 		return tickReading{}, err
 	}
@@ -1347,8 +1375,8 @@ type phaseWorker struct {
 	step  record.RunningStep
 }
 
-func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
-	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
+func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue) (record.Issue, bool) {
+	if !record.AtWork(issue) || len(workflow.OpenStepsOf(issue)) == 0 {
 		return record.Issue{}, false
 	}
 	root, rooted := byKey[issue.Tree]
@@ -1412,7 +1440,7 @@ func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
 
 // phaseWorkers reads all candidates' open runs and claims in batches.
 func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
-	byKey map[string]record.Issue, facts record.LineFacts,
+	byKey map[string]record.Issue,
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -1422,7 +1450,7 @@ func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []re
 	var chosen []selected
 	var issues []string
 	for _, issue := range candidates {
-		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
+		if root, ok := phaseWorkerRoot(issue, byKey); ok {
 			chosen = append(chosen, selected{issue: issue, root: root})
 			issues = append(issues, issue.Key)
 		}
@@ -1510,12 +1538,12 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 //
 // The list is in issue order, and the steps of one issue in task id order, so that two ticks over
 // one record name the silent issues in one order, whatever order the live read answered in.
-func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
+func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue) ([]record.SilentIssue, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, issues, byKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1526,11 +1554,10 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	rowsOf := map[string][]record.PhaseRow{}
 	for _, held := range workers {
 		run := runs[held.token]
-		gate := facts.Gates[held.issue.Tree]
 		// The two rules never both hold: SilentPhaseWorker refuses the claim whose report
 		// names background work, and BackgroundStalledWorker is about that claim alone.
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
-		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
+		stepped := workflow.SilentPhaseWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerSilence, now)
+		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue
 		}
@@ -1665,10 +1692,9 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	if err != nil {
 		return nil, err
 	}
-	if err := op.endPass(ctx, tx, released, false, true); err != nil {
+	if err := op.finishPass(ctx, tx, released, false, true); err != nil {
 		return nil, err
 	}
-	op.endFact(ctx)
 	return refused, nil
 }
 
@@ -2219,7 +2245,7 @@ func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, 
 	if root == nil {
 		return true, nil
 	}
-	live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
+	live, err := record.TreeLive(ctx, a.store, tx, *root)
 	if err != nil {
 		return false, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
 	}
@@ -2331,7 +2357,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
-	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
 	// A member leaving another tree is suspended there and records the tree it left.
@@ -2341,7 +2366,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		}
 	}
 	if oldTree != stored.Key {
-		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
+		if err := a.leaveTree(ctx, tx, &stored); err != nil {
 			return err
 		}
 	}
@@ -2515,38 +2540,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err := a.engine.WritePlan(ctx, tx, stored); err != nil {
 			return fmt.Errorf("write the plan of re-admitted orphan %s: %w", stored.Key, err)
 		}
-		// Every root a hand-over created is recorded as one, so its architect's catch-up says it was
-		// handed over and decomposes nothing anew; it is marked as carrying a gate when its old root
-		// had one, and its architect then registers, on this issue's own document, each step the
-		// carry brought no row for. The carry takes every step's row, each keeping its own step, so a
-		// tree gated on several steps arrives approved on each of them as the old root was; only a
-		// step that rests on an ancestor's approval can arrive otherwise (carriedGate). A root
-		// reopened in its linger has its gate cleared with the generation, so a second close hands
-		// its children over with none: such a child keeps its phase and pull request, and its
-		// architect registers its spec as a fresh root's does, the gate every member of its tree
-		// starts behind.
-		//
-		// An old root that recorded no gate is the common case, and there the carry writes nothing:
-		// the orphan's own pairs stand as the hand-over left them, so neither the read of them nor
-		// the comparison against them is made. The carry writes no view fact either: the old root's
-		// (record.Issue.ViewOf) is what its own spec registration read of its own documents, and
-		// this issue's stands as it is until its own architect registers its spec.
-		//
-		// What the orphan's holders took of the approved design (record.DesignTold) stays with the
-		// gate it was taken from, as the copy does: the carry clears no generation, so its holder
-		// row stands as its last holder left it, at versions of the very documents the carried rows
-		// name. The phase the promotion starts again inherits it rather than taking a new baseline
-		// (workflow's Engine.enter), and is owed whatever the old root's gate approved since. Only
-		// the generation clear of a tree the orphan still belongs to takes the row away, with that
-		// tree's gate.
-		//
-		// The carried gate is the new tree's, and the new tree's architect starts from it: the carry
-		// takes its architect's baseline at the versions the carried rows stand approved at
-		// (record.Store.BaselineTold, which leaves a row already there as it stands), as a tree's
-		// first opening takes its own (workflow's putGateTold). Its architect never saw the versions
-		// the old root's gate approved before, so it is owed no summary of them, and is owed what a
-		// later approval of the carried documents changes (carryGateTo).
-		if err := a.carryGateTo(ctx, tx, stored, gates); err != nil {
+		// Preserve the hand-over itself, not the old tree's approval of its own documents.
+		if err := a.recordHandedOver(ctx, tx, stored); err != nil {
 			return err
 		}
 		if carriedWait != nil {
@@ -2590,75 +2585,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			return err
 		}
 	}
-	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
-		return err
-	}
-	// A root set back to todo is a new generation of the whole tree, so the old generation's pull
-	// request, gate and handoffs go for every issue of it, not only the root's. The root's record
-	// holds its next generation already, so the clear is told the one it leaves, oldGeneration.
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
-}
-
-// carriedGate is gate, a step of the old root's gate, as the carry writes it onto key, the orphan
-// that becomes a root of its own, or nil where the carry brings no row for that step
-// (dispatch://INFRA-3320, R2 and R8):
-//
-//   - A step an ancestor's approval opened (record.DesignGate.OnBasis) arrives with its basis, the
-//     person's approval it keeps apart, and the ancestor it rests on, so key reads the step as open
-//     on that basis, and the ancestor's sign-off waits for key as it waited for the old root. A
-//     basis is only on an ancestor that is not accepted (R1), so where the ancestor is done or
-//     accepted (record.BasisAcceptance), no row comes: key's catch-up reports the step
-//     unregistered, and its architect registers key's own document for it.
-//   - A step that waits on an ancestor's open approval request (PendingOnBasis) arrives closed and
-//     registered on the old root's document with no basis (record.EndPendingBasis): the wait was
-//     the old root's registration on one request, and key's architect registers again.
-//   - Every other step arrives as the old root held it, open on a person's approval or closed.
-//
-// key rests on each ancestor the old root rested on from then on (record.DesignGate.RestsOn): the
-// old root rests on every ancestor a basis opened the step on until its generation ends, open or
-// closed later, and so does the step it carries, but only on each that is neither done nor
-// accepted. A rest on an ancestor that is either does not come with the step, which still comes
-// as above.
-//
-// Each step that comes keeps Dispatch's verdict as the old root's row held it (Verdict and
-// ApprovedDigest, dispatch://INFRA-6065 R5) and the standing the daemon last told of it
-// (ToldOpen), so key reads it open or closed, and tells it, by the rule the old root's row read.
-// It is marked a copy (record.DesignGate.Carried): its document is the old root's, whose facts
-// arrive keyed by that root and reach the copy only where they open it (workflow's copyTakes), and
-// the outbox reads no Dispatch for it before a start.
-func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate record.DesignGate) (*record.DesignGate, error) {
-	gate.Issue, gate.Carried = key, true
-	standing := ""
-	if gate.OnBasis() {
-		standing = gate.Basis.Issue
-		accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, standing)
-		if err != nil {
-			return nil, err
-		}
-		if accepted != "" {
-			a.log.Info("admission carry: no row for a step whose basis is on an accepted ancestor", "issue", key,
-				"step", gate.Step.OrSpec(), "ancestor", standing, "accepted", accepted)
-			return nil, nil
-		}
-	}
-	gate = record.EndPendingBasis(gate)
-	var rests []string
-	for _, ancestor := range gate.RestsOn {
-		if ancestor != standing {
-			accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, ancestor)
-			if err != nil {
-				return nil, err
-			}
-			if accepted != "" {
-				a.log.Info("admission carry: no rest on an accepted ancestor", "issue", key, "step", gate.Step.OrSpec(),
-					"ancestor", ancestor, "accepted", accepted)
-				continue
-			}
-		}
-		rests = append(rests, ancestor)
-	}
-	gate.RestsOn = rests
-	return &gate, nil
 }
 
 // releaseTreeSlots frees every slot an issue of tree holds and clears the mark of a release for a
@@ -2704,67 +2631,6 @@ func (a *Admission) releaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string
 	}
 	a.logPassMoves(ctx, &moves)
 	return nil
-}
-
-// keepStaleApproval keeps, for the architect start of the root key re-admission is clearing, the
-// person's approval a gate of its holds that no longer stands for the version its document has
-// since moved to: the new generation's architect registers each step again on a cleared gate, and
-// its start task (workflow.Engine.ParkedDecisionTask) tells it to request approval of the latest
-// version. One approval is kept, read from the first required step that holds such an approval,
-// because readmitted_approvals keeps one row for each root; it carries that step, so the task
-// names the document the person reviewed rather than the spec of every deployment. The required
-// steps are the ones the root's tree is gated on (record.TreeSteps), so a Verification document
-// its architect registered as criteria beside a deployment that gates spec and not criteria is
-// read after the spec, as every other rule of the gate reads it.
-//
-// Whether the approval stands is the gate's own rule (record.GateOpen, dispatch://INFRA-6065 R5),
-// not a comparison of version numbers: with a Dispatch that gives its verdict on the document, an
-// approval of an earlier version that Dispatch reports current for the latest version stands, and
-// nothing is kept for it; one Dispatch reports not current is kept, and so is one whose newer
-// version still owes its digest, since the gate reads closed then (a "request approval" line the
-// digest's opening corrects). Only an approval of a version below the latest is ever kept, which
-// is readmitted_approvals' check: an approval of the latest version that does not stand gives no
-// earlier version to name.
-//
-// The approval read is the person's own (record.DesignGate.ApprovedByPerson), never the version
-// an ancestor's approval opened the step at (dispatch://INFRA-3320, R2 and R3): a step that stands
-// open on a basis at its latest version keeps the person's approval of an earlier version apart,
-// and that is the approval kept, so the re-admission neither loses it nor names the basis as a
-// person's approval. So the rule reads the step as it stands on that approval, with the basis
-// closed (record.CloseBasis), where the row's verdict is the one on the root's own document.
-//
-// Where the deployment gates no step, which asks no person, nothing is kept and any pair an
-// earlier re-admission kept is dropped: no start names one there, so no delivery would forget
-// it. Otherwise a root whose required steps hold no stale approval drops an earlier pair, which
-// its gates have since outgrown; a root with a required step it holds no gate for (an earlier
-// re-admission cleared it and nothing has registered since) keeps the earlier pair, which no
-// start has delivered yet.
-func (a *Admission) keepStaleApproval(ctx context.Context, tx pgx.Tx, key string) error {
-	steps := a.engine.GatedSteps()
-	if len(steps) == 0 {
-		return a.store.DropReadmittedApproval(ctx, tx, key)
-	}
-	gates, err := a.store.GatesOf(ctx, tx, key)
-	if err != nil {
-		return fmt.Errorf("read the gate of re-admitted %s: %w", key, err)
-	}
-	unregistered := false
-	for _, step := range record.TreeSteps(steps, gates) {
-		gate, ok := gates[step]
-		if !ok {
-			unregistered = true
-			continue
-		}
-		if approved := gate.ApprovedByPerson(); approved != nil && approved.Version < gate.LatestVersion &&
-			!record.GateOpen(record.CloseBasis(gate)) {
-			return a.store.KeepReadmittedApproval(ctx, tx, key, record.KeptApproval{
-				Step: step, Artifact: gate.ArtifactID, Approved: approved.Version, Latest: gate.LatestVersion})
-		}
-	}
-	if unregistered {
-		return nil
-	}
-	return a.store.DropReadmittedApproval(ctx, tx, key)
 }
 
 // releaseSlots releases the slot of every issue of this project that no longer needs one
@@ -3464,12 +3330,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		judgement = a.judged(read, rows, facts, line, dropped)
 	}
-	// A re-admitted tree that runs before its root's promotion from the waiting line — its architect
-	// registered a design a person had already approved, so the gate opened and the root stopped
-	// being a queued root — will see no promotion, and so no return of its members from one. They
-	// come back here instead, after the releases, so that a root the releases took out of the
-	// workflow is not read as running, and before the line is promoted, so that a member's owed
-	// start stands in this pass's own line (returnMembersOfRunningTrees, dispatch://INFRA-5471).
+	// A re-admitted root whose owner already completed the design may leave the queue before
+	// promotion. Return its members before judging their places in the line.
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
 		return 0, released, err
@@ -3559,6 +3421,22 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		// waits.
 		waits.stop(judgement.line[facts.RankRanked:])
 	}
+	var memberTrees map[string]struct{}
+	canExposeWork := func(root record.Issue) bool {
+		if root.WorkStart != nil && (root.Phase == phase.Admitted || root.Phase == phase.AwaitingPerson) {
+			return true
+		}
+		if memberTrees == nil {
+			memberTrees = make(map[string]struct{})
+			for _, issue := range issues {
+				if issue.Key != issue.Tree {
+					memberTrees[issue.Tree] = struct{}{}
+				}
+			}
+		}
+		_, hasMembers := memberTrees[root.Key]
+		return hasMembers
+	}
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
 		// each grant below: the holders below P0 and the P0 holders, which the pass's rule reads
@@ -3567,7 +3445,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		// counts them all under one that starts none there.
 		rule := facts.Rule.OrMain()
 		held := record.HoldersOf(issues, slots)
-		stopped, opened, resumed := false, false, false
+		stopped, rebuild := false, false
 		moves.round()
 		for at, candidate := range line {
 			issue := candidate.Issue
@@ -3757,7 +3635,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// the line offers from the record this grant leaves, the mark cleared, which is
 				// why this round is read again below (record.Waiting).
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose wait ended", "issue", issue.Key, "phase", issue.Phase)
-				resumed = true
+				rebuild = true
 			case record.LineAnswered:
 				awaiting := issue.Awaiting
 				// An answered root keeps the status it ran with, so its resume writes none,
@@ -3785,7 +3663,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
 					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				rebuild = rebuild || canExposeWork(issue)
 			case record.LineQueuedRoot:
 				// LineQueuedRoot is the QueuedRoot judgement. k12's exemption is read here whole,
 				// before the write below clears the hand-over mark it reads: a root handed over
@@ -3875,7 +3753,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
 					return admitted, released, err
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				rebuild = rebuild || canExposeWork(issue)
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -3883,16 +3761,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		// A resume, or a tree opened above whose design gate already stands open, releases
-		// members of its own tree that stood at admitted on the snapshot this round read and
-		// would otherwise wait a whole fact for their first phase. An issue whose wait ended
-		// and took its row back is read again for the same reason and with the same reach: the
-		// row is all its own promotion gave it, and what its record needs next — the first
-		// phase of an issue standing at admitted — is the line's to offer, from the record the
-		// grant leaves. The records are read again and the line rebuilt so they are promoted in
-		// this pass; a pass a hold stopped goes no further, since the hold is the answer for
-		// everything behind it too.
-		if stopped || (!opened && !resumed) {
+		// A resumed or promoted tree can offer members that the previous snapshot held back.
+		// A slot returned after an issue wait can likewise release that issue's first phase.
+		if stopped || !rebuild {
 			break
 		}
 		if read, err = a.readPass(ctx, tx); err != nil {
@@ -3916,12 +3787,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.resumeSlottedWorkers(ctx, tx, issues, slots, facts, floor); err != nil {
 		return admitted, released, err
 	}
-	// A step leaving gates.design needs nothing here. A root left at admitted by a step that has
-	// gone is an issue whose first phase the waiting line offers a slot to on this very pass
-	// (record.Waiting, LineFirstPhase), because the line reads the gate's whole step list on
-	// every pass rather than waiting for a fact about it. The other half that once needed a pass
-	// of its own — a merger's READY the dropped step refused — went with READY: the merger merges
-	// the head it read and no gate refuses a completion (dispatch://INFRA-714 R2).
 	return admitted, released, nil
 }
 
@@ -3947,7 +3812,7 @@ func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []re
 // held words, the grant and the repair all answer under the one rule the engine runs, and none of
 // them reads the daemon's own in its place.
 func (a *Admission) lineFacts(ctx context.Context, tx pgx.Tx, issues []record.Issue) (record.LineFacts, error) {
-	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.GatedSteps(), a.engine.SlotRule())
+	return record.ReadLineFactsUnder(ctx, tx, a.store, a.project, issues, a.engine.SlotRule())
 }
 
 // slotFor says whether promoting this candidate must take one of the cap's slots for it: it
@@ -4536,11 +4401,8 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	return a.store.ClearMembersOwed(ctx, tx, root.Key)
 }
 
-// returnsMembersThisPass says whether the pass's member return reads root's mark as a return it
-// owes and may run: the mark is on a root whose tree runs, its design gate has opened and nothing
-// holds it (heldKeys). Whether the return starts the members is startsMembersThisPass's.
 func returnsMembersThisPass(root record.Issue, facts record.LineFacts, held func(string) bool) bool {
-	return record.MembersReturnOwed(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) && !held(root.Key)
+	return record.MembersReturnOwed(root, facts.Lifecycles[root.Key]) && !held(root.Key)
 }
 
 // startsMembersThisPass is the one reading of whether this pass's member return starts root's
@@ -4565,14 +4427,8 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 	return slotted
 }
 
-// returnMembersOfRunningTrees brings back the members of each re-admitted tree that runs with no
-// promotion to come (record.MembersReturnOwed): its root's design gate opened while the root still
-// waited in the line, so the root stopped being a queued root and its promotion, which brings a
-// re-admitted tree's members back, will not run. The members come back here as that promotion
-// brings them (returnOwedMembers), in the same pass as the gate's opening and whatever path opened
-// it: register_gate, a person's approval or a carried copy all reach this pass, since each writes
-// the gate's row (record.RecordsWritten). It answers whether it wrote anything, so the caller
-// reads the records again.
+// returnMembersOfRunningTrees brings back members of a re-admitted tree that no longer
+// needs promotion. It reports a write so the caller can reread the line.
 //
 // The mark is what says a member waits for its tree's first run: a suspended member is no sign of
 // it, since an idle release, a tester between production-check looks and an operator's suspension
@@ -5047,7 +4903,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if len(owed) > 0 {
 		return true, nil
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.architectStalls(ctx, tx, read, floor, nil)
 	if err != nil || len(stalls) == 0 {
 		return false, err
 	}
@@ -5248,7 +5104,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			continue
 		}
 		root, rooted := byKey[issue.Tree]
-		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
+		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key]) {
 			continue
 		}
 		take(issue, time.Time{})
@@ -5260,7 +5116,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if _, already := seen[issue.Key]; already {
 			continue
 		}
-		if _, selected := a.rootArchitectOf(project, issue); !selected || !record.TreeRuns(issue, facts.Lifecycles[issue.Key], facts.Gates[issue.Key]) {
+		if _, selected := a.rootArchitectOf(project, issue); !selected || !record.TreeRuns(issue, facts.Lifecycles[issue.Key]) {
 			continue
 		}
 		seen[issue.Key] = struct{}{}
@@ -5289,7 +5145,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	}
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
-			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
+			if root, ok := phaseWorkerRoot(c.issue, byKey); ok {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
 					hold(worker, c.admittedAt)
 				}
@@ -5578,7 +5434,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
+	stalls, err := a.architectStalls(ctx, tx, read, floor, sent)
 	if err != nil {
 		return err
 	}

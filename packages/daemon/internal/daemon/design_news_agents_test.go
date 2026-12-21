@@ -316,6 +316,9 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
+		if err := citeNewsFixture(r.ctx, tx, reconcileRoot, reconcileRoot); err != nil {
+			return err
+		}
 		if _, err := r.records.AssignTaskBranch(r.ctx, tx, storedTaskID(t, tx, r.records, reconcileRoot, 1, "a")); err != nil {
 			return err
 		}

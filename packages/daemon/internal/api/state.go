@@ -961,18 +961,8 @@ type Issue struct {
 	// below the contract entry that added it (pullRequestsContract) is served no `pullRequests` and
 	// reads PullRequest alone (withoutPullRequests).
 	PullRequests []SetPullRequestView `json:"pullRequests,omitempty"`
-	DesignGate   *GateView            `json:"designGate,omitempty"`
-	// GatedSteps is the tree's design gate as this issue stands in it: one entry for each step
-	// the tree is gated on (record.TreeSteps), in the order the deployment gates them with a
-	// criteria row the root's architect registered beside a deployment that gates spec and not
-	// criteria after them (contract 55). It is absent, as the gate itself is, for an issue that
-	// is not its tree's root, for a deployment that gates no step and for an issue the workflow
-	// does not record, so the wire never carries an empty list. DesignGate is unchanged beside it:
-	// it is the spec step's row, which every reader that asks one question of one gate still takes.
-	// A caller below gateBasisContract is served no GatedSteps on an issue any step of which reads
-	// `open_on_basis` or `pending_on_basis`, since no word such a caller knows is true of that step
-	// (api's shapeIssue: the band withoutGateBasis and the value strip
-	// withoutUnadmittedStepStatuses).
+	// These fields decode older daemon records. Live state does not describe retired gates.
+	DesignGate *GateView       `json:"designGate,omitempty"`
 	GatedSteps []GatedStepView `json:"gatedSteps,omitempty"`
 	Slot       *SlotView       `json:"slot,omitempty"`
 	// WaitingLine is where this issue stands in `admission.waiting` (contract 58). It is present

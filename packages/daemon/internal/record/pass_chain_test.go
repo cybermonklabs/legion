@@ -136,7 +136,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		var dropped, heldRows []HeldIssue
 		var err error
 		pass := allocated(func() {
-			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
+			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues); err != nil {
 				return
 			}
 			// The line is handed the children-first waits as blockers.JudgeLine hands them on.

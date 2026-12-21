@@ -932,26 +932,10 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 	})
 }
 
-// An issue that comes back is not stranded by the start fence. record.OutOfWorkflow, the rule the
-// fence is held to, names the parked statuses as well as done, so the start of a parked issue is
-// declined with the rest (TestAStartThatOutlivesItsIssuesDepartureStartsNothing above). What that
-// must never cost is the way back. The way back is the way in: an issue a person brings back is
-// started by the run that brings it and never by the row the fence declined, and there are two
-// doors it comes in through. A parked child moved to todo re-enters under its live tree
-// (Engine.ReenterChild), which clears the run the park left and hands the waiting line its first
-// phase to start again. A tree whose linger expired and whose root a person sets back to todo is
-// re-admitted, and its promotion starts every member where it stood (admit's
-// startMidPhaseMembers). Each door is read in the lighter rig that can express it: the first over
-// the real Sandbox runtime, because what it must show is the pod built again behind the issue that
-// came back, and the second over the stand-in runtime, because what it must show is which rows the
-// re-admission wrote and which claim each brought back.
+// A stale start must not keep a later generation from starting through either re-entry path:
+// a parked child in a live tree, or a member of a tree admitted again after its linger expired.
 func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	t.Parallel()
-	// Door one. The rig is newFenceRig's, the one
-	// TestAStartThatOutlivesItsIssuesDepartureStartsNothing reads the fence in, cut to the single
-	// park this door needs: a running root holding its admission slot, the tree's one child under
-	// it standing mid-run in implementing with its implementer stopped and its session kept, a
-	// Sandbox apiece, and the outbox over the real Sandbox runtime.
 	t.Run("a parked child moved back to todo re-enters and starts its first phase", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Implementing, claim.RoleImplementer))
 		child := rig.children[0]
@@ -975,36 +959,29 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		// The person moves the parked child back to todo. Engine.ReenterChild clears the run the
-		// park left and enters the child again under its live tree at the next generation, standing
-		// at admitted; the waiting line promotes it in the same pass, and what it starts is the
-		// child's first phase (record.LineFirstPhase), not the phase the park interrupted.
+		// Re-entry can launch the architect before it has a report; the planner cannot start yet.
 		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
-		if back == nil {
-			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
+		if back == nil || back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Tree != rig.root.Key || back.WorkStart != nil {
+			t.Fatalf("the re-entered child = %+v, want it admitted in the same tree at the next generation, with no design report yet", back)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
-				back.Phase, back.Generation, back.Tree, child.Generation+1)
-		}
-		// Nothing of the old run's phase work is wanted back: the re-entry queued two starts, the
-		// plain start of the child's own architect, which every child's first phase start queues
-		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
-		// claim the park suspended (none is seeded here), naming the person's move back to todo as
-		// the re-admission that opened the generation (record.SuperviseRequest.Readmission), and
-		// the planner's, of the new generation and the new run's first
-		// phase, carrying that phase's own task at the entry the transition raised on the planner's
-		// phases row, which is no resume of anything (workflow.StartOrOwe).
-		queued := startRequestsOf(t, rig.pool, child.Key)
-		if len(queued) != 2 {
-			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
-		}
+		architect := startRequestsOf(t, rig.pool, child.Key)
 		readmission := record.Readmission{Issue: child.Key, Seq: 3}
-		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
-				row, row.Readmission, back.Generation, readmission)
+		if len(architect) != 1 || architect[0].Op != "start" || architect[0].Role != claim.RoleArchitect ||
+			architect[0].Tree != rig.root.Key || architect[0].Generation != back.Generation ||
+			architect[0].Phase != "" || architect[0].Task == "" || !reflect.DeepEqual(architect[0].Readmission, &readmission) {
+			t.Fatalf("re-entry queued %+v, want only the architect's design task for re-admission %+v", architect, readmission)
+		}
+		applyFact(t, rig.pool, "api", "child-design-complete", intake.DesignCompleted{Issue: child.Key, Generation: back.Generation,
+			Start: record.WorkStart{At: time.Now(), Generation: back.Generation, Claim: mustClaimToken(t, child.Key, claim.RoleArchitect),
+				Session: "ses-child-architect", Summary: "Design complete", Report: `{"summary":"Plan the new run."}`}}, rig.engine, rig.admission)
+		started := readIssue(t, rig.pool, child.Key)
+		if started == nil || started.Generation != back.Generation || started.Phase != phase.Planning || started.Tree != rig.root.Key {
+			t.Fatalf("the child after its design report = %+v, want planning at generation %d in tree %s", started, back.Generation, rig.root.Key)
+		}
+		queued := startRequestsOf(t, rig.pool, child.Key)
+		if len(queued) != 2 || !reflect.DeepEqual(queued[0], architect[0]) {
+			t.Fatalf("the design report left starts %+v, want the original architect start and one planner start", queued)
 		}
 		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)

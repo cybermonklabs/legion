@@ -15,8 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree every test here drives: a root whose architect has written its spec, and the children
-// it filed under that root before the gate opened.
+// The tree each test drives: a root still designing and the children it filed.
 const (
 	cfRoot   = "LEGION-1"
 	cfFirst  = "LEGION-2"
@@ -37,30 +36,27 @@ func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent strin
 	})
 }
 
-// cfTree seeds cfRoot as a running tree whose architect holds the slot at admitted, its design
-// gate registered at version 1 and not yet approved, and returns the admission of this cap.
+// cfTree admits cfRoot and leaves the design with its architect.
 func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, cfRoot, "A")
 	seedMirror(t, pool, cfRoot, "in_progress")
-	seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "artifact-1", LatestVersion: 1})
 	return quiet(t, cap)
 }
 
-// openGate completes the root's design and applies the legacy gate's approval.
-func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
+func completeRootDesign(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	completeDesign(t, pool, admission, cfRoot)
-	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	seedWorkStart(t, pool, cfRoot, 1, fixedNow)
+	tick(t, pool, admission, "root-design-complete")
 }
 
-// releaseChild applies the todo event the architect's release_children makes for a child of
-// parent, which is how a child enters its tree.
+// releaseChild seeds the child's receipt after release to isolate the first worker start from the owner call.
 func releaseChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, parent string, seq int64) {
 	t.Helper()
 	applyMirrored(t, pool, admission, id, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: key, Parent: parent, Rank: key}, admission.engine)
+	seedWorkStart(t, pool, key, issue(t, pool, key).Generation, fixedNow)
+	tick(t, pool, admission, id+"-design-complete")
 }
 
 // moveChild applies a person's or an architect's move of key to status.
@@ -108,7 +104,7 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, cfSecond, "backlog", cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	root := issue(t, pool, cfRoot)
 	if root.Phase != phase.Admitted {
@@ -131,11 +127,8 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// Each child takes a slot of its own. Its owner completes design before its first worker starts.
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
-	completeDesign(t, pool, admission, cfFirst)
-	completeDesign(t, pool, admission, cfSecond)
 	for _, key := range []string{cfFirst, cfSecond} {
 		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
 			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)
@@ -171,9 +164,8 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 	seedMirrorChild(t, pool, grandchild, "backlog", cfFirst)
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
-	completeDesign(t, pool, admission, cfFirst)
 
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
@@ -213,7 +205,7 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 		Project: testProject, Title: parked, Tree: cfRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1,
 		Status: "backlog", DispatchStatus: "backlog", Rank: "E", LastDispatchSeq: 1})
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
@@ -243,7 +235,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot, cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	told := childrenFirstNotices(t, pool, cfRoot)
 	if len(told) != 1 {
@@ -261,15 +253,15 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	}
 }
 
-func TestARootWithNoChildrenStartsPlanningAfterDesignAndGateApproval(t *testing.T) {
+func TestARootWithNoChildrenStartsPlanningAtWorkStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	if got := issue(t, pool, cfRoot); got.Phase != phase.Planning {
-		t.Fatalf("a childless root at its gate's opening = %#v, want it planning", got)
+		t.Fatalf("a childless root after design completion = %#v, want it planning", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 	if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 0 {
@@ -287,7 +279,7 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 	for i, id := range []string{"tick-1", "tick-2", "tick-3"} {
 		tick(t, pool, admission, id)
 		if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 1 {
@@ -376,7 +368,7 @@ func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
 	seedMirror(t, pool, "LEGION-900", "todo", "LEGION-BLOCKER")
 	seedMirror(t, pool, "LEGION-BLOCKER", "in_progress")
 
-	openGate(t, pool, admission, "gate-approved")
+	completeRootDesign(t, pool, admission)
 
 	assertWaiting(t, pool, []string{cfRoot, "LEGION-900"})
 	assertSlots(t, pool, nil)
@@ -385,7 +377,7 @@ func TestTheWaitingLineLeavesOutAParentWhoseChildrenAreOpen(t *testing.T) {
 		if err != nil {
 			t.Fatalf("list the issues: %v", err)
 		}
-		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues, nil)
+		facts, err := record.ReadLineFacts(context.Background(), tx, record.NewStore(), testProject, issues)
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}

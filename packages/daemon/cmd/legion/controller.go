@@ -309,8 +309,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 			return 0, err
 		}
 	}
-	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing. The owners are the ones the
+	// The addressing names the project's approval policy, then the owners where the controller's
+	// GitHub App is installed. The owners are the ones the
 	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
 	// controllerReach): the accounts it read the review App installed on, less any whose
 	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
@@ -326,7 +326,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// An answer without it, including an older daemon's, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
-	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
+	addressing := daemon.DesignApprovalFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
 		RepositoryRole:             repositoryRole.Text,
@@ -622,12 +622,6 @@ func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.
-//
-// An answer that names no step list at all (`designGateSteps` absent or null) is a daemon from
-// before contract 55, and one that names a step this release does not know is a daemon beyond
-// it: both are refused rather than guessed at, since the controller would otherwise promise, or
-// withhold, a design approval on an assumption. The empty list is not that case — it is a
-// deployment that gates no step, which the daemon answers as `[]`.
 func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string, contract int) (api.ControllerSecretResponse, error) {
 	const route = "/legion/v1/controller/secret"
 	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(ctx, http.MethodPost, route, api.ControllerSecretRequest{PluginContract: contract})

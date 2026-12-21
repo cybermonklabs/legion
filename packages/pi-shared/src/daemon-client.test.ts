@@ -629,7 +629,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
     readonly intakeDiscard: (body: object) => Promise<unknown>;
-    readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly phaseRetry: (body: object) => Promise<unknown>;
@@ -778,34 +777,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "intake-discard.json",
     ],
     [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      "gate-register.json",
-    ],
-    // A registration on an ancestor's basis carries the ancestor's document id, its version and
-    // the architect's reason beside the root's own document (entry 20261125161152 (gate-basis)).
-    [
-      "gateRegister",
-      "/legion/v1/gates/register",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 4,
-        step: "spec",
-        basisArtifactId: "6f4a2c8e-1b3d-4f5a-8c7e-9d0b1a2c3e4f",
-        basisVersion: 3,
-        reason: "LEGION-208's checks serve P2 of LEGION-100's approved spec.",
-      },
-      "gate-register.json",
-    ],
-    [
       "waveRelease",
       "/legion/v1/waves/release",
       { grantId: "grant-208", issues: ["LEGION-209"] },
@@ -927,30 +898,20 @@ test("a workflow refusal surfaces its stable code and message", async () => {
     pluginContract: CONTRACT,
     fetch: daemon(() =>
       Response.json(
-        { code: "GATE_UNAPPROVED", error: "the current spec version needs approval" },
+        { code: "SIGNOFF_OUTSIDE_ACCEPTING", error: "the task is not in accepting" },
         { status: 409 }
       )
     ).fetch,
-  }) as unknown as {
-    readonly gateRegister?: (body: object) => Promise<unknown>;
-  };
-
-  expect(client.gateRegister, "gateRegister is available").toBeDefined();
-  if (client.gateRegister === undefined) return;
-  const refused = await client
-    .gateRegister({
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-      version: 7,
-    })
-    .catch((error: unknown) => error);
-  expect(refused).toMatchObject({
-    code: "GATE_UNAPPROVED",
-    detail: "the current spec version needs approval",
-    message:
-      "POST /legion/v1/gates/register failed with 409 GATE_UNAPPROVED: the current spec version needs approval",
   });
+
+  await expect(client.signOff({ grantId: "grant-208", issue: "LEGION-208" })).rejects.toMatchObject(
+    {
+      code: "SIGNOFF_OUTSIDE_ACCEPTING",
+      detail: "the task is not in accepting",
+      message:
+        "POST /legion/v1/signoff failed with 409 SIGNOFF_OUTSIDE_ACCEPTING: the task is not in accepting",
+    }
+  );
 });
 
 // The defect routes: report_defect's and withdraw_defect's requests go on their own routes as the
@@ -1270,14 +1231,14 @@ function refusing(status: number, code: string): LegionDaemonClient {
 }
 
 test("a 409 refusal keeps its stable code through a key no schema names", async () => {
-  const refused = await refusing(409, "GATE_UNAPPROVED")
+  const refused = await refusing(409, "SIGNOFF_OUTSIDE_ACCEPTING")
     .state(READER)
     .catch((error: unknown) => error);
 
   expect(refused).toBeInstanceOf(LegionDaemonApiError);
   expect(refused).toMatchObject({
     status: 409,
-    code: "GATE_UNAPPROVED",
+    code: "SIGNOFF_OUTSIDE_ACCEPTING",
     detail: "Dispatch refused the write",
   });
 });
@@ -1286,12 +1247,10 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 // that no longer stands is refused 409 with one of these codes, and its sentence says to read the
 // record again (`packages/daemon/internal/intake/facts.go`). A plugin a release behind its daemon
 // has no line for any of them, so this guards what both releases do with a code they do not know:
-// the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
-// and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
+// the agent is shown it with its sentence after one request, and nothing sends it again.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "phaseBackward" | "phaseRetry" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1362,20 +1321,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       body: { grantId: "grant-208", issue: "LEGION-208", reason: "the work is done elsewhere" },
       sentence:
         "the close was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the root again before you close it. This close changed nothing.",
-    },
-    {
-      code: "GATE_STALE_GENERATION",
-      operation: "gateRegister",
-      retriedAs: "register_gate",
-      route: "/legion/v1/gates/register",
-      body: {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-      sentence:
-        "the registration was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Register the document again for the run that stands. This registration changed nothing.",
     },
   ];
 
@@ -1460,7 +1405,7 @@ function behindAProxy(status: number): { client: LegionDaemonClient; attempts: (
             headers: { "Content-Type": "text/html" },
           })
         : Response.json(
-            { code: "GATE_UNAPPROVED", error: "the gate is not approved" },
+            { code: "SIGNOFF_OUTSIDE_ACCEPTING", error: "the task is not in accepting" },
             { status: 409 }
           );
     }) as typeof fetch,
@@ -1503,7 +1448,7 @@ test.each([
     ).catch((error: unknown) => error)) as LegionDaemonApiError;
     expect(attempts()).toBe(1);
     expect(proxied.attempts()).toBe(2);
-    expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
+    expect(refused).toMatchObject({ status: 409, code: "SIGNOFF_OUTSIDE_ACCEPTING" });
     expect(refused.message.includes("may have been applied")).toBe(reading === "dropped");
   }
 );
@@ -2180,11 +2125,18 @@ const clientParseSites = once(() => parseSites(clientSource()));
  * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
  * parse site of the client parses. */
 function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+  const { answers, contract, requests } = daemonApiRecords(fixtureDir);
+  // The frozen answer roster keeps old routes. Some live answer routes have no request schema at
+  // any contract, so absence from the current request record only matters if a prior one had it.
+  const lastContract = new Map<string, number>();
+  for (const { route, contract: at } of requests) {
+    lastContract.set(route, Math.max(lastContract.get(route) ?? 0, at));
+  }
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
-    const key = answerKey(row.noBody, row.routes);
-    unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
+  for (const row of answers) {
+    const routes = row.routes.filter((route) => (lastContract.get(route) ?? contract) === contract);
+    const key = answerKey(row.noBody, routes);
+    unmatched.set(key, [...(unmatched.get(key) ?? []), { ...row, routes }]);
   }
 
   const wrong: string[] = [];
@@ -2701,13 +2653,24 @@ test("every path of the declared read set names a field of its answer schema", (
   expect(fields.length).toBeGreaterThan(0);
 });
 
-test("a field of an answer schema the declared read set does not name is optional", () => {
+test("unread answer fields are optional apart from discriminators and legacy basis keys", () => {
   const declared = declaredReads();
+  // The old gate-basis object remains validated when a daemon sends it. The plugin does not
+  // need the object to summarize state, and the current daemon does not send it.
+  const legacyBasisFields: Record<string, true> = {
+    "LegionIssueRecordResponse.gatedSteps[].basis.issue": true,
+    "LegionIssueRecordResponse.gatedSteps[].basis.version": true,
+    "LegionStateResponse.issues{}.gatedSteps[].basis.issue": true,
+    "LegionStateResponse.issues{}.gatedSteps[].basis.version": true,
+  };
   const fields = answerFields();
   const required = fields
     .filter(
       (field) =>
-        !field.optional && !field.discriminator && !declared.has(`${field.schema}.${field.path}`)
+        !field.optional &&
+        !field.discriminator &&
+        !declared.has(`${field.schema}.${field.path}`) &&
+        !Object.hasOwn(legacyBasisFields, `${field.schema}.${field.path}`)
     )
     .map(
       (field) =>

@@ -1,0 +1,5 @@
+kind: Changed
+body: Legion opens the published design gate once, after the owner starts the work and Dispatch records any required approval. Drafts do not stop running work or hold a merge. New implementation checks approval for its cited scope. The daemon removes gate registration at contract entry 20261221085142.
+time: 2026-12-21T12:08:58.024632883Z
+custom:
+    Issue: pr11628

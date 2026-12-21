@@ -350,8 +350,7 @@ type Runtime struct {
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
 	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
 	cacheBearers map[string]string
-	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
-	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
+	// gatewayClassBoot is the daemon's boot id, passed through GatewayClassDifferences.
 	// It is the fencing counter every write of the project controller pod's gateway-class mark
 	// carries (gatewayClassSeqAnnotation), so each daemon boot writes a newer counter than any
 	// earlier boot. Zero means unset; a controller launch, and a write of the controller's mark,

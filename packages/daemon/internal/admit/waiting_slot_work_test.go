@@ -252,16 +252,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		stored := issue(t, pool, root)
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
-			issues, err := records.LiveIssues(ctx, tx, testProject)
-			if err != nil {
-				t.Fatalf("list the project's issues: %v", err)
-			}
-			facts, err := record.ReadLineFacts(ctx, tx, records, testProject, issues, admission.engine.GatedSteps())
-			if err != nil {
-				t.Fatalf("read the line facts: %v", err)
-			}
-			if !record.CanWaitOnPerson(stored, facts.Gates[stored.Tree], true) {
-				t.Fatalf("the root whose gate has never opened may wait on no person, want it able to: the row it kept is what says the daemon started it")
+			if !record.CanWaitOnPerson(stored, true) {
+				t.Fatal("the slotted root without a work start cannot wait on a person")
 			}
 			waits, err := record.WaitsForSlot(ctx, tx, records, stored, admission.engine.GatedSteps())
 			if err != nil {

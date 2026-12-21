@@ -2,57 +2,21 @@ package workflow
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// News is everything one delivery's news of the approved design is rendered from (RenderNews):
-// the record as it stands when the delivery is sent, read in the one transaction that sends it,
-// never as it stood when the delivery was composed. Nothing here reads the record: the daemon's
-// send hands it all.
-//
-// Audience says whom the text speaks to, and so which of its two forms it takes:
-// record.AudienceHolder is the session holding Issue's phase (a worker, or the architect that owns
-// an issue standing in accepting), told what changed for that one issue; record.AudienceArchitect
-// is the tree root's architect, told of the whole tree in one summary (Members).
-//
-// Tree is the tree root, whose documents the gate holds and on which every pointer reads them.
-// Steps are the deployment's gated steps and Gates the tree root's gate rows by step, as the
-// transaction reads them (record.Store.GatesOf): the gate sentence is said of them, so a news task
-// composed while the gate stood open and sent after a later version closed it says closed. Each
-// row carries its own Step, as the store writes it.
-//
-// OpeningOwed is the audience's told row's own flag (record.DesignTold.OpeningOwed): the gate
-// opened while the audience was owed news, so the news leads with the gate sentence in place of
-// the opening's role message.
-//
-// Items is what the audience is told, each with its recorded change set, or with the review
-// history that could not say which version the audience took: the holder's items for Issue, or the
-// architect row's own items for the tree. The send has already dropped every item that no longer
-// stands (the daemon's itemStands, which asks StepApprovalStands) and every item the record cannot
-// tell yet, so each one here is said as given.
 type News struct {
-	Audience    record.DesignAudience
-	Tree        string
-	Issue       string
-	Phase       phase.Phase
-	Steps       []record.DesignStep
-	Gates       map[record.DesignStep]record.DesignGate
-	OpeningOwed bool
-	Items       []NewsChange
-	// Back is the phases a move back of Issue reaches where Issue stands in accepting
-	// (MoveBackTargets), which its answer names (acceptingAnswer); nil elsewhere, where nothing
-	// reads it.
-	Back []phase.Phase
-	// Members is every member of the tree, the root among them, in the order the architect's
-	// summary names them. The holder's form reads none.
-	Members []NewsMember
+	Audience record.DesignAudience
+	Tree     string
+	Issue    string
+	Phase    phase.Phase
+	Items    []NewsChange
+	Members  []NewsMember
 }
 
 // NewsChange is one step's approved version as news names it: the step, and either the recorded
@@ -99,15 +63,8 @@ func (c NewsChange) to() int {
 	return c.Changes.To
 }
 
-// NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// the role that works it there (Role: the role of its stored open run there, record.Issue.RunWorkerAt,
-// since every custom step runs as phase.Step), what its news is (State), and, for a member
-// owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
-// the member in accepting, where that is an architect other than the tree root's: the member's own,
-// or one between it and the root (the owner walk, record.OwningIssue). The summary names that
-// architect as the one told. Every other member has none. Back is the phases a move back of the
-// member reaches where the root architect answers it in accepting (NewsYouAnswer), as News.Back is
-// the holder's.
+// NewsMember identifies an affected issue and its phase's recipient. Architect identifies
+// the recipient when a member in accepting is owned by an architect other than the root's.
 type NewsMember struct {
 	Issue     string
 	Phase     phase.Phase
@@ -115,7 +72,6 @@ type NewsMember struct {
 	State     NewsState
 	Items     []NewsChange
 	Architect string
-	Back      []phase.Phase
 }
 
 // NewsState is what one member of a tree is told of an approved version, as its root architect's
@@ -139,10 +95,7 @@ const (
 	// NewsAtNextStart is a member owed news that the next start of its phase's holder carries: a
 	// claim owed its phase start, or a phase whose holder has not started yet.
 	NewsAtNextStart NewsState = "next-start"
-	// NewsYouAnswer is a member in accepting that the root architect owns: the architect holds
-	// its phase, so it answers the news itself, by sign_off or by a move back. A member in
-	// accepting that another architect owns is told as that architect's claim is told, and the
-	// summary names that architect (NewsMember.Architect).
+	// NewsYouAnswer means the root architect already holds this member in accepting.
 	NewsYouAnswer NewsState = "you-answer"
 	// NewsWorkUnchanged is a member told nothing because no version it is owed changes anything of
 	// its work: each approved version differs from the version it took in ask blocks alone,
@@ -150,8 +103,7 @@ const (
 	// reconcile raises such a member by one rule (the daemon's settlementOf) whatever mix of the
 	// two its steps hold, so its words must be true of each mix.
 	NewsWorkUnchanged NewsState = "work-unchanged"
-	// NewsNotConcerned is a member told nothing because the only step that changed is criteria,
-	// whose checks are the tree root's alone to prove.
+	// NewsNotConcerned means no recorded change matches a requirement the member's running task cites.
 	NewsNotConcerned NewsState = "not-concerned"
 	// NewsAlreadyTaken is a member told nothing because its phase already took the approved
 	// version: one released after the approval, whose first entry took it as its baseline, or
@@ -177,103 +129,17 @@ const (
 	// NewsOutOfWorkflow is a member told nothing because its Dispatch status takes it out of the
 	// workflow (record.InWorkflow).
 	NewsOutOfWorkflow NewsState = "out-of-workflow"
-	// NewsMerged is a member told nothing because its pull request has merged, and merged work
-	// never moves back. The summary gives the architect the duty that follows.
+	// NewsMerged means any necessary new work needs a task, not a move back.
 	NewsMerged NewsState = "merged"
-	// NewsGateClosed is a member told nothing yet because the standing gate closed again before
-	// the summary was sent: record.OwedNews owes nothing while it is closed, so no task carries
-	// the member's news and no start will until a person approves the version now with its
-	// reviewer. It is said in place of the states that name a task or a start.
-	NewsGateClosed NewsState = "gate-closed"
 )
 
-// RenderNews is the one place the text of news of an approved design is written, in the form its
-// Audience takes. It is pure: the daemon's send reads the record in one transaction, drops what
-// no longer stands, and hands it the rest (News).
-//
-// Both forms lead with the gate sentence when the opening is owed to the audience, said of the
-// gate as it stands at send (gateAtSend): the opened message while the standing gate is open,
-// naming the step approved last, and, where a gated step stands open on an ancestor's approval,
-// each such step with the approval it stands on (gateOpenedMessage); and the closed sentence,
-// naming the version that closed it, once a later version has, with the ending of its audience,
-// a merger's for a holder of merging (gateClosedSentence). tellGateMoved writes both through the
-// same two functions, so the gate sentence of a news task is the role message's own words, and
-// news sent after the gate closed again says so.
-//
-// To a holder it then names, for each step, the version pair as the version its phase last took,
-// the sections and the typed blocks that changed (requirements and the other non-check blocks for
-// spec, checks for criteria), or the reason the change list could not be read, and
-// the `dispatch doc-read` command that prints the new version. A section is a `##` section, named
-// by its heading, or a run of the text outside every section, named by where it stands
-// (sectionName). A step whose earlier version Dispatch's review history could not give is named
-// as the new version since a version the daemon could not read, with the reason that history
-// could not be read, and the same command. One closing sentence names the rule the role's prompt
-// carries for answering it. A holder whose every item changed nothing of the work
-// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) is told only that
-// nothing its issue holds changed, and why, with no list and no rule, since there is nothing to
-// answer: that is the one news task of such a version, sent where the opening is owed to it.
-//
-// To the root architect it names each pair of versions this news tells of with its change list,
-// or why a pair changed nothing any issue holds, then every member of the tree with its phase and
-// what it is told: owed news sent now, owed news that waits until its holder takes the task it
-// holds, owed news its next start carries, owed news the architect answers itself in accepting, or
-// told nothing with the reason. A merged member carries the architect's duty: its pull request can
-// take no new work, so the work goes to an issue of the tree whose pull request is still open, or
-// to a person.
-//
-// It names no notice kind: a phase worker's session holds no notice.
 func RenderNews(news News) string {
-	var paragraphs []string
-	if news.OpeningOwed {
-		merger := news.Audience == record.AudienceHolder && news.Phase == phase.Merging
-		if sentence := gateAtSend(news.Tree, news.Steps, news.Gates, merger); sentence != "" {
-			paragraphs = append(paragraphs, sentence)
-		}
-	}
 	if news.Audience == record.AudienceArchitect {
-		paragraphs = append(paragraphs, architectNews(news)...)
-	} else {
-		paragraphs = append(paragraphs, holderNews(news)...)
+		return strings.Join(architectNews(news), "\n\n")
 	}
-	return strings.Join(paragraphs, "\n\n")
+	return strings.Join(holderNews(news), "\n\n")
 }
 
-// gateAtSend is the gate sentence of tree as gates stand now, to a merger where merger is set and
-// to any other phase holder or an architect where it is not. The standing gate is closed when a
-// step the tree is gated on holds a row that is not open (classify.StandingGate, the predicate the
-// merger's start hold reads too), and the sentence names that row's latest version, the one with
-// its reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
-// opened it: the row whose approval Dispatch recorded last (record.EventMark.After), the later
-// step in the tree's order where the marks cannot tell, with each step that stands open on an
-// ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage), naming an
-// approval of a version below the latest as one Dispatch reports current for the latest
-// (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
-// standing told, so a task sent while a version owes its digest says the gate is closed, as the
-// merger's start hold holds it then. It is "" when no row holds an approval, which says nothing.
-func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, merger bool) string {
-	if held, closed := classify.StandingGate(steps, gates); closed {
-		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion, merger)
-	}
-	var opened record.DesignGate
-	var openedStep record.DesignStep
-	for _, step := range (record.TreeGate{Steps: steps, Rows: gates}).Required() {
-		row, ok := gates[step]
-		if !ok || row.ApprovedVersion == nil {
-			continue
-		}
-		if openedStep == "" || row.ApprovedMark.After(opened.ApprovedMark) {
-			opened, openedStep = row, step
-		}
-	}
-	if openedStep == "" {
-		return ""
-	}
-	return gateOpenedMessage(tree, openedStep, opened.ArtifactID, *opened.ApprovedVersion, opened.LatestVersion, basisStepsOf(steps, gates))
-}
-
-// holderNews is the holder's form after its gate sentence: what changed for its issue, then the
-// rule its prompt carries. An issue whose every item changed nothing of the work is told that
-// nothing it holds changed, and why, and nothing more.
 func holderNews(news News) []string {
 	if len(news.Items) == 0 {
 		return nil
@@ -291,11 +157,10 @@ func holderNews(news News) []string {
 			list = append(list, "- "+nothingChanged(item))
 			continue
 		}
-		basis := basisWords(news.Gates, item)
-		list = append(list, fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, "your phase", basis != ""), basis))
+		list = append(list, fmt.Sprintf("- The %s document (%s): %s.", item.Step, item.artifact(), pairWords(item, "your phase")))
 		list = append(list, indented(changeLines(news.Tree, item, "your phase"))...)
 	}
-	return []string{strings.Join(list, "\n"), holderRule(news.Issue, news.Phase, news.Back)}
+	return []string{strings.Join(list, "\n"), holderRule(news.Issue, news.Phase)}
 }
 
 // nothingChanged is the words that tell a holder an item's new version changed nothing its issue
@@ -311,79 +176,15 @@ func nothingChanged(item NewsChange) string {
 	return fmt.Sprintf("%s Version %d of its %s document (%s) %s.", nothingChangedSince(changes.From), changes.To, item.Step, changes.ArtifactID, why)
 }
 
-// holderRule is the closing paragraph of a holder's news: the rule for answering it. The architect
-// holding an issue in accepting answers by its sign-off or a move back to back, the phases a move
-// back of the issue reaches (MoveBackTargets, acceptingAnswer). The planner revises its plan in
-// place when it is stale, since the plan is its own work wherever its task places its step, and
-// comments when it is current. Every other phase worker moves back when its work is stale, and
-// comments when it is current.
-func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
-	switch p {
-	case phase.Accepting:
-		return "As your prompt says, read each named section and check at the new version, then " + acceptingAnswer(issue, back) +
-			", with a reason that names the version and the change."
-	case phase.Planning:
-		return fmt.Sprintf("As your role's prompt says, read each named section and check at the new version. A stale plan is your own work "+
-			"wherever your task places your step, so it does not move back. If your plan is stale, revise `plan.md` in place to match the new version of the design, "+
-			"then run the plan review again. If your plan is current, write a `dispatch comment` on %s that names the version and why.", issue)
+func holderRule(issue string, p phase.Phase) string {
+	if p == phase.Accepting {
+		return "Read the named requirements and checks before accepting. Accept only work that meets them. " +
+			"If new implementation is needed, add a task for it. Leave other work in place."
 	}
-	return fmt.Sprintf("As your role's prompt says, read each named section and check at the new version: if your work is stale, "+
-		"call `request_backward_move` with a reason that names the version and the change; if it is current, write a `dispatch comment` "+
-		"on %s that names the version and why; an issue whose pull request has merged never moves back.", issue)
+	return fmt.Sprintf("Read the named requirements and checks. If the change affects your work, report the version and the effect to the architect of %s. "+
+		"Continue work that the change does not affect.", issue)
 }
 
-// acceptingAnswer is the answer an architect gives the news of an issue it holds in accepting,
-// named as subject: its sign-off, or a move back to back, the phases before the acceptance that a
-// move back reaches (MoveBackTargets), which the daemon's send reads from the task. A task with no
-// step before its acceptance has no move back, and the answer is its sign-off alone. It is written
-// once for its two readers: the closing rule of the holder form (holderRule) and the root
-// architect's line for a member it answers itself (memberWords).
-func acceptingAnswer(subject string, back []phase.Phase) string {
-	if len(back) == 0 {
-		return fmt.Sprintf("sign %s off with `sign_off`; its task has no step before the acceptance to move it back to", subject)
-	}
-	named := make([]string, len(back))
-	for i, p := range back {
-		named[i] = string(p)
-	}
-	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
-}
-
-// MoveBackTargets is the phases a move back of an issue standing in accepting reaches, on line,
-// the phases its task walks (Walk.Line, LineOf): each phase that stands once before accepting, in
-// the line's order, as the walk's backward rows reach it (backwardRows). A phase that stands at
-// more than one place before it, two steps of roles the deployment defines that run as step, names
-// no one place, and a move back to it is refused (Walk.backwardPlace), so it is left out: the
-// answer of the news (acceptingAnswer) names no phase a move would be refused for, where the task
-// has no step for it or more than one, and leaves out none a move reaches. A task that needs other
-// tasks may run `acceptance:owner` as its first step (plan.Supported takes it where the task has no
-// step of the type implementation), and a move back of it reaches none: its targets are empty, not
-// nil. A line that holds no accepting is an error, since no issue stands in accepting on it, and so
-// is a line whose steps before the acceptance a move back reaches none of, a record the news cannot
-// answer.
-func MoveBackTargets(line []phase.Phase) ([]phase.Phase, error) {
-	at := slices.Index(line, phase.Accepting)
-	if at < 0 {
-		return nil, fmt.Errorf("the line %v holds no acceptance", line)
-	}
-	before := line[:at]
-	back := []phase.Phase{}
-	for i, p := range before {
-		if !slices.Contains(before[:i], p) && !slices.Contains(before[i+1:], p) {
-			back = append(back, p)
-		}
-	}
-	if len(before) > 0 && len(back) == 0 {
-		return nil, fmt.Errorf("the line %v holds no step before an acceptance that a move back reaches", line)
-	}
-	return back, nil
-}
-
-// architectNews is the root architect's summary after its gate sentence: each pair of versions
-// the news tells of with its change list, or with why it changed nothing any issue holds, once
-// each, then every member of the tree with its phase and what it is told. An item whose review
-// history could not be read is an entry of its own, named by the question that history did not
-// answer (newsKey), never folded into a pair.
 func architectNews(news News) []string {
 	var paragraphs []string
 	own := make(map[newsKey]bool, len(news.Items))
@@ -391,18 +192,13 @@ func architectNews(news News) []string {
 		own[item.key()] = true
 	}
 	if pairs := distinctPairs(news); len(pairs) > 0 {
-		opener := fmt.Sprintf("A person approved a new version of the design of %s.", news.Tree)
-		if !slices.ContainsFunc(pairs, func(item NewsChange) bool { return basisWords(news.Gates, item) == "" }) {
-			opener = fmt.Sprintf("A new version of the design of %s stands approved on an ancestor's approval.", news.Tree)
-		}
-		list := []string{opener + " What changed, for each pair of versions this news names:"}
+		list := []string{fmt.Sprintf("The approved design of %s has a new version. What changed, for each pair of versions this news names:", news.Tree)}
 		for _, item := range pairs {
 			taker := ""
 			if own[item.key()] {
 				taker = "you"
 			}
-			basis := basisWords(news.Gates, item)
-			line := fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, taker, basis != ""), basis)
+			line := fmt.Sprintf("- The %s document (%s): %s.", item.Step, item.artifact(), pairWords(item, taker))
 			if item.Changes.WorkUnchanged() {
 				why := "Only its ask blocks changed"
 				if item.Changes.Unchanged {
@@ -415,28 +211,16 @@ func architectNews(news News) []string {
 			list = append(list, indented(changeLines(news.Tree, item, taker))...)
 		}
 		paragraphs = append(paragraphs, strings.Join(list, "\n"))
+		paragraphs = append(paragraphs, "Change only work that has not started and that this approval makes obsolete. Add tasks for the rest. Other work can continue and merge.")
 	}
 	if len(news.Members) > 0 {
 		list := []string{fmt.Sprintf("Each issue of the tree of %s, with its phase and what it is told:", news.Tree)}
 		for _, member := range news.Members {
-			list = append(list, fmt.Sprintf("- %s, in %s: %s", member.Issue, member.Phase, memberWords(member, news.Gates)))
+			list = append(list, fmt.Sprintf("- %s, in %s: %s", member.Issue, member.Phase, memberWords(member)))
 		}
 		paragraphs = append(paragraphs, strings.Join(list, "\n"))
 	}
 	return paragraphs
-}
-
-// basisWords is what news adds of an item whose new version stands approved on an ancestor's
-// approval rather than a person's: the step's row in gates holds that version open on a basis
-// (record.DesignGate.OnBasis). It says so in the words of the opened message (basisSentence),
-// after a space, so no news task tells a holder that a person approved that version. It is "" for
-// every other item.
-func basisWords(gates map[record.DesignStep]record.DesignGate, item NewsChange) string {
-	gate, ok := gates[item.Step]
-	if !ok || !gate.OnBasis() || gate.ApprovedVersion == nil || *gate.ApprovedVersion != item.to() {
-		return ""
-	}
-	return " " + basisSentence(gate)
 }
 
 // distinctPairs is each step's pair of versions the architect's summary tells of, and each
@@ -460,17 +244,12 @@ func distinctPairs(news News) []NewsChange {
 	return pairs
 }
 
-// memberWords is what the architect's summary says of one member: what it is owed, and who tells
-// it, or that it is told nothing and why. The holder of a member in accepting that another
-// architect than the tree root's owns is that architect (NewsMember.Architect): the member's own,
-// or the architect of the issue above it that the summary names. gates is the tree root's gate
-// rows, which say whether an item's new version stands on an ancestor's approval (basisWords).
-func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGate) string {
+func memberWords(member NewsMember) string {
 	owes := "owed news of the approved design"
 	if len(member.Items) > 0 {
 		owed := make([]string, len(member.Items))
 		for i, item := range member.Items {
-			owed[i] = fmt.Sprintf("version %d of the %s document, %s", item.to(), item.Step, sinceWords(item, "its phase", basisWords(gates, item) != ""))
+			owed[i] = fmt.Sprintf("version %d of the %s document, %s", item.to(), item.Step, sinceWords(item, "its phase"))
 		}
 		owes = "owed " + strings.Join(owed, ", and ")
 	}
@@ -491,11 +270,11 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	case NewsAtNextStart:
 		return fmt.Sprintf("%s; the next start of %s carries it.", owes, holder)
 	case NewsYouAnswer:
-		return fmt.Sprintf("%s. You hold it in accepting, so you answer it yourself: read what changed, then %s.", owes, acceptingAnswer("it", member.Back))
+		return fmt.Sprintf("%s. You hold it in accepting. Accept only work that meets the changed requirements and approved Verification.", owes)
 	case NewsWorkUnchanged:
 		return "told nothing: the approved version holds the same text as the one it took, apart from ask blocks."
 	case NewsNotConcerned:
-		return "told nothing: only the root's checks changed, and they are the root's alone to prove."
+		return "told nothing: no recorded change matches a requirement its running task cites."
 	case NewsAlreadyTaken:
 		return "told nothing: its phase already took the approved version."
 	case NewsAdmitted:
@@ -512,36 +291,20 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	case NewsOutOfWorkflow:
 		return "told nothing: its status takes it out of the workflow."
 	case NewsMerged:
-		return "told nothing: its pull request has merged, and merged work never moves back. Give the new work to an issue of this tree " +
-			"whose pull request is still open, or `dispatch ask` the person."
-	case NewsGateClosed:
-		return "told nothing yet: the gate closed again before this was sent; what it is owed goes once a person approves the version " +
-			"now with its reviewer."
+		return "told nothing: its pull request has merged. Add a task for any new work the approval makes necessary."
 	}
 	return "told nothing."
 }
 
-// pairWords is the version an item tells as news says it: the new version, then what taker took
-// before it (sinceWords, with onBasis).
-func pairWords(item NewsChange, taker string, onBasis bool) string {
-	return fmt.Sprintf("version %d, %s", item.to(), sinceWords(item, taker, onBasis))
+func pairWords(item NewsChange, taker string) string {
+	return fmt.Sprintf("version %d, %s", item.to(), sinceWords(item, taker))
 }
 
-// sinceWords is the version taker last took as news says it: the change set's From, or that no
-// version was approved before the new one (From 0). From 0 is only ever a version the told row
-// held or the review history read and found none before: a history that could not be read names
-// no pair (NewsChange.HistoryUnread), and is said as a version the daemon could not read, never as
-// a first approval. An empty taker names nobody's taking. onBasis says the new version stands
-// approved on an ancestor's approval (basisWords), which no person gave, so its first approval is
-// said as the first approved version, never as the first version a person approved.
-func sinceWords(item NewsChange, taker string, onBasis bool) string {
+func sinceWords(item NewsChange, taker string) string {
 	if item.HistoryUnread != nil {
 		return "since a version the daemon could not read"
 	}
-	first := "the first version a person approved"
-	if onBasis {
-		first = "the first approved version"
-	}
+	const first = "the first approved version"
 	from := item.Changes.From
 	switch {
 	case from == 0 && taker == "":

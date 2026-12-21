@@ -46,15 +46,7 @@ func pendingNewsOf(t *testing.T, machine *supervise.Machine) record.DeliveryNews
 // The reviewer took version 3 of the spec and is owed version 4, and owes no opening: an earlier
 // task told it the opening while the change list of 3 to 4 was not yet recorded, so that task
 // carried the opening alone. Its phase task's turn is over, and it is in a turn of its own when
-// the reconcile records the change list and queues its news-only start. That task carries the
-// change list and no opening, and waits for the turn's end. A person then requests changes to
-// version 4, which closes the gate, and the reviewer is told it closed. The person approves version
-// 4 again before the turn ends: the reviewer is owed news, so it is sent no opened message, and its
-// row records the opening as owed; the reconcile queues no news-only start beside the task it has
-// not taken. So the task, sent at the turn's end, is the one delivery of the opening: it leads with
-// the opened sentence, and its confirmation clears the opening with the version it told. A later
-// version that Dispatch carries approved, which changes ask blocks alone, then sends nothing:
-// the reconcile raises what the reviewer took.
+// A retained opening owed after composition is attached at send and credited on confirmation.
 func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -65,6 +57,7 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 		if pair.To == 4 {
 			changes = dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
 				Sections: []dispatch.SectionChange{{Heading: "Design", Change: dispatch.ChangeChanged}}}
+			changes.Blocks = []dispatch.BlockChange{{ID: "r2", Type: "requirement", Change: dispatch.ChangeChanged}}
 		}
 		return changes, nil
 	}
@@ -92,17 +85,8 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 		t.Fatalf("the reviewer's news task carries %+v, want the item of version 4 and no opening", news)
 	}
 
-	// A changes request closes the gate, and the reviewer is told so.
-	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	closed := r.publishedTo(token)
-	if len(closed) != 1 || !strings.HasPrefix(closed[0], "The design gate of LEGION-800 closed") {
-		t.Fatalf("the reviewer's role messages after the changes request = %q, want the one closed message", closed)
-	}
-
-	// The person approves version 4 again while the reviewer's turn runs.
 	mark, before := r.lastRowID(), len(conn.Prompts())
-	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
+	r.oweLegacyOpening(pathRoot)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 3, true)
 	r.run(ofKind(record.OutboxKindDesignChanges))
 	r.run(ofKind(record.OutboxKindRoleMessage))
@@ -114,17 +98,16 @@ func TestAnOpeningOwedAfterAHoldersTaskWasComposedIsToldByThatTaskOnce(t *testin
 	if len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 		t.Fatalf("the reviewer's prompts after the opening = %+v, want the news task, once", prompted)
 	}
-	const opened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
-	if strings.Count(prompted[0].Message, opened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
-		t.Fatalf("the reviewer's news task = %q, want it to lead with the opening once, %q, and tell version 4", prompted[0].Message, opened)
+	if strings.Count(prompted[0].Message, carriedOpened) != 1 || !strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
+		t.Fatalf("the reviewer's news task = %q, want one opening and version 4", prompted[0].Message)
 	}
 	r.startTurn(reviewer)
 	r.wantTold("after the news task's confirmation", pathRoot, record.AudienceHolder, 4, false)
 	if addressed := r.seenSince(mark, addressedTo(pathRoot, claim.RoleReviewer, token)); len(addressed) != 0 {
 		t.Fatalf("outbox rows addressed to the reviewer since the approval = %+v, want none: the task it held is the opening's one delivery", addressed)
 	}
-	if published := r.publishedTo(token); len(published) != 1 {
-		t.Fatalf("the reviewer's role topic carried %q, want the closed message alone", published)
+	if published := r.publishedTo(token); len(published) != 0 {
+		t.Fatalf("the reviewer's role topic carried %q, want no gate message", published)
 	}
 	endTurn(r.ctx, t, reviewer, token)
 

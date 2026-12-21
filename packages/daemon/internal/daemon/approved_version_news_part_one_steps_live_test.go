@@ -116,7 +116,7 @@ func versionNewsNamesCheck(text, check string) bool {
 	return strings.Contains(text, "Checks: "+strconv.Quote(check)+" ")
 }
 
-// Step A2. A tree registers its spec alone, and its gate opens on the setup approval of version 1.
+// A person approves a changed Design section while the reviewer is in an open turn.
 // A new version that changes `## Design` closes it, and while the reviewer is in a turn the person
 // approves it. The reviewer's task waits behind that turn, the daemon sending its connection
 // nothing, and once the driver ends the turn the task arrives naming `Design` and the two versions,
@@ -133,16 +133,13 @@ func (r *versionNewsLive) a2() {
 	r.openTree(tree)
 	r.openTree(unmoved)
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
-	r.held("version 2 of %s's spec, changing its Design section, closed the gate", tree.root().key)
+	r.held("Dispatch stored version 2 of %s's spec with a draft change to its Design section", tree.root().key)
 	reviewer.startTurn()
 	r.held("%s is in a turn", reviewer.name())
 	mark := time.Now()
 	r.approve(tree.spec, 2)
-	r.awaitSteps(tree, "the gate of "+tree.root().key+" open at version 2", func(views map[record.DesignStep]api.GatedStepView) bool {
-		view := views[record.DesignStepSpec]
-		return view.Status == api.GatedStepApproved && view.CurrentVersion == 2
-	})
-	r.held("the person's approval of version 2 opened the gate again")
+	r.awaitApproval(tree.root().key, tree.spec, 2)
+	r.held("the daemon recorded the person's approval of version 2")
 
 	queued := r.awaitQueued(reviewer, mark)
 	r.held("a task for %s is queued behind its open turn (delivery %s)", reviewer.name(), queued.ID)
@@ -174,13 +171,11 @@ func (r *versionNewsLive) a2() {
 	r.awaitPhase(tree.root().key, phase.Implementing)
 	r.held("%s's request_backward_move moved %s to implementing", reviewer.name(), tree.root().key)
 	r.quiet(others, mark, task.at.Add(liveSettle))
-	r.held("%s, whose gate did not move, were sent nothing in the window the reviewer's task arrived in", versionNewsNames(others))
+	r.held("%s, whose design did not change, were sent nothing in the window the reviewer's task arrived in", versionNewsNames(others))
 }
 
-// Step A1. One approval request names both documents of a tree, the architect registers the
-// Verification document as criteria and then the spec, and reports its completed design. One
-// approval opens both rows and releases planning; a new version of the Verification document
-// then closes the criteria row while the spec row stays approved.
+// One request covers spec and Verification; initial approval and owner completion open the
+// published design, and a draft Verification version does not close it.
 func (r *versionNewsLive) a1() {
 	tree := r.trees["a1"]
 	key := tree.root().key
@@ -194,27 +189,26 @@ func (r *versionNewsLive) a1() {
 		r.fail("the approval request (ask %s) names %v, want the spec %s and the Verification document %s, each at version 1", ask.ID, named, tree.spec, tree.verification)
 	}
 	r.held("one approval request (ask %s) names the spec and the Verification document, each at version 1", ask.ID)
-	r.register(architect, record.DesignStepCriteria, tree.verification, 1)
-	r.register(architect, record.DesignStepSpec, tree.spec, 1)
-	r.awaitSteps(tree, "both rows of "+key+" registered and waiting", func(views map[record.DesignStep]api.GatedStepView) bool {
-		return len(views) == 2 && views[record.DesignStepCriteria].Status == api.GatedStepWaiting && views[record.DesignStepSpec].Status == api.GatedStepWaiting
-	})
-	r.held("register_gate took criteria and then spec under root-issues, and both rows wait on the person")
-	r.reportDesign(architect)
-	r.approve(tree.spec, 1)
-	views := r.awaitSteps(tree, "both rows of "+key+" approved", func(views map[record.DesignStep]api.GatedStepView) bool {
-		return views[record.DesignStepCriteria].Status == api.GatedStepApproved && views[record.DesignStepSpec].Status == api.GatedStepApproved
-	})
-	r.held("one approval opened both rows: %s", versionNewsSteps(views))
-	r.awaitPhase(key, phase.Planning)
-	r.held("the open gate released %s into planning", key)
-	r.newVersion(tree, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
-	views = r.gatedSteps(key)
-	criteria, spec := views[record.DesignStepCriteria], views[record.DesignStepSpec]
-	if criteria.ApprovedVersion == nil || *criteria.ApprovedVersion != 1 || spec.Status != api.GatedStepApproved {
-		r.fail("after version 2 of the Verification document the rows are %s, want criteria waiting at version 2 with version 1 approved, and spec approved", versionNewsSteps(views))
+	r.completeDesign(architect)
+	var opened bool
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from design_openings where issue = $1)`, key).Scan(&opened); err != nil || opened {
+		r.fail("design opening of %s before approval = %t, %v; want closed", key, opened, err)
 	}
-	r.held("version 2 of the Verification document closed the criteria row, the spec row standing approved: %s", versionNewsSteps(views))
+	r.held("the owner's design completion alone did not open the design")
+	r.approve(tree.spec, 1)
+	r.awaitDesignOpen(key)
+	r.held("the person's first approval opened the design")
+	r.awaitPhase(key, phase.Planning)
+	r.held("%s started planning on the owner's completion", key)
+	r.newVersion(tree, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
+	draft := r.designArtifactEvent(key, "artifact.version", 0, tree.verification, 2)
+	r.await("the daemon to process the draft event", versionNewsWait, func() (bool, string) {
+		return r.processed("dispatch", draft), "draft not processed"
+	})
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from design_openings where issue = $1)`, key).Scan(&opened); err != nil || !opened {
+		r.fail("design opening of %s after draft = %t, %v; want open", key, opened, err)
+	}
+	r.held("a draft version of Verification left the design open")
 }
 
 // Step A3. Two trees register both documents. An answer to the open ask block in the
@@ -249,11 +243,8 @@ func (r *versionNewsLive) a3() {
 	mark := time.Now()
 	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/asks/"+wave+"/answer", map[string]any{"selected": []string{"Two"}, "expected_edited_at": nil}, nil)
 	r.note("POST /api/v1/asks/%s/answer as %s: Two", wave, versionNewsPerson)
-	r.awaitSteps(implementing, "the answer's version of "+key+"'s spec approved in the daemon's gate", func(views map[record.DesignStep]api.GatedStepView) bool {
-		view := views[record.DesignStepSpec]
-		return view.CurrentVersion == 2 && view.Status == api.GatedStepApproved
-	})
-	r.held("the answer to the ask block wrote version 2 of %s's spec, which Dispatch approved by carrying the person's approval, and the gate stands open at it", key)
+	r.awaitApproval(key, implementing.spec, 2)
+	r.held("the answer to the ask block wrote version 2 of %s's spec with a carry of the person's approval", key)
 
 	r.newVersion(accepting, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
 	r.approve(accepting.verification, 2)
@@ -331,10 +322,7 @@ func (r *versionNewsLive) a5() {
 	r.openTree(other)
 	r.newVersion(other, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
 	r.approve(other.verification, 2)
-	r.awaitSteps(other, "the criteria row of "+other.root().key+" approved at version 2", func(views map[record.DesignStep]api.GatedStepView) bool {
-		view := views[record.DesignStepCriteria]
-		return view.Status == api.GatedStepApproved && view.CurrentVersion == 2
-	})
+	r.awaitApproval(other.root().key, other.verification, 2)
 	before = r.rt.Calls()
 	if status, failure := childTester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(child.key, "test")}); status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", childTester.name(), status, failure.Code, failure.Error)
@@ -437,20 +425,14 @@ func (r *versionNewsLive) processed(source, eventID string) bool {
 	return taken
 }
 
-// Step A7. A checks-only version closes one tree's gate while its retro runs, and the implementer
-// of that tree and of a second, whose gate stands open, each complete retro at once. The open
-// tree's merger is launched, and in that same window the closed tree's merger is not. The person's
-// approval then releases it: the merger is launched with a start task that holds the start's own
-// text, a blank line, and then the news, which opens with the gate's opening and names what
-// changed.
+// A newer draft does not stop a merger when retro completes.
 func (r *versionNewsLive) a7() {
-	closed, open := r.trees["a7"], r.trees["a7-open"]
-	implementers := []*versionNewsClaimant{r.claimant(closed.root(), claim.RoleImplementer), r.claimant(open.root(), claim.RoleImplementer)}
-	r.openTree(closed)
-	r.openTree(open)
-	r.newVersion(closed, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
-	r.held("version 2 of %s's Verification document closed its gate", closed.root().key)
-	held, released := r.token(closed.root().key, claim.RoleMerger), r.token(open.root().key, claim.RoleMerger)
+	draft, control := r.trees["a7"], r.trees["a7-open"]
+	implementers := []*versionNewsClaimant{r.claimant(draft.root(), claim.RoleImplementer), r.claimant(control.root(), claim.RoleImplementer)}
+	r.openTree(draft)
+	r.openTree(control)
+	r.newVersion(draft, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
+	r.held("Dispatch stored version 2 of %s's Verification document without approval", draft.root().key)
 	before := r.rt.Calls()
 	mark := time.Now()
 	// The completion that ends a retro rates the plan the issue ran (api.PlanRatingContract, main's
@@ -462,30 +444,17 @@ func (r *versionNewsLive) a7() {
 			r.fail("%s's completion of retro = %d %s: %s, want 200", implementer.name(), status, failure.Code, failure.Error)
 		}
 	}
-	r.awaitPhase(closed.root().key, phase.Merging)
-	r.awaitPhase(open.root().key, phase.Merging)
-	r.held("both retros completed, and %s and %s are in merging", closed.root().key, open.root().key)
-	var launchedAt time.Time
-	r.await("the launch of "+string(released)+", whose gate is open", versionNewsWait, func() (bool, string) {
-		count := r.launches(released, r.rt.Calls())
-		launchedAt = time.Now()
-		return count > r.launches(released, before), fmt.Sprintf("%d launches", count)
-	})
-	r.held("the merger of %s, whose gate is open, was launched", open.root().key)
-	time.Sleep(time.Until(launchedAt.Add(liveSettle)))
-	if count := r.launches(held, r.rt.Calls()); count != r.launches(held, before) {
-		r.fail("the merger of %s was launched while its gate was closed", closed.root().key)
+	r.awaitPhase(draft.root().key, phase.Merging)
+	r.awaitPhase(control.root().key, phase.Merging)
+	r.held("both completions moved %s and %s to merging", draft.root().key, control.root().key)
+	for _, tree := range []*versionNewsTree{control, draft} {
+		merger := r.connect(tree.root(), claim.RoleMerger, before)
+		task := merger.awaitPrompt("the merger's start task", mark)
+		if versionNewsNamesCheck(task.message, draft.check) {
+			r.fail("%s's start treated the unapproved check %s as news: %q", merger.name(), draft.check, task.message)
+		}
+		r.held("%s launched and received its merging task without approval of the draft", merger.name())
 	}
-	r.held("in the window %s's merger was launched in, the merger of %s, its gate closed, was not", open.root().key, closed.root().key)
-	r.approve(closed.verification, 2)
-	merger := r.connect(closed.root(), claim.RoleMerger, before)
-	task := merger.awaitPrompt("the merger's start task", mark)
-	r.note("%s was prompted:\n%s", merger.name(), task.message)
-	opening := "The design gate of " + closed.root().key + " opened"
-	if strings.Index(task.message, "\n\n"+opening) <= 0 || !versionNewsNamesCheck(task.message, closed.check) || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
-		r.fail("%s's start task names %s, want the start's own text, a blank line, then %q and the changed check %s with versions 2 and 1: %q", merger.name(), versionNewsFirstLine(task.message), opening, closed.check, task.message)
-	}
-	r.held("the approval launched %s, whose start task holds its own text, a blank line, then %q, and names the changed check %s and versions 1 and 2", merger.name(), opening, closed.check)
 }
 
 // Step R6. In a tree with children, an approved checks-only version of the root's Verification
@@ -518,10 +487,8 @@ func (r *versionNewsLive) r6() {
 	r.held("%s were sent no task, so none naming %s, in the window the root's task arrived in", versionNewsNames(children), tree.check)
 }
 
-// Step off. A second daemon, on a configuration and a database of its own, gates nothing, so the
-// architect's registration opens each gate at once. A new version of one tree's spec, which the
-// person approves and the daemon takes in, sends no holder of that tree anything, in the window in
-// which the other tree's tester passes and the reviewer that pass starts is sent its task.
+// With design approval off, a later approval sends no news. Another tree's tester passing
+// starts its reviewer in the same window.
 func (r *versionNewsLive) off() {
 	tree, control := r.trees["off"], r.trees["off-control"]
 	silent := []*versionNewsClaimant{
@@ -529,16 +496,8 @@ func (r *versionNewsLive) off() {
 	}
 	tester := r.claimant(control.root(), claim.RoleTester)
 	for _, each := range []*versionNewsTree{tree, control} {
-		r.register(r.claimant(each.root(), claim.RoleArchitect), record.DesignStepSpec, each.spec, 1)
-		key := each.root().key
-		r.await("the gate of "+key+" approved at its registration", versionNewsWait, func() (bool, string) {
-			gate := r.stateIssue(key).DesignGate
-			if gate == nil {
-				return false, "no designGate"
-			}
-			return gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1, fmt.Sprintf("designGate %+v", *gate)
-		})
-		r.held("under gates.design off the architect's registration opened the gate of %s at version 1, with no person asked", key)
+		r.awaitDesignOpen(each.root().key)
+		r.held("the earlier work start opened the design of %s without approval", each.root().key)
 	}
 	key := tree.root().key
 	var listed struct {
@@ -548,7 +507,7 @@ func (r *versionNewsLive) off() {
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepSpec, versionNewsDesign, versionNewsDesignAgain, 2)
 	r.approve(tree.spec, 2)
-	eventID := r.approvalEvent(key, listed.LastSeq, tree.spec, 2)
+	eventID := r.designArtifactEvent(key, "artifact.approved", listed.LastSeq, tree.spec, 2)
 	r.await("the daemon's processed_events row of Dispatch event "+eventID, versionNewsWait, func() (bool, string) {
 		return r.processed("dispatch", eventID), "not processed"
 	})
@@ -564,13 +523,11 @@ func (r *versionNewsLive) off() {
 	r.held("under gates.design off the approved version sent %s nothing, in the window %s's task arrived in", versionNewsNames(silent), reviewer.name())
 }
 
-// approvalEvent is the id of the artifact.approved event of version of artifact in key's Dispatch
-// event log after sequence after, as the daemon's processed_events names a Dispatch event
-// (dispatch-<id>).
-func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string, version int) string {
+// designArtifactEvent returns the id that the daemon records for a version or approval event.
+func (r *versionNewsLive) designArtifactEvent(key, kind string, after int64, artifact string, version int) string {
 	r.t.Helper()
 	var found string
-	r.await(fmt.Sprintf("the artifact.approved event of version %d of %s on %s", version, artifact, key), versionNewsWait, func() (bool, string) {
+	r.await(fmt.Sprintf("the %s event of version %d of %s on %s", kind, version, artifact, key), versionNewsWait, func() (bool, string) {
 		var events []struct {
 			ID      int64  `json:"id"`
 			Type    string `json:"type"`
@@ -583,7 +540,11 @@ func (r *versionNewsLive) approvalEvent(key string, after int64, artifact string
 		types := make([]string, len(events))
 		for i, event := range events {
 			types[i] = event.Type
-			if number, ok := event.Payload.Version.(float64); ok && event.Type == "artifact.approved" && event.Payload.ArtifactID == artifact && int(number) == version {
+			value := event.Payload.Version
+			if draft, ok := value.(map[string]any); ok {
+				value = draft["number"]
+			}
+			if number, ok := value.(float64); ok && event.Type == kind && event.Payload.ArtifactID == artifact && int(number) == version {
 				found = fmt.Sprintf("dispatch-%d", event.ID)
 				return true, ""
 			}

@@ -45,7 +45,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 7. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
 8. **REQUIRED: read each pull request's state on GitHub before you report a merge.** Pass: it reads merged, at the head that you named. A merge into another issue's branch moves no phase and closes nothing: tell the architect. Otherwise the issue's checks decide its close once its last pull request merges, so the merge needs nothing more of you.
 
-A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
+A design draft does not stop a merge or remove a pull request from the queue. When an approval changes a required check, use a qualifying pass for the approved check at the required head. Do not use a pass for its earlier version.
 
 ## Working with Legion
 

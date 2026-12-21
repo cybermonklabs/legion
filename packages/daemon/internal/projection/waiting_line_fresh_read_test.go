@@ -16,13 +16,11 @@ import (
 // reads its place from that same decision: the place, its part's length and its band's priority
 // are the ones a current decision gives. A member that decision does not rank waits behind the
 // ones it ranks until the next decision, and says so. The control is the same decision current.
-//
-// The line: a P0 root that has not started; a root whose design gate opened and
-// which holds its slot; that root's child, which has not started.
 func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testing.T) {
 	t.Parallel()
-	opened := projectedAt.Add(-3 * time.Hour)
-	approved := 1
+	completedAt := projectedAt.Add(-3 * time.Hour)
+	startedRoot := lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M")
+	startedRoot.WorkStart = &record.WorkStart{At: completedAt, Generation: startedRoot.Generation}
 	p0Root := lineIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A")
 	p0Root.Priority = record.P0
 	decision := func() *record.RankDecision {
@@ -39,17 +37,13 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 	store := func(rank record.RankState) projectionStore {
 		return projectionStore{
 			issues: []record.Issue{
-				lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
+				startedRoot,
 				lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 				p0Root,
 			},
 			lifecycles: []string{"LEGION-10"},
-			gates: map[string]map[record.DesignStep]record.DesignGate{
-				"LEGION-10": {record.DesignStepSpec: {Issue: "LEGION-10", Step: record.DesignStepSpec, LatestVersion: 1,
-					ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 7, At: opened}, EverOpened: true}},
-			},
-			slots: []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}},
-			rank:  rank,
+			slots:      []record.Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: completedAt}},
+			rank:       rank,
 		}
 	}
 	none, p0 := api.PriorityView(record.NoPriority), api.PriorityView(record.P0)
@@ -57,7 +51,7 @@ func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testin
 		Reason: "It has not started. It waits at P0, its own priority. " +
 			"It is 1st of 1 issue at P0 that has not started, in Dispatch's delivery rank."}
 	returned := api.WaitingLineView{PartPlace: 1, PartLength: 1, Priority: &none,
-		Reason: "Its design gate opened at " + opened.UTC().Format(time.RFC3339) + ". " +
+		Reason: "Legion records its design as complete. Its return time is " + completedAt.UTC().Format(time.RFC3339) + ". " +
 			"It has no priority, so it waits after every issue at P0 to P3. " +
 			"It is 1st of 1 issue with no priority whose work came back. " +
 			"It already holds its admission slot, so it resumes at the next pass whatever the cap says."}

@@ -200,9 +200,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RoleHoldersChanged:   roleHoldersChanged,
 		ReleaseRecords:       st,
 		ClaimActivity:        st,
-		// Three test seams alone (overrides.gateRegistrationRead, overrides.statusWriteRead,
-		// overrides.afterSignOffStatusWrite); nil in production.
-		GateRegistrationRead:    p.gateRegistrationRead,
+
 		StatusWriteRead:         p.statusWriteRead,
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,

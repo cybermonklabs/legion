@@ -205,17 +205,9 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	}
 }
 
-// R11's root that the controller moved to the backlog while it waited on its children: the
-// controller sets it back to todo once an open child stands under it, an action outside this
-// package. From that todo the daemon's half follows: the root waits in the admission line at todo
-// for a slot, as any re-admitted root does,
-// and holds that slot only until its design gate opens and its first phase waits on its open
-// child. The cap's one slot is another tree's issue's when the todo is applied, so the re-admitted
-// root stands in the line holding none; once that issue leaves the workflow the next pass admits
-// the root to the slot it frees; its architect registers the design gate and the person approves
-// it, and with the child still open the root starts no phase, gives the slot back and stands in
-// admission.blocked with its child.
-func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
+// A controller taking a root back must not start its first phase from the prior design.
+// The new design completion makes the open child hold that phase and frees the slot.
+func TestARootSetBackToTodoKeepsItsChildWaitAfterNewDesign(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -223,7 +215,7 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
-	seedLegacyWorkStart(t, pool, spParent)
+	seedWorkStart(t, pool, spParent, 1, fixedNow)
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
@@ -254,13 +246,12 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 	assertWaiting(t, pool, nil)
 
-	// Its architect registers the design gate and the person approves it. The child is open, so the
-	// root starts no phase and gives the slot back.
-	seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1})
-	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	if start := issue(t, pool, spParent).WorkStart; start != nil {
+		t.Fatalf("work-start receipt after re-admission = %+v, want no receipt until the new design is completed", start)
+	}
+	completeDesign(t, pool, admission, spParent)
 	if root := issue(t, pool, spParent); root.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
-		t.Fatalf("the root at its gate's opening = phase %s, holding a slot %t; want admitted holding none while %s is open",
+		t.Fatalf("the root after design completion = phase %s, holding a slot %t; want admitted holding none while %s is open",
 			root.Phase, holdsSlot(t, pool, spParent), spChild)
 	}
 	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {

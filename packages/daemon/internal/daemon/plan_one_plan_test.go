@@ -221,19 +221,13 @@ func (r *ownerStepsRig) holdsPlan(after, artifact, owner string, want plannersPl
 	}
 }
 
-// openGateAt is a person approving the walk's issue's spec at version and its architect
-// registering that version (register_gate), which opens the issue's gate. The issue's first step
-// must then be first.
+// openGateAt approves the named spec version before the owner completes the design.
 func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": version}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("register_gate of %s's spec version %d = %d %s, want 200", r.key, version, status, body)
-	}
-	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
+	r.approveVerification(r.key)
+	r.person(http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", spec, version), map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.d.completeIssueDesign(r.key, r.worker(claim.RoleArchitect).grant())
 	r.waitPhase(first)
 }
 

@@ -50,7 +50,8 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 		var rows []record.PlanStep
 		for _, task := range slices.Sorted(maps.Keys(tasks)) {
 			planned = append(planned, record.PlanTask{Issue: reconcileRoot, Generation: 1, Task: task, PlanVersion: 1,
-				BlockText: "Work task " + task + ".", State: record.TaskWaiting})
+				BlockText: "Work task " + task + ".", State: record.TaskWaiting,
+				Requirements: []planwords.RequirementRef{{Issue: reconcileRoot, Block: "r2"}}})
 			for i, step := range tasks[task] {
 				rows = append(rows, record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: task, Position: i + 1, Role: string(step.role),
 					Type: "testing", Agent: step.agent})

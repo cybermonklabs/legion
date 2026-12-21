@@ -65,7 +65,7 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			entry:          since(lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"), cameBack),
 			partLength:     7,
 			returnedLength: 7,
-			want: "Its design gate opened at 2026-11-10T15:11:32Z. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
+			want: "Legion records its design as complete. Its return time is 2026-11-10T15:11:32Z. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 		{
@@ -166,9 +166,6 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 			returnedLength: 0,
 			want:           "It has not started. It waits at P1, its own priority. It is 4th of 18 issues at P1 that have not started, in Dispatch's delivery rank.",
 		},
-		// A member of the returned part whose record knows no moment names none: the clause ends
-		// at its verb (record.TreeGate.OpenedAt, which a gate registered from no event leaves
-		// unset).
 		{
 			name:           "an owed start with no moment",
 			entry:          lineEntry(record.PartReturned, record.LineReturning, 2, false, "LEGION-10"),
@@ -185,11 +182,11 @@ func TestWaitingLineReasonNamesTheMembersPlaceInWords(t *testing.T) {
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 		{
-			name:           "a design gate with no moment",
+			name:           "a root's first phase with no return time",
 			entry:          lineEntry(record.PartReturned, record.LineFirstPhase, 1, false, "LEGION-10"),
 			partLength:     7,
 			returnedLength: 7,
-			want: "Its design gate opened. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
+			want: "Legion records its design as complete. It waits at P1, its own priority. It is 1st of 7 issues at P1 whose work came back, " +
 				"and they take the free slots before the issues at P1 that have not started.",
 		},
 	} {

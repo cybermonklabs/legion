@@ -31,41 +31,28 @@ func (s *Postgres) TreeLifecycles(ctx context.Context, tx pgx.Tx, project string
 	return treelifecycle.ReadMany(ctx, tx, project, trees)
 }
 
-// ClearGeneration empties one issue's generation-scoped facts: its admission slot binding,
-// a merged or closed pull request, the counters of one still open, its design gates, what its
-// holders took of the approved design and its recorded handoffs, once forget has been run over
-// the decisions kept on it and the changes requests queued on it (forgetKept), and answers the
-// issues whose gates it emptied (clearGates): issue itself where it held a gate, else none. The
-// generation it leaves is issue.Generation, so issue is the record before any write of its next
-// generation.
-func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error) {
+// ClearGeneration clears the run that issue.Generation identifies, preserving legacy approvals.
+func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) error {
 	describe := fmt.Sprintf("clear the generation of %s", issue.Key)
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
-		return nil, err
+		return err
 	}
 	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
 }
 
-// ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
-// new generation of the whole tree, and its children carried the old one's pull request, gate and
-// handoffs into it — a child re-entered at the new generation read a handoff of the last.
-// generation is as Store.ClearTreeGeneration says. The clear is the one rerun of the whole tree,
-// so it raises the tree's run too: the root's tree_generation takes the root's generation, which
-// the re-admission beside it raised. A root's next change raises its generation alone and never
-// calls this (ClearChangeGeneration).
-func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
+// ClearTreeGeneration clears each issue's run and raises the root's tree generation.
+func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) error {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
-		return nil, err
+		return err
 	}
 	tag, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
+		return fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
-	if err != nil {
-		return nil, err
+	if err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe); err != nil {
+		return err
 	}
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
@@ -74,10 +61,10 @@ func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree stri
 		and task.issue = member.key and task.generation = member.generation
 		and task.backward_moves <> '{}'::jsonb`, tree)
 	if err != nil {
-		return nil, fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
+		return fmt.Errorf("%s: reset its converted members' counts: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	return emptied, nil
+	return nil
 }
 
 // clearIssueBy is the column a clear matches against $1: the issue's key or its tree.
@@ -222,12 +209,7 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 	return queued, nil
 }
 
-// clearGeneration clears bindings by issue key or tree and the corresponding records in other
-// tables by their issue column, with key as $1. It clears the design gates in a statement of its
-// own (clearGates) and answers the issues whose gates it emptied. What each holder took of those
-// gates goes with them. A person's confirmation that the issue's work never merged goes too
-// (clearNeverMergedConfirmations): a clear starts a generation, and the confirmation of the one
-// it leaves authorizes nothing of the next.
+// clearGeneration clears the run's bindings and records, but leaves approval evidence intact.
 //
 // A pull request that is not open goes, and its clock — the updated_at of the newest lifecycle
 // event it applied — is kept in cleared_pull_requests at its repository and number, the latest of
@@ -242,41 +224,24 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
 // names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) ([]string, error) {
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) error {
 	where := by.relatedRows()
 	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
-		return nil, err
+		return err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
-		return nil, err
+		return err
 	}
 	if err := clearReviewAssignments(ctx, tx, where, key, describe); err != nil {
-		return nil, err
+		return err
 	}
 	if err := s.clearSlotBindings(ctx, tx, by, key); err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	// What each holder took of the approved design goes with the gate it was taken from: the
-	// next generation registers its gate again, and its work starts from what that gate
-	// approves, which its first working phase takes as its baseline (workflow's Engine.enter),
-	// and the root's architect row from its tree's first opening. A row kept across the clear
-	// would hold the new generation's work to versions of a design its architect has written
-	// again, and owe it news of changes it never stood on. A delivery's copy of what a prompt
-	// carried (the claim store's pending_task_deliveries.carried_news) is left as it stands:
-	// each item and opening of it is marked with the run it was rendered in, the generation of
-	// its issue and of its tree's root (DeliveryNewsItem.Generation and TreeGeneration), and
-	// the write beside this clear raises one of the two for every issue it covers (its callers:
-	// workflow's ReenterChild and moveIntoTree raise the issue's own, admit's readmit the
-	// root's, and ClearTreeGeneration the tree's). So that copy counts as a credit nowhere after
-	// the clear, neither in the read of what an audience took nor in the fold of its turn's
-	// result (the SQL function design_news_current), and a prompt of it whose turn starts after
-	// the clear confirms nothing for the next run: the news stays owed to that run, which its own
-	// start tells.
+	// A delivery's copy of what a prompt carried is fenced by the issue and tree generations.
+	// It cannot credit work in the run that replaces the one cleared here.
 	statements := append(runStatements(where, where), "delete from design_news_told where "+where)
-	if err := runClearStatements(ctx, tx, statements, key, describe); err != nil {
-		return nil, err
-	}
-	return s.clearGates(ctx, tx, where, key, describe)
+	return runClearStatements(ctx, tx, statements, key, describe)
 }
 
 // ClearChangeGeneration empties one issue's facts of the generation a next change leaves,
@@ -652,30 +617,4 @@ func compareTrue(a, b bool) int {
 		return 1
 	}
 	return -1
-}
-
-// clearGates deletes the design gates of every issue the clear covers and answers each issue it
-// emptied, once, in key order: those gates recorded a document until this statement, and
-// Dispatch holds the set they recorded until something tells it otherwise, so the clear's caller
-// queues a publication of the empty set for each (workflow's Engine.ClearGeneration). The
-// caller queues it, not this store, because the caller's store is the one that wakes the
-// issue's board lane when the clear commits (the daemon's projectRecords), which this store
-// knows nothing of. The delete names the issues it emptied rather than the clear naming every
-// issue it covers, so an issue that held no gate row — the ordinary child of a re-entry, and
-// every member of a re-admitted tree whose architect registered nothing — costs no Dispatch
-// write. A row comes back for each step, so an issue gated on several steps is answered once.
-func (s *Postgres) clearGates(ctx context.Context, tx pgx.Tx, where, key, describe string) ([]string, error) {
-	rows, err := tx.Query(ctx, "delete from design_gates where "+where+" returning issue", key)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	emptied, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	if len(emptied) > 0 {
-		noteRecordWrite(ctx)
-	}
-	slices.Sort(emptied)
-	return slices.Compact(emptied), nil
 }

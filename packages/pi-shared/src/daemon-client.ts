@@ -18,7 +18,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -252,12 +251,6 @@ export interface LegionDaemonClient {
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
-  /** The root architect's `register_gate`: its document for a design-gate step at a version and,
-   * on a basis, the ancestor's document id (`basisArtifactId`), its `basisVersion` and the
-   * architect's `reason` (entry 20261125161152 (gate-basis)), which the daemon takes together or not at all. */
-  readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The controller's `compact`: the agent on `role` of `issue` has its Oh My Pi session
    * compacted and is then sent the task it owes again, the effect `legion claims compact` runs
    * for an operator. The answer says whether the session was compacted and, when it was not, why;
@@ -712,13 +705,8 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * Runs `call` until it gets the daemon's answer, retrying with capped exponential backoff while
  * the daemon is unreachable (`daemonUnreachable`), for up to `DAEMON_RESTART_BUDGET_MS` or until
  * `signal` aborts; an abort during a wait sends no further attempt. Only a call that the daemon
- * applies at most once however often it arrives may run through it: `handoff_complete` (a repeat
- * is answered HANDOFF_ALREADY_RECORDED, or, once the completion moved the issue, refused as no
- * longer the role's phase), `sign_off` (a repeat finds the issue out of accepting and changes
- * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
- * version and Dispatch sequence, and by its basis's document and version where it names one; a
- * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `submit_review` (the daemon posts no second review for a
+ * applies at most once however often it arrives may run through it: `handoff_complete`, `sign_off`,
+ * `submit_review` (the daemon posts no second review for a
  * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
@@ -1222,8 +1210,6 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     waveRelease: (input) =>
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>

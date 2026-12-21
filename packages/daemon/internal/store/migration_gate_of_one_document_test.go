@@ -23,10 +23,8 @@ import (
 // stands open (classify.DesignGatesOpen). The member's told row was seeded at version 3, and the
 // one rule for news (record.OwedNews) owes it nothing, nor the root's architect.
 //
-// The negative control is in the same test: a new version 4 of the spec, applied as the daemon
-// applies one (classify.ApplyDesignGateEvent) and written back through the store, leaves the gate
-// closed. So the open gate read above is the gate's own answer and not a read that cannot see a
-// closed one.
+// The negative control supplies an imported row with an approval below the latest version.
+// The same reader must report it as closed.
 func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -52,15 +50,20 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 
 	steps := []record.DesignStep{record.DesignStepSpec}
 	records := record.NewStore()
+	var gates map[record.DesignStep]record.DesignGate
 	var facts record.NewsFacts
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		gates, err = records.GatesOf(ctx, tx, root)
+		if err != nil {
+			return err
+		}
 		facts, err = record.TreeNewsFacts(ctx, records, tx, steps, root)
 		return err
 	}); err != nil {
 		t.Fatalf("read the tree as the daemon reads it: %v", err)
 	}
-	gates, told, news := facts.Gates, facts.Told, record.OwedNews(facts)
+	told, news := facts.Told, record.OwedNews(facts)
 	if got := record.TreeSteps(steps, gates); !slices.Equal(got, steps) {
 		t.Fatalf("the steps the upgraded tree is gated on = %v, want spec alone", got)
 	}
@@ -83,9 +86,10 @@ func TestAGateOfOneDocumentSurvivesTheUpgrade(t *testing.T) {
 		t.Fatalf("the upgraded tree owes %+v, want nothing: its work stands on the version the record shows it took", news)
 	}
 
-	// The negative control: a new version of the spec closes the gate.
+	// Keep the approval at version 3 while moving the historical row's latest version.
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		closed := classify.ApplyDesignGateEvent(gates[record.DesignStepSpec], classify.DesignGateVersion, 4, record.EventMark{})
+		closed := gates[record.DesignStepSpec]
+		closed.LatestVersion = 4
 		if err := records.PutGate(ctx, tx, closed); err != nil {
 			return err
 		}

@@ -9,18 +9,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// planHoldFacts is the facts of one pass over trees whose design gates stand open and whose
-// lifecycles the workflow holds, so that nothing of a tree's own state answers before the hold
-// of the issue a case reads. parents is the records above the live ones that the pass's live
-// read leaves out (LineFacts.Parents), which the chain walk crosses.
+// planHoldFacts records open lifecycles and the parent records absent from the live list.
 func planHoldFacts(trees []string, parents ...Issue) LineFacts {
-	approved := 1
-	opened := time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)
-	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{}, Gates: map[string]TreeGate{}, Parents: map[string]Issue{}}
+	facts := LineFacts{Lifecycles: map[string]treelifecycle.Lifecycle{}, Parents: map[string]Issue{}}
 	for _, tree := range trees {
 		facts.Lifecycles[tree] = treelifecycle.Lifecycle{Tree: tree, Authority: treelifecycle.AuthorityWorkflow}
-		facts.Gates[tree] = TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {Issue: tree, Step: DesignStepSpec,
-			LatestVersion: 1, ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
 	}
 	for _, parent := range parents {
 		facts.Parents[parent.Key] = parent
@@ -35,7 +28,7 @@ func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)),
+	return HeldFacts{ByKey: byKey, Live: LiveRoots(issues, facts),
 		Chain: chainOf(byKey, facts.Parents), Facts: facts}
 }
 

@@ -28,6 +28,7 @@ var rigRefusalMarks = map[string]string{
 	"unreadable-parent": ": its parent ",
 	"malformed-steps":   "is neither a role nor a role:key",
 	"parent-cycle":      "place in the plan",
+	"malformed-serves":  "serves names no issue requirement at ",
 }
 
 // rigRefusalTable is the table at rigRefusalsPath: the document each plan is read against, and
@@ -42,6 +43,8 @@ type rigRefusalTable struct {
 			Type   string  `json:"type"`
 			Steps  *string `json:"steps"`
 			Parent *string `json:"parent"`
+			Serves *string `json:"serves"`
+			Owner  *string `json:"owner"`
 		} `json:"blocks"`
 		Refused *string `json:"refused"`
 	} `json:"plans"`
@@ -59,6 +62,7 @@ type rigRefusalTable struct {
 // ParseSteps, which taskOf calls) or Places, leaves through a return the count already holds, and
 // fails here only where a plan of the table holds it.
 func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(rigRefusalsPath)
 	if err != nil {
 		t.Fatalf("read the rig's table: %v", err)
@@ -79,6 +83,12 @@ func TestFromBlocksHoldsTheRigsPlanRefusals(t *testing.T) {
 			}
 			if block.Parent != nil {
 				attributes["parent"] = *block.Parent
+			}
+			if block.Serves != nil {
+				attributes["serves"] = *block.Serves
+			}
+			if block.Owner != nil {
+				attributes["owner"] = *block.Owner
 			}
 			blocks[i] = Block{ID: block.ID, Type: block.Type, Attributes: attributes, Text: "The task."}
 		}

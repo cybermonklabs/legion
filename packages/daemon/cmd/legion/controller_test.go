@@ -985,7 +985,7 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 		t.Fatalf("the held run of legion controller start = %d", code)
 	}
 	got, err := os.ReadFile(filepath.Join(c.record, "held-prompt"))
-	if err != nil || !strings.Contains(string(got), "Design gate steps: `spec`.") {
+	if err != nil || !strings.Contains(string(got), "Design approval: required for implementation.") {
 		t.Fatalf("the held run's Oh My Pi read %q (%v) from the prompt file it was handed, want the controller prompt: the other run's exit removed it", got, err)
 	}
 	secrets := filepath.Join(c.defaultDir, "secrets")
@@ -1001,22 +1001,18 @@ func TestOverlappingControllerStartsEachKeepTheirOwnPromptFile(t *testing.T) {
 	}
 }
 
-// The controller is told the design-gate steps the daemon really gates, so under a deployment
-// that gates none its take comment promises no design approval that cannot happen, and under
-// one that gates several it names each. `legion controller start`
-// accepts every answer the route gives, so each deployment launches. The sentence after the
-// steps is the reach of the controller's gh, which this daemon, having no GitHub App, gives none.
-func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
+func TestControllerStartTellsTheControllerTheProjectsApprovalPolicy(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
 		line  string
 	}{
-		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}, "Design gate steps: `criteria`, `spec`."},
+		{"two steps", []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
+			"Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."},
 		{"root-issues", config.DesignGateRootIssues.Steps(),
-			"Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too."},
-		{"off", config.DesignGateOff.Steps(), "Design gate steps: none."},
+			"Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."},
+		{"off", config.DesignGateOff.Steps(), "Design approval: not required."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newControllerDaemonGated(t, tc.steps)
@@ -1092,7 +1088,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
 			}
 			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
-			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+			addressing := strings.LastIndex(prompt, "Design approval: required for implementation.")
 			if preamble <= 0 || at <= preamble || addressing <= at {
 				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
 					preamble, at, addressing)

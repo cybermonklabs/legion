@@ -181,7 +181,7 @@ func pnState(t *testing.T, pool *pgxpool.Pool, admission *Admission) api.State {
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
 		if state, err = projection.Project(context.Background(), projection.Inputs{Tx: tx, Store: record.NewStore(), Project: testProject,
-			Steps: admission.engine.GatedSteps(), Now: fixedNow}); err != nil {
+			Now: fixedNow}); err != nil {
 			t.Fatalf("project the state: %v", err)
 		}
 	})
@@ -1559,8 +1559,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				t.Fatalf("carried pull request = %+v, %v; want head-42 with its settlement's generation 1 kept", pr, err)
 			}
 			gates, err := records.GatesOf(ctx, tx, child)
-			if gate := record.SpecGate(gates); err != nil || gate == nil || gate.ArtifactID != artifact {
-				t.Fatalf("carried gate = %+v, %v; want the old root's", gates, err)
+			if err != nil || len(gates) != 0 {
+				t.Fatalf("the replacement root's legacy gates = %+v, %v; want none", gates, err)
 			}
 		})
 		if run := entryRun(t, pool, child, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != task {

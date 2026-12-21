@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -40,61 +41,38 @@ func (admissionStub) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result,
 	return intake.Result{}, nil
 }
 
-func TestGateRegistrationWithDesignGateOffSeedsApprovalReadAndDesignCompletionStartsPlanning(t *testing.T) {
+func TestOwnerDesignCompletionStartsPlanningWithoutAnApprovalRequirement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	store := record.NewStore()
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{
-		Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "Workflow table", Phase: phase.Admitted,
-		Generation: 1, Status: "in_progress", Rank: "U",
-	})
-	seedTreeLifecycle(t, pool, "LEGION-208")
+	seedGatedTree(t, pool)
+	engine := testEngine(config.DesignGateOff, nil)
 
-	engine := New(store, Config{
-		Project: "LEGION",
-		Steps:   config.DesignGateOff.Steps(),
-		Linger:  time.Hour,
-		Clock:   func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil, testCore)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "gate-registration", intake.GateRegistered{
-		Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 4,
-	}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact: %v", err)
-	}
 	startUnblockedChildren(t, pool, engine)
-	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
-		t.Fatalf("issue phase after registration alone = %q, want admitted", got)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("phase before design completion = %s, want admitted", got)
 	}
-
-	var latest int
-	var approved *int
-	if err := pool.QueryRow(ctx, "select latest_version, approved_version from design_gates where issue = $1", "LEGION-208").Scan(&latest, &approved); err != nil {
-		t.Fatalf("read gate: %v", err)
-	}
-	if latest != 4 || approved == nil || *approved != 4 {
-		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
-	}
-
-	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 1)
+	giveDesign(t, applyFactsRaw(t, pool, engine), gatedRoot, 1)
 	startUnblockedChildren(t, pool, engine)
-	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
-		t.Fatalf("issue phase after its owner's completion and admission pass = %q, want planning", got)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
+		t.Fatalf("phase after design completion = %s, want planning", got)
 	}
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
+	if got := startsIn(t, pool, gatedRoot, claim.RolePlanner, phase.Planning); len(got) != 1 {
+		t.Fatalf("planner starts = %+v, want one", got)
+	}
+	if got := gatesOf(t, pool, gatedRoot); len(got) != 0 {
+		t.Fatalf("design completion wrote legacy gate rows: %+v", got)
+	}
+	assertOutboxCount(t, pool, "gate_seed", 0)
 }
 
-// A child entering an open gate is recorded by its own fact and starts planning when the waiting
-// line reaches it, its own architect's start and then its planner's queued behind the row
-// creating the child's branch, which each start waits for, and the in_progress of the phase it
-// enters written over the todo Dispatch shows.
-func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
+// A released child records its own work start before the waiting line starts its planner.
+func TestReleasedChildStartsPlanningAfterItsOwnDesignCompletion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 4, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	seedTreeLifecycle(t, pool, "LEGION-208")
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "child-todo", intake.DispatchIssue{
@@ -102,10 +80,10 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
-	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
-		t.Fatalf("the child = %s after release, want admitted until its architect completes the design", got)
-	}
 	prepareChildDesign(t, pool, engine, "LEGION-209")
+	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
+		t.Fatalf("child phase before design completion = %s, want admitted", got)
+	}
 	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
 	startUnblockedChildren(t, pool, engine)
 
@@ -116,9 +94,9 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	if tree != "LEGION-208" || gotPhase != string(phase.Planning) {
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
-	// The planner's start comes after the parent notice because the workflow core
-	// decides the start at the fact's settle.
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	if got := startsIn(t, pool, "LEGION-209", claim.RolePlanner, phase.Planning); len(got) != 1 {
+		t.Fatalf("child planner starts = %+v, want one", got)
+	}
 	var branchIssue string
 	var generation int
 	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {
@@ -165,38 +143,22 @@ func TestAReopenedPullRequestTakesItsNewHeadAndKeepsItsReview(t *testing.T) {
 	}
 }
 
-// The design gate is the spec's: only the spec's own versions and reviews move it. Another
-// document of the issue gets versions of its own, and none of them is a change to the design a
-// person approved - here a decisions document an earlier release kept beside the spec, which can
-// still take a version until Dispatch's conversion retires it. Its version is above the gate's
-// own, the one shape that would close an open gate if the gate took another document's events, so
-// the test holds the behaviour rather than the arithmetic of a version too old to matter.
-func TestDecisionsDocumentLeavesDesignGateOpen(t *testing.T) {
+func TestApprovalOfTheDecisionsDocumentIsNotDesignApprovalEvidence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4})
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "approval-4", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 4, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact approval 4: %v", err)
-	}
-	approved := recordedGate(t, pool)
-	if approved == nil || approved.ApprovedVersion == nil || *approved.ApprovedVersion != 4 {
-		t.Fatalf("gate after the approval = %#v, want the spec approved at version 4", approved)
-	}
-
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "decisions-version-5", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "decisions-208", Kind: intake.DispatchArtifactVersion, Version: 5}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the decisions document's version: %v", err)
-	}
-
-	gate := recordedGate(t, pool)
-	if gate == nil || gate.ApprovedVersion == nil || *gate.ApprovedVersion != 4 || gate.LatestVersion != 4 {
-		t.Fatalf("gate after the decisions document's version = %#v, want it open at the spec's approved version 4", gate)
-	}
-	if gate.ArtifactID != "artifact-208" {
-		t.Fatalf("gate document = %q, want the spec's", gate.ArtifactID)
+	seedGatedTree(t, pool)
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	issue := &dispatch.Issue{Key: gatedRoot, PrimaryArtifactID: gateDoc, VerificationArtifactID: criteriaDoc}
+	for _, doc := range []string{"decisions-208", gateDoc} {
+		event := stepApproval(gatedRoot, doc, 5, askSeq(7))
+		event.Issue = issue
+		apply("approve-"+doc, event)
+		var found bool
+		if err := pool.QueryRow(t.Context(), `select exists (
+			select 1 from design_approvals where issue = $1 and document = $2 and version = 5
+		)`, gatedRoot, doc).Scan(&found); err != nil || found != (doc == gateDoc) {
+			t.Fatalf("approval evidence of %s = %t, %v; want evidence only for the spec", doc, found, err)
+		}
 	}
 }
 
@@ -246,29 +208,30 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 func TestCapturedArtifactVersionAndApprovalFlowThroughConsume(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
-	seedIssue(t, pool, record.Issue{Key: "CAPTURE-4", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "CAPTURE-4", Project: "CAPTURE", Title: "captured gate", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+	const issue, artifact = "CAPTURE-4", "0544d460-0931-4374-b20b-790408519edd"
+	seedIssue(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: issue, Project: "CAPTURE", Title: "captured issue", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedGate(t, pool, record.DesignGate{Issue: issue, ArtifactID: artifact, LatestVersion: 1, ApprovedVersion: new(1)})
+	before := gateState(t, pool, issue)
 	engine := New(record.NewStore(), Config{Project: "CAPTURE", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }}, nil, testCore)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "register-captured-gate", intake.GateRegistered{Issue: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register gate: %v", err)
-	}
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "approve-v1", intake.DispatchArtifact{Key: "CAPTURE-4", ArtifactID: "0544d460-0931-4374-b20b-790408519edd", Kind: intake.DispatchArtifactApproved, Version: 1, Actor: askPerson}, engine, admissionStub{}); err != nil {
-		t.Fatalf("approve v1: %v", err)
-	}
 
 	js := testJetStream(t)
 	stop := startConsume(t, js, pool, engine, nil)
 	defer stop()
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.version", "../intake/testdata/dispatch/artifact-version.json")
-	testwait.Eventually(t, "captured version closes gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 1
-	})
-	publishCaptured(t, js, "notifications.dispatch.issue.CAPTURE-4.artifact.approved", "../intake/testdata/dispatch/artifact-approved.json")
-	testwait.Eventually(t, "captured approval opens gate", func() bool {
-		gate := gateState(t, pool, "CAPTURE-4")
-		return gate.LatestVersion == 2 && gate.ApprovedVersion != nil && *gate.ApprovedVersion == 2
-	})
+	for _, event := range []struct{ kind, id string }{{"version", "dispatch-25"}, {"approved", "dispatch-28"}} {
+		publishCaptured(t, js, "notifications.dispatch.issue."+issue+".artifact."+event.kind, "../intake/testdata/dispatch/artifact-"+event.kind+".json")
+		testwait.Eventually(t, "consume "+event.id, func() bool {
+			var seen bool
+			err := pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+				event.id).Scan(&seen)
+			if err != nil {
+				t.Fatalf("read processed event: %v", err)
+			}
+			return seen
+		})
+		if after := gateState(t, pool, issue); !reflect.DeepEqual(after, before) {
+			t.Fatalf("%s changed the legacy gate: before %+v, after %+v", event.id, before, after)
+		}
+	}
 }
 
 // The captured review's author, `reviewer`, is not the review App, so the approval decides the round

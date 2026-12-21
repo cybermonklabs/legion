@@ -39,8 +39,7 @@ func generationRig(t *testing.T) (*newsPathRig, *supervise.Machine, *fake.Conn, 
 	return r, reviewer, conn, token
 }
 
-// approve is a writer saving version of the root's spec and a person approving it: the gate closes
-// at the save and opens at the approval, and the role messages either queued are run.
+// Approve publishes the review of a stored spec version, independently of the draft.
 func (r *newsPathRig) approve(version int) {
 	r.t.Helper()
 	r.dispatchEvent(intake.DispatchArtifactVersion, version)
@@ -98,15 +97,19 @@ func (r *newsPathRig) wantUntold(when, issue string) {
 	}
 }
 
-// A credit confirmed before a child's re-entry is of the run the re-entry ends. The reviewer's
-// turn started on the news of version 5, so its delivery holds that news as its credit, and its
-// result has not come when a person sets the child back to todo. Version 6 was saved meanwhile, so
-// the gate is closed and the child's next run waits for it at admitted. The turn's result then
-// comes: the write that records it folds nothing into the next run's row, which does not exist
-// yet. A person approves version 6, the gate opens, and the child's first phase takes version 6 as
-// its baseline: its work starts from that version. Folded by issue and step alone, the old credit
-// would have written the child's row first, and the baseline, which leaves a row already there as
-// it stands, would have written nothing.
+// Give the new generation a baseline below the old prompt's credit. An assertion on the
+// latest approved version would pass even if the old prompt incorrectly credited the new run.
+func (r *newsPathRig) seedGenerationBaseline(issue string, version int) {
+	r.t.Helper()
+	r.told(issue, record.AudienceHolder, version)
+	r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.ctx, `update design_news_told set versions = jsonb_build_object('spec', $2::int), unreached = '[]'
+			where issue = $1 and audience = 'holder'`, issue, version)
+		return err
+	})
+}
+
+// A confirmed credit is visible only within the child's original generation, even when it folds.
 func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -118,51 +121,30 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	r.reenter(pathChild)
-	r.wantUntold("after the re-entry, the old run's credit standing", pathChild)
+	r.seedGenerationBaseline(pathChild, 4)
+	r.wantTold("after re-entry, with the old credit still standing", pathChild, record.AudienceHolder, 4, false)
 
 	endTurn(r.ctx, t, reviewer, token)
-	if rows := r.toldRows(pathChild); rows != 0 {
-		t.Errorf("the told table holds %d rows of %s after the old run's turn ended, want none: its credit folds into no row of the next run", rows, pathChild)
-	}
-	r.wantUntold("after the old run's turn ended", pathChild)
-
-	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
-	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
 }
 
-// A prompt sent before a child's re-entry tells the run the re-entry ends, whenever its turn
-// starts. The reviewer was sent the news of version 5 and Oh My Pi acknowledged it; its turn has
-// not started when a person sets the child back to todo, under a gate a saved version 6 closed.
-// The claim is kept, so the turn then starts and the machine confirms the task, and the turn's
-// result says it ran. Neither write gives the child's next run anything: its first phase, started
-// once version 6 is approved, takes version 6 as its baseline.
+// A prompt sent before re-entry belongs to that run even if its confirmation arrives later.
 func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
 	r.approve(5)
 	r.queueNewsTask(pathChild)
 	r.delivered(reviewer)
-	r.wantTold("after the news of version 5 was sent, before its turn", pathChild, record.AudienceHolder, 4, true)
+	r.wantTold("after approved version 5 was sent, before its turn", pathChild, record.AudienceHolder, 4, false)
 
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	r.reenter(pathChild)
+	r.seedGenerationBaseline(pathChild, 4)
 	r.startTurn(reviewer)
-	r.wantUntold("after the turn of a prompt sent before the re-entry started", pathChild)
+	r.wantTold("after a prompt sent before re-entry was confirmed", pathChild, record.AudienceHolder, 4, false)
 
 	endTurn(r.ctx, t, reviewer, token)
-	if rows := r.toldRows(pathChild); rows != 0 {
-		t.Errorf("the told table holds %d rows of %s after the old run's turn ended, want none: its credit folds into no row of the next run", rows, pathChild)
-	}
-	r.wantUntold("after the old run's turn ended", pathChild)
-
-	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
-	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
+	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
 }
 
 // storedOpening is whether the told table itself holds issue's holder as owed the opening, and
@@ -171,22 +153,14 @@ func (r *newsPathRig) storedOpening(issue string) (bool, int) {
 	r.t.Helper()
 	var owed bool
 	var number int
-	if err := r.pool.QueryRow(r.ctx, `select opening_owed, opening_seq from design_news_told where issue = $1 and audience = 'holder'`,
-		issue).Scan(&owed, &number); err != nil {
+	if err := r.pool.QueryRow(r.ctx, `select opening_owed, opening_seq from design_news_told where issue = $1 and audience = 'holder' and agent = $2`,
+		issue, string(r.toldOf(issue, record.AudienceHolder).Agent)).Scan(&owed, &number); err != nil {
 		r.t.Fatalf("read the opening the told table holds of %s's holder: %v", issue, err)
 	}
 	return owed, number
 }
 
-// An opening is named by the number its told row held for it, and a clear writes the next run's
-// row from number 0 again. The reviewer's turn started on a task that carried the opening the
-// child's row owed, and its result has not come when a person sets the child back to todo. The
-// gate stands open, so the child's first phase starts at once and takes its baseline. A writer
-// then saves version 5 and a person approves it: the gate closes and opens while the child's next
-// holder is owed news, so its row owes the opening, and under the very number the old task
-// carried. That opening stays owed while the old credit stands, and after the old turn's result:
-// the next run's own task tells it. Matched by its number alone, the old copy would have told an
-// opening nobody of the next run was told.
+// An old prompt cannot settle a receipt that reuses the same number in the next generation.
 func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -208,16 +182,18 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the reviewer's turn confirmed the task", pathChild, record.AudienceHolder, 4, false)
 
 	r.reenter(pathChild)
-	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
-		t.Fatalf("%s still stands at admitted after its re-entry under an open gate, want its first phase started: the case's own premise", pathChild)
-	}
-	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 4, false)
-	r.approve(5)
+	r.seedGenerationBaseline(pathChild, 4)
+	agent := r.toldOf(pathChild, record.AudienceHolder).Agent
+	r.inTx(func(tx pgx.Tx) error {
+		_, err := tx.Exec(r.ctx, `update design_news_told set opening_seq = $2, opening_owed = true
+			where issue = $1 and audience = 'holder' and agent = $3`, pathChild, number, string(agent))
+		return err
+	})
 	if owed, held := r.storedOpening(pathChild); !owed || held != number {
 		t.Fatalf("the next run's row owes the opening %t under number %d, want it owed under %d, the number the old task carried: the case's own premise",
 			owed, held, number)
 	}
-	r.wantTold("after the gate opened for the next run, the old run's credit standing", pathChild, record.AudienceHolder, 4, true)
+	r.wantTold("with the next generation's receipt, the old credit still standing", pathChild, record.AudienceHolder, 4, true)
 
 	endTurn(r.ctx, t, reviewer, token)
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, true)
@@ -255,12 +231,8 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 		t.Fatalf("after the root's todo %s is on generation %d and %s on generation %d in the tree of %s, want 2 and 1 in the tree of %s: the case's own premise",
 			pathRoot, root.Generation, pathChild, child.Generation, child.Tree, pathRoot)
 	}
-	r.wantUntold("after the root's re-admission, the old run's credit standing", pathChild)
-
-	r.inTx(func(tx pgx.Tx) error {
-		return r.records.FillTold(r.ctx, tx, pathChild, record.AudienceHolder, r.holderAgent(pathChild), map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
-	})
-	r.wantTold("after the next run read the version its holder stood on, the old run's credit standing", pathChild, record.AudienceHolder, 4, false)
+	r.seedGenerationBaseline(pathChild, 4)
+	r.wantTold("after the new tree generation, the old credit still standing", pathChild, record.AudienceHolder, 4, false)
 
 	endTurn(r.ctx, t, reviewer, token)
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)

@@ -259,11 +259,8 @@ var stepRecordsSeven = []stepWant{
 	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
-// A rollback of this release and its roll forward, through the whole daemon and the store it
-// left. The walk stops with Dispatch down and the review sent back, so the implementer's second
-// run is open and the outbox holds the issue's step records and its other writes unsent, beside a
-// count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// in reverse version order for this fresh, version-ordered fixture (rollBackAboveTheStepKey).
+// The rollback must keep pending Dispatch writes and an open second implementation run.
+// Hold the writes while Dispatch still serves the approval reads the second start needs.
 // Each block is held to the complete run rows it receives. The step-commit block removes only
 // its four documented commit fields; the stored-run block folds the rows to the latest run of
 // each place. Their exact before/after assertions run at those blocks. The phase-key and
@@ -279,12 +276,14 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	r.plan()
 	r.implement()
 	r.test()
-	r.dispatch.stop()
+	r.heldOutbox.hold(r.key, record.OutboxKindStepRecord)
+	r.heldOutbox.hold(r.key, record.OutboxKindDispatchStatus)
 	r.review("CHANGES_REQUESTED", phase.Implementing)
 	// The implementer's second run: its pane holds the task the review sent back, and no turn of it
 	// reaches this release.
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.receive()
+	r.dispatch.stop()
 	r.d.stop()
 
 	starts := r.storeRows(stepRecordsStartRows)
@@ -376,6 +375,7 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
 		t.Fatalf("after the way back of the owner's plan the store holds the table %v (%v), want none", left, err)
 	}
+	r.heldOutbox.release(r.key)
 	r.dispatch.start()
 	r.reboot()
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('outbox_kinds')::text`).Scan(&left); err != nil || left != nil {
@@ -905,9 +905,12 @@ func (r *stepRecordsRig) seedChildInReviewing() (string, int) {
 func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	t := r.t
 	t.Helper()
-	var created createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title}, http.StatusCreated, &created)
+	created, _ := r.approvedIssue(title)
 	parent := r.key
+	// Boot re-reads Dispatch; the synthetic run must not point to a child still in triage.
+	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]string{"status": "needs_review", "parent": parent},
+		http.StatusOK, &created)
+	r.github.open(claim.IssueBranch(created.Key), number)
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{

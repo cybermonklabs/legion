@@ -19,10 +19,7 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
-	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
-	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
-	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
-	// tree, and in that last case the root's promotion is what ends the hold.
+	// HeldTreeClosed also covers a member whose return the re-admitted root still owes.
 	HeldTreeClosed HeldReason = "tree_closed"
 	// HeldTreeParked is an issue of a tree that was parked, its root in backlog or icebox: the
 	// two statuses of OutOfWorkflowStatuses that stop work without finishing it.
@@ -41,10 +38,6 @@ const (
 	// still open (Issue.Phase awaiting_children): the daemon runs no phase of the parent's own
 	// work and holds the start it had while a child of it is open.
 	HeldAwaitingChildren HeldReason = "awaiting_children"
-	// HeldDesignGate is an issue of a tree whose design gate stands shut at a step that holds the
-	// tree (TreeGate.Open over TreeSteps): a step the deployment gates, or a criteria step the root
-	// registered beside a deployment that gates spec and not criteria.
-	HeldDesignGate HeldReason = "design_gate"
 	// HeldDispatchBlocker is an issue an unfinished Dispatch issue holds where it stands
 	// (blockers.Holds, which fills LineFacts.Held).
 	HeldDispatchBlocker HeldReason = "dispatch_blocker"
@@ -126,7 +119,6 @@ var HeldReasons = []HeldReason{
 	HeldAncestry,
 	HeldRootAwaitingPerson,
 	HeldAwaitingChildren,
-	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
 	HeldAcceptedAncestor,
@@ -180,11 +172,9 @@ type HeldFacts struct {
 	// Chain is the records the accepted-ancestor walk reads, chainOf(ByKey, LineFacts.Parents):
 	// the pass's one chain (passChain), the same map Waiting walks, so the word and the hold that
 	// caused it answer alike about one chain.
-	Chain map[string]Issue
-	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
-	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
-	// reads a root's linger against.
-	Facts LineFacts
+	Chain    map[string]Issue
+	Unopened map[string]struct{}
+	Facts    LineFacts
 }
 
 // treeRoot is the record of an issue's tree root as the ladder reads it: the pass's own records
@@ -212,25 +202,6 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 		}
 	}
 	return under
-}
-
-// reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
-// while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
-// handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
-// members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
-// AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
-// and the two name the same roots wherever the gate is open: a queued root whose gate is open
-// holds no row the daemon granted it in this tree, since a promotion that granted one opened its
-// tree's lifecycle, after which an open gate makes the tree run, and the re-admission frees every
-// row of its tree from the generation before (admit's releaseTreeSlots); a root handed over
-// awaits its promotion whatever row it carries. Without this the ladder's gate word would pass
-// over them, the gate being open, and leave each at at_work or unclassified, which say that its
-// workers run or that no rule names its wait. A queued root whose gate is shut answers false, and
-// its members read design_gate as they always have.
-func reopensAtPromotion(root Issue, facts LineFacts) bool {
-	gate := facts.Gates[root.Key]
-	return gate.Open() && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
 }
 
 // openChildren is the keys of the open Dispatch children of one wait on them — a children-first
@@ -320,15 +291,8 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 	return nil
 }
 
-// HeldReasonOf is the ladder of C1: the words read in one order, the first that is true of
-// the issue being its word, with the issues that clause names beside it and nothing where the
-// clause names none. The order is the whole of the rule — a member of a closed tree is
-// tree_closed and not design_gate, though its gate is shut too — and this body is the one
-// statement of it, so that the drop sites of the waiting line (Waiting) and the backstop that
-// answers for a candidate none of them saw (HeldList) cannot give one issue two words. A reader
-// that must walk the words in this order, or ask whether one word is read before another, reads
-// HeldReasons or HeldBefore, which is this body's order written out (HeldReasons says who reads
-// it and why the list must follow this body).
+// HeldReasonOf reports the first applicable hold, so a candidate cannot get one cause from
+// a drop site in Waiting and another from HeldList.
 //
 // The state and the controller's tick both read it, over the same candidates and the same facts,
 // so one issue reads one word wherever it is read.
@@ -343,12 +307,13 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 // tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
+	_, unopened := facts.Unopened[issue.Tree]
 	// Each of these is read where its own word is, and not before it: the ancestry scan, the
 	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
 	// which on a project of hundreds of records is most of them.
 	switch {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
-		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
+		(!claim.IsTreeRoot(issue.Key, issue.Tree) && (unopened || root.MembersOwed))):
 		return HeldTreeClosed, []string{issue.Tree}
 	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
@@ -358,30 +323,13 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {
 		return HeldAncestry, ancestry
 	}
-	// Both words speak of the issue's tree root's own record, so both ask that the record is
-	// held: a root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots,
-	// and one neither map holds is a root nothing records at all. Unguarded, the gate word
-	// answered for such an issue whatever its tree says — the pass reads a gate for the roots
-	// among its own issues and for the roots it read beside them (ReadLineFacts), so a root
-	// nothing records has none, and TreeGate.Open() over no rows is false — so the issue read
-	// design_gate, held by a key no record holds, where C2 puts it under unclassified. Only
-	// these two are guarded: tree_closed and tree_parked ask the same of the record above, and
-	// every word below reads facts of the issue itself, so an issue with no recorded root that
-	// a Dispatch link holds still reads dispatch_blocker, which is C1's order (the architect's
-	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
 	switch {
 	case recorded && root.AwaitingPerson():
 		return HeldRootAwaitingPerson, []string{issue.Tree}
-	// A parent that held a phase start because a child of it is still open stands here on its own
-	// phase (awaiting_children), not on its tree's: it reads before design_gate, since its wait is
-	// its open children and not its gate. The children that hold it are the started parents'
-	// judgement (LineFacts.StartedParentWaits), the one the admission pass moves it and brings it
-	// back by; a parent whose last open child has gone since stands with no issue beside it until
-	// the pass takes it back to the step its return takes (ReturnStep).
+	// A parent remains in this phase until admission takes it back to the start it held,
+	// including after its last open child has gone.
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
-		return HeldDesignGate, []string{issue.Tree}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy
@@ -441,24 +389,23 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // line already hold them, and a deferral the other loop went on to place is dropped here. The
 // first row dropped holds for a key is the one kept, so an issue two loops passed over keeps the
 // word of the first site that left it behind. A candidate dropped names nowhere reads the ladder
-// here (HeldReasonOf) over the same facts the drop sites read — the pass's one chain (passChain),
-// one queuedRoots and one liveRoots, as Waiting makes them — which is what gives an issue the pass
-// never saw as a candidate its place, the unclassified row of C2 among them.
+// here (HeldReasonOf) over the same records and lifecycles as Waiting.
 //
 // The rows are sorted by issue key, which gives the state's body and the tick's notice a stable
 // order.
 func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssue, facts LineFacts) []HeldIssue {
 	pass := passOver(issues, facts)
 	queued := queuedRoots(issues, facts)
-	held := HeldFacts{
-		ByKey: pass.own(),
-		Live:  liveRoots(issues, facts, queued),
-		Chain: pass.chain(),
-		Facts: facts,
-	}
 	placed := make(map[string]struct{}, len(slots)+len(line))
 	for _, slot := range slots {
 		placed[slot.Issue] = struct{}{}
+	}
+	held := HeldFacts{
+		ByKey:    pass.own(),
+		Live:     LiveRoots(issues, facts),
+		Chain:    pass.chain(),
+		Unopened: unopenedRoots(queued, func(key string) bool { _, holds := placed[key]; return holds }, facts),
+		Facts:    facts,
 	}
 	for _, entry := range line {
 		placed[entry.Issue.Key] = struct{}{}

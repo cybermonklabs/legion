@@ -49,25 +49,25 @@ const (
 // queued-root loop states why), so a person's todo on such a root read here as a root with no
 // architect, and every decision a person made on its tree was kept for a start that is never
 // queued instead of reaching the architect that is running (RelayParkedDecision, workflow's
-// CatchUpTheTreesOwed). The slot is still asked, after the rule rather than instead of it: a
-// root at admitted whose gate has never opened is a queued root by its record and holds the
-// slot its architect is writing the design in, and that architect hears a decision itself.
+// CatchUpTheTreesOwed). The slot is still checked: a root at admitted with its owner
+// still designing can hold the slot where its architect hears the decision.
 func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps []DesignStep) (bool, error) {
 	if root.Lingers() || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, nil
 	}
-	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
+	lifecycle, err := RootLifecycle(ctx, store, tx, root)
 	if err != nil {
 		return false, err
 	}
-	if !QueuedRoot(root, lifecycle, gate) {
+	if !QueuedRoot(root, lifecycle) {
 		return false, nil
 	}
 	slots, err := store.Slots(ctx, tx)
 	if err != nil {
 		return false, err
 	}
-	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
+	holds := slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key })
+	return AwaitsPromotion(root, lifecycle, holds), nil
 }
 
 // ParkedTree says whether root is a tree Legion is not running that a person parked: it lingers
@@ -257,12 +257,10 @@ type KeptApproval struct {
 // latest versions of the document a person approved when it named one. It travels with the task
 // (SuperviseRequest.Kept, CatchUp.Kept) and is persisted with the delivery a claim queues it as,
 // which is what says which rows that delivery holds. A published catch-up tells exactly what it
-// named (Store.ForgetKeptDecisions), and a queued start's task tells it at its delivery's
-// confirmation, each but a kept approval that the told standing alone withholds from the text the
-// architect is given (workflow.KeptApprovalWithheld), whose row stays KEPT. A start whose task
-// reached no claim, and a catch-up a newer one supersedes, hand every row over instead
-// (workflow.Engine.HandOverKept): a fresh catch-up names them while the tree each is owed to has
-// an architect to tell, and otherwise they wait, KEPT, for the next start or ready to name them.
+// named (Store.ForgetKeptDecisions), and a queued start's task tells it at confirmation.
+// Earlier catch-ups may omit a claimed approval, which stays kept (KeptApprovalWithheldSource).
+// Undelivered or superseded notices leave their receipts for the architect of the
+// tree that now owns the decision (workflow.Engine.HandOverKept).
 //
 // The approval it names is the kept approval itself (KeptApproval), embedded: encoding/json
 // writes an embedded struct's own fields as fields of this one, so the stored shape is the
@@ -286,22 +284,9 @@ type KeptDecisions struct {
 // claim records the row with the delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
 
-// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the key of the
-// row its publish names (OutboxKey, as Notice.Published gives it, which a re-held copy shares with
-// the row it copies), before that publish and in a transaction of its own, when the text of that
-// publish leaves out the kept approval its row claims because the told standing alone withholds
-// it (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
-// withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and each
-// re-held copy, writes the text again from the gates as they stand then, and the listener answers
-// a repeat of a key from the forward it stored for the first attempt that reached it, so the text
-// the architect read can be any attempt's up to the telling, not only the one the daemon saw
-// answered. Written before each publish, the mark stands for every such attempt that withheld the
-// approval, whatever answer came back. The row's payload cannot say it, since the text is written
-// again at each delivery and the row carries the payload it was queued with, and the gates cannot
-// say it later, since the owed digest can settle the step between the publish and the settle. The
-// settle of any row of a told key reads the mark and leaves the approval's row KEPT (the daemon's
-// settleTold). The daemon's withheldKept says what that leaves to a second telling, and the one
-// case in which it loses the approval.
+// KeptApprovalWithheldSource marks a catch-up key an earlier release could publish
+// without naming the approval it claimed. A repeat can still acknowledge that
+// earlier text, so settlement must leave the approval available for a new key.
 const KeptApprovalWithheldSource = "kept-approval-withheld"
 
 func (k KeptDecisions) validate() error {

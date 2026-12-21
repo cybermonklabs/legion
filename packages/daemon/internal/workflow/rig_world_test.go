@@ -143,55 +143,53 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// Each row is reconstructed through the same store the daemon uses, then TreeCatchUp states
-	// it. Controls: omit seeded.ApprovedVersion, omit basis construction, or keep only spec in
-	// the gate seed loop, respectively.
-	t.Run("the owner's recorded gates", func(t *testing.T) {
+	// Worlds can still reconstruct captured gate rows without making them current advice.
+	t.Run("historical owner worlds omit gate status", func(t *testing.T) {
 		for _, tc := range []struct {
-			name  string
-			gates []record.CatchUpGate
+			name    string
+			gates   []record.CatchUpGate
+			history string
 		}{
 			{"unregistered spec before criteria", []record.CatchUpGate{
-				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
-				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
-			}},
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true},
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true},
+			}, ""},
 			{"unregistered criteria before spec", []record.CatchUpGate{
-				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true, Open: false},
-				{Step: record.DesignStepSpec, Gated: true, Unregistered: true, Open: false},
-			}},
+				{Step: record.DesignStepCriteria, Gated: true, Unregistered: true},
+				{Step: record.DesignStepSpec, Gated: true, Unregistered: true},
+			}, ""},
 			{"criteria beside spec", []record.CatchUpGate{
 				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Approved: 2, Open: true},
 				{Step: record.DesignStepCriteria, Gated: true, Artifact: "rig-criteria", Version: 4, Open: false},
-			}},
+			}, `Previously approved primary document "rig-spec", version 2.`},
 			{"an earlier approved version", []record.CatchUpGate{
 				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false},
-			}},
+			}, `Previously approved primary document "rig-spec", version 2.`},
 			{"an approved basis", []record.CatchUpGate{
 				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 2, Open: true,
 					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3,
 						Approver: "user:rig", ApprovedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}},
-			}},
+			}, `Previously approved primary document "rig-ancestor" of LEGION-9, version 3.`},
 			{"a pending basis", []record.CatchUpGate{
 				{Step: record.DesignStepSpec, Gated: true, Artifact: "rig-spec", Version: 4, Approved: 2, Open: false, Pending: true,
 					Basis: &record.CatchUpBasis{Issue: "LEGION-9", Artifact: "rig-ancestor", Version: 3, Ask: "rig-ask"}},
-			}},
+			}, `Previously approved primary document "rig-spec", version 2.`},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				world := rigOwnWorld()
 				world.Gates = tc.gates
 				world.PullRequest = nil
 				world.Moment, world.Role = "owner", string(claim.RoleArchitect)
-				got := rigOneCatchUp(t, rigWorld(t, world)).CatchUp.Gates
-				actual, err := json.Marshal(got)
-				if err != nil {
-					t.Fatal(err)
+				notice := rigOneCatchUp(t, rigWorld(t, world))
+				if notice.CatchUp.Gates == nil || len(notice.CatchUp.Gates) != 0 || notice.CatchUp.Carried {
+					t.Fatalf("the catch-up must keep an empty legacy gate array: %+v", notice.CatchUp)
 				}
-				want, err := json.Marshal(tc.gates)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !bytes.Equal(actual, want) {
-					t.Fatalf("the catch-up's gates = %s, want %s", actual, want)
+				if tc.history == "" {
+					if strings.Contains(notice.Reason, "Previously approved") {
+						t.Fatalf("the unregistered fixture invented approval history: %q", notice.Reason)
+					}
+				} else if !strings.Contains(notice.Reason, tc.history) {
+					t.Fatalf("the catch-up reason = %q, want approval history %q", notice.Reason, tc.history)
 				}
 			})
 		}
@@ -455,6 +453,9 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if gate.Approved > 0 && !seeded.OnBasis() {
 			approved := gate.Approved
 			seeded.ApprovedVersion = &approved
+			if gate.Gated {
+				seeded.ApprovedMark = record.EventMark{Seq: 1}
+			}
 		}
 		// A catch-up's standing can differ from the version rule in hash mode. Preserve the
 		// standing the daemon stated, rather than approving a version no person approved.

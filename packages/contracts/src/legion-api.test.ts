@@ -38,7 +38,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -417,7 +416,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-suspend.json": LegionAgentActionResponse,
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
@@ -1100,9 +1098,8 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
 // their own schemas hold. The four rows of a claim's role are such rows from the deployment
 // roles' contract entry, which this module reads by the role grammar (`legionStepRole`).
 //
-// The rows and the records are this build's (`daemon-api-records.ts`): `enumerated-fields.json`
-// and `contract-shapes.json`, which hold the numbered entries', with the rows and the records
-// each entry fixture adds over them, so a value an entry adds is compared as one the file holds.
+// The enumeration rows record arrivals for historical readers. The domain of this build's
+// contract also accounts for values a later entry removed.
 test("every enumerated field the daemon declares holds this build's own values", () => {
   const build = daemonApiRecords(fixtureDir);
   const rows = build.enumeratedFields;
@@ -1115,7 +1112,9 @@ test("every enumerated field the daemon declares holds this build's own values",
   // and in the record of any earlier one.
   const ownPaths = new Set<string>();
   const earlierPaths = new Set<string>();
+  const ownDomains = new Map<string, ContractRecords["records"][number]["domains"]>();
   for (const record of build.records) {
+    if (record.contract === build.contract) ownDomains.set(record.answer, record.domains);
     const paths = record.contract === build.contract ? ownPaths : earlierPaths;
     for (const keyPath of record.keyPaths) {
       paths.add(`${record.answer} ${keyPath}`);
@@ -1147,7 +1146,7 @@ test("every enumerated field the daemon declares holds this build's own values",
       continue;
     }
     expect(
-      row.values.map((value) => value.value).sort(),
+      ownDomains.get(row.answer)?.[row.keyPath],
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }
@@ -1628,12 +1627,7 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-// The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
-// `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+test("the held reasons match the daemon's current admission ladder", () => {
   expect(LEGION_HELD_REASONS).toEqual([
     "tree_closed",
     "tree_parked",
@@ -1641,7 +1635,6 @@ test("the held words are the daemon's, with awaiting_children before design_gate
     "ancestry",
     "root_awaiting_person",
     "awaiting_children",
-    "design_gate",
     "dispatch_blocker",
     "children_first",
     "accepted_ancestor",
@@ -2809,16 +2802,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
     ],
-    [
-      "gate register",
-      LegionGateRegisterRequest,
-      {
-        grantId: "grant-208",
-        issue: "LEGION-208",
-        artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-        version: 7,
-      },
-    ],
     ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
       "phase backward",
@@ -3404,8 +3387,8 @@ test("an issue status write requires expectedSequence, a whole number from 1", (
 test("a workflow refusal preserves its stable code and message", () => {
   expect(
     LegionErrorResponse.safeParse({
-      code: "GATE_UNAPPROVED",
-      error: "the current spec version needs approval",
+      code: "SIGNOFF_OUTSIDE_ACCEPTING",
+      error: "the task is not in accepting",
     }).success
   ).toBeTrue();
 });
@@ -4127,47 +4110,34 @@ test("a reader at the previous contract parses the state body this daemon serves
   expect(droppedFromState(served)).toBe("strandedClaims[0].suspendedBy");
 });
 
-// The gate-basis contract entry: a root's gated step may stand open on an ancestor's approval (`open_on_basis`) or
-// wait, closed, on an ancestor's open approval request (`pending_on_basis`), each with the `basis`
-// that names the approval or the request, and every root the daemon records says whether its
-// tree runs (`treeRuns`). The state golden carries LEGION-207's step open on LEGION-200's
-// approval, LEGION-214's waiting on LEGION-200's request, and `treeRuns` on every root and on no
-// child. What a caller below the contract is served — no `treeRuns`, and no `gatedSteps` on an
-// issue with a step on a basis — still parses, and a word no step reads, a basis that names no
-// version and a `treeRuns` that is no boolean are refused.
-test("the state golden carries a step on an ancestor's basis and whether each root's tree runs", () => {
+const legacyGate = { artifactId: "spec-207", currentVersion: 4, approvedVersion: 4 };
+const legacyOpenOnBasis = {
+  ...legacyGate,
+  step: "spec" as const,
+  status: "open_on_basis" as const,
+  basis: {
+    issue: "LEGION-200",
+    artifactId: "spec-200",
+    version: 5,
+    approver: "user:alice",
+    approvedAt: "2126-09-20T15:02:41Z",
+  },
+};
+const legacyPendingOnBasis = {
+  step: "spec" as const,
+  artifactId: "spec-214",
+  currentVersion: 2,
+  approvedVersion: null,
+  status: "pending_on_basis" as const,
+  basis: { issue: "LEGION-200", artifactId: "spec-200", version: 6, askId: "ask-200" },
+};
+
+test("the state golden names which trees run without reporting legacy gates", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
-  expect(state.issues["LEGION-207"]?.gatedSteps).toEqual([
-    {
-      step: "spec",
-      artifactId: "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
-      currentVersion: 4,
-      approvedVersion: 4,
-      status: "open_on_basis",
-      basis: {
-        issue: "LEGION-200",
-        artifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-        version: 5,
-        approver: "user:alice",
-        approvedAt: "2126-09-20T15:02:41Z",
-      },
-    },
-  ]);
-  expect(state.issues["LEGION-214"]?.gatedSteps).toEqual([
-    {
-      step: "spec",
-      artifactId: "a4c9e2f7-1b3d-4e68-9f05-7d2b8c6e1a39",
-      currentVersion: 2,
-      approvedVersion: null,
-      status: "pending_on_basis",
-      basis: {
-        issue: "LEGION-200",
-        artifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-        version: 6,
-        askId: "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75",
-      },
-    },
-  ]);
+  for (const issue of Object.values(state.issues)) {
+    expect(issue.designGate).toBeUndefined();
+    expect(issue.gatedSteps).toBeUndefined();
+  }
   const runs = Object.fromEntries(
     Object.entries(state.issues).map(([key, issue]) => [key, issue.treeRuns])
   );
@@ -4189,98 +4159,54 @@ test("the state golden carries a step on an ancestor's basis and whether each ro
   });
   expect("treeRuns" in (state.issues["LEGION-209"] ?? {})).toBeFalse();
 
-  type Served = {
-    issues: Record<string, { treeRuns?: unknown; gatedSteps?: Record<string, unknown>[] }>;
-  };
-  const served = () => fixture("state.json") as Served;
-  const issueOf = (body: Served, key: string) => {
-    const issue = body.issues[key];
-    if (issue === undefined) {
-      throw new Error(`state fixture lacks ${key}`);
-    }
-    return issue;
-  };
-  const stepOf = (body: Served, key: string) => {
-    const step = issueOf(body, key).gatedSteps?.[0];
-    if (step === undefined) {
-      throw new Error(`state fixture lacks a gated step of ${key}`);
-    }
-    return step;
-  };
-
-  const older = served();
+  const older = fixtureBody("state.json");
+  if (!isJsonObject(older.issues)) throw new Error("state fixture lacks its issues");
   for (const issue of Object.values(older.issues)) {
+    if (!isJsonObject(issue)) throw new Error("state fixture holds an issue that is not an object");
     delete issue.treeRuns;
-    if (issue.gatedSteps?.some((step) => step.basis !== undefined)) {
-      delete issue.gatedSteps;
-    }
   }
-  expect(LegionStateResponse.safeParse(older).error?.issues ?? []).toEqual([]);
-
-  const unknownWord = served();
-  stepOf(unknownWord, "LEGION-207").status = "approved_on_basis";
-  expect(LegionStateResponse.safeParse(unknownWord).success).toBeFalse();
-  const noVersion = served();
-  delete (stepOf(noVersion, "LEGION-214").basis as Record<string, unknown>).version;
-  expect(LegionStateResponse.safeParse(noVersion).success).toBeFalse();
-  const notBoolean = served();
-  issueOf(notBoolean, "LEGION-208").treeRuns = "yes";
-  expect(LegionStateResponse.safeParse(notBoolean).success).toBeFalse();
+  expect(LegionStateResponse.safeParse(older).success).toBeTrue();
+  const root = older.issues["LEGION-208"];
+  if (!isJsonObject(root)) throw new Error("state fixture lacks LEGION-208");
+  root.treeRuns = "yes";
+  expect(LegionStateResponse.safeParse(older).success).toBeFalse();
 });
 
-// `legionGatedStepView`'s status as contracts 55 to 275 hold it: four words, in an enum. Every
-// plugin parses the state with the schema of the contract it was built at, so this reader is live
-// in every pod still on an image before the gate-basis entry. It reads every step of the golden that stands on no
-// basis, and refuses the two words of that entry — and with them the whole state body, since
-// `gatedSteps` is an array it parses whole — which is why the state route serves a caller below
-// that entry's contract no `gatedSteps` on an issue with a step on a basis (`api`'s `withoutGateBasis` and
-// `withoutUnadmittedStepStatuses`, pinned on the Go side): neither `waiting` nor `approved` is true
-// of such a step, so it serves no entry of that issue rather than a wrong one.
+test("the state and issue record still decode gate rows sent by older daemons", () => {
+  for (const gatedStep of [legacyOpenOnBasis, legacyPendingOnBasis]) {
+    const issue = { phase: "admitted", designGate: legacyGate, gatedSteps: [gatedStep] };
+    const state = LegionStateResponse.parse({ issues: { "LEGION-208": issue } });
+    expect(state.issues["LEGION-208"]?.designGate).toEqual(legacyGate);
+    expect(state.issues["LEGION-208"]?.gatedSteps).toEqual([gatedStep]);
+    expect(LegionIssueRecordResponse.parse(issue).gatedSteps).toEqual([gatedStep]);
+  }
+
+  for (const malformed of [
+    { ...legacyOpenOnBasis, status: "approved_on_basis" },
+    { ...legacyPendingOnBasis, basis: { issue: "LEGION-200" } },
+    { ...legacyOpenOnBasis, basis: { version: 5 } },
+  ]) {
+    const issue = { phase: "admitted", gatedSteps: [malformed] };
+    expect(LegionStateResponse.safeParse({ issues: { "LEGION-208": issue } }).success).toBeFalse();
+    expect(LegionIssueRecordResponse.safeParse(issue).success).toBeFalse();
+  }
+});
+
 const gatedStepStatusBeforeBasis = z.object({
   status: z.enum(["unregistered", "waiting", "approved", "changes_requested"]),
 });
 
 test("a reader before the basis words reads every gated step but those on a basis", () => {
-  const state = fixture("state.json") as {
-    issues: Record<string, { gatedSteps?: { status: string }[] }>;
-  };
-  const steps = Object.values(state.issues).flatMap((issue) => issue.gatedSteps ?? []);
-  const words = new Set(["open_on_basis", "pending_on_basis"]);
-  const older = steps.filter((step) => !words.has(step.status));
-  const onBasis = steps.filter((step) => words.has(step.status));
-  expect(older.length).toBeGreaterThan(1);
-  expect(onBasis.length).toBe(2);
-  for (const step of older) {
+  for (const status of ["unregistered", "waiting", "approved", "changes_requested"]) {
+    const step = { status };
     expect(gatedStepStatusBeforeBasis.safeParse(step).error?.issues ?? []).toEqual([]);
   }
+  const onBasis = [legacyOpenOnBasis, legacyPendingOnBasis];
   for (const step of onBasis) {
     const refused = gatedStepStatusBeforeBasis.safeParse(step);
     expect(refused.success).toBeFalse();
     expect(refused.error?.issues[0]?.path).toEqual(["status"]);
   }
-});
-
-test("a gate registration names a basis by its document, its version and a reason", () => {
-  const request = {
-    grantId: "grant-208",
-    issue: "LEGION-208",
-    artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
-    version: 7,
-    step: "spec",
-    basisArtifactId: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58",
-    basisVersion: 5,
-    reason: "LEGION-208 delivers r1 of LEGION-200 in this repository.",
-  };
-  expect(LegionGateRegisterRequest.safeParse(request).error?.issues ?? []).toEqual([]);
-  expect(
-    LegionGateRegisterRequest.safeParse({ ...request, basisArtifactId: "spec" }).success
-  ).toBeFalse();
-  expect(LegionGateRegisterRequest.safeParse({ ...request, basisVersion: 0 }).success).toBeFalse();
-  expect(LegionGateRegisterRequest.safeParse({ ...request, reason: "" }).success).toBeFalse();
-  const { grantId, issue, artifactId, version } = request;
-  expect(
-    LegionGateRegisterRequest.safeParse({ grantId, issue, artifactId, version }).success
-  ).toBeTrue();
 });
 
 // A plugin from 152 to 189 reads the repositories block with contract 152's schema
@@ -4363,8 +4289,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eleven entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
-  // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
+  // stand eleven entries' bands: the gate-basis entry's takes every root's `treeRuns`;
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
   // serves each issue without its `resolvedPriority` and `priorityFrom` and the admission without
@@ -4388,9 +4313,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
-  // it and every other row as the state golden holds them. The gate-basis entry's value strips take
-  // nothing more here: the strip of its two step statuses takes the `gatedSteps` its band has taken
-  // already, and the golden holds no issue in `awaiting_children` and no held row of it.
+  // it and every other row as the state golden holds them.
   const recordedBelow = daemonApiRecords(fixtureDir)
     .records.map((record) => record.contract)
     .filter((contract) => contract < repositoriesLiveContract);
@@ -4421,10 +4344,6 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       throw new Error("state fixture holds an issue that is not an object");
     }
     delete issue.treeRuns;
-    const steps = issue.gatedSteps;
-    if (Array.isArray(steps) && steps.some((step) => isJsonObject(step) && "basis" in step)) {
-      delete issue.gatedSteps;
-    }
   }
   // The caller is served each claim view without the two cause times contract 256 added (the
   // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added

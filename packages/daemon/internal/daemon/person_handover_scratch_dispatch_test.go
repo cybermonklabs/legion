@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -474,9 +475,7 @@ func newPersonHandoverRig(t *testing.T, admissionCap int) *personHandoverRig {
 // NATS server it publishes its events on, a server the caller holds (the package's own, or the
 // one a live proof's script runs), which the daemon consumes Dispatch's events from and which
 // holds no stream of an earlier run, the checkout it runs from, and where its output goes
-// besides. A live proof whose script owns the broker and runs the driver from the checkout's root
-// (register_gate_basis_live_test.go, plan_experiment_live_test.go) names all three; every other
-// proof takes newPersonHandoverRig.
+// A live proof whose script owns the broker can supply the broker and checkout.
 func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissionCap int) *personHandoverRig {
 	t.Helper()
 	if board.natsURL == "" {
@@ -1369,25 +1368,6 @@ func (r *personHandoverRig) ready(key string) {
 	}
 }
 
-// registerGate registers artifactID, key's primary document, at version 1 as key's architect, as
-// the architect's plugin does, and waits for the daemon to record the gate; with the design gate
-// at its default the gate stays closed until a person approves the document.
-func (r *personHandoverRig) registerGate(key, artifactID string, grant func() string) {
-	t := r.t
-	t.Helper()
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", key, status, answer)
-	}
-	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
-		return s.Issues[key].DesignGate != nil
-	})
-	if gate := state.Issues[key].DesignGate; gate.ApprovedVersion != nil {
-		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, body)
-	}
-}
-
 // cleaned waits for the cleanup of key's tree, which its park began, to be confirmed
 // (tree_lifecycles), as the blockers proof waits before it takes a tree back: a root handed back
 // while its cleanup still runs waits for it, and is promoted at the next fact.
@@ -1506,8 +1486,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 //     queue from source approval;
 //  4. the person approves the spec of a parked root nobody handed to Legion: nothing;
 //  5. the person approves the spec of a parked labelled child, under that root: nothing;
-//  6. the person approves the running root's registered gate document: its gate opens as today,
-//     the state's design gate approved at that version, and no handover is queued;
+//  6. the person approves the admitted root's design: no handover is queued;
 //  7. the carried case: on a parked labelled root the person writes an ask block into the spec;
 //     the person approves it, which queues the root (todo, waiting), and parks it again; the
 //     person then answers the block, which writes one version that changes only the block's
@@ -1516,7 +1495,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 //     on to the version that reading wrote: the daemon applies each carry writing nothing;
 //  8. the recorded parked root of step 1, its spec revised by the person, is approved by the person
 //     at the new version: todo within 60 s, admission.waiting names it, and no design-approved
-//     notice is queued for it, since its own gate only records the approval;
+//     notice is queued for it while parked;
 //  9. the root of step 3, parked again by the person and its spec revised by the person, is
 //     approved again by the person at the new version: todo again, a second queue.
 func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
@@ -1525,19 +1504,27 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	r.boot()
 	labelled := map[string]any{"labels": []string{"legion"}}
 
-	// 1. A recorded root with a registered gate from its earlier run, parked.
-	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
-	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
+	// 1. A root that started work and the person later parked.
+	recorded := r.create(asSession, "Earlier run is parked", labelled)
+	recordedGrant := r.admit(recorded.Key)
+	verification := r.uploadDocument(recorded.Key, "verification.md", "# Verification\n\nInspect the recorded handover.\n")
+	r.approve(verification)
+	r.approve(recorded.PrimaryArtifactID)
+	r.d.completeIssueDesign(recorded.Key, recordedGrant())
+	settled(t, r.d, "start planning on "+recorded.Key, func(s api.State) bool {
+		return s.Issues[recorded.Key].Phase == phase.Planning
+	})
 	parkedRecorded := r.setStatus(recorded.Key, "backlog")
 	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})
 	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
+	t.Logf("%s started work and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
 
 	// 2. The running root takes the slot for good.
 	running := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.registerGate(running.Key, running.PrimaryArtifactID, r.admit(running.Key))
+	runningGrant := r.admit(running.Key)
+	r.d.completeIssueDesign(running.Key, runningGrant())
 
 	// 3. A parked labelled root: the bearer's approval, a non-primary document's, then the spec's.
 	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
@@ -1571,17 +1558,10 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	r.notQueued(child.Key, "backlog", 0)
 	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
 
-	// 6. The running root's registered gate document: its gate opens as today.
+	// 6. The person's approval of an admitted root does not hand it over a second time.
 	review = r.approve(running.PrimaryArtifactID)
-	state, body := settled(t, r.d, "open the design gate of "+running.Key, func(s api.State) bool {
-		gate := s.Issues[running.Key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
-	if got := *state.Issues[running.Key].DesignGate.ApprovedVersion; got != review.Version {
-		t.Fatalf("the design gate of %s opened at version %d; want %d, the version the person approved\nstate %s", running.Key, got, review.Version, body)
-	}
+	r.applied(r.newestEvent(running.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
 	r.notQueued(running.Key, "in_progress", 0)
-	t.Logf("the person's approval of the running root %s's registered gate document opened its gate and queued no handover:\n%s", running.Key, body)
 
 	// 7. The carried case: the person's answer writes one version, which changes only the
 	// server-owned attributes of the ask's block - its state, who answered and when - and Dispatch

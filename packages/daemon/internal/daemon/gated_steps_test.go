@@ -183,21 +183,15 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	boot := &workflowRuntime{pool: pool, records: records, dispatchProject: gatePublishProject, gatedSteps: gatePublishSteps}
-	const gated, done, ungated, missing, child = "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
-	// The boot's deployment gates both steps, so each row it publishes holds its tree.
-	criteria := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(true)}
-	spec := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", Holds: new(true)}
-	approved := 1
+	const opened, done, unopened, legacy, child = "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range []struct {
-			key   string
-			shown string
-			pairs []record.DesignGateDocument
+			key, shown string
 		}{
-			{key: gated, shown: "in_progress", pairs: []record.DesignGateDocument{criteria, spec}},
-			{key: done, shown: record.DoneStatus, pairs: []record.DesignGateDocument{spec}},
-			{key: ungated, shown: "in_progress"},
-			{key: missing, shown: "in_progress", pairs: []record.DesignGateDocument{spec}},
+			{key: opened, shown: "in_progress"},
+			{key: done, shown: record.DoneStatus},
+			{key: unopened, shown: "in_progress"},
+			{key: legacy, shown: "in_progress"},
 		} {
 			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: seed.key, Tree: seed.key,
@@ -205,31 +199,30 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 				return err
 			}
-			for _, pair := range seed.pairs {
-				if err := records.PutGate(ctx, tx, record.DesignGate{Issue: seed.key, Step: pair.Step,
-					ArtifactID: pair.ArtifactID, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
+			if seed.key == opened {
+				if _, err := records.MarkDesignOpen(ctx, tx, record.Issue{Key: opened, Generation: 1}); err != nil {
 					return err
 				}
 			}
+		}
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: legacy, Step: record.DesignStepSpec,
+			ArtifactID: "artifact-spec", LatestVersion: 1, ApprovedVersion: new(1)}); err != nil {
+			return err
 		}
 		return records.PutStanding(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: child, Tree: done,
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child},
 			record.PhaseCopy{Phase: phase.Implementing})
 	}); err != nil {
-		t.Fatalf("seed the recorded gates: %v", err)
+		t.Fatalf("seed recorded issues and their opening states: %v", err)
 	}
 
 	if err := boot.queueRecordedGatesPublish(ctx); err != nil {
 		t.Fatalf("the first boot's pass: %v", err)
 	}
 	queued := designGatesPublications(t, pool)
-	if len(queued) != 4 || queued[ungated] == 0 || queued[missing] == 0 || queued[child] == 0 {
+	if len(queued) != 4 || queued[opened] == 0 || queued[unopened] == 0 || queued[legacy] == 0 || queued[child] == 0 {
 		t.Fatalf("the boot queued publications for %v, want the four unfinished issues", queued)
-	}
-	_, ok := queued[gated]
-	if !ok {
-		t.Fatalf("the boot queued publications for %v, want one for %s", queued, gated)
 	}
 
 	// A restart loop: the same record read again queues no second row, and writes nothing into
@@ -248,9 +241,9 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 		t.Fatal("the design-gates lane did not drain")
 	}
 	want := []gatePublished{
-		{Issue: gated, Gates: wire(criteria, spec), Open: new(true)},
-		{Issue: ungated, Gates: wire(), Open: new(false)},
-		{Issue: missing, Gates: wire(spec), Open: new(false)},
+		{Issue: opened, Gates: wire(), Open: new(true)},
+		{Issue: unopened, Gates: wire(), Open: new(false)},
+		{Issue: legacy, Gates: wire(), Open: new(false)},
 		{Issue: child, Gates: wire(), Open: new(false)},
 	}
 	if got := client.taken(); !reflect.DeepEqual(got, want) {
@@ -267,13 +260,7 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
 		t.Fatal("the design-gates lane did not drain")
 	}
-	criteria.Holds, spec.Holds = new(false), new(false)
-	want = []gatePublished{
-		{Issue: gated, Gates: wire(criteria, spec), Open: new(true)},
-		{Issue: ungated, Gates: wire(), Open: new(false)},
-		{Issue: missing, Gates: wire(spec), Open: new(true)},
-		{Issue: child, Gates: wire(), Open: new(true)},
-	}
+	// Changing policy after backfill neither opens nor closes a recorded gate.
 	if got := client.taken(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("boot without configured steps published %+v, want %+v", got, want)
 	}

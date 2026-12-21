@@ -180,73 +180,6 @@ func releaseBeforeGate(t *testing.T, st *Store, issue string) record.DesignGate 
 	return gate
 }
 
-func bootOf(t *testing.T, st *Store, project string, at time.Time) (int64, record.GateReset, error) {
-	t.Helper()
-	var reset record.GateReset
-	records := record.NewStore()
-	id, err := st.RecordWorkflowBoot(t.Context(), project, at, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, records, project, []record.DesignStep{record.DesignStepSpec}, at)
-		return err
-	})
-	return id, reset, err
-}
-
-func bootAt(t *testing.T, st *Store, project string, at time.Time) (int64, record.GateReset) {
-	t.Helper()
-	id, reset, err := bootOf(t, st, project, at)
-	if err != nil {
-		t.Fatalf("the boot of %s: %v", project, err)
-	}
-	return id, reset
-}
-
-func earlierReleaseBoot(t *testing.T, st *Store, project string, at time.Time) int64 {
-	t.Helper()
-	var id int64
-	if err := st.Pool().QueryRow(t.Context(), `insert into daemon_boot (project, started_at) values ($1, $2) returning id`, project, at).Scan(&id); err != nil {
-		t.Fatalf("record the earlier release's boot of %s: %v", project, err)
-	}
-	return id
-}
-
-func outboxKinds(t *testing.T, st *Store) map[string]int {
-	t.Helper()
-	rows, err := st.Pool().Query(t.Context(), `select kind, count(*) from outbox group by kind`)
-	if err != nil {
-		t.Fatalf("count the outbox's rows: %v", err)
-	}
-	defer rows.Close()
-	kinds := map[string]int{}
-	for rows.Next() {
-		var kind string
-		var count int
-		if err := rows.Scan(&kind, &count); err != nil {
-			t.Fatalf("read the outbox's count: %v", err)
-		}
-		kinds[kind] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("count the outbox's rows: %v", err)
-	}
-	return kinds
-}
-
-func assertToldNothing(t *testing.T, st *Store, before map[string]int, what string) {
-	t.Helper()
-	after := outboxKinds(t, st)
-	for kind := range after {
-		if _, ok := before[kind]; !ok {
-			before[kind] = 0
-		}
-	}
-	for kind, count := range before {
-		if kind != "gate_seed" && after[kind] != count {
-			t.Fatalf("%s left %d outbox rows of kind %s, want the %d before it: it tells nobody anything", what, after[kind], kind, count)
-		}
-	}
-}
-
 func gateColumns(t *testing.T, st *Store) []string {
 	t.Helper()
 	var columns []string
@@ -259,35 +192,8 @@ func gateColumns(t *testing.T, st *Store) []string {
 	return columns
 }
 
-func rowsUnseeded(t *testing.T, st *Store, project string) []string {
-	t.Helper()
-	var rows []string
-	if err := st.Pool().QueryRow(t.Context(), `select coalesce(array_agg(g.issue || '/' || g.step order by g.issue, g.step), '{}')
-		from design_gates g join issues i on i.key = g.issue
-		where i.project = $1 and not exists (select 1 from outbox o where o.kind = 'gate_seed' and o.issue = g.issue
-			and o.payload = jsonb_build_object('artifactId', g.artifact_id, 'step', g.step, 'version', g.latest_version, 'generation', i.generation))`,
-		project).Scan(&rows); err != nil {
-		t.Fatalf("read the gate seeds of %s: %v", project, err)
-	}
-	return rows
-}
-
-func gateSeeds(t *testing.T, st *Store) int {
-	t.Helper()
-	var count int
-	if err := st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = 'gate_seed'`).Scan(&count); err != nil {
-		t.Fatalf("count the gate seeds: %v", err)
-	}
-	return count
-}
-
-// The migration of the hash gate (dispatch://INFRA-6065, R2, Departures D1 to D3) adds the verdict's
-// columns to design_gates and the table design_gate_verdict_boots. Every row it finds reads in
-// version mode, the told standing and the basis's root version null, so each gate open before it
-// reads open after it; a copy a hand-over carried at its root's current generation, on a document
-// another issue's row names, is marked carried. The check holds a verdict's version and the verdict
-// together, and digest_owed follows the two versions with no write of its own. The outbox rows of
-// the release before's gate kinds still decode: the hash gate adds no kind and no payload field.
+// The outbox rows of the release before the hash gate must still decode. The design-opening
+// migration later retires only the gate seed in this fixture.
 //
 // The way back, for the rows of one project's issues alone, ends each basis, open or pending, whose
 // root version is below latest_version while a digest is owed, so the step is closed and the
@@ -296,18 +202,6 @@ func gateSeeds(t *testing.T, st *Store) int {
 // and clears every column the hash gate adds. It drops nothing: every column, the check, the table
 // and the migration's version row stay, and another project's rows stay as they were. The release
 // before's write still runs after it, and the roll forward applies nothing.
-//
-// Each boot of this release with the workflow records its daemon_boot row and its row of
-// design_gate_verdict_boots, both or neither (RecordWorkflowBoot), and a boot without it its
-// daemon_boot row alone (RecordBoot). A boot after an earlier release's boot of the same project (a
-// daemon_boot row with no such row), in the transaction that records it, puts that project's rows
-// in version mode and clears every column the hash gate adds, so a changes request the earlier
-// release wrote over a verdict closes the gate; it ends no basis and tells nothing; it keeps a
-// carried copy marked and marks one the earlier release carried; it touches no row of another
-// project; and it queues a gate seed for each registered step. A boot after a boot of this release
-// without the workflow does the same. A boot after its own release's boot, a boot after another
-// project's earlier release's boot, and a boot after one that failed after its record reset
-// nothing; and a boot whose transaction fails leaves no daemon_boot row, no marker and no reset.
 func TestHashGateMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -382,8 +276,52 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		t.Fatalf("a verdict written before the migration = %v, want it refused for naming a column the table does not have", err)
 	}
 
+	checkReleaseRows := func(t *testing.T, want []struct{ kind, payload string }) {
+		t.Helper()
+		rows, err := st.Pool().Query(ctx, `select id, kind, issue, payload from outbox order by id`)
+		if err != nil {
+			t.Fatalf("read the outbox: %v", err)
+		}
+		defer rows.Close()
+		var decoded int
+		for rows.Next() {
+			var row record.OutboxRow
+			var kind string
+			if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+				t.Fatalf("read an outbox row: %v", err)
+			}
+			if decoded >= len(want) {
+				t.Fatalf("unexpected outbox row %s: %s", kind, row.Payload)
+			}
+			expected := want[decoded]
+			if kind != expected.kind || row.Issue != "LEGION-208" || !jsonEqual(t, row.Payload, []byte(expected.payload)) {
+				t.Fatalf("outbox row %d = %s for %s: %s, want %s for LEGION-208: %s",
+					decoded+1, kind, row.Issue, row.Payload, expected.kind, expected.payload)
+			}
+			row.Kind = record.OutboxKind(kind)
+			payload, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatalf("the release before's %s row %s does not decode: %v", kind, row.Payload, err)
+			}
+			if encoded, err := json.Marshal(payload); err != nil || !jsonEqual(t, encoded, row.Payload) {
+				t.Fatalf("the release before's %s row %s encodes again as %s (%v), want the same payload", kind, row.Payload, encoded, err)
+			}
+			decoded++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the outbox: %v", err)
+		}
+		if decoded != len(want) {
+			t.Fatalf("decoded %d outbox rows, want %d", decoded, len(want))
+		}
+	}
+	migrateThrough(t, st, designOpeningVersion-1)
+	t.Run("the outbox rows of the release before decode", func(t *testing.T) {
+		checkReleaseRows(t, releaseBeforeRows)
+	})
+
 	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the hash gate: %v", err)
+		t.Fatalf("migrate through design opening: %v", err)
 	}
 
 	t.Run("rows written before the migration read in version mode", func(t *testing.T) {
@@ -493,7 +431,6 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	at := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	person := record.EventMark{Seq: 9, At: at.Add(9 * time.Minute)}
 	m30 := record.EventMark{Seq: 30, At: at.Add(30 * time.Minute)}
-	m40 := record.EventMark{Seq: 40, At: at.Add(40 * time.Minute)}
 	m50 := record.EventMark{Seq: 50, At: at.Add(50 * time.Minute)}
 	ancestor := record.GateBasis{Issue: "LEGION-100", ArtifactID: "artifact-100", Version: 3, Approval: m30, Approver: "user:alice", RegisteredAt: at}
 	ownApproval := func(key string, latest int) record.DesignGate {
@@ -511,254 +448,11 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	pending := func(key string, root, latest, verdict int) record.DesignGate {
 		return owing(record.PendOnBasis(ownApproval(key, root), ancestor, "ask-100"), latest, verdict, false)
 	}
-	hashOpen := func(key string) record.DesignGate {
-		return record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "doc-" + key, LatestVersion: 5, ApprovedVersion: new(5),
-			ApprovedMark: m30, Verdict: &record.GateVerdict{Version: 5, Current: true, Mark: m30}, ToldOpen: new(true), EverOpened: true}
-	}
+	issueOf(t, "ACME-801", "ACME", 1)
+	putGate(t, st, onBasis("ACME-801", 4, 5, 5))
 
-	t.Run("the outbox rows of the release before decode", func(t *testing.T) {
-		rows, err := st.Pool().Query(ctx, `select id, kind, issue, payload from outbox order by id`)
-		if err != nil {
-			t.Fatalf("read the outbox: %v", err)
-		}
-		var decoded int
-		for rows.Next() {
-			var row record.OutboxRow
-			var kind string
-			if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("read an outbox row: %v", err)
-			}
-			row.Kind = record.OutboxKind(kind)
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("the release before's %s row %s does not decode: %v", kind, row.Payload, err)
-			}
-			if encoded, err := json.Marshal(payload); err != nil || !jsonEqual(t, encoded, row.Payload) {
-				t.Fatalf("the release before's %s row %s encodes again as %s (%v), want the same payload", kind, row.Payload, encoded, err)
-			}
-			decoded++
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the outbox: %v", err)
-		}
-		if decoded != len(releaseBeforeRows) {
-			t.Fatalf("decoded %d outbox rows, want the %d the release before queued", decoded, len(releaseBeforeRows))
-		}
-	})
-
-	// A release before the hash gate boots on this schema after this release wrote rows of LEGION
-	// in hash mode: its daemon_boot row has no row of design_gate_verdict_boots. It applies a
-	// person's changes request over a verdict, which it leaves standing, and carries a gate at a
-	// re-admission, a copy it leaves carried false. Then this release boots.
-	t.Run("a boot after an earlier release's boot puts its own project's rows in version mode in the transaction that records it", func(t *testing.T) {
-		for key, project := range map[string]string{"LEGION-701": "LEGION", "LEGION-702": "LEGION", "LEGION-703": "LEGION",
-			"LEGION-704": "LEGION", "LEGION-705": "LEGION", "LEGION-706": "LEGION", "ACME-801": "ACME"} {
-			issueOf(t, key, project, 1)
-		}
-		putGate(t, st, hashOpen("LEGION-701"))
-		// LEGION-702 stands open on a basis and LEGION-703 waits on a request, each registered at root
-		// version 3 while version 4 owes its digest; LEGION-704 stands open on a basis registered at 4
-		// inside that fill window. LEGION-705 stands open on the person's approval of 6, which Dispatch
-		// reports current for 7, with the approved digest it named.
-		putGate(t, st, onBasis("LEGION-702", 3, 4, 3))
-		putGate(t, st, pending("LEGION-703", 3, 4, 3))
-		putGate(t, st, onBasis("LEGION-704", 4, 4, 3))
-		putGate(t, st, record.DesignGate{Issue: "LEGION-705", Step: record.DesignStepSpec, ArtifactID: "doc-LEGION-705", LatestVersion: 7,
-			ApprovedVersion: new(6), ApprovedMark: m30, ApprovedDigest: "sha256:approved", ToldOpen: new(true), EverOpened: true,
-			Verdict: &record.GateVerdict{Version: 7, Current: true, Digest: "sha256:content-7", Mark: m40}})
-		putGate(t, st, hashOpen("ACME-801"))
-
-		earlier := earlierReleaseBoot(t, st, "LEGION", at.Add(time.Hour))
-		changed := gatesOf(t, st, "LEGION-701")[record.DesignStepSpec]
-		changed.ApprovedVersion, changed.ApprovedMark = nil, record.EventMark{}
-		changed.ToldChangesVersion, changed.ToldChangesReason, changed.ToldChangesMark = new(5), "name the rollback path", m50
-		writeAsTheReleaseBefore(t, st, changed)
-		must(t, `insert into handed_over_roots (issue, generation, gate_carried) values ('LEGION-706', 1, true)`)
-		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-706", ArtifactID: "doc-205", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-		moves := map[string]int{}
-		for _, key := range []string{"LEGION-702", "LEGION-703", "LEGION-704"} {
-			moves[key] = gatesOf(t, st, key)[record.DesignStepSpec].BasisMoves
-		}
-
-		seeds, outbox := gateSeeds(t, st), outboxKinds(t, st)
-		boot, reset := bootAt(t, st, "LEGION", at.Add(2*time.Hour))
-
-		var recorded bool
-		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from daemon_boot join design_gate_verdict_boots on boot = daemon_boot.id
-			where daemon_boot.id = $1 and project = 'LEGION')`, boot).Scan(&recorded); err != nil || !recorded {
-			t.Fatalf("the boot %d of LEGION and its marker are recorded: %t (%v), want both written with the reset", boot, recorded, err)
-		}
-		if gate := gatesOf(t, st, "LEGION-701")[record.DesignStepSpec]; gate.Verdict != nil || record.GateOpen(gate) {
-			t.Fatalf("the gate of LEGION-701, whose approval the release before cleared at a changes request, reads open %t (%#v, verdict %+v); "+
-				"want it closed, in version mode", record.GateOpen(gate), gate, gate.Verdict)
-		}
-		for _, row := range []struct {
-			key                    string
-			open, onBasis, pending bool
-			approved               int
-			why                    string
-		}{
-			{"LEGION-702", false, false, false, 2, "its basis at root version 3 stands on the row, since the reset ends no basis, and this release reads a basis below the " +
-				"latest version 4 in version mode as the version rule reads it, closed, back on the person's approval of 2 (basisAsWritten)"},
-			{"LEGION-703", false, false, true, 2, "its wait at root version 3 stands, since the reset ends no basis, closed on the person's approval of 2"},
-			{"LEGION-704", true, true, false, 4, "its basis, registered at version 4 inside the fill window, stands open at the latest version"},
-			{"LEGION-705", false, false, false, 6, "the version rule reads no approval of the latest version 7"},
-		} {
-			gate := gatesOf(t, st, row.key)[record.DesignStepSpec]
-			approved := 0
-			if gate.ApprovedVersion != nil {
-				approved = *gate.ApprovedVersion
-			}
-			if gate.Verdict != nil || gate.ToldOpen != nil || gate.ApprovedDigest != "" || record.GateOpen(gate) != row.open ||
-				gate.OnBasis() != row.onBasis || gate.PendingOnBasis() != row.pending || approved != row.approved ||
-				gate.Basis != nil && gate.Basis.RootVersion != 0 {
-				t.Fatalf("the gate of %s after the reset reads open %t, approved %d (%#v, verdict %+v, basis %+v); want it in version mode, "+
-					"open %t, approved %d, on a basis %t, pending %t, with no root version: %s",
-					row.key, record.GateOpen(gate), approved, gate, gate.Verdict, gate.Basis, row.open, row.approved, row.onBasis, row.pending, row.why)
-			}
-		}
-		for key, before := range moves {
-			var standing bool
-			var moved int
-			if err := st.Pool().QueryRow(ctx, `select coalesce(basis_artifact_id, '') <> '', basis_moves from design_gates where issue = $1 and step = 'spec'`,
-				key).Scan(&standing, &moved); err != nil || !standing || moved != before {
-				t.Fatalf("the basis of %s after the reset stands %t with %d moves (%v), want it standing with the %d moves before: the reset ends no basis",
-					key, standing, moved, err, before)
-			}
-		}
-		if set := addedColumnsSet(t, st, "LEGION"); set != 0 {
-			t.Fatalf("%d rows of LEGION hold a column the hash gate added after the reset, want none: every row is in version mode", set)
-		}
-		for _, row := range []struct {
-			issue, step string
-			carried     bool
-			why         string
-		}{
-			{"LEGION-206", "spec", true, "the copy the migration marked stays marked"},
-			{"LEGION-706", "spec", true, "the copy the release before carried is marked, as the migration marks one"},
-			{"LEGION-206", "criteria", false, "a document of its own"},
-			{"LEGION-205", "spec", false, "the old root's own row"},
-			{"LEGION-207", "spec", false, "a copy whose hand-over was of an earlier generation than the root's current one"},
-			{"LEGION-209", "spec", false, "a root whose hand-over carried no gate"},
-		} {
-			if got := gatesOf(t, st, row.issue)[record.DesignStep(row.step)]; got.Carried != row.carried {
-				t.Fatalf("%s's %s row after the reset reads carried %t, want %t: %s", row.issue, row.step, got.Carried, row.carried, row.why)
-			}
-		}
-		if gate := gatesOf(t, st, "ACME-801")[record.DesignStepSpec]; gate.Verdict == nil || gate.ToldOpen == nil || !record.GateOpen(gate) {
-			t.Fatalf("ACME-801, of another project, reads %#v after LEGION's reset, want it in hash mode and open as this release wrote it", gate)
-		}
-		if unseeded := rowsUnseeded(t, st, "LEGION"); len(unseeded) != 0 {
-			t.Fatalf("the rows of LEGION with no gate seed after the reset = %q, want a seed of each registered step", unseeded)
-		}
-		var rows int
-		if err := st.Pool().QueryRow(ctx, `select count(*) from design_gates where issue in (select key from issues where project = 'LEGION')`).Scan(&rows); err != nil {
-			t.Fatalf("count the rows of LEGION: %v", err)
-		}
-		if added := gateSeeds(t, st) - seeds; added != rows || reset.Seeds != rows {
-			t.Fatalf("the reset queued %d gate seeds and answered %d, want one for each of the %d rows of LEGION, ACME's none", added, reset.Seeds, rows)
-		}
-		if want := (record.GateReset{EarlierBoot: earlier, Rows: 5, Seeds: rows}); reset != want {
-			t.Fatalf("the reset answered %+v, want %+v: the five rows in hash mode or with a root version put in version mode", reset, want)
-		}
-		assertToldNothing(t, st, outbox, "the boot's reset")
-	})
-
-	// The boot above recorded itself with its reset and then failed, before it stamped its stop,
-	// once its catch-up had put LEGION-707 in hash mode. The next boot finds that boot's marker.
-	// Then an earlier release boots on ACME, which shares the database, and LEGION boots again.
-	t.Run("a boot after one that failed after its record, after its own release's boot, or after another project's earlier release's boot resets nothing", func(t *testing.T) {
-		issue(t, "LEGION-707", 1)
-		putGate(t, st, hashOpen("LEGION-707"))
-		seeds, outbox := gateSeeds(t, st), outboxKinds(t, st)
-		if _, reset := bootAt(t, st, "LEGION", at.Add(3*time.Hour)); reset != (record.GateReset{}) {
-			t.Fatalf("the boot after a boot that failed after its record reset %+v, want nothing done", reset)
-		}
-		earlierReleaseBoot(t, st, "ACME", at.Add(4*time.Hour))
-		if _, reset := bootAt(t, st, "LEGION", at.Add(5*time.Hour)); reset != (record.GateReset{}) {
-			t.Fatalf("the boot of LEGION after ACME's earlier release's boot reset %+v, want nothing done", reset)
-		}
-		for _, key := range []string{"LEGION-707", "ACME-801"} {
-			if gate := gatesOf(t, st, key)[record.DesignStepSpec]; gate.Verdict == nil || gate.ToldOpen == nil {
-				t.Fatalf("the gate of %s reads %#v, want it in hash mode as this release wrote it", key, gate)
-			}
-		}
-		if got := gateSeeds(t, st); got != seeds {
-			t.Fatalf("the outbox holds %d gate seeds after the boots, want the %d before them", got, seeds)
-		}
-		assertToldNothing(t, st, outbox, "the boots")
-	})
-
-	t.Run("RecordWorkflowBoot writes a boot and its marker both or neither, and a boot whose transaction fails resets nothing", func(t *testing.T) {
-		count := func(table string) int {
-			t.Helper()
-			var count int
-			if err := st.Pool().QueryRow(ctx, `select count(*) from `+table).Scan(&count); err != nil {
-				t.Fatalf("count the rows of %s: %v", table, err)
-			}
-			return count
-		}
-		id, _ := bootAt(t, st, "LEGION", at.Add(6*time.Hour))
-		var marked bool
-		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from design_gate_verdict_boots where boot = $1)`, id).Scan(&marked); err != nil || !marked {
-			t.Fatalf("the boot %d has its row of design_gate_verdict_boots: %t (%v), want it written with the boot", id, marked, err)
-		}
-		// An earlier release boots on LEGION after it, so the next boot of this release resets
-		// where its transaction commits.
-		earlierReleaseBoot(t, st, "LEGION", at.Add(7*time.Hour))
-		boots, markers, seeds := count("daemon_boot"), count("design_gate_verdict_boots"), gateSeeds(t, st)
-		must(t, `create function refuse_verdict_boot() returns trigger language plpgsql as $$ begin raise exception 'the marker refused'; end $$`)
-		must(t, `create trigger refuse_verdict_boot before insert on design_gate_verdict_boots for each row execute function refuse_verdict_boot()`)
-		if _, _, err := bootOf(t, st, "LEGION", at.Add(8*time.Hour)); err == nil || !strings.Contains(err.Error(), "the marker refused") {
-			t.Fatalf("a boot whose marker the store refuses = %v, want the refusal", err)
-		}
-		if after := count("daemon_boot"); after != boots {
-			t.Fatalf("a boot whose marker the store refused left %d boots, want the %d before it: no daemon_boot row without its marker", after, boots)
-		}
-		if after := count("design_gate_verdict_boots"); after != markers {
-			t.Fatalf("a boot whose marker the store refused left %d markers, want the %d before it", after, markers)
-		}
-		if gate := gatesOf(t, st, "LEGION-707")[record.DesignStepSpec]; gate.Verdict == nil || gate.ToldOpen == nil {
-			t.Fatalf("the gate of LEGION-707 reads %#v after a boot whose transaction failed, want it in hash mode: no reset without its boot", gate)
-		}
-		if got := gateSeeds(t, st); got != seeds {
-			t.Fatalf("the outbox holds %d gate seeds after a boot whose transaction failed, want the %d before it", got, seeds)
-		}
-		must(t, `drop trigger refuse_verdict_boot on design_gate_verdict_boots`)
-		must(t, `drop function refuse_verdict_boot()`)
-	})
-
-	t.Run("a boot after a boot of this release without the workflow resets, as after an earlier release's boot", func(t *testing.T) {
-		issue(t, "LEGION-708", 1)
-		putGate(t, st, hashOpen("LEGION-708"))
-		earlierReleaseBoot(t, st, "LEGION", at.Add(8*time.Hour+20*time.Minute))
-		unmarked, err := st.RecordBoot(ctx, "LEGION", at.Add(8*time.Hour+40*time.Minute))
-		if err != nil {
-			t.Fatalf("record a boot without the workflow: %v", err)
-		}
-		seeds, outbox := gateSeeds(t, st), outboxKinds(t, st)
-		_, reset := bootAt(t, st, "LEGION", at.Add(8*time.Hour+50*time.Minute))
-		if reset.EarlierBoot != unmarked || reset.Rows == 0 || reset.Seeds == 0 {
-			t.Fatalf("the boot after a boot without the workflow reset %+v, want the boot %d found, LEGION-708's row put in version mode and its seed queued",
-				reset, unmarked)
-		}
-		if gate := gatesOf(t, st, "LEGION-708")[record.DesignStepSpec]; gate.Verdict != nil || gate.ToldOpen != nil {
-			t.Fatalf("the gate of LEGION-708 after the boot reads %#v (verdict %+v), want it in version mode: the boot resets", gate, gate.Verdict)
-		}
-		if set := addedColumnsSet(t, st, "LEGION"); set != 0 {
-			t.Fatalf("%d rows of LEGION hold a column the hash gate added after the reset, want none: every row is in version mode", set)
-		}
-		if unseeded := rowsUnseeded(t, st, "LEGION"); len(unseeded) != 0 {
-			t.Fatalf("the rows of LEGION with no gate seed after the reset = %q, want a seed of each registered step", unseeded)
-		}
-		if added := gateSeeds(t, st) - seeds; added != reset.Seeds {
-			t.Fatalf("the reset queued %d gate seeds and answered %d, want the two the same", added, reset.Seeds)
-		}
-		var marked bool
-		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from design_gate_verdict_boots where boot = $1)`, unmarked).Scan(&marked); err != nil || marked {
-			t.Fatalf("the boot %d without the workflow has a row of design_gate_verdict_boots: %t (%v), want none: it ran no reset", unmarked, marked, err)
-		}
-		assertToldNothing(t, st, outbox, "the boot's reset after a boot without the workflow")
+	t.Run("the surviving outbox rows still decode after design opening", func(t *testing.T) {
+		checkReleaseRows(t, releaseBeforeRows[1:])
 	})
 
 	t.Run("the way back", func(t *testing.T) {
@@ -868,26 +562,15 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 
 		issue(t, "LEGION-501", 1)
 		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-501", ArtifactID: "doc-501", LatestVersion: 2, ApprovedVersion: new(2)})
-		writeAsTheReleaseBefore(t, st, record.DesignGate{Issue: "LEGION-705", ArtifactID: "doc-LEGION-705", LatestVersion: 8,
-			ApprovedVersion: new(7), ApprovedMark: m50, EverOpened: true})
 		if gate := gatesOf(t, st, "LEGION-501")[record.DesignStepSpec]; !record.GateOpen(gate) {
 			t.Fatalf("the gate the release before wrote open reads %#v, want it open", gate)
 		}
-		earlier := earlierReleaseBoot(t, st, "LEGION", at.Add(9*time.Hour))
 
 		if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
 			t.Fatalf("the roll forward applied %d migrations (%v), want none: the way back deletes no version row", applied, err)
 		}
 		if set := addedColumnsSet(t, st, "LEGION"); set != 0 {
 			t.Fatalf("%d rows of LEGION hold a column the hash gate added after the roll forward, want none", set)
-		}
-
-		_, reset := bootAt(t, st, "LEGION", at.Add(10*time.Hour))
-		if reset.EarlierBoot != earlier || reset.Rows != 0 {
-			t.Fatalf("the first boot's reset after the roll forward answered %+v, want the boot %d found and no row cleared", reset, earlier)
-		}
-		if unseeded := rowsUnseeded(t, st, "LEGION"); len(unseeded) != 0 {
-			t.Fatalf("the rows of LEGION with no gate seed after the roll forward's reset = %q, want a seed of each registered step", unseeded)
 		}
 	})
 }

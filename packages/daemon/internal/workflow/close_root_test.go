@@ -221,8 +221,7 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Only the committed move after the owner reports the design should log a phase change:
-// opening the configured gate does not start the root.
+// The owner starts the admitted root. Its first phase change produces one journal line.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -230,9 +229,7 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	seedTreeLifecycle(t, pool, "LEGION-1")
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateOff, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
-		t.Fatalf("register the gate: %v", err)
-	}
+	seedSlot(t, pool, record.Slot{Issue: "LEGION-1", Index: 0, AdmittedAt: engine.now()})
 	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-1", 1)
 	startUnblockedChildren(t, pool, engine)
 	var got []string

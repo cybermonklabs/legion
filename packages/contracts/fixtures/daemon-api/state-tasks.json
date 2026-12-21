@@ -105,13 +105,6 @@
           "linked": false
         }
       ],
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "slot": {
         "index": 0,
         "admittedAt": "2126-11-22T08:00:00Z",
@@ -250,13 +243,6 @@
       "defaultBranch": "main",
       "priority": null,
       "workers": {},
-      "gatedSteps": [
-        {
-          "step": "spec",
-          "approvedVersion": null,
-          "status": "unregistered"
-        }
-      ],
       "waitingLine": {
         "place": 1,
         "length": 1,

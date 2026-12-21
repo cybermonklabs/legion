@@ -94,9 +94,7 @@ func StepWords() string {
 // root registered and ApprovedMark is empty, so every reader of whether the step is open
 // (GateOpen) reads it open with no rule of its own; a person's approval of an earlier version of
 // the issue's own document is held apart in KeptPerson, and every reader that names a person's
-// approval reads ApprovedByPerson rather than ApprovedVersion. The transitions are written once,
-// in gate_basis.go (OpenOnBasis, PendOnBasis, OpenPendingBasis, CloseBasis, EndPendingBasis) and
-// in classify.ApplyDesignGateEvent, and no caller sets the three fields itself.
+// approval reads ApprovedByPerson rather than ApprovedVersion.
 //
 // A row also records Dispatch's verdict on whether the approval of its document stands
 // (dispatch://INFRA-6065, R2). It is in hash mode while Verdict is set and in version mode while

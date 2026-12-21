@@ -147,12 +147,14 @@ func wantTextNamesExactly(t *testing.T, text string, encoded []byte) {
 	if got, want := strings.Count(told, ", which you last took")+strings.Count(told, ", which your phase last took"), len(pairs); got != want {
 		t.Fatalf("the task %q tells %d items by their pair, want the %d the news carries", text, got, want)
 	}
-	opened := false
+	openings := 0
 	for _, opening := range news.Openings {
-		opened = opened || !opening.Closed
+		if !opening.Closed {
+			openings++
+		}
 	}
-	if saysOpened := strings.Contains(told, "opened:"); saysOpened != opened {
-		t.Fatalf("the task %q says the gate opened: %t, want %t, as the openings it carries say (%+v)",
-			text, saysOpened, opened, news.Openings)
+	if got := strings.Count(told, "Design approval opened work on LEGION-600."); got != openings {
+		t.Fatalf("the task %q says work opened %d times, want %d, as the openings it carries say (%+v)",
+			text, got, openings, news.Openings)
 	}
 }

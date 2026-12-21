@@ -65,11 +65,10 @@ func (waitRepositories) ResolveRepository(resolved string) (workflow.Resolution,
 // here is built exactly as a deployment's is.
 type projectedSource struct {
 	records record.Store
-	steps   []record.DesignStep
 }
 
 func (s projectedSource) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	state, err := projectWaitingState(ctx, tx, s.records, s.steps)
+	state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: s.records, Project: waitProject, Now: waitNow})
 	return state, nil, err
 }
 
@@ -79,7 +78,7 @@ func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *run
 }
 
 func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
-	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Steps: s.steps, Now: waitNow})
+	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Now: waitNow})
 	return observed, nil, err
 }
 
@@ -141,13 +140,6 @@ func seedWaitMirror(t *testing.T, st *store.Store, records record.Store, key, st
 	}); err != nil {
 		t.Fatalf("seed the mirror of %s: %v", key, err)
 	}
-}
-
-// projectWaitingState is the state of the test project through tx, as the daemon's own source
-// builds it (internal/projection), with no claims and no capability reports: this reading is the
-// admission object alone.
-func projectWaitingState(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep) (api.State, error) {
-	return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Steps: steps, Now: waitNow})
 }
 
 // waitingIssue is one issue of the fixture, written out so each case names the record it reads.
@@ -264,7 +256,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 
 	// The state route answers from the store's pool, as the daemon's server does.
 	server := api.NewServer("127.0.0.1", 8437, api.Options{
-		Steps: steps, State: projectedSource{records: records, steps: steps}, Pool: st.Pool(), StateTransactions: st.Pool(),
+		Steps: steps, State: projectedSource{records: records}, Pool: st.Pool(), StateTransactions: st.Pool(),
 		OperatorToken: waitOperator,
 	})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)

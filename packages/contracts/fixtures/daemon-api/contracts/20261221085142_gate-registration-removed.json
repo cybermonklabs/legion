@@ -1,0 +1,93 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "removeKeyPaths": [
+        "designGate",
+        "designGate.approvedVersion",
+        "designGate.artifactId",
+        "designGate.currentVersion",
+        "gatedSteps",
+        "gatedSteps.*",
+        "gatedSteps.*.approvedVersion",
+        "gatedSteps.*.artifactId",
+        "gatedSteps.*.basis",
+        "gatedSteps.*.basis.approvedAt",
+        "gatedSteps.*.basis.approver",
+        "gatedSteps.*.basis.artifactId",
+        "gatedSteps.*.basis.askId",
+        "gatedSteps.*.basis.issue",
+        "gatedSteps.*.basis.version",
+        "gatedSteps.*.changesReason",
+        "gatedSteps.*.currentVersion",
+        "gatedSteps.*.status",
+        "gatedSteps.*.step"
+      ],
+      "removeValues": {
+        "gatedSteps.*.status": [
+          "approved",
+          "changes_requested",
+          "open_on_basis",
+          "pending_on_basis",
+          "unregistered",
+          "waiting"
+        ],
+        "gatedSteps.*.step": [
+          "criteria",
+          "decisions",
+          "spec"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "issues.*.designGate",
+        "issues.*.designGate.approvedVersion",
+        "issues.*.designGate.artifactId",
+        "issues.*.designGate.currentVersion",
+        "issues.*.gatedSteps",
+        "issues.*.gatedSteps.*",
+        "issues.*.gatedSteps.*.approvedVersion",
+        "issues.*.gatedSteps.*.artifactId",
+        "issues.*.gatedSteps.*.basis",
+        "issues.*.gatedSteps.*.basis.approvedAt",
+        "issues.*.gatedSteps.*.basis.approver",
+        "issues.*.gatedSteps.*.basis.artifactId",
+        "issues.*.gatedSteps.*.basis.askId",
+        "issues.*.gatedSteps.*.basis.issue",
+        "issues.*.gatedSteps.*.basis.version",
+        "issues.*.gatedSteps.*.changesReason",
+        "issues.*.gatedSteps.*.currentVersion",
+        "issues.*.gatedSteps.*.status",
+        "issues.*.gatedSteps.*.step"
+      ],
+      "removeValues": {
+        "admission.held.*.reason": [
+          "design_gate"
+        ],
+        "issues.*.gatedSteps.*.status": [
+          "approved",
+          "changes_requested",
+          "open_on_basis",
+          "pending_on_basis",
+          "unregistered",
+          "waiting"
+        ],
+        "issues.*.gatedSteps.*.step": [
+          "criteria",
+          "decisions",
+          "spec"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/gates/register",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

@@ -22,19 +22,8 @@ const gateColumns = `issue, step, artifact_id, latest_version, approved_version,
 	latest_digest_version, approval_current, coalesce(latest_digest, ''), latest_digest_seq, latest_digest_at, coalesce(approved_digest, ''),
 	told_open, coalesce(basis_root_version, 0), carried`
 
-// scanGate reads a gate row in the shape PutGate writes: an approval's mark and digest only with
-// the approval, a told changes request's reason and mark only with its version, a basis only with
-// its document, its approval only while it is not pending, a kept person's approval only while a
-// basis stands, and a verdict, and the told standing, only in hash mode. A release before the
-// basis, which knows none of the basis columns, may clear a version and leave the rest, so the
-// shape is the reader's and the writer's to keep rather than a constraint that would refuse that
-// release's write: a basis such a release's write moved is read as ended (basisAsWritten).
-//
-// A release before the hash gate names none of the columns the hash gate added, so its writes
-// leave them as this release last wrote them. No rule here reads past that: a rollback runs the
-// migration's way back for the project first, which puts its rows in version mode, and the boot
-// after such a release's boot puts every row of the project in version mode again before any fact
-// applies (ResetGatesAfterEarlierRelease) (dispatch://INFRA-6065, R2).
+// A historical row can contain fields left behind by an earlier writer. Do not infer
+// an approval or a standing basis from those fields alone.
 func scanGate(row scanner) (DesignGate, error) {
 	var gate DesignGate
 	var approvedSeq, toldSeq, basisSeq, keptSeq, digestSeq *int64

@@ -147,18 +147,9 @@ const dequeueRetry = 20 * time.Millisecond
 //     it no longer works.
 //  7. A retired merger will not hold its role again, so a row that waited for it would wait for
 //     ever: the row ends undelivered, with nothing published.
-//  8. So will a failed merger not, and the row ends the same way. The failure holds the issue's
-//     phase (workflow's claimFailed, which the boot replays for the claim stored failed), so a
-//     failed merger stands with its issue in merging only once the architect's retry of that
-//     phase has put the issue back, and only while the start the retry writes, which relaunches
-//     the claim, waits. The test applies that retry as the API applies it, and the issue's closed
-//     design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the claim is
-//     still failed when the row reads it.
-//  9. The design gate closed and the merger's pod released: a merger the gate holds may not know
-//     the gate closed, and woken by the message it could enqueue the pull request again against
-//     the gate. The row neither wakes it nor publishes while the gate is closed, and once the test
-//     opens the gate, with what changed in the version it approves recorded, the merger is woken
-//     and told once.
+//  8. The same terminal delivery rule applies to a failed merger, tested separately since
+//     it normally moves out of merging.
+//  9. A newer draft does not prevent waking or notifying a released merger.
 //  10. The issue's tree lingers: its root has closed, and a linger leaves every member where it
 //     stood, so the issue still stands in merging, but the close suspended the tree's merger, and
 //     the workflow no longer works the phase. An issue that is its own root leaves merging when that
@@ -184,9 +175,7 @@ const dequeueRetry = 20 * time.Millisecond
 //     request for each issue, and the event finds the issue by the number that pull request has.
 //  17. The gate open at a version the merger's phase has not taken, and the merger's pod released:
 //     a merger woken before what changed is recorded could enqueue the pull request again before
-//     it reads that change, so the row waits as the merger's start waits
-//     (mergerWaitsForTheDesignGate): it neither wakes the merger nor publishes while the change set
-//     is not recorded, and once the test records it, the merger is woken and told once.
+//     it reads that change, so the row waits until the change summary is recorded.
 //  18. A removal with GitHub's reason `MERGE` that does not report the merge (`merged` false) is
 //     the merge all the same: the workflow queues no read, GitHub is not read, nothing is owed,
 //     published or woken, and the issue stays in merging until the pull request's closed, merged,
@@ -208,7 +197,6 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	unread := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	leaves := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	retired := rig.seed(t, phase.Merging, supervise.StateRetired, false)
-	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
 	gated := rig.seed(t, phase.Merging, supervise.StateSuspended, true)
 	lingering := rig.seedUnderSecondRoot(t, true)
 	closed := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
@@ -321,56 +309,25 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 1)
 	})
 
-	for _, tc := range []struct {
-		name  string
-		issue dequeueIssue
-		state supervise.ClaimState
-		// before puts the issue where the case reads it, nil where the boot already has.
-		before func(t *testing.T, issue dequeueIssue)
-	}{
-		{name: "a retired merger is not told", issue: retired, state: supervise.StateRetired},
-		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			issue := tc.issue
-			if tc.before != nil {
-				tc.before(t, issue)
-			}
-			reads := rig.publish(t, issue, issue.head)
-			rig.await(t, "the message's row to end on the merger's claim", func() bool {
-				return len(rig.logged(t, dequeueMergerEnded, issue.key)) == 1 &&
-					outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
-			})
-			if ended := rig.logged(t, dequeueMergerEnded, issue.key)[0]; ended["state"] != string(tc.state) {
-				t.Fatalf("the row ended on a merger whose claim is %v, want %s", ended["state"], tc.state)
-			}
-			rig.nothingPublished(t, issue)
-			if resumed := podResumes(t, rig.pool, issue.key); resumed != 0 {
-				t.Fatalf("%d resumes are recorded for %s, want none: a %s claim is not woken", resumed, issue.key, tc.state)
-			}
-			rig.readsWere(t, issue, reads, 1)
-		})
-	}
-
-	t.Run("a closed design gate holds the released merger's message until it opens", func(t *testing.T) {
-		issue := gated
+	t.Run("a retired merger is not told", func(t *testing.T) {
+		issue := retired
 		reads := rig.publish(t, issue, issue.head)
-		rig.await(t, "the message's row held over two tries", func() bool {
-			return rig.attempts(t, issue.key, record.OutboxKindMergeQueueRemoval) >= 2
+		rig.await(t, "the message's row to end on the retired merger's claim", func() bool {
+			return len(rig.logged(t, dequeueMergerEnded, issue.key)) == 1 &&
+				outboxRowsOfKind(t, rig.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		if held := rig.lastError(t, issue.key, record.OutboxKindMergeQueueRemoval); !strings.Contains(held, "design gate") {
-			t.Fatalf("the message's row waits on %q, want the design gate", held)
-		}
-		if resumed, resumes := podResumes(t, rig.pool, issue.key), len(resumesOf(rig.rt, issue.merger)); resumed != 0 || resumes != 0 {
-			t.Fatalf("while the gate is closed %d resumes are recorded and the runtime resumed the merger %d times, want neither", resumed, resumes)
+		if ended := rig.logged(t, dequeueMergerEnded, issue.key)[0]; ended["state"] != string(supervise.StateRetired) {
+			t.Fatalf("the row ended on a merger whose claim is %v, want retired", ended["state"])
 		}
 		rig.nothingPublished(t, issue)
-		rig.recordChanges(t, issue)
-		approved := 2
-		rig.approvals.approve("spec-"+issue.key, approved, 2)
-		putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + issue.key,
-			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
-		rig.await(t, "the merger woken for the message once the gate opened", func() bool {
+		rig.nobodyWoken(t, issue)
+		rig.readsWere(t, issue, reads, 1)
+	})
+
+	t.Run("a newer draft does not hold the released merger's message", func(t *testing.T) {
+		issue := gated
+		reads := rig.publish(t, issue, issue.head)
+		rig.await(t, "the merger to wake for the message without approving the draft", func() bool {
 			return rig.wakes(t, issue.key) >= 1
 		})
 		rig.registerWoken(t, issue)
@@ -432,19 +389,10 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		}, "the record holds pull request")
 	})
 
-	t.Run("a released merger owed news of the approved design is woken only once what changed is recorded", func(t *testing.T) {
+	t.Run("a released merger wakes while its approved design comparison is pending", func(t *testing.T) {
 		issue := owed
 		reads := rig.publish(t, issue, issue.head)
-		rig.await(t, "the message's row held over two tries", func() bool {
-			return rig.attempts(t, issue.key, record.OutboxKindMergeQueueRemoval) >= 2
-		})
-		if held := rig.lastError(t, issue.key, record.OutboxKindMergeQueueRemoval); !strings.Contains(held, "to be recorded") {
-			t.Fatalf("the message's row waits on %q, want what changed in the approved design to be recorded", held)
-		}
-		rig.nobodyWoken(t, issue)
-		rig.nothingPublished(t, issue)
-		rig.recordChanges(t, issue)
-		rig.await(t, "the merger woken for the message once what changed is recorded", func() bool {
+		rig.await(t, "the merger woken for the queue removal before approved news is ready", func() bool {
 			return rig.wakes(t, issue.key) >= 1
 		})
 		rig.registerWoken(t, issue)
@@ -455,6 +403,10 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
 		rig.wokenOnce(t, issue)
+		var comparisons int
+		if err := rig.pool.QueryRow(t.Context(), `select count(*) from design_changes where artifact_id = $1`, "spec-"+issue.key).Scan(&comparisons); err != nil || comparisons != 0 {
+			t.Fatalf("approved design comparisons during the wake = %d (%v), want the read still pending", comparisons, err)
+		}
 	})
 
 	t.Run("a removal by the merge reads nothing, and the pull request's closed takes the merge", func(t *testing.T) {
@@ -554,6 +506,28 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	})
 }
 
+func TestFailedMergerDeliveryEndsUndelivered(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := mustClaimToken(t, issue, claim.RoleMerger)
+	if _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleMerger, Generation: 1, State: supervise.StateFailed}, ""); err != nil {
+		t.Fatal(err)
+	}
+	runner := &outbox{log: quietLogger(), supervisor: sup}
+	ended := false
+	err := runner.deliverHeld(t.Context(), record.OutboxRow{Issue: issue}, heldMessage{token: token, role: claim.RoleMerger,
+		end: func(_ context.Context, delivered bool, launch uint64) error {
+			ended = !delivered && launch == 0
+			return nil
+		}})
+	if err != nil || !ended || len(rt.CallsOf("Spawn")) != 0 || len(resumesOf(rt, token)) != 0 {
+		t.Fatalf("failed merger delivery: error %v, ended undelivered %t, spawns %d, resumes %d",
+			err, ended, len(rt.CallsOf("Spawn")), len(resumesOf(rt, token)))
+	}
+}
+
 // dequeueRig is the daemon this test drives and the stand-ins it reads back from: GitHub, Envoy's
 // listener, the runtime the claims launch in, and the daemon's own log.
 type dequeueRig struct {
@@ -614,7 +588,7 @@ type dequeueIssue struct {
 
 // newDequeueRig readies the daemon's configuration and every stand-in, and boots nothing: the
 // cases' issues are seeded first (seed), and then the daemon boots on them (boot). The board is
-// startedAgainDispatch's, which answers what every boot asks of Dispatch and leaves every later
+// startedAgainDispatchShowing's, which answers what every boot asks of Dispatch and leaves every later
 // write retrying in its own lane. The runtime is the fake, provisioning each workspace in the
 // claim's own pod, so a launch clones nothing.
 func newDequeueRig(t *testing.T) *dequeueRig {
@@ -758,10 +732,7 @@ func (r *dequeueRig) track(issue dequeueIssue) dequeueIssue {
 	return issue
 }
 
-// oweNews records issue's design gate open at version 2 of its spec over the version 1 its
-// merger's phase took (design_news_told), with no change set of that pair recorded: the merger is
-// owed news of version 2 that no start can carry yet (the outbox's mergerNewsUnrecorded), as it is
-// between a person's approval and the reconcile's read of what changed.
+// Record an approved change the released merger has not seen, with its comparison still pending.
 func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(_ context.Context, tx pgx.Tx) error {
@@ -772,22 +743,18 @@ func (r *dequeueRig) oweNews(t *testing.T, issue dequeueIssue) {
 			LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true}); err != nil {
 			return err
 		}
-		return r.records.RaiseTold(ctx, tx, issue.key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now().UTC())
+		if err := seedNewsApproval(ctx, tx, issue.key, "spec-"+issue.key, record.DesignStepSpec, approved); err != nil {
+			return err
+		}
+		if err := citeNewsFixture(ctx, tx, issue.key, issue.key); err != nil {
+			return err
+		}
+		if err := r.records.RaiseTold(ctx, tx, issue.key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now()); err != nil {
+			return err
+		}
+		return record.QueueDesignNews(ctx, r.records, tx, issue.key, time.Now().Add(time.Hour))
 	}); err != nil {
 		t.Fatalf("record the news %s's merger is owed: %v", issue.key, err)
-	}
-}
-
-// recordChanges records what changed in issue's spec from version 1 to version 2, as the
-// reconcile records a change set it read from Dispatch (the outbox's designChanges).
-func (r *dequeueRig) recordChanges(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutDesignChanges(context.Background(), tx, record.DesignChanges{
-			VersionPair: record.VersionPair{ArtifactID: "spec-" + issue.key, From: 1, To: 2}, State: record.DesignChangesRead,
-			Sections: []record.SectionChange{{Heading: "Scope", Change: "changed"}}, ReadAt: time.Now().UTC()})
-	}); err != nil {
-		t.Fatalf("record what changed in the spec of %s: %v", issue.key, err)
 	}
 }
 
@@ -1028,22 +995,6 @@ func (r *dequeueRig) nobodyWoken(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if resumed, resumes := podResumes(t, r.pool, issue.key), len(resumesOf(r.rt, issue.merger)); resumed != 0 || resumes != 0 {
 		t.Fatalf("%d resumes are recorded for %s and the runtime resumed its merger %d times, want neither", resumed, issue.key, resumes)
-	}
-}
-
-// retryHeld is the architect's retry of issue's held merging phase (intake.RetryOrEscalate),
-// applied through the engine as the API's route applies it, once the boot's replay of the
-// merger's stored failure (replayTerminal, workflow's claimFailed) has held the phase. The retry
-// puts the issue back in merging and writes the start that relaunches the failed merger, which
-// the issue's closed design gate holds, so the merger's claim stays failed.
-func (r *dequeueRig) retryHeld(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	r.await(t, "the boot's replay of the merger's failure to hold the phase", func() bool {
-		return r.phase(t, issue.key) == phase.Held
-	})
-	applyFact(t, r.pool, "api", "retry:"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}, r.engine)
-	if stands := r.phase(t, issue.key); stands != phase.Merging {
-		t.Fatalf("%s stands in %s after the retry of its held phase, want %s", issue.key, stands, phase.Merging)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -18,12 +19,13 @@ func TestAWaitingChildArchitectStartWaitsForTheReadmissionsBranch(t *testing.T) 
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	parkTheRootBeforeTheChildsRowsRun(rig)
+	rig.seedLegacyArchitectStart()
+	parkTheRoot(rig)
 
 	// GitHub fails every create of a ref from now on, as an outage does, so the branch row retries.
 	gh := newBranchGitHub(t, nil, func() (int, string) { return http.StatusBadGateway, `{"message":"bad gateway"}` })
 	rig.runner.githubAPI = gh.url
-	reopenTheRoot(rig)
+	reopenTheRootAt(rig, phase.Planning)
 
 	branchRows := func() int {
 		var n int

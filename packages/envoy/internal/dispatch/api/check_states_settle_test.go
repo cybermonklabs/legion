@@ -379,6 +379,40 @@ func TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart(t *testing.
 	}
 }
 
+func TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the approved v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	if draft := settleOwed(t, rig); len(draft) != 0 {
+		t.Errorf("the unapproved draft published %v, want no change to the standing pass", eventLines(draft))
+	}
+	if left := marksOf(t, rig.database, rig.issue); left != 0 {
+		t.Fatalf("the draft settle left %d marks; approval must be the only new cause of settlement", left)
+	}
+	hub := startCheckStatesHub(t, rig.database)
+	testwait.Receive(t, "the first LISTEN's wake", hub.wake)
+
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	if due := dueMarksHeld(t, rig.database, rig.issue); due == 0 {
+		t.Fatal("approving Verification v2 left no due check-state mark")
+	}
+	testwait.Receive(t, "the wake from approving Verification v2", hub.wake)
+	events := settleOwed(t, rig)
+	wantEvents(t, "approval at the unchanged head", events, stateWant{check, eachHeadH1, "no", "no_result"})
+	event := events[0]
+	if version := event.Payload.CheckVersion; version == nil || *version != 2 ||
+		!slices.Equal(event.Payload.PullRequests, []int{70}) || len(event.Payload.Results) != 0 {
+		t.Fatalf("approval published %+v, want version 2 of the check for the same pull request, with no result that counts", event.Payload)
+	}
+	wantQuiet(t, "approval made the pass stale", events, false)
+}
+
 // TestAMarkWrittenWhileTheHubHasNoConnectionIsSettledByThePassAfterItsNextLISTEN: the loop runs as
 // the server runs it, on the production schedule, woken by a hub of its own as cmd/dispatch wakes
 // it, and rests with no timer once its passes at start and on the first LISTEN have ended. The

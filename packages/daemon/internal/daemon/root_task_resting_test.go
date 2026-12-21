@@ -33,8 +33,8 @@ func TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt(t *testin
 	// approval is named only while a person approves its step (record.TakesStep).
 	steps := []record.DesignStep{record.DesignStepSpec}
 	// A held task of an entry is the derivation's, so its rewrite carries the first act again: the
-	// fresh tree's, since nothing of this root's tree has run and it holds no gate row.
-	firstAct := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, Gate: record.TreeGate{Steps: steps}})
+	// This root has no recorded design completion.
+	firstAct := workflow.ArchitectStartTask(workflow.ArchitectStart{Root: root, RequiresApproval: len(steps) != 0})
 	for _, tc := range []struct {
 		name     string
 		at       phase.Phase

@@ -498,6 +498,8 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		tree, above = parent, &parent
 	}
 	r.board.place(key, "in_progress", parent, root)
+	// A fresh entry after release rechecks the design that put the issue in implementing.
+	r.board.approveDesign(key)
 	token, err := claim.NewToken(r.project, key, claim.RoleImplementer)
 	if err != nil {
 		r.t.Fatal(err)

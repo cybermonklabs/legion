@@ -37,23 +37,13 @@ import (
 // everything before it live, and a replay of that history through this release's handlers would
 // read old hand-backs as new. A root recorded since, or handed work by this release since (an
 // admission, a re-admission, a resume: record.Store.StartHandout), starts at 0 and reads from its
-// last handout; a re-admission sets the cursor back to 0, so a new generation never replays the
-// old one's tail. A gate whose document has no approval request in the asks' mirror — one an
-// earlier release registered before the mirror existed, or one whose request the daemon never
-// saw an event of — has the request Dispatch shows open on its document mirrored, which declares
-// the architect's hand-back when the request waits on the person (workflow's gateRequestFound).
+// last handout. A re-admission sets the cursor back to 0 and never replays the old generation.
 
-// catchUpRoot is one root the boot's catch-up reads: its record, the design gates it holds, one
-// for each step registered (gates, in step order, empty for none), its cursor (cursor, and
-// whether it has one at all), and the documents whose approval request the mirror already holds
-// (mirrored).
+// catchUpRoot is a root to replay from its recorded cursor.
 type catchUpRoot struct {
 	issue     record.Issue
-	gates     []record.DesignGate
 	cursor    int64
 	hasCursor bool
-	// mirrored holds each gate document the asks' mirror already holds an approval request of.
-	mirrored map[string]bool
 }
 
 // catchUpAttempts is how many times a boot catch-up of one issue — a root's (catchUpAwaiting), or
@@ -83,24 +73,9 @@ func (w *workflowRuntime) slottedIssues(ctx context.Context, tx pgx.Tx) (map[str
 // inside the boot's reconcile transaction and before its admission pass. Without a Dispatch client
 // nothing is caught up, and nothing is held.
 //
-// The boot must read every root that pass can move, or it would decide one on a mirror of its
-// asks that has not caught up with what Dispatch recorded while the daemon was down — a person's
-// answer given then would read as unanswered, and the root would enter awaiting_person; and a
-// tree a shorter list releases would be started at a document version a waiting event supersedes,
-// which nothing moves back. A root waiting in line for its first slot is not one of them: its gate
-// stands at no open step, its architect has never run and has handed nothing back, its admission is
-// a handout of its own, and the event log below that handout is history this release must not
-// replay.
-//
-// What the catch-up costs, per boot and for each root whose design this list reads as open: the
-// root's own event window, read a page at a time from its cursor (Events, one call for a root
-// nothing happened to, more where a window is long); one read of each gate's document, one call
-// per registered step, where the mirror holds no approval request for it (bindGateRequest); and
-// the hold itself, which keeps that root out of the boot's own admission pass — no pass decides
-// whether it waits on a person, and none resumes it once answered, until the catch-up applies its
-// window and releases it, which the same boot does. While held, the root keeps its place
+// The hold keeps the admission pass from deciding waits on stale answers. A root waiting
+// for its first slot has no completed handout to replay. While held, the root keeps its place
 // within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-// The cost is the boot's reads and a pass of latency, not a lost turn.
 func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if w.dispatch == nil {
 		return nil
@@ -109,10 +84,6 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	if err != nil {
 		return fmt.Errorf("list the roots to catch up: %w", err)
 	}
-	gates, err := w.rootGates(ctx, tx, issues)
-	if err != nil {
-		return err
-	}
 	slotted, err := w.slottedIssues(ctx, tx)
 	if err != nil {
 		return err
@@ -120,25 +91,12 @@ func (w *workflowRuntime) holdForCatchUp(ctx context.Context, tx pgx.Tx) error {
 	var keys []string
 	for _, issue := range issues {
 		_, holds := slotted[issue.Key]
-		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, gates[issue.Key], holds) && !done {
+		if _, done := w.caughtUp[caughtUpKey(issue)]; record.CatchesUp(issue, holds) && !done {
 			keys = append(keys, issue.Key)
 		}
 	}
 	w.admission.HoldForCatchUp(keys...)
 	return nil
-}
-
-// rootGates is the design gate of every tree root among issues, by key, in one read: what the
-// predicate above asks of each of them, and what the catch-up itself reads the root's registered
-// steps from. Every root has an entry, carrying the steps the deployment gates and whatever rows
-// that root holds, so a root whose architect has still to write its design reads as the gate it
-// is (record.TreeGate).
-func (w *workflowRuntime) rootGates(ctx context.Context, tx pgx.Tx, issues []record.Issue) (map[string]record.TreeGate, error) {
-	gates, err := record.ReadTreeGates(ctx, tx, w.records, issues, w.gatedSteps)
-	if err != nil {
-		return nil, fmt.Errorf("read the design gates of the roots to catch up: %w", err)
-	}
-	return gates, nil
 }
 
 // caughtUpKey names a root's catch-up in this boot: its key and generation.
@@ -174,39 +132,17 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		gates, err := w.rootGates(ctx, tx, issues)
-		if err != nil {
-			return err
-		}
 		slotted, err := w.slottedIssues(ctx, tx)
 		if err != nil {
 			return err
 		}
 		for _, issue := range issues {
-			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, gates[issue.Key], holds) {
+			if _, holds := slotted[issue.Key]; !record.CatchesUp(issue, holds) {
 				continue
 			}
-			root := catchUpRoot{issue: issue, mirrored: map[string]bool{}}
-			for _, step := range record.DesignSteps {
-				if gate, ok := gates[issue.Key].Rows[step]; ok {
-					root.gates = append(root.gates, gate)
-				}
-			}
+			root := catchUpRoot{issue: issue}
 			if root.cursor, root.hasCursor, err = w.records.CaughtUpSeq(ctx, tx, issue.Key); err != nil {
 				return err
-			}
-			if len(root.gates) > 0 {
-				asks, err := w.records.RootAsks(ctx, tx, []string{issue.Key})
-				if err != nil {
-					return err
-				}
-				for _, ask := range asks[issue.Key] {
-					for _, gate := range root.gates {
-						if ask.GateRequestOf(gate.ArtifactID) {
-							root.mirrored[gate.ArtifactID] = true
-						}
-					}
-				}
 			}
 			roots = append(roots, root)
 		}
@@ -354,33 +290,23 @@ func dispatchAnswered(err error) (*dispatch.Error, bool) {
 	return refusal, true
 }
 
-// catchUpRoot catches up one root: it reads the issue's latest sequence on Dispatch, mirrors the
-// approval request Dispatch shows open on a gate's document the mirror holds none of (as of that
-// sequence), applies its event log's window — the events after its cursor, or after its last
-// handout for a root with a cursor of 0, and none at all for a root with no cursor — and then
-// finishes it (finishCatchUp). The request's read and the window are independent: one failing
-// still runs the other, and the root is finished only when both succeeded, so a failed read
-// leaves its cursor where it was. A window with an event its handlers failed on finishes the root
-// with the cursor just below the first such event, so the next boot reads it again.
+// catchUpRoot replays a root's event window. On a failed application it records a cursor
+// just below the first failed event, so a subsequent boot replays it again.
 func (w *workflowRuntime) catchUpRoot(ctx context.Context, root catchUpRoot) error {
 	current, err := w.dispatch.IssueRow(ctx, root.issue.Key)
 	if err != nil {
 		return fmt.Errorf("read the latest sequence of %s: %w", root.issue.Key, err)
 	}
 	through := current.LastSeq
-	bindErr := w.bindGateRequest(ctx, root, through)
 	if from, replay := catchUpFrom(root); replay && through > from {
-		read, failed, err := w.catchUpWindow(ctx, root, from)
+		read, failed, err := w.catchUpWindow(ctx, root, current, from)
 		if err != nil {
-			return errors.Join(bindErr, err)
+			return err
 		}
 		through = max(through, read)
 		if failed > 0 {
 			through = failed - 1
 		}
-	}
-	if bindErr != nil {
-		return bindErr
 	}
 	return w.finishCatchUp(ctx, root, through)
 }
@@ -413,33 +339,6 @@ func catchUpFrom(root catchUpRoot) (int64, bool) {
 	return root.issue.HandoutSeq, true
 }
 
-// bindGateRequest reads, for each gate of a root whose document has no approval request in the
-// mirror, Dispatch's approval of that document and, when Dispatch shows a request open, applies
-// it (intake.GateRequestFound) at since, the issue's sequence read before it.
-func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot, since int64) error {
-	if since <= 0 {
-		return nil
-	}
-	for _, gate := range root.gates {
-		if root.mirrored[gate.ArtifactID] {
-			continue
-		}
-		approval, err := w.dispatch.Approval(ctx, gate.ArtifactID)
-		if err != nil {
-			return fmt.Errorf("read the approval of %s for %s: %w", gate.ArtifactID, root.issue.Key, err)
-		}
-		if approval.AskID == "" {
-			continue
-		}
-		fact := intake.GateRequestFound{Issue: root.issue.Key, Generation: root.issue.TreeRun(), ArtifactID: gate.ArtifactID,
-			RequestAsk: approval.AskID, WaitsOnAgent: approval.WaitingOn == "agent", Since: since}
-		if err := w.applyCatchUp(ctx, fmt.Sprintf("gate-request:%s:%d:%s:%d", root.issue.Key, root.issue.TreeRun(), approval.AskID, since), fact); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // catchUpWindow applies every ask event (an ask.edited one when it moved an approval request),
 // review, document version and Dispatch's verdict on a version (artifact.digest, dispatch://INFRA-6065
 // R5) Dispatch recorded on the root after from: it reads the root's event
@@ -466,7 +365,7 @@ func (w *workflowRuntime) bindGateRequest(ctx context.Context, root catchUpRoot,
 // applied once, and later boots pass them over in the one query, so the boot applies only the
 // failed event and the root is still finished and decided. Only the boot's own end (ctx) stops
 // the window.
-func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, from int64) (read, failed int64, err error) {
+func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, current dispatch.Issue, from int64) (read, failed int64, err error) {
 	events, err := w.dispatch.EventsAfter(ctx, root.issue.Key, from)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the events of %s after %d: %w", root.issue.Key, from, err)
@@ -520,6 +419,10 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		}
 		if fact == nil {
 			continue
+		}
+		if approval, ok := fact.(intake.DispatchArtifact); ok && approval.OpensGate() {
+			approval.Issue = &current
+			fact = approval
 		}
 		// A fact of an event the live path applies with no preparation is applied as its live
 		// delivery would be, so its transaction marks the event's Dispatch id as well

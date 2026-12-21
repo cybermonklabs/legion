@@ -127,20 +127,11 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 	}
 }
 
-// A task stopped before its first step went out never ran, so neither a later version of its plan
-// that changes it nor a person's todo on its root starts that step: each ends the stop, and the task
-// goes back the way a task that was never stopped goes into its first step, where the design gate,
-// the waiting line and admission decide when it starts. A root whose design gate is closed stays at
-// admitted with no worker started, and the approval that opens the gate starts its first step,
-// once. A child that waits on an unfinished Dispatch issue stays at admitted with no worker started,
-// and the close of that issue starts its first step, once. The control is a task whose work ran: it
-// is stopped at its first step, and a later version that changes it starts it again there at once,
-// its pass raised, as a stopped task restarts.
+// Clearing a stop on an unstarted task does not clear the design, blocker, or slot
+// requirement for its first step. A stopped task that already ran restarts immediately.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
-	openGate := intake.GateRegistered{Issue: pathsRoot, ArtifactID: "artifact-root", Version: 1, ApprovedVersion: 1,
-		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}}
 	for _, end := range []struct {
 		name string
 		end  func(*testing.T, *pgxpool.Pool, *Admission)
@@ -153,7 +144,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 				Status: "todo", Title: pathsRoot, Rank: "A", HandedOver: handed}, admission.engine)
 		}},
 	} {
-		t.Run("a root whose design gate is closed, after "+end.name, func(t *testing.T) {
+		t.Run("a root whose owner has not completed the design, after "+end.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 1)
 			seedSlotted(t, pool, pathsRoot, "A")
@@ -161,9 +152,9 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 
 			end.end(t, pool, admission)
 
-			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
-			completeDesign(t, pool, admission, pathsRoot)
-			applyFact(t, pool, admission, "root-gate", openGate)
+			assertWaitsForItsFirstStep(t, pool, pathsRoot, "before design completion")
+			seedWorkStart(t, pool, pathsRoot, 1, fixedNow)
+			tick(t, pool, admission, "root-design-completed")
 			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		})
 	}
@@ -172,11 +163,10 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		seedSlottedInPhase(t, pool, testProject, pathsRoot, "A", phase.Implementing, nil)
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
 		parent := pathsRoot
 		putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 			Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1})
-		tick(t, pool, admission, "prepare-child-architect")
+		seedWorkStart(t, pool, pathsChild, 1, fixedNow)
 		seedMirrorChild(t, pool, pathsChild, "todo", pathsRoot, blocker)
 		seedMirror(t, pool, blocker, "in_progress")
 		stopWaitingTask(t, pool, admission, pathsChild)
@@ -184,7 +174,6 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsChild, 2, "Build the widget, and its manual."))
 
 		assertWaitsForItsFirstStep(t, pool, pathsChild, "while the issue it waits on is open")
-		completeDesign(t, pool, admission, pathsChild)
 		applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 			Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
 		assertStartsItsFirstStepOnce(t, pool, pathsChild)
@@ -194,9 +183,8 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
 		seedSlotted(t, pool, pathsRoot, "A")
-		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
+		seedWorkStart(t, pool, pathsRoot, 1, fixedNow)
 		applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
-		completeDesign(t, pool, admission, pathsRoot)
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)
 		applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})

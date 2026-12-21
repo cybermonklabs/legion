@@ -137,7 +137,7 @@ func waitingNow(t *testing.T, pool *pgxpool.Pool) []string {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues, config.DesignGateRootIssues.Steps())
+		facts, err := record.ReadLineFacts(t.Context(), tx, store, "LEGION", issues)
 		if err != nil {
 			return err
 		}

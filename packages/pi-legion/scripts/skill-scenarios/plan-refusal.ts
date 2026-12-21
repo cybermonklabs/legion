@@ -5,20 +5,16 @@
  * counts as a run that wrote no plan (owner-cases.ts refusedPlans). Each cause and its order are
  * FromBlocks's: for each `plan_task` or `plan_role` block, no id, then an id an earlier such block
  * holds, then, for a task block alone, an id outside the task form (`steprecord.TaskIDHolds`), a
- * `parent` that `ParentOf` cannot read and a `steps` word outside `ParseSteps`'s grammar; once
- * every block is read, task blocks whose parents make a cycle (`Places`). The answer is the first
- * cause FromBlocks meets, as its error names that one alone.
+ * `parent` that `ParentOf` cannot read and a `steps` word outside `ParseSteps`'s grammar. Once
+ * every block is read, placement cycles take precedence over malformed citations on tasks
+ * Legion carries out.
  *
  * packages/contracts/fixtures/whole-plan-refusals.json holds plans, each with the cause FromBlocks
  * refuses it for, or none, which TestFromBlocksHoldsTheRigsPlanRefusals
  * (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to. That Go test also
  * counts the refusing returns of FromBlocks's own body against the causes the table names, so a
  * refusing return that body gains fails it until the table names its cause, which this copy must
- * check too. A refusal gained inside a function FromBlocks calls, ParentOf, taskOf (in its own
- * body, or in ParseSteps, which it calls) or Places, leaves FromBlocks through a return the count
- * already holds, and fails the Go test only where a plan of the table holds it. This file copies
- * ParentOf, ParseSteps and Places as parentOf, parseSteps and standInCycle. taskOf's own body
- * refuses only what ParseSteps refuses, so it has no copy of its own.
+ * check too.
  *
  * The step grammar has its one home here: STEP_WORD and parseSteps read a task's `steps` for
  * `malformed-steps`, both scorers' role credit (owner-walk.ts planTaskBlocks) and attestRule's
@@ -27,6 +23,7 @@
  * join at registration): the grammar of joinedSteps true.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { DISPATCH_KEY_PATTERN } from "@legion/contracts/legion-roles";
 import type { StoredText } from "./plan-tasks";
 import type { PlanRefusalCause } from "./scored-runs-contracts";
 
@@ -35,13 +32,13 @@ import type { PlanRefusalCause } from "./scored-runs-contracts";
 const TASK_BLOCK = "plan_task";
 const ROLE_BLOCK = "plan_role";
 
-/** One block of a plan's version as FromBlocks reads it (plan.Block): its id, its type, and the two
- * attributes a refusal reads, each value decoded, null or absent where the block names none. */
 export interface PlanBlock {
   readonly id: string;
   readonly type: string;
   readonly steps?: string | null;
   readonly parent?: string | null;
+  readonly serves?: string | undefined;
+  readonly owner?: string | undefined;
 }
 
 /** A word of `steps` as plan.ParseSteps's strings.Fields cuts one, and of `parent` as
@@ -110,6 +107,23 @@ function neededId(word: string): string {
   return pathUnescape(encoded) ?? "";
 }
 
+/** The citation grammar of plan.ParseRequirementRef, which does not resolve the target. */
+function holdsRequirementRef(word: string): boolean {
+  const fragment = word.indexOf("#b-");
+  if (fragment < 0 || !word.startsWith("dispatch://") || neededId(word) === "") return false;
+  const document = word.slice("dispatch://".length, fragment);
+  const slash = document.indexOf("/");
+  if (slash < 0 || !DISPATCH_KEY_PATTERN.test(document.slice(0, slash))) return false;
+  const path = document.slice(slash);
+  if (path !== "/spec" && !/^\/artifact\/[^/?#@]+$/.test(path)) return false;
+
+  const pinned = word.lastIndexOf("@");
+  if (pinned < 0) return true;
+  const pin = word.slice(pinned + 1);
+  // Go's strconv.Atoi also refuses a version beyond the daemon's signed 64-bit int.
+  return PIN.test(pin) && (pin.length < 20 || (pin.length === 20 && pin <= "v9223372036854775807"));
+}
+
 /** What plan.ParentOf reads of a task block's `parent` value against `document`, the plan's
  * document as a reference to one of its blocks names it (FromBlocks's `document`): "" for a value
  * of no word, or for one reference that names no block of `document`; the id of the block of
@@ -132,24 +146,36 @@ function parentOf(
   return id === "" ? undefined : id;
 }
 
-/** Whether the task blocks `tasks`, in document order, stand under each other in a cycle, each
- * under the block `parents` names for it, as plan.Places finds one (cycleOf): a walk up from each
- * task block, through task blocks alone, stops at a block an earlier walk settled, and a walk that
- * meets a block of its own closes a cycle. A task block under itself is a cycle of one. */
-function standInCycle(tasks: readonly string[], parents: ReadonlyMap<string, string>): boolean {
-  const isTask = new Set(tasks);
-  const settled = new Set<string>();
-  for (const start of tasks) {
-    const walk = new Set<string>();
-    for (let id: string | undefined = start; id !== undefined && !settled.has(id); ) {
-      if (walk.has(id)) return true;
-      walk.add(id);
-      const above = parents.get(id);
-      id = above !== undefined && isTask.has(above) ? above : undefined;
+/** As in plan.Places, a child of an owned task runs unless that task is itself an element. */
+function taskPlaces(
+  tasks: ReadonlyMap<string, PlanBlock>,
+  parents: ReadonlyMap<string, string>
+): ReadonlyMap<string, "visiting" | "task" | "element"> | undefined {
+  const places = new Map<string, "visiting" | "task" | "element">();
+  for (const start of tasks.keys()) {
+    if (places.has(start)) continue;
+    const chain: string[] = [];
+    let id: string | undefined = start;
+    let place: "task" | "element" = "task";
+    while (id !== undefined && tasks.has(id)) {
+      const seen = places.get(id);
+      if (seen === "visiting") return undefined;
+      if (seen !== undefined) {
+        place = seen;
+        break;
+      }
+      places.set(id, "visiting");
+      chain.push(id);
+      id = parents.get(id);
     }
-    for (const id of walk) settled.add(id);
+    for (const task of chain.reverse()) {
+      const parent = id === undefined ? undefined : tasks.get(id);
+      if (parent !== undefined && !parent.owner) place = "element";
+      places.set(task, place);
+      id = task;
+    }
   }
-  return false;
+  return places;
 }
 
 /**
@@ -167,7 +193,7 @@ function planRefusal(
 ): PlanRefusalCause | undefined {
   const held = new Set<string>();
   const parents = new Map<string, string>();
-  const tasks: string[] = [];
+  const tasks = new Map<string, PlanBlock>();
   for (const block of blocks) {
     if (block.type !== TASK_BLOCK && block.type !== ROLE_BLOCK) continue;
     if (block.id === "") return "no-id";
@@ -184,9 +210,19 @@ function planRefusal(
     if (parent !== "") parents.set(block.id, parent);
     if (parseSteps((block.steps ?? "").match(STEP_WORD) ?? [], joinedSteps) === undefined)
       return "malformed-steps";
-    tasks.push(block.id);
+    tasks.set(block.id, block);
   }
-  return standInCycle(tasks, parents) ? "parent-cycle" : undefined;
+  const places = taskPlaces(tasks, parents);
+  if (places === undefined) return "parent-cycle";
+  for (const [id, task] of tasks) {
+    if (
+      places.get(id) !== "element" &&
+      task.serves?.match(STEP_WORD)?.some((word) => !holdsRequirementRef(word))
+    ) {
+      return "malformed-serves";
+    }
+  }
+  return undefined;
 }
 
 /** The cause for which FromBlocks refuses `plan`, a document's stored state (StoredText), read
@@ -204,6 +240,8 @@ export function storedPlanRefusal(
       type: TASK_BLOCK,
       steps: task.steps,
       parent: task.parent,
+      serves: task.serves,
+      owner: task.owner,
     })),
     plan.reference,
     `${plan.issue}'s ${plan.name} (${plan.artifact})`,

@@ -217,15 +217,9 @@ type heldMessage struct {
 // The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
 // retired. A review role the deployment or the issue's plan defines whose issue pod's role-init
 // prepares no recorded review commits for it receives nothing there (supervise.Deps.DeliveryWaits).
-// One that is not released waits for the pod's replacement. A released one goes through the
-// design gate and wake before the row waits for that replacement.
-// A released merger is held by the rule that holds its start
-// (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
-// and a released role of another kind while the root's design gate is closed (designGateClosed):
-// such a role is neither woken nor told, and the row waits, since a role the gate holds may not
-// know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A review role — the
-// reviewer, or a role of type review the deployment or the issue's plan defines, as the caller read
+// One that is not released waits for the pod's replacement. A released one must wake first
+// so its launch can record the pod that needs replacing. A review role — the reviewer,
+// or a role of type review the deployment or the issue's plan defines, as the caller read
 // it for the attempt (m.reviews) — is told nothing by a process launched for a head other than the
 // one its record holds now: the row waits while its machine starts it again, on its session, for
 // the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
@@ -267,17 +261,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		reviewWait = r.supervisor.deps.DeliveryWaits(held.Claim, m.reviews, outboxHoldSource(row.ID))
 		if reviewWait != nil && !held.Released() {
 			return reviewWait
-		}
-	}
-	if held.Released() {
-		if m.role == claim.RoleMerger {
-			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
-				return err
-			}
-		} else if closed, err := r.designGateClosed(ctx, m.issue); err != nil {
-			return err
-		} else if closed {
-			return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
 		}
 	}
 	// This runs before the publish, which would otherwise answer ErrNoHolder for the released

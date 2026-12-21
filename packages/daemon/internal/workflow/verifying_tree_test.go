@@ -30,7 +30,7 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 		if err != nil {
 			return err
 		}
-		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues, nil)
+		facts, err := record.ReadLineFacts(t.Context(), tx, records, "LEGION", issues)
 		if err != nil {
 			return err
 		}

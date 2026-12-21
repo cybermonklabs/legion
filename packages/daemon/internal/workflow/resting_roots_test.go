@@ -61,15 +61,11 @@ func seedAcceptingAncestor(t *testing.T, pool *pgxpool.Pool) {
 		Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 }
 
-// registerResting records R and registers its spec step on P's approval through the engine, and
-// stands R in implementing, its tree at work.
-func registerResting(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
+// seedResting imports an approved dependency from an earlier release.
+func seedResting(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedGatedTree(t, pool)
-	apply("register-on-basis", onBasis(restingBasis(), 6))
-	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.OnBasis() || !slices.Equal(gate.RestsOn, []string{basisAncestor}) {
-		t.Fatalf("R's spec step = %#v, want it open on P's approval and resting on %s", gate, basisAncestor)
-	}
+	seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *restingBasis()))
 	standsAgainAt(t, pool, gatedRoot, phase.Implementing, "in_progress")
 }
 
@@ -172,7 +168,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffRestingRoot, restingNamed, restingMover)
 		if want := "LEGION-100 is not accepted while these roots that rest on its approval are still in the workflow: " + restingNamed + ". " +
@@ -218,7 +214,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 
 		closeIssue(t, pool, engine, gatedRoot, "", "backlog", 20)
 		if result := signOffNow(t, pool, "signoff-accepted", basisAncestor); result.Refusal != nil {
@@ -259,7 +255,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 		// The linger's hand-over made C a root of its own and carried R's step with its basis and
 		// its rest (admit's readmit, the orphan branch).
@@ -287,7 +283,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T",
 			HandedOver: true, LastDispatchSeq: 1})
 		seedTreeLifecycle(t, pool, basisAncestor)
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 
 		message := refusedWith(t, closeRootNow(t, pool, "close-held", basisAncestor), signOffRestingRoot, restingNamed, restingMover)
 		if want := "LEGION-100 is not closed while these roots that rest on its approval are still in the workflow: " + restingNamed + ". " +
@@ -322,12 +318,11 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 
 	t.Run("a step a new version of the root's spec closed still holds the sign-off", func(t *testing.T) {
 		pool := migratedPool(t)
-		engine := testEngine(config.DesignGateRootIssues, nil)
-		apply := applyFacts(t, pool, engine)
 		seedAcceptingAncestor(t, pool)
-		registerResting(t, pool, apply)
-
-		apply("root-v5", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 5, Mark: askSeq(9)})
+		seedResting(t, pool)
+		closed := record.CloseBasis(gatesOf(t, pool, gatedRoot)[record.DesignStepSpec])
+		closed.LatestVersion = 5
+		seedGate(t, pool, closed)
 		if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; record.GateOpen(gate) || gate.Basis != nil || !slices.Equal(gate.RestsOn, []string{basisAncestor}) {
 			t.Fatalf("R's spec step after version 5 = %#v, want it closed with no basis, still resting on %s", gate, basisAncestor)
 		}
@@ -339,7 +334,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
 		seedBeneath(t, pool, restingMember, basisAncestor, basisAncestor, phase.Implementing, "in_progress")
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 		// R is a Dispatch child of P as well, so it is both resting and open: the resting hold,
 		// which comes first, names it.
 		seedMirrorChild(t, pool, gatedRoot, "in_progress", basisAncestor)
@@ -374,20 +369,19 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, said string
 	}{
-		{"the ancestor's architect is told at the root's registration and at its close", "done", "LEGION-208 is done."},
-		{"the ancestor's architect is told at the root's registration and at its move to the backlog", "backlog",
-			"LEGION-208 left the workflow: its status is backlog."},
+		{"close", "done", "LEGION-208 is done."},
+		{"park", "backlog", "LEGION-208 left the workflow: its status is backlog."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			seedLiveAncestor(t, pool)
-			registerResting(t, pool, applyFacts(t, pool, engine))
+			seedResting(t, pool)
 			closeIssue(t, pool, engine, gatedRoot, "", tc.status, 20)
 
 			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			if len(resting) != 2 {
-				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the leave's", resting)
+			if len(resting) != 1 {
+				t.Fatalf("resting-root notices keyed by P = %#v, want just the leave's", resting)
 			}
 			for _, notice := range resting {
 				for _, part := range []string{gatedRoot, "spec step", "dispatch://LEGION-100/spec#b-p2@v3"} {
@@ -401,8 +395,8 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			}
 			want := tc.said + " Its spec step rests on the approval of LEGION-100. The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
 				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if resting[1].Reason != want {
-				t.Fatalf("the leave's resting-root reason = %q, want %q", resting[1].Reason, want)
+			if resting[0].Reason != want {
+				t.Fatalf("the leave's resting-root reason = %q, want %q", resting[0].Reason, want)
 			}
 		})
 	}
@@ -428,18 +422,18 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			pool := migratedPool(t)
 			engine := stepsEngine(twoSteps(), nil)
 			seedLiveAncestor(t, pool)
-			registerResting(t, pool, applyFacts(t, pool, engine))
+			seedResting(t, pool)
 			seedGate(t, pool, tc.criteria)
 			closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 
 			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
-			if len(resting) != 2 {
-				t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the close's", resting)
+			if len(resting) != 1 {
+				t.Fatalf("resting-root notices keyed by P = %#v, want just the close's", resting)
 			}
 			want := "LEGION-208 is done. Its criteria and spec steps rest on the approval of LEGION-100. " +
 				"The sign-off and the close of LEGION-100, and its retro where its task has no acceptance step, no longer wait for LEGION-208. " +
 				"The checks of LEGION-208 serve these requirements of LEGION-100: dispatch://LEGION-100/spec#b-p2@v3."
-			if closed := resting[1]; closed.Reason != want || closed.Ref != tc.ref || closed.Version != tc.version {
+			if closed := resting[0]; closed.Reason != want || closed.Ref != tc.ref || closed.Version != tc.version {
 				t.Fatalf("the close's resting-root notice = %#v, want %q naming %s at version %d", closed, want, tc.ref, tc.version)
 			}
 		})
@@ -453,13 +447,13 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 			HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 		seedTreeLifecycle(t, pool, restingAncestorsOf)
 		seedBeneath(t, pool, basisAncestor, restingAncestorsOf, restingAncestorsOf, phase.Implementing, "in_progress")
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 
 		// The outbox routes a notice keyed by P to the nearest running architect at or above P,
 		// its sub-architect where one runs (the daemon's owningArchitect).
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 2 {
-			t.Fatalf("resting-root notices keyed by P = %#v, want the registration's and the close's", got)
+		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
+			t.Fatalf("resting-root notices keyed by P = %#v, want just the close's", got)
 		}
 		if got := noticesOfKind(t, pool, restingAncestorsOf, "resting-root"); len(got) != 0 {
 			t.Fatalf("resting-root notices keyed by the tree's root = %#v, want none: they are keyed by P", got)
@@ -469,7 +463,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	t.Run("an ancestor the daemon does not record gets no notice, and its start task names the root", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		registerResting(t, pool, applyFacts(t, pool, engine))
+		seedResting(t, pool)
 		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
 			t.Fatalf("resting-root notices = %#v, want none for an ancestor the daemon does not record", got)
 		}
@@ -487,7 +481,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		resting := "These roots rest on the approval of LEGION-100 and are still in the workflow: " + restingNamed + ". " +
 			"The daemon refuses the sign-off and the close of LEGION-100, and holds its retro where its task has no acceptance step, while any of them is in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). " +
 			"Each root's own architect, or a person, moves it."
-		fresh := ArchitectStartTask(ArchitectStart{Root: ancestor, Gate: record.TreeGate{Steps: engine.GatedSteps()}})
+		fresh := ArchitectStartTask(ArchitectStart{Root: ancestor, RequiresApproval: len(engine.GatedSteps()) != 0})
 		if want := resting + "\n\n" + fresh; start.Task != want || start.Kept != nil || start.Entry == 0 {
 			t.Fatalf("P's start = task %q naming %#v at entry %d, want %q naming no decision, at the entry it raised", start.Task, start.Kept, start.Entry, want)
 		}
@@ -509,12 +503,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedLiveAncestor(t, pool)
-		// P's tree has no running architect: the notice row is queued all the same, for the
-		// outbox to route, and the next catch-up names R.
-		registerResting(t, pool, applyFacts(t, pool, engine))
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 1 {
-			t.Fatalf("resting-root notices = %#v, want the registration's", got)
-		}
+		seedResting(t, pool)
 
 		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 1)
 		want := "the tree of LEGION-100 at generation 1 as the daemon records it now; start or resume it as your role says" +

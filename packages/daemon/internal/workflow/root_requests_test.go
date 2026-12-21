@@ -15,9 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// readmitRoot leaves key done and writes its re-admission as admit's readmit writes it: the next
-// generation at admitted with the status todo, its linger and hold cleared, and the facts of its
-// tree's generation cleared (Engine.ClearTreeGeneration), its design gates among them.
+// readmitRoot clears the root's previous run before the stale request is applied.
+// Its historical approval evidence is left intact.
 func readmitRoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	leaveAs(t, pool, engine, key, "done")
@@ -42,12 +41,8 @@ func gateRows(t *testing.T, pool *pgxpool.Pool, key string) int {
 	return rows
 }
 
-// close_root and register_gate are the tree root's architect's requests on its root: each route
-// judges the architect and reads the root before the fact lock (api's rootArchitectOf), and the
-// root can leave and be admitted again at its next generation before the fact applies. The fact
-// judges the generation its route read again (Engine.Apply): a close or a registration of the run
-// that is over is refused, unspent, and closes or registers nothing of the run that stands. Each
-// control is the same request with no re-admission between, and it acts.
+// The close route reads the architect's generation before taking the fact lock.
+// The fact checks the generation again, so a close cannot leak into the next run.
 func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, request := range []struct {
@@ -60,11 +55,6 @@ func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			return intake.CloseRoot{Issue: read.Key, Reason: "a person decided no change", By: by, Generation: read.Generation}
 		}, func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) bool {
 			return issueOf(t, pool, engine, key).Phase == phase.Done
-		}},
-		{"register_gate", func(by claim.Token, read record.Issue) intake.Fact {
-			return intake.GateRegistered{Issue: read.Key, ArtifactID: "spec-208", Version: 1, DispatchVersion: 1, By: by, Generation: read.Generation}
-		}, func(t *testing.T, pool *pgxpool.Pool, _ *Engine, key string) bool {
-			return gateRows(t, pool, key) == 1
 		}},
 	} {
 		for _, readmitted := range []bool{false, true} {

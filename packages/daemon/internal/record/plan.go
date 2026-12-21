@@ -291,6 +291,9 @@ type PlanTask struct {
 	BlockText   string
 	Needs       []string
 	Merges      bool
+	// PutPlan stores these citations. ImplementationTask reads them only for the selected task.
+	// Nil distinguishes a task written without a citation projection.
+	Requirements []plan.RequirementRef
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.ChangedTasks).
@@ -740,6 +743,63 @@ func (t PlanTask) unstarted() bool {
 	return t.State == TaskWaiting || t.State == TaskStopped && !t.Place.Started()
 }
 
+// ImplementationTask loads only the step and citation projection named by the start's run.
+// An absent projection requires reading the exact plan version that wrote the task.
+func ImplementationTask(ctx context.Context, tx pgx.Tx, ref StepRef) (typ plan.Type, document string, version int, refs []plan.RequirementRef, err error) {
+	var raw []byte
+	err = tx.QueryRow(ctx, `select s.type, p.artifact_id, t.plan_version, t.requirements
+		from plan_tasks t
+		join plan_steps s using (issue, generation, task)
+		join issue_plans p on p.issue = t.issue and p.generation = t.generation and p.version = t.plan_version
+		where t.issue = $1 and t.generation = $2 and t.task = $3 and s.position = $4`,
+		ref.task.issue, int64(ref.task.generation), ref.task.id, ref.place).Scan(&typ, &document, &version, &raw)
+	if err == nil && raw != nil {
+		err = json.Unmarshal(raw, &refs)
+	}
+	if err != nil {
+		return "", "", 0, nil, fmt.Errorf("read implementation scope of task %s on %s: %w", ref.task.id, ref.task.issue, err)
+	}
+	return typ, document, version, refs, nil
+}
+
+// WakeImplementationStarts brings queued implementation starts forward in the approval transaction.
+// The executor still reads Dispatch and decides each task; the event itself authorizes nothing.
+func WakeImplementationStarts(ctx context.Context, store Store, tx pgx.Tx, issue string, now time.Time) error {
+	rows, err := tx.Query(ctx, `select o.id, o.issue from outbox o
+		where o.project = (select project from issues where key = $1) and o.kind = 'supervise'
+		and o.next_at > $2 and (o.lease_until is null or o.lease_until <= $2)
+		and (o.issue = $1 or exists (
+			select 1 from plan_tasks t where t.issue = o.issue and t.generation::text = o.payload->>'generation'
+				and t.task = o.payload->>'planTask'
+				and t.requirements @> jsonb_build_array(jsonb_build_object('issue', $1::text))))
+		and o.payload->>'op' = 'start' and coalesce(o.payload->>'entry', '0') <> '0'
+		and coalesce(o.payload->>'news', 'false') <> 'true'
+		and (o.payload->>'phase' = 'implementing'
+			or exists (select 1 from step_starts r
+				join plan_steps s on s.issue = r.issue and s.generation = r.generation and s.task = r.task and s.position = r.place
+				where r.issue = o.issue and r.generation::text = o.payload->>'generation' and r.kind = 'step'
+					and r.task = o.payload->>'planTask' and r.entry::text = o.payload->>'entry'
+					and r.role = o.payload->>'role' and r.run = 'open' and s.type = 'implementation'))
+		order by o.id for update of o skip locked`, issue, now)
+	if err != nil {
+		return fmt.Errorf("read implementation starts of %s for an approval: %w", issue, err)
+	}
+	starts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) {
+		start := OutboxRow{Kind: OutboxKindSupervise}
+		err := row.Scan(&start.ID, &start.Issue)
+		return start, err
+	})
+	if err != nil {
+		return fmt.Errorf("read implementation starts of %s for an approval: %w", issue, err)
+	}
+	for _, start := range starts {
+		if _, err := store.ExpediteOutbox(ctx, tx, start, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // BuiltinDeployment is the deployment of Legion's own roles of a step alone (plan.BuiltinRoles),
 // read once, for a reader that judges or types steps with no deployment of its own to read.
 var BuiltinDeployment = plan.Deployment{Roles: plan.BuiltinRoles()}
@@ -962,14 +1022,21 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
+		var requirements []byte
+		if task.Requirements != nil {
+			requirements, err = json.Marshal(task.Requirements)
+			if err != nil {
+				return fmt.Errorf("%s: task %s requirements: %w", describe, task.Task, err)
+			}
+		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, requirements)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
+			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default, requirements = excluded.requirements`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, moves); err != nil {
+			task.Counts.Pass, moves, requirements); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1592,8 +1659,8 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if taken {
 		return fmt.Errorf("%s: generation %d holds a plan already", describe, to)
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state)
-		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting'
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges, steps_by_default, state, requirements)
+		select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default, 'waiting', requirements
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
@@ -1603,14 +1670,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to)
+			join_reported, join_return_to, requirements)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
-			join_reported, join_return_to
+			join_reported, join_return_to, requirements
 			from plan_tasks where issue = $1 and generation = $2`
 		names = []string{`insert into plan_branches (issue, generation, branch, one_task)
 			select issue, $3, branch, one_task from plan_branches where issue = $1 and generation = $2 on conflict do nothing`}

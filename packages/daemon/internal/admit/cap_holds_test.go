@@ -79,23 +79,27 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 		Type: "issue.closed", Status: "done", Title: key, Rank: rank, HandedOver: true}, admission.engine)
 }
 
-// A root holds the row it took at its admission while its architect writes the design, so the
-// opening of its design gate starts its own first phase on that row. The cap is full and holds
-// nothing back: the promotion writes no row at all.
-func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
+// A root starts its first phase on the slot it already holds once its owner completes the design.
+func TestWorkStartUsesTheRootsExistingSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1})
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1,
+		ApprovedVersion: new(1), EverOpened: true})
 	before := slots(t, pool)
-	completeDesign(t, pool, admission, "LEGION-100")
 
-	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
+	tick(t, pool, admission, "legacy-approval-alone")
+	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted {
+		t.Fatalf("root phase with old approval alone = %s, want admitted", got.Phase)
+	}
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 2,
+		ApprovedVersion: new(1), EverOpened: true})
+	seedWorkStart(t, pool, "LEGION-100", 1, fixedNow)
+	tick(t, pool, admission, "owner-completed-design")
 
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
-		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)
+		t.Fatalf("the root after design completion = %#v, want its first phase on the slot it already held", got)
 	}
 	assertSlots(t, pool, before)
 }
@@ -141,7 +145,6 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1, ApprovedVersion: new(1)})
 	acceptingRoot(t, pool, "LEGION-100")
 	capMember(t, pool, "LEGION-100", "LEGION-101", phase.Admitted, "todo", "A1")
 	// The second tree, whose row fills the cap and whose close frees it.
@@ -158,8 +161,11 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 		t.Fatalf("starts at a full cap = %+v, want only the child's architect without a worker slot", starts)
 	}
 	completeDesign(t, pool, admission, "LEGION-101")
-	if got := issue(t, pool, "LEGION-101"); got.Phase != phase.Admitted {
-		t.Fatalf("the child with design complete at a full cap = %s, want admitted until a slot frees", got.Phase)
+	if got := issue(t, pool, "LEGION-101"); got.Phase != phase.Admitted || got.WorkStart == nil {
+		t.Fatalf("the child after design completion at a full cap = %s with receipt %v, want admitted with a receipt until a slot frees", got.Phase, got.WorkStart)
+	}
+	if starts := startsOf(t, pool, "LEGION-101"); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Fatalf("starts after design completion at a full cap = %+v, want no worker start", starts)
 	}
 	assertRowHolders(t, pool, "LEGION-200")
 

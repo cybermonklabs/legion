@@ -2377,17 +2377,12 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	fences("after the root's next change")
 }
 
-// A root in verifying whose tree's architect holds a pending task it has not confirmed, and a gate
-// request in flight: its approval ask open and its catch-up fact not yet applied. A computed fail
-// starts the root's next change. The pending task stands (ArchitectStartPending answers that the
-// architect has not taken it), the gate request's catch-up fact at the tree's run is taken, no
-// architect start is queued, and one next-change notice reaches the architect.
+// A next change keeps the architect's pending task and does not queue another start.
 func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 	t.Parallel()
 	const entry, ask = 2, "ask-208"
 	rig := newWaitRig(t, "")
 	mergedRoot(t, rig)
-	seedGate(t, rig.pool, record.DesignGate{Issue: waitRoot, Step: record.DesignStepSpec, ArtifactID: "spec-208", LatestVersion: 2, ApprovedVersion: new(2)})
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleArchitect, Entry: entry, EntryTask: "Work the tree."})
 	treeRun := rig.issue(waitRoot).TreeRun()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Work the tree.", Generation: treeRun, Entry: entry}
@@ -2410,15 +2405,15 @@ func TestARootsNextChangeLeavesItsArchitectsRunStanding(t *testing.T) {
 		t.Fatalf("next-change notices = %+v, want one", got)
 	}
 
-	rig.fact(intake.GateRequestFound{Issue: waitRoot, Generation: treeRun, ArtifactID: "spec-208", RequestAsk: ask, Since: 2})
+	rig.fact(intake.DispatchAskOpened{Key: waitRoot, Ask: ask, Kind: record.AskQuestion, Mark: askSeq(2)})
 	var mirrored *record.RootAsk
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
 		mirrored, err = record.NewStore().RootAsk(t.Context(), tx, waitRoot, ask)
 		return err
 	})
-	if mirrored == nil {
-		t.Fatalf("the gate request's catch-up fact at the tree's run %d mirrored nothing, want it taken", treeRun)
+	if mirrored == nil || !mirrored.Open || !mirrored.Question() {
+		t.Fatalf("the next change did not mirror the ordinary question: %+v", mirrored)
 	}
 }
 

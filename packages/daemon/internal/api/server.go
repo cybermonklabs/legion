@@ -122,9 +122,7 @@ type Options struct {
 	// the claim registration route registers a session on, and the grants route authenticates
 	// the registered session against.
 	Controller ControllerStore
-	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order it
-	// named them: what register_gate resolves a registration's step against, and what the
-	// controller secret route answers `legion controller start`. The empty list gates no step.
+	// Steps sets the design steps the controller secret route reports, in deployment order.
 	Steps []record.DesignStep
 	// Deployment is the roles a step of this deployment names, each with its type, its model and its
 	// harness (config.Config.Deployment): Legion's own and each role the deployment defines, and the
@@ -336,11 +334,6 @@ type Options struct {
 	// claim route `POST /legion/v1/claims/activity` writes. Nil answers that route 500 and
 	// changes nothing else.
 	ClaimActivity ClaimActivityStore
-	// GateRegistrationRead is told of each register_gate call once every Dispatch read it makes
-	// is made and before its fact is applied: the issue it registers, on the route's own context
-	// and goroutine, so the registration waits for it to return. It is a test's seam alone, to act
-	// on Dispatch between a registration's reads and its commit; nil, the daemon's, tells no one.
-	GateRegistrationRead func(ctx context.Context, issue string)
 	// AfterSignOffStatusWrite is told of each sign_off once its status write in Dispatch has
 	// landed and before its fact is applied: the issue it signs off, on the route's own context and
 	// goroutine, so the sign-off waits for it to return, and holding the issue's lock
@@ -526,11 +519,8 @@ type server struct {
 	roleHoldersChanged func(ctx context.Context, c supervise.Claim) error
 	releaseRecordStore ReleaseRecordStore
 	claimActivity      ClaimActivityStore
-	// gateRead is Options.GateRegistrationRead, statusWriteRead Options.StatusWriteRead, and
-	// signOffWritten Options.AfterSignOffStatusWrite.
-	gateRead        func(ctx context.Context, issue string)
-	signOffWritten  func(ctx context.Context, issue string)
-	statusWriteRead func(ctx context.Context, route, issue string)
+	signOffWritten     func(ctx context.Context, issue string)
+	statusWriteRead    func(ctx context.Context, route, issue string)
 	// acceptanceRetryWait is Options.AcceptanceRetryWait, a second where it is zero.
 	acceptanceRetryWait time.Duration
 	// acceptance is Options.Acceptance, nil for a server built with no workflow.
@@ -647,7 +637,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		releaseRecordStore:       opts.ReleaseRecords,
 		claimActivity:            opts.ClaimActivity,
-		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
 		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
@@ -784,7 +773,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.suspendAgent},
 		{"POST /legion/v1/agents/resume", s.resumeAgent},
-		{"POST /legion/v1/gates/register", s.gateRegister},
+		{"POST /legion/v1/gates/register", s.removedGateRegistration},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/waves/release", s.waveRelease},

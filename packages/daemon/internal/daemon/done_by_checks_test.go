@@ -1791,9 +1791,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked
 // for the failure's bound assessment, and the tester's look passed it, so the failure's own
 // assessment answers it and only the look's check without a pass keeps the repair open. The
-// admitted case awaits gate registration; the held case stops its planner's task through the
-// owner's route. Both keep the production failure and unfinished task at the read, then ordinary
-// gate registration or the owner's replan starts the repair on its own new PR.
+// admitted case waits for owner design completion; the held case stops the planner's task.
+// Both keep the production failure through the read, then start the repair on its own PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -1807,7 +1806,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			t.Parallel()
 			var holdReads atomic.Bool
 			holdReads.Store(true)
-			var spec string
 			var failure record.Defect
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
 				tune: func(o *overrides) {
@@ -1816,21 +1814,17 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 						return row.Kind == record.OutboxKindCloseRead && holdReads.Load()
 					}
 				},
-				beforeBoot: func(r *doneByChecksRig, made []madeIssue) {
-					spec = made[0].spec
+				beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
 					failure = r.seedProductionRepair()
 				},
 				issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksBothChecks,
 					number: doneByChecksPull, head: stepRecordsHead, mergedAs: doneByChecksMergeCommit, mergedBase: "main"}},
 			})
 			owner := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
-			registerGate := func() {
-				status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
-					"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
-				if status != http.StatusOK {
-					t.Fatalf("register the repair's approved gate = %d %s, want 200", status, body)
-				}
-				r.awaitIssue(r.key, "ordinary admission after gate registration", inPhase(phase.Planning))
+			startRepair := func() {
+				r.approveVerification(r.key)
+				r.d.completeIssueDesign(r.key, r.worker(claim.RoleArchitect).grant())
+				r.awaitIssue(r.key, "ordinary admission after design completion", inPhase(phase.Planning))
 			}
 			readFailure := func() record.Defect {
 				var got *record.Defect
@@ -1847,7 +1841,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			}
 			tester := r.worker(claim.RoleTester)
 			if scenario.held {
-				registerGate()
+				startRepair()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
@@ -1858,7 +1852,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				})
 				owner.holds(r.key, record.HoldTaskStopped)
 			} else {
-				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
+				r.awaitIssue(r.key, "the repair awaiting owner design completion", inPhase(phase.Admitted))
 			}
 			if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Generation != 1 || check.Outcome != record.CheckDefect || check.Open() {
 				t.Fatalf("the predecessor's production check = %+v, want generation 1's failed check, closed", check)
@@ -1971,7 +1965,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				// forced execution stands in for the owner's decision.
 				owner.givePlan("implementer", "tester")
 			} else {
-				registerGate()
+				startRepair()
 				r.walkPlanning()
 			}
 			r.awaitIssue(r.key, "the repair's ordinary start of implementation", inPhase(phase.Implementing))

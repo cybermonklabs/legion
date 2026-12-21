@@ -76,7 +76,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 			return nil, nil, fmt.Errorf("read the root of %s: %w", fact.Tree, err)
 		}
 		if root != nil {
-			if live, err = record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps()); err != nil {
+			if live, err = record.TreeLive(ctx, a.store, tx, *root); err != nil {
 				return nil, nil, fmt.Errorf("read whether the tree of %s is live: %w", fact.Tree, err)
 			}
 		}
@@ -175,7 +175,7 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
 // transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and
 // line facts are the record as it stands, and promotion reuses them rather than reading the tree
-// lifecycles, the gates and the owed starts a second time. Each adoption makes a root a member,
+// lifecycles and the owed starts a second time. Each adoption makes a root a member,
 // never a root again, so the roots bound the passes. A candidate whose target root is itself a
 // candidate waits for the next pass, so nested queued roots join the live tree at the top once
 // each, rather than passing through the queued tree between; candidates whose parents form a

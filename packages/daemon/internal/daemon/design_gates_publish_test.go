@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -240,20 +239,19 @@ func (r *gatePublishRig) seedMember(key, tree, parent string, at phase.Phase, st
 	})
 }
 
-// seedGates writes the gate rows of issue, one per step of pairs, each approved at version 1: the
-// rows a tree already gated holds when the test's own act reaches it.
-func (r *gatePublishRig) seedGates(issue string, pairs ...record.DesignGateDocument) {
+func (r *gatePublishRig) designComplete(key, spec, verification string) {
 	r.t.Helper()
-	approved := 1
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		for _, pair := range pairs {
-			if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: issue, Step: pair.Step,
-				ArtifactID: pair.ArtifactID, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	r.apply("design-complete", intake.DesignCompleted{Issue: key, Generation: 1, Start: record.WorkStart{
+		At: r.clock(), Generation: 1, Claim: mustClaimToken(r.t, key, claim.RoleArchitect),
+		Session: "ses-architect", Summary: "Design complete", Report: `{"summary":"Start work."}`,
+	}, Approvals: dispatch.DesignStartBasis{Spec: spec, Verification: verification}})
+}
+
+func (r *gatePublishRig) approve(issue dispatch.Issue, artifact, id string, seq int64) {
+	r.t.Helper()
+	r.apply(id, intake.DispatchArtifact{Key: issue.Key, Issue: &issue, ArtifactID: artifact,
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: seq},
+		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
 }
 
 // apply applies fact through the workflow engine and then admission, as intake does for every
@@ -281,41 +279,6 @@ func (r *gatePublishRig) published() []gatePublished {
 	return r.client.taken()
 }
 
-// gatesOf is the pairs issue's gate rows record now, in step order: what a publication of that
-// issue carries (record.GateDocuments).
-func (r *gatePublishRig) gatesOf(issue string) []record.DesignGateDocument {
-	r.t.Helper()
-	var pairs []record.DesignGateDocument
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		pairs = record.GateDocuments(r.steps, gates)
-		return nil
-	})
-	return pairs
-}
-
-// gateOf is the gate row of issue's step, which must be there.
-func (r *gatePublishRig) gateOf(issue string, step record.DesignStep) record.DesignGate {
-	r.t.Helper()
-	var gate record.DesignGate
-	var found bool
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		gates, err := r.records.GatesOf(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		gate, found = gates[step]
-		return nil
-	})
-	if !found {
-		r.t.Fatalf("%s records no %s gate", issue, step)
-	}
-	return gate
-}
-
 // wantPublished compares what Dispatch was told with want, in order.
 func (r *gatePublishRig) wantPublished(what string, got []gatePublished, want ...gatePublished) {
 	r.t.Helper()
@@ -341,24 +304,23 @@ func wire(pairs ...record.DesignGateDocument) []dispatch.DesignGateDocument {
 
 func TestApprovalPublishesGateOpening(t *testing.T) {
 	t.Parallel()
-	const root, child, spec = "LEGION-700", "LEGION-701", "artifact-spec"
-	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
+	const root, child, spec, verification = "LEGION-700", "LEGION-701", "artifact-spec", "artifact-verification"
+	r := newGatePublishRig(t, 2, gatePublishSteps)
 	r.seedRoot(root, phase.Admitted, "A")
-	r.apply("register-spec", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec,
-		ArtifactID: spec, Version: 1, DispatchVersion: 1})
-	r.published()
 	r.seedMember(child, root, root, phase.Implementing, "in_progress", "B", 2)
-	r.apply("approve-spec", intake.DispatchArtifact{Key: root, ArtifactID: spec,
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 8},
-		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-	r.wantPublished("approval", r.published(),
-		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(true)},
+	r.wantPublished("before the owner or person acted", r.published())
+	r.designComplete(root, spec, verification)
+	r.wantPublished("completion before approval", r.published())
+	issue := dispatch.Issue{Key: root, PrimaryArtifactID: spec, VerificationArtifactID: verification}
+	r.approve(issue, spec, "approve-spec", 8)
+	r.wantPublished("approval of only one document", r.published())
+	r.approve(issue, verification, "approve-verification", 9)
+	r.wantPublished("both documents approved", r.published(),
+		gatePublished{Issue: root, Gates: wire(), Open: new(true)},
 		gatePublished{Issue: child, Gates: wire(), Open: new(true)})
 	r.apply("new-version", intake.DispatchArtifact{Key: root, ArtifactID: spec,
-		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 9}})
-	r.wantPublished("new version", r.published(),
-		gatePublished{Issue: root, Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}), Open: new(false)},
-		gatePublished{Issue: child, Gates: wire(), Open: new(false)})
+		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 10}})
+	r.wantPublished("a draft must not close the design", r.published())
 }
 
 func TestNewIssuesPublishTheirTreeGate(t *testing.T) {
@@ -366,7 +328,10 @@ func TestNewIssuesPublishTheirTreeGate(t *testing.T) {
 	const root, child, lateRoot, orphan = "LEGION-710", "LEGION-711", "LEGION-720", "LEGION-721"
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
 	r.seedRoot(root, phase.Implementing, "A")
-	r.seedGates(root, record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "spec"})
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into design_openings (issue) values ($1)`, root)
+		return err
+	})
 	scoped := projectRecords{Store: r.records, project: gatePublishProject, gateSteps: r.steps, publishGates: true}
 	put := func(key, tree string) {
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
@@ -388,7 +353,7 @@ func TestNewIssuesPublishTheirTreeGate(t *testing.T) {
 
 func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	t.Parallel()
-	const root, spec = "LEGION-730", "artifact-spec"
+	const root, spec, verification = "LEGION-730", "artifact-spec", "artifact-verification"
 	type publication struct {
 		Gates []dispatch.DesignGateDocument `json:"gates"`
 		Open  *bool                         `json:"open"`
@@ -420,17 +385,20 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
 	r.runner.dispatch = dispatch.New(server.URL, nil)
 	r.seedRoot(root, phase.Admitted, "A")
-	r.apply("register", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec, ArtifactID: spec, Version: 1, DispatchVersion: 1})
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.EnqueueDesignGates(ctx, tx, record.DesignGatesPublish{Issue: root, Open: new(false)}, r.clock())
+	})
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
-		t.Fatal("registration publication did not drain")
+		t.Fatal("initial closed publication did not drain")
 	}
-	want := publication{Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}),
-		Open: new(false), Actor: dispatch.Actor{Kind: "session", ID: "legion-daemon:LEGION"}}
+	want := publication{Gates: wire(), Open: new(false), Actor: dispatch.Actor{Kind: "session", ID: "legion-daemon:LEGION"}}
 	if got := take(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("registration sent %+v, want %+v", got, want)
+		t.Fatalf("initial publication sent %+v, want %+v", got, want)
 	}
-	r.apply("approve", intake.DispatchArtifact{Key: root, ArtifactID: spec, Kind: intake.DispatchArtifactApproved,
-		Version: 1, Mark: record.EventMark{Seq: 8}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	issue := dispatch.Issue{Key: root, PrimaryArtifactID: spec, VerificationArtifactID: verification}
+	r.approve(issue, spec, "approve-spec", 8)
+	r.approve(issue, verification, "approve-verification", 9)
+	r.designComplete(root, spec, verification)
 	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
 		t.Fatal("approval publication did not drain")
 	}
@@ -440,261 +408,17 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}
 }
 
-// The document each of an issue's design-gate steps records reaches Dispatch because the write
-// that moved those pairs queued the publication, whichever path made it
-// (record.PublishChangedGates). Three paths are driven here, and each is the real one:
-//
-//  1. an architect's registration, which is the path that binds a step to a document and so the
-//     one that most often moves the pairs. The publication carries the issue's whole set as the
-//     write left it, not the one row the registration touched, so a tree gated on two steps is
-//     published with both once its architect has registered both;
-//  2. a review or version that does not change whether all required gates are open;
-//  3. the carry of a finished root's gate onto a child admitted as a root of its own (admit's
-//     readmit). It is the one path that gives an issue a gate without its architect registering
-//     anything, so what Dispatch learns of the child's documents, it learns here or nowhere.
-func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
+func TestAnEarlierReleasesQueuedGatePublicationRetainsItsWireShape(t *testing.T) {
 	t.Parallel()
-	const root, criteria, spec = "LEGION-100", "artifact-criteria", "artifact-spec"
-	r := newGatePublishRig(t, 2, gatePublishSteps)
-	r.seedRoot(root, phase.Admitted, "A")
-
-	// 1. The architect registers the criteria document of its root's gate.
-	r.apply("register-criteria", intake.GateRegistered{Issue: root, Step: record.DesignStepCriteria,
-		ArtifactID: criteria, Version: 1, DispatchVersion: 1})
-	// The deployment gates both steps, so every row of this test holds its tree.
-	criteriaPair := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: criteria, Holds: new(true)}
-	r.wantPublished("the registration of the criteria document", r.published(),
-		gatePublished{Issue: root, Gates: wire(criteriaPair), Open: new(false)})
-
-	// It then registers the spec, and the publication carries both pairs: the set the record holds
-	// after the write, not the row the write touched.
-	r.apply("register-spec", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec,
-		ArtifactID: spec, Version: 1, DispatchVersion: 1})
-	specPair := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}
-	both := []record.DesignGateDocument{criteriaPair, specPair}
-	if got := r.gatesOf(root); !reflect.DeepEqual(got, both) {
-		t.Fatalf("the gates of %s record %+v, want %+v", root, got, both)
-	}
-	r.wantPublished("the registration of the spec", r.published(), gatePublished{Issue: root, Gates: wire(both...), Open: new(false)})
-
-	// 2. A new version of the registered spec, and then a person's approval of it. Each moves the
-	// gate — the first its latest version, the second its approval mark — and neither moves a pair.
-	r.apply("spec-version-2", intake.DispatchArtifact{Key: root, ArtifactID: spec,
-		Kind: intake.DispatchArtifactVersion, Version: 2, Mark: record.EventMark{Seq: 7}})
-	if gate := r.gateOf(root, record.DesignStepSpec); gate.LatestVersion != 2 {
-		t.Fatalf("the spec gate of %s stands at version %d after its version event, want 2: the write this row is about never happened",
-			root, gate.LatestVersion)
-	}
-	r.wantPublished("a new version of the registered spec", r.published())
-
-	r.apply("spec-approved-2", intake.DispatchArtifact{Key: root, ArtifactID: spec,
-		Kind: intake.DispatchArtifactApproved, Version: 2, Mark: record.EventMark{Seq: 8},
-		Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-	gate := r.gateOf(root, record.DesignStepSpec)
-	if gate.ApprovedVersion == nil || *gate.ApprovedVersion != 2 {
-		t.Fatalf("the spec gate of %s records %v approved after the person's approval, want version 2: the write this row is about never happened",
-			root, gate.ApprovedVersion)
-	}
-	if got := r.gatesOf(root); !reflect.DeepEqual(got, both) {
-		t.Fatalf("the gates of %s record %+v after a version and a review, want the pairs unmoved at %+v", root, got, both)
-	}
-	r.wantPublished("a person's approval of the registered spec", r.published())
-
-	// 3. A finished root that lingers, gated on both its steps, and a child of it mid-run. The
-	// person hands the child to Legion while the tree is done, so admission admits it as a root of
-	// its own and carries the old root's rows onto it.
-	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
-	until := r.clock().Add(time.Hour)
+	const issue, spec = "LEGION-208", "artifact-spec"
+	r := newGatePublishRig(t, 1, gatePublishSteps)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
-			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true, LingerUntil: &until,
-			LastDispatchSeq: 1}, phase.Done)
-		return err
+		return r.records.Enqueue(ctx, tx, record.OutboxRow{Kind: record.OutboxKindDesignGatesPublish, Issue: issue,
+			Payload: json.RawMessage(`{"issue":"` + issue + `","gates":[{"step":"spec","artifactId":"` + spec + `"}]}`),
+			NextAt:  r.clock()})
 	})
-	carried := []record.DesignGateDocument{
-		{Step: record.DesignStepCriteria, ArtifactID: oldCriteria, Holds: new(true)},
-		{Step: record.DesignStepSpec, ArtifactID: oldSpec, Holds: new(true)},
-	}
-	r.seedGates(old, carried...)
-	r.seedMember(child, old, old, phase.Implementing, "in_progress", "C", 2)
-	r.wantPublished("the seeded records of the finished tree", r.published())
-
-	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "C", HandedOver: true})
-	admitted := readIssue(t, r.pool, child)
-	if admitted == nil || admitted.Tree != child {
-		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)
-	}
-	if got := r.gatesOf(child); !reflect.DeepEqual(got, carried) {
-		t.Fatalf("the gates carried to %s = %+v, want the old root's %+v", child, got, carried)
-	}
-	r.wantPublished("the carry of the old root's gate onto its child", r.published(),
-		gatePublished{Issue: child, Gates: wire(carried...), Open: new(true)})
-}
-
-// Each entry of a publication says whether its row holds the issue's tree (record.GateDocuments),
-// by the rule every reader of the gate applies: the steps the tree is gated on, record.TreeSteps
-// over the deployment's steps and the root's rows. Dispatch's advice reads that answer to name the
-// gates a new version of an approved document closes, rather than working it out from the
-// project's gated steps, and the two deployments here are the two where that list and the rule
-// part. Under a deployment of spec alone the architect registers its root's Verification document
-// as criteria, a step the project's list does not name, and that row holds the tree beside the
-// spec's. Under `gates.design: off` each registration records its row and approves it at once, and
-// no row holds anything, the spec's included.
-//
-// A row an older daemon queued says nothing of it, and is sent so: null, which Dispatch answers by
-// the project's list as it answered every row before, so the daemon and Dispatch deploy in either
-// order.
-func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
-	t.Parallel()
-	const root, criteria, spec = "LEGION-100", "artifact-criteria", "artifact-spec"
-	// registerBoth registers the criteria document and then the spec of a root waiting at
-	// admitted, and answers what Dispatch was told of both: one publication, since the second
-	// registration's set replaces the one the first queued while it still waits.
-	registerBoth := func(r *gatePublishRig) []gatePublished {
-		r.seedRoot(root, phase.Admitted, "A")
-		r.apply("register-criteria", intake.GateRegistered{Issue: root, Step: record.DesignStepCriteria,
-			ArtifactID: criteria, Version: 1, DispatchVersion: 1})
-		r.apply("register-spec", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec,
-			ArtifactID: spec, Version: 1, DispatchVersion: 1})
-		return r.published()
-	}
-
-	t.Run("a criteria row a root registered beside a deployment of spec alone holds the tree", func(t *testing.T) {
-		r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
-		r.wantPublished("the registrations under a deployment of spec alone", registerBoth(r),
-			gatePublished{Issue: root, Gates: []dispatch.DesignGateDocument{
-				{Step: string(record.DesignStepCriteria), ArtifactID: criteria, Holds: new(true)},
-				{Step: string(record.DesignStepSpec), ArtifactID: spec, Holds: new(true)},
-			}, Open: new(false)})
-	})
-
-	t.Run("no row holds a tree under gates.design off", func(t *testing.T) {
-		r := newGatePublishRig(t, 1, []record.DesignStep{})
-		r.wantPublished("the registrations under gates.design off", registerBoth(r),
-			gatePublished{Issue: root, Gates: []dispatch.DesignGateDocument{
-				{Step: string(record.DesignStepCriteria), ArtifactID: criteria, Holds: new(false)},
-				{Step: string(record.DesignStepSpec), ArtifactID: spec, Holds: new(false)},
-			}, Open: new(true)})
-	})
-
-	t.Run("a row an older daemon queued is sent saying nothing of it", func(t *testing.T) {
-		const issue = "LEGION-208"
-		r := newGatePublishRig(t, 1, []record.DesignStep{record.DesignStepSpec})
-		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.Enqueue(ctx, tx, record.OutboxRow{Kind: record.OutboxKindDesignGatesPublish, Issue: issue,
-				Payload: json.RawMessage(`{"issue":"` + issue + `","gates":[{"step":"spec","artifactId":"` + spec + `"}]}`),
-				NextAt:  r.clock()})
-		})
-		r.wantPublished("the row an older daemon queued", r.published(),
-			gatePublished{Issue: issue, Gates: []dispatch.DesignGateDocument{
-				{Step: string(record.DesignStepSpec), ArtifactID: spec},
-			}})
-	})
-}
-
-// Clearing a generation publishes the remaining documents and the evaluated tree gate.
-//
-// The three deletes are the three the daemon makes, each driven here through the fact that makes
-// it: an adoption, which moves a queued root and its whole tree into a live tree and clears each
-// member's generation (workflow.Engine.Adopt); a re-admission, which starts a new generation of
-// the root's whole tree (workflow.Engine.ClearTreeGeneration); and a child set back to todo under
-// a live tree, which clears its own run alone (workflow.Engine.ReenterChild). Each tree holds
-// more than one member, so a clear that published the issue it was keyed by rather than the
-// issues it emptied would be caught.
-func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
-	t.Parallel()
-	empty := []dispatch.DesignGateDocument{}
-	criteria := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria"}
-	spec := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "artifact-spec"}
-
-	t.Run("an adoption clears every member of the tree it takes in", func(t *testing.T) {
-		const live, queued, member, ungated = "LEGION-100", "LEGION-200", "LEGION-201", "LEGION-202"
-		r := newGatePublishRig(t, 3, gatePublishSteps)
-		r.seedRoot(live, phase.Implementing, "A")
-		r.seedGates(live, spec)
-		// The queued root never ran, so it is adoptable: its own tree, waiting in the line, with
-		// two members under it and gates on two of the three.
-		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main",
-				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: queued, Tree: queued,
-				Parent: record.ParentOf(live), Phase: phase.Admitted, Generation: 1, Status: "todo",
-				DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 2})
-
-		})
-		r.seedGates(queued, criteria, spec)
-		r.seedMember(member, queued, queued, phase.Done, "backlog", "C", 2)
-		r.seedGates(member, spec)
-		r.seedMember(ungated, queued, queued, phase.Done, "backlog", "D", 2)
-		r.wantPublished("the seeded records", r.published())
-
-		r.apply("tick", intake.ControllerTick{})
-		if got := readIssue(t, r.pool, queued); got == nil || got.Tree != live {
-			t.Fatalf("%s = %+v after the tick, want it a member of the tree of %s: the adoption this row is about never happened", queued, got, live)
-		}
-		r.wantPublished("the adoption", r.published(),
-			gatePublished{Issue: queued, Gates: empty, Open: new(false)},
-			gatePublished{Issue: member, Gates: empty, Open: new(false)},
-			gatePublished{Issue: ungated, Gates: empty, Open: new(false)})
-	})
-
-	t.Run("a re-admission clears every member of the tree that starts again", func(t *testing.T) {
-		const root, member, ungated = "LEGION-300", "LEGION-301", "LEGION-302"
-		r := newGatePublishRig(t, 3, gatePublishSteps)
-		until := r.clock().Add(time.Hour)
-		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
-				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,
-				Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true,
-				LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
-			return err
-		})
-		r.seedGates(root, criteria, spec)
-		r.seedMember(member, root, root, phase.Done, "done", "B", 1)
-		r.seedGates(member, criteria)
-		r.seedMember(ungated, root, root, phase.Done, "done", "C", 1)
-		r.wantPublished("the seeded records", r.published())
-
-		// The root closed with no merge in its record: a person's confirmation that its work never
-		// merged (D17) is what lets the todo take today's re-admission.
-		confirmOutboxNeverMerged(t, r.pool, root)
-		r.apply("root-todo", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 4,
-			Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true})
-		if got := readIssue(t, r.pool, root); got == nil || got.Generation != 2 {
-			t.Fatalf("%s = %+v after its todo, want generation 2: the re-admission this row is about never happened", root, got)
-		}
-		r.wantPublished("the re-admission", r.published(),
-			gatePublished{Issue: root, Gates: empty, Open: new(false)}, gatePublished{Issue: member, Gates: empty, Open: new(false)})
-	})
-
-	t.Run("a child re-entering its phase clears its own", func(t *testing.T) {
-		const root, child, sibling = "LEGION-400", "LEGION-401", "LEGION-402"
-		r := newGatePublishRig(t, 3, gatePublishSteps)
-		r.seedRoot(root, phase.Implementing, "A")
-		r.seedGates(root, criteria, spec)
-		r.seedMember(child, root, root, phase.Done, "backlog", "B", 2)
-		r.seedGates(child, criteria, spec)
-		r.seedMember(sibling, root, root, phase.Done, "backlog", "C", 2)
-		r.seedGates(sibling, spec)
-		r.wantPublished("the seeded records", r.published())
-
-		r.apply("child-todo", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-			Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true})
-		got := readIssue(t, r.pool, child)
-		if got == nil || got.Generation != 2 || got.Tree != root {
-			t.Fatalf("%s = %+v after its todo, want generation 2 in the tree of %s: the re-entry this row is about never happened", child, got, root)
-		}
-		// Its own run alone: the tree's root and the sibling that stayed parked keep their rows and
-		// are told nothing.
-		r.wantPublished("the child's re-entry", r.published(), gatePublished{Issue: child, Gates: empty, Open: new(true)})
-		if pairs := r.gatesOf(root); len(pairs) != 2 {
-			t.Fatalf("the gates of %s = %+v after its child re-entered, want both rows kept", root, pairs)
-		}
-		if pairs := r.gatesOf(sibling); len(pairs) != 1 {
-			t.Fatalf("the gates of %s = %+v after its sibling re-entered, want its row kept", sibling, pairs)
-		}
-	})
+	r.wantPublished("the row an older daemon queued", r.published(),
+		gatePublished{Issue: issue, Gates: []dispatch.DesignGateDocument{{Step: string(record.DesignStepSpec), ArtifactID: spec}}})
 }
 
 // The executor writes the issue's whole set onto the issue's Dispatch row, and what becomes of the

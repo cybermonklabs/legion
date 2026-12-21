@@ -33,6 +33,7 @@ go_library(
         "cutover_merger_repair.go",
         "defects.go",
         "deferred_review.go",
+        "design_approval.go",
         "design_news.go",
         "effects.go",
         "effects_handoffs.go",
@@ -117,6 +118,7 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
@@ -238,7 +240,6 @@ go_test(
         "deployment_step_test.go",
         "design_news_agents_test.go",
         "design_news_baseline_test.go",
-        "design_news_basis_test.go",
         "design_news_outside_text_test.go",
         "design_news_queue_test.go",
         "design_news_test.go",
@@ -266,11 +267,8 @@ go_test(
         "followed_wake_test.go",
         "forward_read_test.go",
         "gate_basis_events_test.go",
-        "gate_basis_left_root_test.go",
-        "gate_basis_replay_test.go",
         "gate_basis_test.go",
         "gate_basis_verdict_test.go",
-        "gate_log_test.go",
         "gate_messages_test.go",
         "gate_steps_test.go",
         "handoff_line_extract_test.go",
@@ -365,7 +363,6 @@ go_test(
         "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
-        "move_back_targets_test.go",
         "move_reason_test.go",
         "news_only_architect_test.go",
         "news_only_start_test.go",
@@ -398,7 +395,6 @@ go_test(
         "owner_acceptance_test.go",
         "owners_call_test.go",
         "parent_text_test.go",
-        "pending_basis_leave_test.go",
         "pending_basis_status_change_test.go",
         "person_approval_test.go",
         "person_handover_test.go",
@@ -594,7 +590,6 @@ go_test(
     # After its tests pass, check the held-merge-close and workflow-regression cases.
     check = ":held_merge_close_check",  # keep
     data = [
-        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
         "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep

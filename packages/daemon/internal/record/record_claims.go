@@ -201,6 +201,8 @@ type RoleClaim struct {
 	WorkRevision   supervise.WorkRevision
 	SuspendedBy    supervise.SuspendSource
 	LastStartRow   int64
+	// ServingGeneration can change without relaunching the process.
+	ServingGeneration uint64
 	// UpdateRound is the round the claim is in, "" when none is open: a pod round over its pod
 	// or its own plugin round (supervise.Claim.UpdateRound). A rule over a run reads it to tell
 	// a worker the round itself prompts, whose replacement is what starts it again, from one

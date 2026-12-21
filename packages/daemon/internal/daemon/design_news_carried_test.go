@@ -34,8 +34,7 @@ import (
 // newsPathRig cases do.
 
 const (
-	// carriedOpened is the opening sentence of the rig's gate at version 4 of its spec.
-	carriedOpened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
+	carriedOpened = "Design approval opened work on LEGION-800."
 	// pathChecks is the Verification document a rig's root registers beside its spec.
 	pathChecks = "artifact-800-checks"
 )
@@ -72,15 +71,26 @@ func (r *newsPathRig) queueNewsTask(key string) {
 	}
 }
 
-// closeAndReopen is a person requesting changes to version 4 of the root's spec, which closes the
-// gate and tells every holder so, and then approving version 4 again, which opens it while the
-// reviewer is still owed news, so the reviewer is sent no opened message and its row owes the
-// opening.
+// Replace a pending receipt in the compatibility fixture without using a draft as a verdict.
 func (r *newsPathRig) closeAndReopen() {
 	r.t.Helper()
-	r.dispatchEvent(intake.DispatchArtifactChangesRequested, 4)
-	r.dispatchEvent(intake.DispatchArtifactApproved, 4)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	r.inTx(func(tx pgx.Tx) error { return r.records.CloseOpenings(r.ctx, tx, r.root) })
+	key := r.root
+	if issue := readIssue(r.t, r.pool, pathChild); issue != nil && issue.Phase == phase.Reviewing {
+		key = issue.Key
+	}
+	r.oweLegacyOpening(key)
+}
+
+func (r *newsPathRig) oweLegacyOpening(issue string) {
+	r.t.Helper()
+	told := r.toldOf(issue, record.AudienceHolder)
+	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.SettleOpening(r.ctx, tx, issue, record.AudienceHolder, told.Agent, true); err != nil {
+			return err
+		}
+		return record.QueueDesignNews(r.ctx, r.records, tx, r.root, time.Now())
+	})
 }
 
 // restartDaemon is the daemon stopped and booted again: a supervisor of its own, with the same
@@ -591,25 +601,17 @@ func (r *newsPathRig) checksEvent(kind intake.DispatchArtifactKind, version int)
 	fact := intake.DispatchArtifact{Key: r.root, ArtifactID: pathChecks, Kind: kind, Version: version, Mark: record.EventMark{Seq: r.marks}}
 	if kind == intake.DispatchArtifactApproved {
 		fact.Actor = dispatch.Actor{Kind: "user", ID: "alice"}
+		fact.Issue = &dispatch.Issue{Key: r.root, Status: "in_progress", PrimaryArtifactID: pathDoc, VerificationArtifactID: pathChecks}
 	}
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("checks-%s-%d-%d", kind, version, r.marks), fact, r.engine, r.admission)
 }
 
-// A child's reviewer holds a news task (spec 3 to 4, no opening), waiting behind a turn of its
-// own. A Verification version closes the gate and its approval opens it while the reviewer is
-// still owed spec 4, so its row owes the opening. Another Verification version closes the gate,
-// which settles that opening, and the news task is sent while the gate is closed, so it says
-// nothing of an opening, and its confirmation raises spec to 4. The Verification document is
-// approved: the reviewer is owed nothing now, so it is sent the opened message, which settles the
-// opening too. A version of the spec that changes ask blocks alone, which Dispatch carries
-// approved, then sends the reviewer nothing: the reconcile raises what it took.
-func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNothing(t *testing.T) {
+func TestVerificationDraftDoesNotChangeAHeldSpecDelivery(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.inTx(func(tx pgx.Tx) error {
-		if err := r.records.PutGate(r.ctx, tx, record.DesignGate{Issue: r.root, Step: record.DesignStepCriteria, ArtifactID: pathChecks,
-			LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: r.marks}, EverOpened: true}); err != nil {
+		if err := seedNewsApproval(r.ctx, tx, r.root, pathChecks, record.DesignStepCriteria, 1); err != nil {
 			return err
 		}
 		for _, told := range []struct {
@@ -619,7 +621,7 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		}{
 			{pathRoot, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 1}},
 			{pathRoot, record.AudienceArchitect, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 1}},
-			{pathChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3}},
+			{pathChild, record.AudienceHolder, map[record.DesignStep]int{record.DesignStepSpec: 3, record.DesignStepCriteria: 1}},
 		} {
 			if err := r.records.RaiseTold(r.ctx, tx, told.issue, told.audience, "", raisedTo(told.versions), time.Now()); err != nil {
 				return err
@@ -636,21 +638,17 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the news task carries %+v, want spec 4 and no opening", news)
 	}
 
-	// Step 2: a Verification version closes the gate, and its approval opens it.
+	// A changed Verification draft cannot change this already-prepared spec news.
 	r.checksEvent(intake.DispatchArtifactVersion, 2)
-	r.checksEvent(intake.DispatchArtifactApproved, 2)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	r.wantTold("at the opening", pathChild, record.AudienceHolder, 3, true)
+	r.wantTold("after the draft", pathChild, record.AudienceHolder, 3, false)
 
-	// Step 3: another Verification version closes the gate, and the news task is sent while it is
-	// closed.
-	r.checksEvent(intake.DispatchArtifactVersion, 3)
-	r.run(ofKind(record.OutboxKindRoleMessage))
+	// Send the held task with no draft text and no opening.
 	before := len(conn.Prompts())
 	endTurn(r.ctx, t, reviewer, token)
 	sent := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID || strings.Contains(prompted[0].Message, "opened") {
-		t.Fatalf("the reviewer's prompts while the gate is closed = %+v, want the news task, saying nothing of an opening", prompted)
+	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID ||
+		strings.Contains(prompted[0].Message, "opened") || strings.Contains(prompted[0].Message, pathChecks) {
+		t.Fatalf("the reviewer's prompts after the Verification draft = %+v, want the held spec task only", prompted)
 	}
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)
@@ -658,15 +656,7 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		t.Fatalf("the reviewer took spec %d after the news task's confirmation, want 4", took)
 	}
 
-	// Step 4: the Verification document is approved, and the reviewer, owed nothing, is sent the
-	// opened message.
-	r.checksEvent(intake.DispatchArtifactApproved, 3)
-	r.run(ofKind(record.OutboxKindRoleMessage))
-	if published := r.publishedTo(token); len(published) == 0 || !strings.HasPrefix(published[len(published)-1], "The design gate of LEGION-800 opened") {
-		t.Fatalf("the reviewer's role messages = %q, want the opened message last", published)
-	}
-
-	// Step 5: an ask-only version of the spec, which Dispatch carries approved, sends nothing.
+	// Dispatch carries an ask-only spec edit as an approval, but it adds no work news.
 	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 		if pair.ArtifactID == pathDoc && pair.To == 5 {
 			return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil

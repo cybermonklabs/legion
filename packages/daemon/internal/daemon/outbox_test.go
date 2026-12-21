@@ -2338,10 +2338,11 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindSupervise: false,
 		// A declared wait's time wake applies a workflow fact, not a role message.
 		record.OutboxKindWaitDue: false,
-		// Seeds read Dispatch and apply facts, publishing no role message themselves.
+		// Rows queued before the approval cutover do not deliver to any role.
 		record.OutboxKindGateSeed:         false,
 		record.OutboxKindPendingBasisSeed: false,
-		record.OutboxKindReparentSeed:     false,
+		// A reparent notice is recorded through a fact before it reaches a role.
+		record.OutboxKindReparentSeed: false,
 		// Issue and workspace lifecycle rows change records or resources, not role topics.
 		record.OutboxKindLingerClose:     false,
 		record.OutboxKindIssueSuspend:    false,
@@ -2704,157 +2705,6 @@ func TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst(t *testing.T) {
 	}
 	if published := publisher.publishes(); len(published) != 0 {
 		t.Fatalf("publishes = %#v, want none to a released role with no wake coming", published)
-	}
-}
-
-func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	handler := &outboxFactHandler{}
-	row := mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 3}, time.Now())
-	version := new(int)
-	*version = 3
-	client := &outboxDispatch{approval: dispatch.Approval{State: "approved", LatestVersion: 3, Version: version, By: dispatch.Actor{Kind: "user", ID: "alice"}}}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-
-	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute gate seed: %v", err)
-	}
-	if got := handler.facts(); len(got) != 1 || got[0] != (intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3, Latest: 3,
-		Actor: dispatch.Actor{Kind: "user", ID: "alice"}}) {
-		t.Fatalf("gate facts = %#v, want approved artifact naming who approved it", got)
-	}
-
-	client.approvalErr = errors.New("Dispatch unavailable")
-	if err := runner.execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "Dispatch unavailable") {
-		t.Fatalf("gate seed failure = %v, want approval failure", err)
-	}
-}
-
-// The seed reads the version Dispatch holds, which may be later than the one the architect
-// registered: a later version it did not see is still the current one, as the shipped daemon
-// raises the gate to Dispatch's latest version. Approved at that latest version, the gate opens
-// there; approved only at an earlier one, the gate moves to the latest version and stays closed; a
-// changes request on it closes the gate with its reason. A review carries its reviewer, and a bare
-// version names nobody, since no person's review moved it.
-func TestOutboxGateSeedRaisesTheGateToTheVersionDispatchHolds(t *testing.T) {
-	t.Parallel()
-	two, one, reason := 2, 1, "name the rollback path"
-	bob := dispatch.Actor{Kind: "user", ID: "bob"}
-	for _, tc := range []struct {
-		name     string
-		approval dispatch.Approval
-		want     intake.DispatchArtifact
-	}{
-		{name: "approved at the later version", approval: dispatch.Approval{State: "approved", LatestVersion: 2, Version: &two, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Latest: 2, Actor: bob}},
-		{name: "approved at the registered version only", approval: dispatch.Approval{State: "stale", LatestVersion: 2, Version: &one, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 2, Latest: 2}},
-		{name: "changes requested at the later version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 2, Version: &two, Reason: &reason, By: bob},
-			want: intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested, Version: 2, Latest: 2, Reason: reason, Actor: bob}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			handler := &outboxFactHandler{}
-			row := mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 1}, time.Now())
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: &outboxDispatch{approval: tc.approval}, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := runner.execute(context.Background(), row); err != nil {
-				t.Fatalf("execute gate seed: %v", err)
-			}
-			if got := handler.facts(); len(got) != 1 || got[0] != tc.want {
-				t.Fatalf("gate facts = %#v, want %#v", got, tc.want)
-			}
-		})
-	}
-}
-
-// The seed applies a changes request Dispatch shows on the version registered (or a later one),
-// with its reason and the review's place in the issue's event log, so a request whose own event
-// was lost still reaches the gate and its architect. The review's place names the fact, so a
-// second seed of one version that reads a newer review is a fact of its own, and a seed that reads
-// the same review again is not.
-func TestOutboxGateSeedAppliesAChangesRequestWithItsMark(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	handler := &outboxFactHandler{}
-	reason := "name the rollback path"
-	reviewed := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
-	client := &outboxDispatch{approval: dispatch.Approval{State: "changes_requested", LatestVersion: 3, Version: new(3), Reason: &reason, At: reviewed, Seq: 9}}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, handlers: []intake.Handler{handler}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	seed := func() {
-		t.Helper()
-		if err := runner.execute(context.Background(), mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 3}, time.Now())); err != nil {
-			t.Fatalf("execute gate seed: %v", err)
-		}
-	}
-	seed()
-	seed()
-	first := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactChangesRequested, Version: 3, Latest: 3, Reason: reason,
-		Mark: record.EventMark{Seq: 9, At: reviewed}}
-	if got := handler.facts(); len(got) != 1 || got[0] != first {
-		t.Fatalf("gate facts after two seeds of one review = %#v, want the changes request once: %#v", got, first)
-	}
-	client.approval.Seq, client.approval.At = 12, reviewed.Add(time.Minute)
-	seed()
-	if got := handler.facts(); len(got) != 2 || got[1].(intake.DispatchArtifact).Mark.Seq != 12 {
-		t.Fatalf("gate facts after a seed that read a newer review = %#v, want that review as a second fact", got)
-	}
-}
-
-// A gate recorded above every version Dispatch holds for its document (a daemon that registered
-// the caller's version unchecked could record one) is reset by the next gate seed that reads
-// Dispatch below it, the seed a registration of the real version queues at the gate's version, and
-// the review the seed read there applies: approved, the gate opens at Dispatch's version; changes
-// requested, it stays closed there with the request told. Left above, every review of the real
-// latest version would be dropped as a review of an older one.
-func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
-	t.Parallel()
-	reason := "name the rollback path"
-	for _, tc := range []struct {
-		name     string
-		approval dispatch.Approval
-		open     bool
-		told     int
-	}{
-		{name: "approved at Dispatch's version", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), Seq: 9,
-			By: dispatch.Actor{Kind: "user", ID: "alice"}}, open: true},
-		{name: "changes requested at Dispatch's version", approval: dispatch.Approval{State: "changes_requested", LatestVersion: 4, Version: new(4), Reason: &reason, Seq: 9}, told: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			ctx := context.Background()
-			putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1,
-				Status: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 7})
-			}); err != nil {
-				t.Fatalf("seed the gate above Dispatch's version: %v", err)
-			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{approval: tc.approval},
-				handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := runner.execute(ctx, mustOutboxRow(t, "LEGION-208", record.GateSeed{ArtifactID: "artifact-208", Version: 7, Generation: 1}, time.Now())); err != nil {
-				t.Fatalf("execute gate seed: %v", err)
-			}
-			var gate *record.DesignGate
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				gates, err := records.GatesOf(ctx, tx, "LEGION-208")
-				gate = record.SpecGate(gates)
-				return err
-			}); err != nil || gate == nil {
-				t.Fatalf("read the gate: %#v, %v", gate, err)
-			}
-			open := gate.ApprovedVersion != nil && *gate.ApprovedVersion == gate.LatestVersion
-			if gate.LatestVersion != 4 || open != tc.open {
-				t.Fatalf("gate after the seed = %#v, want it at Dispatch's version 4 with open=%t", gate, tc.open)
-			}
-			var told int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'notice' and issue = 'LEGION-208' and payload->>'kind' = 'design-changes-requested'`).Scan(&told); err != nil || told != tc.told {
-				t.Fatalf("design-changes-requested notices = %d, %v; want %d", told, err, tc.told)
-			}
-		})
 	}
 }
 

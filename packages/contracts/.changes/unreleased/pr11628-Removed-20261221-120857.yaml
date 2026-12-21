@@ -1,0 +1,5 @@
+kind: Removed
+body: Daemon contract entry 20261221085142 removes gate registration and the tree-wide design gate hold from admission state. Older recorded packets remain readable.
+time: 2026-12-21T12:08:57.399325333Z
+custom:
+    Issue: pr11628

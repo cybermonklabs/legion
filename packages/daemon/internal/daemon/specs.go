@@ -98,9 +98,7 @@ type specs struct {
 	// daemon's own store). Boot always sets it; it is nil only in a test whose specs literal
 	// leaves it out, and such a specs launches every role in no experiment.
 	variants func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
-	// designSteps is the design-gate steps the project gates (gates.design), in the order it
-	// gates them, which a tree's root architect is told after its addressing
-	// (DesignGateFragment); empty for a deployment that gates no step.
+	// designSteps selects whether the project's implementation needs design approval.
 	designSteps []record.DesignStep
 	// productionCheck is the project's `production_check` (config.Project.ProductionCheck): every
 	// architect is told it after its addressing (ProductionCheckFragment). The empty role, a
@@ -423,17 +421,12 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
 	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
-	// An owner writes a plan, whose steps name the roles this sentence lists (OwnsPlan), and whose
-	// own roles name the listed models the next sentence gives; both stand before the tree
-	// architect's design-gate line, and the production check line ends every architect's
-	// addressing.
+	// An owner needs the deployment's roles and models to write its plan.
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.roles) + " " + ModelsFragment(s.models)
 	}
-	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		addressing += " " + DesignGateFragment(s.designSteps)
-	}
 	if c.Role == claim.RoleArchitect {
+		addressing += " " + DesignApprovalFragment(s.designSteps)
 		addressing += " " + ProductionCheckFragment(s.productionCheck)
 	}
 	spec.Prompt = runtime.PromptParts{
@@ -965,7 +958,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := DesignApprovalFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -1241,30 +1234,12 @@ func RepositoriesSentence(owners []string) string {
 	return strings.ToUpper(clause[:1]) + clause[1:]
 }
 
-// DesignGateFragment is the sentence a tree's root architect is told after its addressing, and
-// the controller as its launch addressing: the design-gate steps this deployment gates, in the
-// order it gates them, each in backticks, which is the "Design gate steps" line the shared role
-// prompts read. A deployment that gates no step is told so by name, since a line that named
-// nothing would read as a line the daemon failed to fill. What each step asks of the architect,
-// and which document each records, is in the root architect's role prompt.
-//
-// The steps the line names are the ones every root must register. A deployment that gates spec
-// and not criteria holds a root on criteria too once its architect registers the Verification
-// document as that step (record.TreeSteps), so its line says that as a sentence of its own: a
-// step no root must register, and that holds the root that registers it.
-func DesignGateFragment(steps []record.DesignStep) string {
+// DesignApprovalFragment reports the project's implementation approval policy.
+func DesignApprovalFragment(steps []record.DesignStep) string {
 	if len(steps) == 0 {
-		return "Design gate steps: none."
+		return "Design approval: not required."
 	}
-	quoted := make([]string, len(steps))
-	for i, step := range steps {
-		quoted[i] = "`" + string(step) + "`"
-	}
-	line := fmt.Sprintf("Design gate steps: %s.", strings.Join(quoted, ", "))
-	if record.JoinsByRegistration(steps, record.DesignStepCriteria) {
-		line += " A root that registers its Verification document as `criteria` is held on that step too."
-	}
-	return line
+	return "Design approval: required for implementation. Dispatch must record approval of the requirements and Verification for that work."
 }
 
 // ProductionCheckFragment is the sentence every architect, the root's and a sub-architect's alike,

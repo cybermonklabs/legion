@@ -133,8 +133,8 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
 	}
 
-	// The control: the issue seeded as the one in testing, with its phase deleted from the seed,
-	// starts again at its first step, and the check names it.
+	// Unlike the migrated walks, the control lost its phase and owes a design report.
+	r.d.completeIssueDesign(r.control.key, r.workerOf(r.control.key, claim.RoleArchitect).grant())
 	r.waitPhaseOf(r.control.key, phase.Planning)
 	r.awaitLaunch(r.tokenOf(r.control.key, claim.RolePlanner))
 	err := r.wentOn(r.control)

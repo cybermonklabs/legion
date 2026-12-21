@@ -69,12 +69,7 @@ func TestTreeStepsAddCriteriaOnlyWhereTheRootRegisteredItBesideSpecAlone(t *test
 	}
 }
 
-// Under spec alone a registered criteria row holds the tree as the spec row does, in each of the
-// three rules that read a tree's rows: the tree's work runs only once both are approved, the step
-// that holds it is the first closed of the two with the spec first, and the step a person is
-// asked about is the same. A root without a criteria row is gated on the spec alone, and under
-// `off` a criteria row kept from before holds nothing.
-func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
+func TestTheHistoricalGateReaderIncludesARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 	spec, specClosed := treeRow(record.DesignStepSpec, true), treeRow(record.DesignStepSpec, false)
 	criteria, criteriaClosed := treeRow(record.DesignStepCriteria, true), treeRow(record.DesignStepCriteria, false)
 	for _, tc := range []struct {
@@ -84,19 +79,17 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 		open       bool
 		// closed is the step FirstClosedStep names, "" when every step is open.
 		closed record.DesignStep
-		// standing is the step StandingGate names, "" when it stands on none.
-		standing record.DesignStep
 	}{
 		{name: "the spec approved, the Verification document not", deployment: specOnly, rows: treeRows(spec, criteriaClosed),
-			closed: record.DesignStepCriteria, standing: record.DesignStepCriteria},
+			closed: record.DesignStepCriteria},
 		{name: "neither approved", deployment: specOnly, rows: treeRows(specClosed, criteriaClosed),
-			closed: record.DesignStepSpec, standing: record.DesignStepSpec},
+			closed: record.DesignStepSpec},
 		{name: "the Verification document approved, the spec not", deployment: specOnly, rows: treeRows(specClosed, criteria),
-			closed: record.DesignStepSpec, standing: record.DesignStepSpec},
+			closed: record.DesignStepSpec},
 		{name: "both approved", deployment: specOnly, rows: treeRows(spec, criteria), open: true},
 		{name: "the spec approved and no criteria row", deployment: specOnly, rows: treeRows(spec), open: true},
 		{name: "the spec closed and no criteria row", deployment: specOnly, rows: treeRows(specClosed),
-			closed: record.DesignStepSpec, standing: record.DesignStepSpec},
+			closed: record.DesignStepSpec},
 		{name: "off, the spec open and a closed criteria row kept", deployment: []record.DesignStep{},
 			rows: treeRows(spec, criteriaClosed), open: true},
 	} {
@@ -107,10 +100,6 @@ func TestTheGateRulesHoldARegisteredCriteriaRowUnderSpecAlone(t *testing.T) {
 			step, row, closed := FirstClosedStep(tc.deployment, tc.rows)
 			if closed != (tc.closed != "") || step != tc.closed || closed && !reflect.DeepEqual(row, tc.rows[tc.closed]) {
 				t.Fatalf("FirstClosedStep = %q %#v (closed %t), want %q", step, row, closed, tc.closed)
-			}
-			gate, standing := StandingGate(tc.deployment, tc.rows)
-			if standing != (tc.standing != "") || standing && !reflect.DeepEqual(gate, tc.rows[tc.standing]) {
-				t.Fatalf("StandingGate = %#v (standing %t), want the %q row", gate, standing, tc.standing)
 			}
 		})
 	}

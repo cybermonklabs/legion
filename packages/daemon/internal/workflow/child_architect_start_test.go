@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // heldRow is one row the outbox holds, decoded, with the issue it is queued on.
@@ -110,6 +111,46 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 		}
 	})
 
+	for _, tc := range []struct {
+		name       string
+		generation uint64
+	}{
+		{"a queued start for the current generation", 4},
+		{"a queued start for an earlier generation", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			const root, child = "LEGION-208", "LEGION-209"
+			seedHeldTree(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 3})
+			seedAdmittedChild(t, pool, child)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if tc.generation == 4 {
+				prepareChildDesign(t, pool, engine, child)
+			} else {
+				seedOutboxRow(t, pool, child, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: tc.generation})
+			}
+			admitted := issueOf(t, pool, engine, child)
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.StartFirstPhase(ctx, tx, admitted, nil)
+			})
+
+			queued := queuedRows(t, pool)
+			var current []int
+			for _, index := range startsOf(queued, claim.RoleArchitect) {
+				if queued[index].payload.(record.SuperviseRequest).Generation == 4 {
+					current = append(current, index)
+				}
+			}
+			branch, planner := branchRowsOf(queued), startsOf(queued, claim.RolePlanner)
+			if len(current) != 1 || len(branch) != 1 || len(planner) != 1 {
+				t.Fatalf("branch rows %v, current architect starts %v, planner starts %v; want one of each", branch, current, planner)
+			}
+			if !(branch[0] < current[0] && current[0] < planner[0]) {
+				t.Fatalf("want branch before architect before planner; outbox: %+v", queued)
+			}
+		})
+	}
+
 	t.Run("a root", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedGatedTree(t, pool)
@@ -130,4 +171,45 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 				branch, planner, queued)
 		}
 	})
+}
+
+func TestChildDesignCanResumeAnArchitectSuspendedByItsPark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		state   supervise.ClaimState
+		by      supervise.SuspendSource
+		serving uint64
+		want    int
+	}{
+		{"parked by workflow", supervise.StateSuspended, supervise.SuspendedByDaemon, 3, 1},
+		{"stopped by controller", supervise.StateSuspended, supervise.SuspendedByController, 3, 0},
+		{"design already running", supervise.StateWorking, "", 4, 0},
+		{"ready from the earlier generation", supervise.StateReady, "", 3, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const root, child = "LEGION-208", "LEGION-209"
+			pool := migratedPool(t)
+			seedHeldTree(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 3})
+			seedAdmittedChild(t, pool, child)
+			seedArchitectClaimIn(t, pool, root, child, 1, tc.state, tc.by)
+			if _, err := pool.Exec(t.Context(), `update claims set serving_generation = $1 where issue = $2`, tc.serving, child); err != nil {
+				t.Fatal(err)
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+
+			prepareChildDesign(t, pool, engine, child)
+			prepareChildDesign(t, pool, engine, child)
+
+			queued := queuedRows(t, pool)
+			branch, architect := branchRowsOf(queued), startsOf(queued, claim.RoleArchitect)
+			if len(branch) != tc.want || len(architect) != tc.want {
+				t.Fatalf("branch rows %v, architect starts %v; want %d of each", branch, architect, tc.want)
+			}
+			if got := startsOf(queued, claim.RolePlanner); len(got) != 0 {
+				t.Fatalf("planner starts %v before the design report, want none", got)
+			}
+		})
+	}
 }
