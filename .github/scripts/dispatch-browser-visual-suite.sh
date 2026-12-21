@@ -7,26 +7,21 @@
 #
 #   .github/scripts/dispatch-browser-visual-suite.sh
 #
-# The step "Browser-test dispatch dashboard against its baselines" of
-# .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
-# an earlier step. What Bazel built for the leg reaches it in the variables
+# //packages/dispatch:e2e_visual runs it, in the target's copy of its declared files
+# (bazel/bun/runner.sh, directory packages/dispatch), which is where e2e/visual-run.sh is run from
+# below. What Bazel built for the target reaches it in the variables
 # .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
 # the web dist, the stack's binaries and DISPATCH_E2E_PG_CONNECTIONS, the connections the stack's
-# Postgres must allow. The step keeps its own `timeout-minutes` and its working
-# directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.
-# Where RUNNER_TEMP reaches it (dispatch-browser.yaml's visual job passes it with --test_env), the
-# stack's run directory is made under $RUNNER_TEMP, whose worker logs that job uploads. A target
-# RUNNER_TEMP does not reach makes it under a short directory of its own under /tmp (the shard
-# suite says why) and copies the stack's logs into
-# $TEST_UNDECLARED_OUTPUTS_DIR/logs at its end, which the leg keeps with the target's log. Either
-# way Playwright writes under e2e/test-results/e2e_visual (--output, which e2e/visual-run.sh passes
-# on): a run empties its output directory when it starts, so a shared one would lose another
-# target's artifacts.
-#
-# Run from packages/dispatch with the built-input variables set:
-#   ../../.github/scripts/dispatch-browser-visual-suite.sh
-# CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
-# against its baselines".
+# Postgres must allow. The stack's Postgres starts from the PostgreSQL 18 tree the target declares,
+# with pgvector and pg_textsearch: its tool sets PGBIN (bazel/tools/defs.bzl, postgresql_server),
+# which this script hands the harness as DISPATCH_E2E_PG_BIN (e2e/harness-postgres.ts's binaries
+# provider). The stack's run directory is made under a short directory of its own under /tmp (the
+# shard suite says why). Playwright writes under e2e/test-results/e2e_visual (--output, which
+# e2e/visual-run.sh passes on), inside the copy the container mounts, and at the end this script
+# copies that directory into $TEST_UNDECLARED_OUTPUTS_DIR/test-results, each baseline the run wrote
+# (a route this layer gained, whose shot no tree holds yet) into
+# $TEST_UNDECLARED_OUTPUTS_DIR/__screenshots__ at its path below e2e/__screenshots__, and the
+# stack's logs into $TEST_UNDECLARED_OUTPUTS_DIR/logs, which Bazel keeps with the target's log.
 set -euo pipefail
 
 [ "$#" -eq 0 ] || {
@@ -34,36 +29,42 @@ set -euo pipefail
   exit 1
 }
 : "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
+: "${PGBIN:?dispatch-browser-visual-suite.sh starts the stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
+export DISPATCH_E2E_PG_BIN=$PGBIN
 
-# The run's directory holds everything this step writes, the run directory of the stack
-# e2e/visual-run.sh starts among it.
-if [ -n "${RUNNER_TEMP:-}" ]; then
-  work=$RUNNER_TEMP
-else
-  # A short directory of the target's own under /tmp, not $TEST_TMPDIR: each stack's Postgres serves
-  # on a unix socket in the run directory, whose path holds at most 107 bytes
-  # (e2e/harness-postgres.ts's socketPathLimit), and $TEST_TMPDIR's path alone can pass that, as
-  # in a test job's container (172 bytes for the template's socket at e9e95219). A directory, not
-  # a link, since the harness resolves its paths; it goes when this script exits, after the
-  # stack's logs below are kept.
-  work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
-fi
+# The run's directory holds everything the stack writes. A short directory of the target's own
+# under /tmp, not $TEST_TMPDIR: each stack's Postgres serves on a unix socket in the run directory,
+# whose path holds at most 107 bytes (e2e/harness-postgres.ts's socketPathLimit), and
+# $TEST_TMPDIR's path alone can pass that, as in a test job's container (172 bytes for the
+# template's socket at e9e95219). A directory, not a link, since the harness resolves its paths; it
+# goes when this script exits, after the stack's logs below are kept.
+work=$(mktemp -d /tmp/dispatch-e2e.XXXXXX)
 export TMPDIR="$work"
-trap '[ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
-# e2e/harness-postgres.ts starts one pgvector image with pg_textsearch 1.5.1 preloaded per stack
-# (.github/ci-images.yaml's pgvector-textsearch row). The shard and alone jobs use PostgreSQL
-# from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
-# command is in a container.
-export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+trap 'rm -rf -- "$work"' EXIT
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
 # Playwright run inside the container reads DISPATCH_E2E_REUSE_SERVERS=1 among that
 # stack's variables and starts none of its own. Each project of the two runs one
 # worker (e2e/playwright.config.ts), since two comparisons drawing at once on one
 # machine is the contention that makes one read a half-drawn frame, so a second stack
 # would stand idle.
+results=e2e/test-results/e2e_visual
+# Older than any baseline the run writes, and newer than the copy's own, which the runner made
+# before this script started.
+started="$work/started"
+touch "$started"
 status=0
-e2e/visual-run.sh --output e2e/test-results/e2e_visual || status=$?
-if [ -z "${RUNNER_TEMP:-}" ] && [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+e2e/visual-run.sh --output "$results" || status=$?
+if [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]; then
+  if [ -d "$results" ]; then
+    mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
+    cp -R "$results/." "$TEST_UNDECLARED_OUTPUTS_DIR/test-results/" || true
+  fi
+  if [ -d e2e/__screenshots__ ]; then
+    (cd e2e/__screenshots__ && find . -type f -newer "$started") | while IFS= read -r shot; do
+      mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR/__screenshots__/$(dirname "$shot")"
+      cp "e2e/__screenshots__/$shot" "$TEST_UNDECLARED_OUTPUTS_DIR/__screenshots__/$shot" || true
+    done
+  fi
   for log in "$work"/dispatch-e2e-run-*/worker-*/log/*.log; do
     [ -f "$log" ] || continue
     worker=$(basename "$(dirname "$(dirname "$log")")")

@@ -419,6 +419,7 @@ def bun_script_test(
         deadline = None,
         overlay = None,
         tools = [],
+        images = [],
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -440,13 +441,15 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
+      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
+        requires-docker, as bun_test's.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
 
 def _bun_build_impl(ctx):
     directory = ctx.attr.directory or ctx.label.package

@@ -18,7 +18,6 @@ _PYYAML = ["pyyaml"]
 # pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
 # a file REACH gains and this list lacks fails that mode by name.
 _CI_IMAGES_REACH = [
-    "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",

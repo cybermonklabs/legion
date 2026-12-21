@@ -260,10 +260,6 @@ YAML
 docker run --rm --network host --cpus 2 --memory 4g $REGISTRY@$NATS \\
   node node_modules/@playwright/test/cli.js test --project=visual
 YAML
-  cat > "$root/.github/scripts/dispatch-browser-visual-suite.sh" <<YAML
-#!/usr/bin/env bash
-export DISPATCH_E2E_PG_IMAGE=$REGISTRY@$NATS
-YAML
   # The shape of the real dispatch-e2e-prepare.sh, which CI's reach names: the host legs'
   # Postgres image, pulled by its literal reference.
   cat > "$root/.github/scripts/dispatch-e2e-prepare.sh" <<YAML

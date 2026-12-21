@@ -457,46 +457,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - *setup_bazel
-      # why: .github/ci-notes/dispatch-browser.md#one-install
-      - *publish_install
-      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
-      # The job's sum counts it at its measured maximum, 2 s.
-      - name: Generate Dispatch API types
-        run: bun packages/contracts/scripts/gen-api.ts
-      - name: Build contracts for dispatch e2e
-        # why: .github/ci-notes/dispatch-browser.md#visual-contracts
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      # why: .github/ci-notes/dispatch-browser.md#visual-browsers
-      - name: Pull the pinned Playwright copy
-        # why: .github/ci-notes/dispatch-browser.md#visual-image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-      - name: Pull the stack's Postgres image
-        # why: .github/ci-notes/dispatch-browser.md#visual-postgres
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+      # why: .github/ci-notes/dispatch-browser.md#visual-docker
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          test-docker: "true"
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
+        run: bazel build --config=ci //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
       - name: Browser-test dispatch dashboard against its baselines
         timeout-minutes: 4
         run: >-
-          bazel test --config=ci --test_env=HOME
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+          bazel test --config=ci --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_visual
+      # why: .github/ci-notes/dispatch-browser.md#visual-uploads
+      - name: Find the target's test outputs
+        id: outputs
+        if: always()
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_visual/test.outputs" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/dispatch-browser.md#visual-uploads
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
-          # why: .github/ci-notes/dispatch-browser.md#visual-archive-layout
-          path: |
-            packages/dispatch/e2e/test-results
-            packages/dispatch/e2e/__screenshots__
-            ${{ runner.temp }}/dispatch-e2e-run-*/worker-*/log/*.log
+          path: ${{ steps.outputs.outputs.dir }}
           if-no-files-found: ignore
 
   # why: .github/ci-notes/dispatch-browser.md#report-merge

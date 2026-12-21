@@ -23,10 +23,11 @@ A ref in that group cannot keep main's dispatches together, since GitHub compare
 The dispatch-browser job, which runs only where main-only's shell compare found exactly main, holds a group of its own, `dispatch-browser-nightly-full-lane-<event>`: a second dispatch of main waits for the first one's full lane, and the scheduled lane never shares a group with a dispatch's.
 ci.yaml calls this file no longer. Its test legs run the same Bazel targets, each where the
 graph places it: the shard, alone and layout targets, tagged `browser`, in the `test-browser`
-legs, and the two-process, verified GitHub, two-process witness, embedder, visual and
-cross-build targets, which run Playwright on the host, tagged `x86_64`, in the `test-x86_64` legs
-([graph selection](ci-job-targets.md#graph-selection-and-partitioning)); ci-ok's browser row
-accounting reads the browser-class targets' rows ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
+legs, and the two-process, verified GitHub, two-process witness, embedder and cross-build
+targets, which run Playwright on the host, and the visual target, which runs it in its pinned
+container on the test Docker ([visual Docker](#visual-docker)), tagged `x86_64`, in the
+`test-x86_64` legs ([graph selection](ci-job-targets.md#graph-selection-and-partitioning));
+ci-ok's browser row accounting reads the browser-class targets' rows ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 The jobs take their dashboard and Go programs from Bazel's build outputs.
 The rows run on the shards, the three `-alone` projects, the `chromium-bus` project, the
 `chromium-layout` project ([the layout job](#layout-job)), and the two-process, verified GitHub,
@@ -114,9 +115,10 @@ run's jobs through the API). No job of this file posts a check run.
 
 ## Bazel budgets
 
-Every job runs its rows as Bazel targets. The jobs set up Bazel, and each but the verified GitHub
-and two-process witness jobs publishes the declared Bun checkout install ([one install](#one-install)).
-The shard job's legs build each group's data in their test invocation; the other
+Every job runs its rows as Bazel targets. The jobs set up Bazel, and each but the verified GitHub,
+two-process witness and visual jobs publishes the declared Bun checkout install ([one install](#one-install)).
+The shard job's legs build each group's data in their test invocation; the visual job builds its
+target, `//packages/dispatch:e2e_visual`, whose image loader that data does not hold; the other
 jobs build `//packages/dispatch:e2e_harness_data` before running their targets.
 "Set up Bazel" restores the shared repository cache at `/tmp/legion-bazel`, one path outside the runner's work directory.
 Builds and test results use the R2 remote cache when the call passes its secrets, which the nightly's call does not; there is no Bazel disk cache.
@@ -176,7 +178,7 @@ The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](
 The slowest measured alone leg, chromium-alone in job 151060783510, took 492 s, 333 s of it its browser step.
 The embedder job took 4.00 minutes and the visual job took 4.52 minutes.
 The visual browser step also had a 120 s run; its budget still holds the slower 183 s run.
-The visual suite runs Playwright in the pinned image through the runner's Docker, whose configuration is under `HOME`.
+The visual target runs Playwright in the pinned image on the test Docker its job's set-up starts ([visual Docker](#visual-docker)).
 
 
 ## Bazel units
@@ -1750,14 +1752,14 @@ nightly tells nobody but the default branch's last committer (that workflow's ow
 so). The cost is that a flaky comparison would hold the queue too, which is why the tolerance
 is measured from zero rather than defaulted (packages/dispatch/e2e/visual.e2e.ts).
 
-Why a `docker run` inside a step and not a job-level `container:`. This job needs no container of
-its own: the seed its run starts has to stay on the host, where `psql` is, and a page in a
+Why a `docker run` inside the target and not a job-level `container:`. This job needs no container
+of its own: the seed its run starts has to stay on the host, where `psql` is, and a page in a
 bridge-networked container would reach the harness's 127.0.0.1 listeners over another address and
 so be no secure context, so only the Playwright command goes into the image
-(packages/dispatch/e2e/visual-run.sh's head says both). Every variable this job's run needs is
-exported inside `.github/scripts/dispatch-browser-visual-suite.sh` rather than set in an `env:`,
-keeping the same shape as the shard job's browser step.
-The browser step's body, those exports included, is .github/scripts/dispatch-browser-visual-suite.sh.
+(packages/dispatch/e2e/visual-run.sh's head says both). Every variable the run needs is
+exported inside `.github/scripts/dispatch-browser-visual-suite.sh`, which
+`//packages/dispatch:e2e_visual` runs in the sandbox, in its copy of the declared files; the
+container is one of its inputs ([visual Docker](#visual-docker)).
 
 It writes no blob report. The merge job's row accounting reads legs out of the job names with
 a capture that knows `shard (N)` and `alone (P)` alone, and it fails the run when the merged
@@ -1831,39 +1833,40 @@ total 333 - 37 - 9 - 17 = 270 s. The browser step, those steps and the container
 browser step (32, 32 and 296 s) 992 s, or 16 min 32 s, 28 s under the job's ceiling of 17 minutes
 ([the section on the Bazel steps](#bazel-budgets)).
 
-## Visual contracts
+## Visual Docker
 
-The e2e helpers the visual specs import read some of contracts' values from its built
-dist/, through Playwright's own Node resolution (the shard job's step of the same name,
-which says why no hook of the suite can make this build, and why the entries Dispatch
-imports are the ones it builds). The run inside the container reads it from this same
-checkout, mounted there at its own path.
+`//packages/dispatch:e2e_visual` is a `requires-docker` test (bazel/sh/defs.bzl): it runs in the
+sandbox, and its one image, the pinned Playwright copy of .github/ci-images.yaml's
+playwright-v1.64.1-noble row, is an input. MODULE.bazel pulls it by digest
+(`ci_playwright_v1_64_1_noble`), `//bazel/images:ci_playwright_v1_64_1_noble` loads it into the
+test's Docker before the run (bazel/tools/with-tools.sh), and the target hands
+e2e/visual-run.sh the loader's tag in LEGION_TEST_PLAYWRIGHT_IMAGE, since a digest would make
+that Docker pull, which it cannot. The script refuses a tag that does not end in the start of its
+own digest, the one a person's `--update-snapshots` runs, so a pass here is for the image a
+person takes a baseline in. The job sets up Bazel with `test-docker`, which starts that Docker and
+closes its network, and has no pull step and no Playwright install: the image carries all three
+engines at the Playwright version bun.lock pins.
 
-## Visual browsers
-
-No Playwright install and neither browser cache: the image the "Pull the pinned Playwright copy" step pulls carries all three
-engines at the Playwright version bun.lock pins, which is what makes its shots the ones
-a person's `--update-snapshots` takes.
-
-## Visual image
-
-The copy in ghcr.io/cybermonklabs/legion/ci (.github/ci-images.yaml), named by the one
-digest packages/dispatch/e2e/visual-run.sh runs, pulled here so the run of the "Browser-test dispatch dashboard against its baselines" step does not
-pay for it inside the browser step's own budget. A failed pull is a fault of this
-repository's own package, so it fails here and says so.
+The rest of what the run reads is declared too. The target's `before` builds contracts' dist/ in
+its copy and its overlay holds the API documents (packages/dispatch/BUILD.bazel's
+`_HOST_BROWSER_BEFORE` and `API_GENERATED`, as every host browser target's;
+[why](#why-every-job-that-runs-the-suite-builds-contracts-first)), the baselines under
+`e2e/__screenshots__` are in its data, and the container reads all of it from that copy,
+mounted at its own path with the declared install's store beside it (visual-run.sh's head says
+how). So the job has no install, API-types or contracts step either, and a result that comes
+from the cache is one for these inputs.
 
 ## Visual Postgres
 
-THE STACK'S POSTGRES IMAGE, PULLED HERE FOR THE SAME REASON. e2e/harness-pool.ts's
-startStack starts the stack's PostgreSQL with a `docker run` of DISPATCH_E2E_PG_IMAGE, the
-digest the browser step exports (.github/scripts/dispatch-browser-visual-suite.sh), and a pull the runner had not made yet counts
-inside that step's 4 minutes. On #4129 (run 44215262087, job 134503540243) the step
-spent 120 s before the stack's first output, where five green visual jobs (134499880849,
-134479592234, 134451447710, 134451520100, 134547177192) spent 7 to 15 s, and the step ran
-past its budget at 250 s. Its log does not time the pull apart from the rest of that
-start, so the 120 s is the bound this pull is given, not a measure of the pull alone. The
-digest is written twice, here and in the browser step's script, and the two must stay the same:
-a pull of another digest here leaves the browser step to pull its own inside its budget again.
+The stack's Postgres starts from the PostgreSQL 18 tree the target declares (the
+`postgresql_server` tool, with pgvector and pg_textsearch), which
+.github/scripts/dispatch-browser-visual-suite.sh hands the harness as DISPATCH_E2E_PG_BIN, as the
+verified GitHub and two-process witness targets do. The job therefore pulls no Postgres image.
+Before the target ran in the sandbox, the job pulled the image its `docker run` started, for this
+reason: a pull the runner had not made yet counted inside the browser step's 4 minutes. On #4129
+(run 44215262087, job 134503540243) the step spent 120 s before the stack's first output, where
+five green visual jobs (134499880849, 134479592234, 134451447710, 134451520100, 134547177192)
+spent 7 to 15 s, and the step ran past its budget at 250 s.
 
 ## Visual writes
 
@@ -1915,20 +1918,14 @@ wrote, whatever any other row draws, and stops the write before any other row ca
 
 Always, not on failure alone: a reader of a green run wants the report too, and a run
 that wrote a baseline no tree holds yet - a route this layer gained - leaves it here,
-which is how that file reaches the pull request from a machine with no container. It
-holds the run's results under test-results.
-
-## Visual archive layout
-
-The last pattern matches no file in THIS job and is not dead: it is what fixes the
-archive's layout. This job runs one stack, and for one stack e2e/harness-pool.ts
-leaves `logDir` unset, so the harness writes to stderr and no `worker-*/log/*.log`
-is ever created. upload-artifact takes the archive root from the least common
-ancestor of its patterns' search paths, so this `${{ runner.temp }}` pattern is what
-keeps that root at the runner's work directory and the repository path inside the
-archive. That path is the one e2e/visual-run.sh prints on a failed run, and the one
-its header sends a reader to who takes a baseline from this artifact.
-Delete it as unused and `test-results` moves to the top of the archive, off that path.
+which is how that file reaches the pull request from a machine with no container. The upload
+is the target's undeclared outputs, the `test.outputs` directory under `bazel-testlogs`, as the
+two-process witness job's: it holds the run's results under `test-results/` (Playwright's
+`--output`, e2e/test-results/e2e_visual in the target's copy, which
+.github/scripts/dispatch-browser-visual-suite.sh copies out), each baseline the run wrote under
+`__screenshots__/` at its path below e2e/__screenshots__, and any stack logs under `logs/`. A
+result that comes from the cache ran no row here. A `test-x86_64` leg of ci.yaml keeps the same
+directory in its bazel-bep artifact.
 
 ## Report merge
 

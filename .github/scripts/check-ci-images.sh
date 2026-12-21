@@ -488,7 +488,6 @@ REACH = (
     "packages/envoy/internal/tests3/seaweedfs.go",
     "packages/envoy/internal/eventstoreimage/main.go",
     "packages/envoy-client/test/nats-server.ts",
-    ".github/scripts/dispatch-browser-visual-suite.sh",
     ".github/scripts/dispatch-e2e-prepare.sh",
     "packages/dispatch/e2e/visual-run.sh",
     "packages/pi-legion/scripts/skill-scenarios/rig.sh",
