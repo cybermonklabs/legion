@@ -269,7 +269,10 @@ filegroup(
 
 filegroup(
     name = "wss_test_support",
-    srcs = _PACKAGE + ["//packages/pi-shared:srcs", "//packages/pi-shared:test_support"],
+    srcs = _PACKAGE + [
+        "//packages/pi-shared:srcs",
+        "//packages/pi-shared:test_support",
+    ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
