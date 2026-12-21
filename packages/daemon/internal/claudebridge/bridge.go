@@ -912,7 +912,10 @@ func (b *bridge) assistant(message json.RawMessage, subagent bool) {
 
 // echoed answers with nil the delivery whose native UUID an echo carries or a result takes
 // (resultLine.takes). Identity survives hook text rewrites; the seed and daemon prompts are not
-// deliveries.
+// deliveries. A delivery taken is written to the shim as the card Oh My Pi writes for an Envoy
+// card it takes (takenCard), in the place Claude Code took it: inside the turn whose step it is,
+// before that turn's end. The daemon reads the card's event id as the take of the task it
+// published, as it reads Oh My Pi's.
 func (b *bridge) echoed(uuid string) {
 	if uuid != "" && uuid == b.native.uuid {
 		b.native.started, b.native.taken = true, true
@@ -921,9 +924,19 @@ func (b *bridge) echoed(uuid string) {
 		if uuid != "" && d.uuid == uuid {
 			d.respond(nil)
 			b.taking = slices.Delete(b.taking, i, i+1)
+			b.emitRaw(takenCard(d.id))
 			return
 		}
 	}
+}
+
+// takenCard is the message_end Oh My Pi writes for an Envoy card its session took (pi-envoy's
+// handCard): a custom message of type envoy-message whose details name the Envoy message by
+// event_id, which is the delivery's id as claude-envoy writes it to the inbox
+// (packages/claude-envoy's createInboxNotifier). It carries no text of the card.
+func takenCard(eventID string) map[string]any {
+	return map[string]any{"type": "message_end", "message": map[string]any{
+		"role": "custom", "customType": "envoy-message", "details": map[string]string{"event_id": eventID}}}
 }
 
 // answerAll answers each of deliveries with err.

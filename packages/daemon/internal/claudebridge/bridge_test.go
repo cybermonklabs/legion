@@ -912,11 +912,13 @@ func (r *rig) nextWithSummaries() map[string]any {
 	}
 }
 
-// next is nextWithSummaries without the pane summaries: the cases that read next are about turns.
+// next is nextWithSummaries without the pane summaries and without the card a taken delivery is
+// written as (cardFrame): the cases that read next are about turns, and where a card lands in
+// them is TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt's to read.
 func (r *rig) next() map[string]any {
 	r.t.Helper()
 	for {
-		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" {
+		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" && !cardFrame(frame) {
 			return frame
 		}
 	}
@@ -928,6 +930,13 @@ func answerFrame(frame map[string]any) bool {
 	message, _ := frame["message"].(map[string]any)
 	_, named := message["model"]
 	return frame["type"] == "message_end" && named
+}
+
+// cardFrame is whether frame is the message_end the bridge writes for a delivery Claude Code took
+// (takenCard): a custom envoy-message naming the delivery's event id.
+func cardFrame(frame map[string]any) bool {
+	message, _ := frame["message"].(map[string]any)
+	return frame["type"] == "message_end" && message["role"] == "custom" && message["customType"] == "envoy-message"
 }
 
 // namesAModel is whether frame only names a model, which says nothing about a turn. It is the name
@@ -952,14 +961,14 @@ func (r *rig) expect(typ string, want map[string]any) map[string]any {
 }
 
 // quiet holds that the bridge writes no frame within a short while, but a frame that only names a
-// model (namesAModel).
+// model (namesAModel) or a taken delivery's card (cardFrame).
 func (r *rig) quiet() {
 	r.t.Helper()
 	deadline := time.After(300 * time.Millisecond)
 	for {
 		select {
 		case frame := <-r.frames:
-			if !namesAModel(frame) {
+			if !namesAModel(frame) && !cardFrame(frame) {
 				r.t.Fatalf("got %v, want no frame", frame)
 			}
 		case <-deadline:
@@ -1550,6 +1559,81 @@ func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
 	if !strings.Contains(r.recorded(), `"text":"say the CI is green"`) {
 		t.Errorf("the delivery was no user message: %s", r.recorded())
 	}
+}
+
+// turnFrames is the frames the bridge writes from here to the next agent_end, that end
+// included, as their types, a taken delivery's card (cardFrame) as "card <event id>", leaving out
+// what says nothing of the turn: a model's name (namesAModel) and a pane summary.
+func (r *rig) turnFrames() []string {
+	r.t.Helper()
+	var frames []string
+	for {
+		frame := r.nextWithSummaries()
+		switch {
+		case frame["type"] == "tool_execution_start":
+			continue
+		case cardFrame(frame):
+			message, _ := frame["message"].(map[string]any)
+			details, _ := message["details"].(map[string]any)
+			frames = append(frames, fmt.Sprintf("card %v", details["event_id"]))
+		default:
+			frames = append(frames, fmt.Sprint(frame["type"]))
+		}
+		if frame["type"] == "agent_end" {
+			return frames
+		}
+	}
+}
+
+// Each delivery Claude Code takes is written to the shim as Oh My Pi writes an Envoy card its
+// session took, naming the delivery's event id (claude-envoy writes the Envoy message's event id
+// as the inbox id), in the turn that took it: one that starts a turn after that turn's start, one
+// queued in a turn as that turn's next step before its end, and one that arrives in a turn
+// Claude Code started by itself, whose last step has passed, inside the next turn, which the
+// bridge starts for it. So the daemon places each take in the turn that reads the task.
+func TestATakenDeliveryIsItsCardInsideTheTurnThatTookIt(t *testing.T) {
+	t.Run("a delivery that starts a turn", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("0123456789abcdef0123456789abcdef", "say WAITING on the CI")
+		if got, want := r.turnFrames(), []string{"agent_start", "card 0123456789abcdef0123456789abcdef", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+		if answer := inbox.answer(); !answer.OK {
+			t.Fatalf("the inbox answered %+v, want the delivery taken", answer)
+		}
+	})
+	t.Run("deliveries queued as a turn's next steps", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		inbox := r.dialInbox()
+		inbox.deliver("first", "wait r1")
+		r.expect("agent_start", nil)
+		inbox.deliver("second", "say WAITING still")
+		r.logged("Envoy delivery second waits for the next step")
+		r.release("r1")
+		if got, want := r.turnFrames(), []string{"card first", "card second", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames = %q, want %q", got, want)
+		}
+	})
+	t.Run("a delivery after the last step of a turn Claude Code started", func(t *testing.T) {
+		r := newRig(t, "-p", "--resume", sessionID)
+		r.prompt("p1", backgroundTurn)
+		r.expect("agent_start", nil)
+		r.expect("agent_end", nil)
+		r.expect("prompt_result", map[string]any{"id": "p1", "agentInvoked": true})
+		r.expect("agent_start", nil)
+		inbox := r.dialInbox()
+		inbox.deliver("later", "say the CI is green")
+		r.logged("Envoy delivery later waits for the next step")
+		r.quiet()
+		r.open()
+		if got, want := r.turnFrames(), []string{"agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the turn Claude Code started = %q, want its end alone: the delivery is no step of it", got)
+		}
+		if got, want := r.turnFrames(), []string{"agent_start", "card later", "agent_end"}; !slices.Equal(got, want) {
+			t.Fatalf("frames of the next turn = %q, want %q", got, want)
+		}
+	})
 }
 
 // commandBlock and the three streams beside it are the four the command cases drive the bridge
