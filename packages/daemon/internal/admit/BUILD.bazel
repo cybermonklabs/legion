@@ -7,12 +7,14 @@ OPERATION_RACE_TESTS = [
     "TestConcurrentUnclassifiedLogsAreDeduplicated",
 ]
 
-# The test that asks the host's go command, in the checkout and with the runner's build cache,
-# where the compiler left the record package's types (testtypes.CompiledDependencies): the sandbox
-# mounts that cache read-only, so it runs in admit_go_list_test, outside the sandbox and with no
-# NATS, until it reads the declared go tool.
+# The tests that ask the host's go command, in the checkout and with the runner's build cache,
+# where the compiler left the record package's types (testtypes.CompiledDependencies, through
+# heldReasonsIn): the sandbox mounts that cache read-only, and neither the checkout nor the cache
+# is an input of admit_test's key, so they run in admit_go_list_test, outside the sandbox and
+# external, with no NATS, until they read the declared go tool.
 # keep
 GO_LIST_TESTS = [
+    "TestTheHeldReasonListIsWhatTheSourceDeclares",
     "TestTheMeasureAnswersEveryHeldReason",
 ]
 
@@ -235,11 +237,14 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":admit"],
-    # Its pool is the target's nats_jetstream service (testnats), not the job's NATS, which is
-    # core-only nats 2.15.1; its Postgres is still the job's (job_services), so it stays external.
-    # The row that runs the host's go in the checkout is admit_go_list_test's.
-    job_services = ["postgres"],
-    services = ["nats_jetstream"],
+    # Its pool is the target's nats_jetstream service (testnats), and its Postgres the target's
+    # postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no server a
+    # job runs and Bazel may reuse its result. The rows that run the host's go in the checkout
+    # (GO_LIST_TESTS) are admit_go_list_test's.
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/api",
@@ -296,7 +301,6 @@ go_test_part(
         anchored(OPERATION_RACE_TESTS),
     ],
     deadline = 900,
-    job_services = [],
     race = "on",
     services = [
         "nats_jetstream",

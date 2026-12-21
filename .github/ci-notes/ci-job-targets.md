@@ -30,7 +30,7 @@ The workflow has ten job definitions.
 The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
 The other jobs are `gate` (a pull request's alone: [the pull-request gate](#the-pull-request-gate)), `targets`, `pr-title`, `build` (a pull request's alone: [the pull-request selection](#the-pull-request-selection)), `private-names`, `daily-report` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`pr-title` holds the text check, the lint steps that decide a pull request ([lint that decides](ci-job-lint.md#lint-that-decides)) and the quality report; `targets` neither produces nor waits for any of them.
+`pr-title` holds the text check, the lint step that decides a pull request ([lint that decides](ci-job-lint.md#lint-that-decides)) and the quality report; `targets` neither produces nor waits for any of them.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
 The [test guide](../../docs/solutions/github/join-a-job-to-the-ci-router.md) gives the required declarations.
@@ -172,13 +172,15 @@ Class selection precedes partitioning, which changes where a test runs, never wh
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
 The selector estimates uncached time from `.github/ci/test-times.json`.
 A selected test without a row uses the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements; the selector names it in a notice.
-For packing, a test outside a known impacted set costs one cache check; an external test or a reached exclusive test costs its full estimate, and so does a reached test that reserves CPUs or memory (a `cpu:`, `resources:cpu:` or `resources:memory:` tag), since it holds what several ordinary tests would; other reached tests cost a quarter of their estimate for the runner's four CPUs.
+For packing, a test outside a known impacted set costs one cache check; an external test costs its full estimate; a reached test costs its estimate times the share of the runner it reserves: the larger of its CPUs out of the runner's four (one, or the value of a `cpu:` or `resources:cpu:` tag) and its memory out of the leg's memory budget (Bazel's default for its size, 20 to 800 MB, or the value of a `resources:memory:` tag), at most the whole runner, which an exclusive test holds.
+So a leg's expected work is never less than the CPU-seconds or the memory-seconds its tests reserve over what the runner has: a `cpu:4` test costs its whole estimate, a `cpu:2` test half of it, an untagged test a quarter.
+With no memory budget in `.bazelrc`, Bazel's own depends on the machine, and memory counts nothing.
 If a CI execution input changes a runtime Bazel-option or identity writer, the selector prices every selected test as reached: that change can alter cache keys beyond bazel-diff's answer.
 Comment-only changes to execution scripts do not trigger this pricing; a change to a runtime identity producer is treated conservatively.
 Where reach is unknown, execution rates measured for slow tests and browser shards are proxies for cacheable tests; the event is a proxy for the size of the change.
 A fresh or daily-pair run counts every test as uncached.
 The selector places a test whose uncached estimate exceeds its time budget first on a leg alone where possible.
-It then places exclusive work, other serial work (external or resource-tagged) and ordinary work, longest first within each group.
+It then places exclusive work, other serial work (external, or holding the whole runner) and the rest, longest first within each group.
 It keeps two reached, non-exclusive tests whose `resources:memory` tags together exceed the leg's memory budget on different legs where a leg without such a test exists, since Bazel would run them one after the other on one leg.
 It reads the budget as `bazel test --config=ci` does: `--local_resources=memory=<MB>` or `--local_resources memory=<MB>` (or `--local_ram_resources`) anywhere on a line of `.bazelrc` or a file it imports, with Bazel's order of plain lines before `ci` ones and `common`, `build`, then `test` lines within each.
 It refuses a line that names the memory resource in a form it cannot read, or a value that is no whole number of MB; with no such line the rule is off.
