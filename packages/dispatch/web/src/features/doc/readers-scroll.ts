@@ -50,19 +50,32 @@ function keyOf(event: Event): string | undefined {
   return event instanceof KeyboardEvent ? event.key : undefined;
 }
 
-/** Whether a scroll is the page's own: its box stands where the page's own place-keeping last
- *  left it - a keeper's correction, a placement, a put-back, or a landing correction's focus,
- *  which the Proof editor scrolls and the landing records after it - which only that record can
- *  answer (`thePageLeftItThere` and `thePageLeftIt`, `readers-place.ts`, which tells the table
- *  so when it loads). A held press whose box the page itself moves has not moved anybody. The
- *  browser's own scroll anchoring leaves no record: the landing correction reads it for itself
- *  before it asks the table (`scrolled()`, `refocus-when-settled.ts`), and the keepers, whose
- *  window it opens while a press is held, take the place afresh from where it left them. */
-let thePagesOwnScroll: (scroll: Event) => boolean = () => false;
+/** Whether the page's own place-keeping left `box` - the page itself where null - standing where
+ *  it stands now, down it and across it, with a record written after `mark`, a count of the
+ *  page's own scrolls: a keeper's correction, a placement, a put-back, or a landing correction's
+ *  focus, which the Proof editor scrolls and the landing records after it - which only that
+ *  record can answer (`thePageLeftItThereSince` and `thePageLeftIt`, `readers-place.ts`, which
+ *  tells the table so when it loads). A held press whose box the page itself moves has not moved
+ *  anybody; one that drags the box across the line the page left it on, or back to where the page
+ *  left it before the press went down, has. A box's scroll is told at the box, and the page's own
+ *  at the document, which is no element. The browser's own scroll anchoring leaves no record: the
+ *  landing correction reads it for itself before it asks the table (`scrolled()`,
+ *  `refocus-when-settled.ts`), and the keepers, whose window it opens while a press is held, take
+ *  the place afresh from where it left them. */
+let thePagesOwnScroll: (box: HTMLElement | null, mark: number) => boolean = () => false;
 
-/** Tells the table how to know the page's own scroll from a press's. */
-export function knowThePagesOwnScroll(test: (scroll: Event) => boolean): void {
+/** How many scrolls the page's own place-keeping has recorded so far (`thePagesOwnScrollCount`,
+ *  `readers-place.ts`). */
+let pageScrollsRecorded: () => number = () => 0;
+
+/** Tells the table how to know the page's own scroll from a press's, and how to count the page's
+ *  own scrolls, which a press takes its mark from (`pressed`). */
+export function knowThePagesOwnScroll(
+  test: (box: HTMLElement | null, mark: number) => boolean,
+  count: () => number
+): void {
   thePagesOwnScroll = test;
+  pageScrollsRecorded = count;
 }
 
 /** Whether a pointer is held down on the page: from its `pointerdown` to its `pointerup` or
@@ -70,25 +83,51 @@ export function knowThePagesOwnScroll(test: (scroll: Event) => boolean): void {
  *  press is an input whose effect is unknown at its start, and a scroll while it is held is the
  *  first sign that it has moved the reader. */
 let aPressIsHeld = false;
+/** The count of the page's own scrolls the held press went down at: only a record written after
+ *  it says the page moved a box while the press is held. */
+let pressBeganAt = 0;
+/** The count of the page's own scrolls at the last scroll event the page heard while a watch
+ *  followed the press, which is the mark a press takes (`pressed`). A browser fires a scroll's
+ *  event at its next rendering step, with the events of every other scroll written before that
+ *  step. So a record written before the step of the last scroll event heard has had its event,
+ *  and one written since - a keeper's from an observer's callback, a landing correction's from
+ *  its animation frame - has its event still to come, which a press can go down before: a mark
+ *  taken from the count at the `pointerdown` would read that event as the press's movement. */
+let pageScrollsAtTheLastScroll = 0;
 let watchesFollowingThePress = 0;
+
+function heardAScroll(): void {
+  pageScrollsAtTheLastScroll = pageScrollsRecorded();
+}
 
 function pressed(): void {
   aPressIsHeld = true;
+  pressBeganAt = pageScrollsAtTheLastScroll;
 }
 
 function letGo(): void {
   aPressIsHeld = false;
 }
 
+/** The count of the page's own scrolls the press held now went down at (`pressBeganAt`), or
+ *  `undefined` while no press is held. A watch that reads a box's scroll for itself before it
+ *  asks the table counts a record of the page's by it as the table does (`scrolled()`,
+ *  `refocus-when-settled.ts`). */
+export function theHeldPressMark(): number | undefined {
+  return aPressIsHeld ? pressBeganAt : undefined;
+}
+
 /** Follows the reader's presses for as long as the watch that calls it stands, and returns the
  *  dispose: what the table reads a scroll by (`THE_READERS_INPUTS`). `capture`, so a press is
- *  heard wherever on the page it lands; `passive`, because this moves nothing. */
+ *  heard wherever on the page it lands, and so is every box's scroll, which does not bubble;
+ *  `passive`, because this moves nothing. */
 export function followThePress(): () => void {
   watchesFollowingThePress += 1;
   if (watchesFollowingThePress === 1) {
     window.addEventListener("pointerdown", pressed, { capture: true, passive: true });
     window.addEventListener("pointerup", letGo, { capture: true, passive: true });
     window.addEventListener("pointercancel", letGo, { capture: true, passive: true });
+    window.addEventListener("scroll", heardAScroll, { capture: true, passive: true });
   }
   let following = true;
   return () => {
@@ -103,6 +142,7 @@ export function followThePress(): () => void {
     window.removeEventListener("pointerdown", pressed, true);
     window.removeEventListener("pointerup", letGo, true);
     window.removeEventListener("pointercancel", letGo, true);
+    window.removeEventListener("scroll", heardAScroll, true);
     aPressIsHeld = false;
   };
 }
@@ -140,7 +180,7 @@ const INPUTS_SPACE_PRESSES: Record<string, true> = {
  * with a `touchstart` in place of the key read 1,250 where it expects 1,582. So a
  * press waits for its first movement. A finger's is its first `touchmove`, a drag; a mouse's or
  * a pen's is a scroll while it is held down, a drag on the scroll bar or a selection dragged past
- * the box's edge (`followThePress`), and not a scroll the page made itself while it was held
+ * the box's edge (`followThePress`), and not a scroll the page made itself since it went down
  * (`thePagesOwnScroll`). A landing correction with a document of its own asks this of a scroll
  * only once that scroll is none of its own readings - its correction, a keeper's write, the
  * browser's scroll anchoring (`scrolled()`, `refocus-when-settled.ts`). What a press does to
@@ -227,7 +267,9 @@ const THE_READERS_INPUTS: readonly ReadersInput[] = [
     does: "moves the reader",
     heard: "scroll",
     input: "a scroll while a press is held: a drag on the scroll bar, a selection dragged on",
-    is: (event) => aPressIsHeld && !thePagesOwnScroll(event),
+    is: (event) =>
+      aPressIsHeld &&
+      !thePagesOwnScroll(event.target instanceof HTMLElement ? event.target : null, pressBeganAt),
   },
   {
     does: "unknown until it moves",

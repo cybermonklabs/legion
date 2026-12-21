@@ -158,8 +158,9 @@ interface PageLeft {
   readonly top: number;
 }
 
-/** How far across `scroller` - the page itself where null - stands. */
-function acrossTheBox(scroller: HTMLElement | null): number {
+/** How far across `scroller` - the page itself where null - stands: the other half of where a
+ *  box stands, beside how far down it the reader is (`whereTheReaderIs`). */
+export function acrossTheBox(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollX : scroller.scrollLeft;
 }
 
@@ -174,11 +175,11 @@ export function resetWhereThePageLeftIt(): void {
 }
 
 /** Whether the page's own place-keeping is what left `scroller` - the page itself where null -
- *  standing where it stands now. A box the page moved and somebody else then moved stands
- *  somewhere else, and reads false. */
+ *  standing where it stands now, down it and across it, by any record it has written: each is
+ *  counted after 0 (`pageScrollsRecorded`). A box the page moved and somebody else then moved
+ *  stands somewhere else, and reads false. */
 export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
-  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
-  return left !== undefined && left.top === whereTheReaderIs(scroller);
+  return thePageLeftItThereSince(scroller, 0);
 }
 
 /** How many scrolls the page's own place-keeping has recorded so far: a mark a reader of the
@@ -236,11 +237,9 @@ export function changeTheBoxRange(scroller: HTMLElement, change: () => void): vo
 }
 
 // The table of the reader's inputs reads a scroll while a press is held as the press's first
-// movement, and this record is what says which scrolls the page made itself: a box's scroll is
-// told at the box, the page's own at the document.
-knowThePagesOwnScroll((scroll) =>
-  thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
-);
+// movement, and this record is what says which scrolls the page made itself since the press
+// began, down the box and across it.
+knowThePagesOwnScroll(thePageLeftItThereSince, thePagesOwnScrollCount);
 
 /** Records that the page's own place-keeping has just left `scroller` - the page itself where
  *  null - standing where it stands now. The one place either record is written: every call
@@ -271,11 +270,11 @@ export function thePageLeftIt(scroller: HTMLElement | null): void {
  *  and every landing correction watching the same column reads it as such rather than as the
  *  reader taking the column over (`refocus-when-settled.ts`). It can also move the box `across`
  *  pixels, where a landing brings a control the box's side cuts into view (`focus-place.ts`'s
- *  `scrollAcross`). A move across moves no place a watch of the reader's place reads - a
- *  reader's place is how far down the box they are (`thePageLeftItThere`) - but the record keeps
- *  where it left the box across too, so a watch of a held control's sight tells the page's
- *  sideways move from the reader's (`thePageLeftItThereSince`), and the scroll it makes is told
- *  as the page's own like any other here. */
+ *  `scrollAcross`). A move across moves no place a keeper holds - a reader's place is how far
+ *  down the box they are (`whereTheReaderIs`) - but the record keeps where it left the box across
+ *  too, so every watch that reads the record tells the page's sideways move from the reader's
+ *  (`thePageLeftItThere`, `thePageLeftItThereSince`), and the scroll it makes is told as the
+ *  page's own like any other here. */
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
     return;

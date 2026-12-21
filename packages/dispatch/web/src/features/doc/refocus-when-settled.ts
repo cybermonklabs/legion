@@ -1,13 +1,20 @@
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
+  acrossTheBox,
   scrollportTop,
   thePageLeftIt,
   thePageLeftItThere,
+  thePageLeftItThereSince,
   thePageWillScroll,
   whatScrolls,
   whereTheReaderIs,
 } from "./readers-place";
-import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-scroll";
+import {
+  followThePress,
+  movesTheReader,
+  THE_READERS_EVENTS,
+  theHeldPressMark,
+} from "./readers-scroll";
 
 /** How long a correction is made at all. A drawing that never settles - a card that re-measures
  *  itself forever - must not leave the listeners armed for the life of the page. It is tens of
@@ -147,7 +154,10 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * before the table is asked, so this watch's own correction, a keeper's write and the browser's
  * scroll anchoring stay what they are while a mouse button or a finger rests on the page, and
  * only a scroll none of them made is the press's own movement - a drag on the scroll bar, which
- * ends this at once. Each correction's own scroll is recorded as the page's own, where the
+ * ends this at once. While the press is held, a write of the page's counts as the table counts it:
+ * only one recorded since the press went down, down the box and across it, so a press that drags
+ * the box back to where the page once left it, or across the line the page left it on, ends this
+ * as any other drag does. Each correction's own scroll is recorded as the page's own, where the
  * keepers read it too (`thePageLeftIt`): the editor's focus scrolls the box through no call of
  * `readers-place.ts`, and read as the press's movement, a press held across a correction ended
  * this at that correction and opened the keepers' window on it, which took whatever grew
@@ -188,17 +198,18 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     if (drawn === undefined) return 0;
     return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
-  /** Where a scroll this watch owns left that box and the line the document stood on when it
-   *  did, so a scroll it does not own is told from one it does, and the timer that stands
-   *  while the movement one started is still arriving. */
+  /** Where a scroll this watch owns left that box, down it and across it, and the line the
+   *  document stood on when it did, so a scroll it does not own is told from one it does, and
+   *  the timer that stands while the movement one started is still arriving. */
   let left = whereTheReaderIs(carryingBox());
+  let leftAcross = acrossTheBox(carryingBox());
   let stood = whereTheDocumentStands();
   let correcting: number | undefined;
-  /** Reads the box as standing where this watch's own doing left it: `at` is the offset it
-   *  stands at, and the line the document stands on now is the line the next scroll is read
-   *  against. */
-  const remember = (at: number) => {
-    left = at;
+  /** Reads `box` as standing where this watch's own doing left it, and the line the document
+   *  stands on now as the line the next scroll is read against. */
+  const remember = (box: HTMLElement | null) => {
+    left = whereTheReaderIs(box);
+    leftAcross = acrossTheBox(box);
     stood = whereTheDocumentStands();
   };
   /** The selection the page itself made, which ends nothing however often it is reported: the
@@ -250,45 +261,53 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     stop();
   };
   /** A scroll this watch owns has just been made - its own correction, or the page's own
-   *  place-keeping - and `at` is where that left the box, where it is already read. Where it
-   *  leaves the box is where the box is meant to stand, and every position it reports on the
-   *  way there is the same scroll's (`CORRECTION_SCROLL_MS`). Nothing to record with no box. */
-  const corrected = (at?: number) => {
+   *  place-keeping - and left `box` where it stands now. Where it leaves the box is where the
+   *  box is meant to stand, and every position it reports on the way there is the same scroll's
+   *  (`CORRECTION_SCROLL_MS`). Nothing to record with no box. */
+  const corrected = (box: HTMLElement | null) => {
     if (drawn === undefined) return;
-    remember(at ?? whereTheReaderIs(carryingBox()));
+    remember(box);
     window.clearTimeout(correcting);
     correcting = window.setTimeout(() => {
       correcting = undefined;
-      remember(whereTheReaderIs(carryingBox()));
+      remember(carryingBox());
     }, CORRECTION_SCROLL_MS);
   };
   const scrolled = (event: Event) => {
     const box = carryingBox();
     const at = whereTheReaderIs(box);
-    // The box stands where this watch's last scroll left it: this is that scroll's own event,
-    // or some other box's, which moved the document by nothing.
-    if (at === left) return;
+    const across = acrossTheBox(box);
+    const pressedAt = theHeldPressMark();
+    // The box stands where this watch last read it, down it and across it: this is the event of
+    // a scroll it has already read, or some other box's, which moved the document by nothing.
+    // While a press is held only the table's rule answers, below: where this watch last read the
+    // box says where it stood, and not that the page put it there since the press went down.
+    if (pressedAt === undefined && at === left && across === leftAcross) return;
     // The page's own place-keeping put it there - the document's keeper (`keepTheReadersPlace`,
-    // through `moveTheScroll`), or another scroll the page made through `readers-place.ts`,
-    // each of which records where it left the box (`thePageLeftItThere`). That is the page
-    // moving what it draws, not the reader moving themselves, and the growth it answers is one
-    // that moves this watch's target as well, so it goes on watching from where the page left
-    // the box.
-    if (thePageLeftItThere(box)) {
-      corrected(at);
+    // through `moveTheScroll`), this watch's own correction, or another scroll the page made
+    // through `readers-place.ts`, each of which records where it left the box, down it and
+    // across it. That is the page moving what it draws, not the reader moving themselves, and
+    // the growth it answers is one that moves this watch's target as well, so it goes on
+    // watching from where the page left the box. While a press is held, only a record written
+    // since it went down counts, as the table counts it (`theHeldPressMark`): an older one says
+    // where the page once left the box, and a press that drags the box back there has moved.
+    if (
+      pressedAt === undefined ? thePageLeftItThere(box) : thePageLeftItThereSince(box, pressedAt)
+    ) {
+      corrected(box);
       return;
     }
     // The page re-laid itself under the reader: what stands above the document grew, and the
-    // browser's own scroll anchoring moved the box by exactly that growth, so the document is
-    // on the line of the box it was already on and nothing moved on the reader's screen. That
-    // is the page moving what it draws, as much as a keeper's correction is, and the growth it
-    // answers is one that moves this watch's target too - the version view's own heading and
-    // chrome land above the document while the diagrams below are still drawing
-    // (`e2e/mermaid.e2e.ts`, "a past version's highlighted mark lands on its block once a
-    // diagram above it draws"). A reader who moves the page moves what it draws with it, so no
-    // move of theirs is excused here.
-    if (Math.abs(whereTheDocumentStands() - stood) < STILL_PX) {
-      remember(at);
+    // browser's own scroll anchoring moved the box down by exactly that growth, so the document
+    // is on the line of the box it was already on, the box stands where it stood across, and
+    // nothing moved on the reader's screen. That is the page moving what it draws, as much as a
+    // keeper's correction is, and the growth it answers is one that moves this watch's target
+    // too - the version view's own heading and chrome land above the document while the
+    // diagrams below are still drawing (`e2e/mermaid.e2e.ts`, "a past version's highlighted mark
+    // lands on its block once a diagram above it draws"). A reader who moves the page moves what
+    // it draws with it, so no move of theirs is excused here.
+    if (across === leftAcross && Math.abs(whereTheDocumentStands() - stood) < STILL_PX) {
+      remember(box);
       return;
     }
     // A scroll none of those made, while a press is held: the press's first movement, a drag on
@@ -307,7 +326,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     // either as that would leave the growth uncorrected, which is the whole of what this
     // module is.
     if (correcting !== undefined || frame !== undefined) {
-      remember(at);
+      remember(box);
       return;
     }
     stop();
@@ -338,15 +357,20 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       if (done) return;
       const box = carryingBox();
       const from = whereTheReaderIs(box);
+      const fromAcross = acrossTheBox(box);
       const selectedBefore = selectionNow();
       if (drawn !== undefined) thePageWillScroll(box);
       refocus();
-      const at = whereTheReaderIs(box);
       // The editor's own focus scroll (`focusBlock`, `focusMark`) moves the box through no call
       // of `readers-place.ts`, so where it left the box is recorded there as the page's own:
       // the table of the reader's inputs reads the scroll by that record, and read as a held
       // press's movement it opened the keepers' window on this very correction.
-      if (drawn !== undefined && at !== from) thePageLeftIt(box);
+      if (
+        drawn !== undefined &&
+        (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
+      ) {
+        thePageLeftIt(box);
+      }
       // A correction is the page as much as the caller's own focus was, and where its `refocus`
       // sets the selection - a focus that puts the caret on its target - a browser reports that
       // a task later just as it reports the caller's, so the selection it leaves is the page's
@@ -355,7 +379,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       // taking it as the page's would let that report end nothing.
       const selectedAfter = selectionNow();
       if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
-      corrected(at);
+      corrected(box);
     });
   };
   // `capture`, so an input is read before the page answers it: the registry's own listener
@@ -381,7 +405,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   // The caller focused its target in the turn that called this (`focusInEditor`,
   // `scrollBlockToTop`), so that scroll is this watch's own as much as a correction is: its
   // event arrives after the listener above is armed.
-  corrected();
+  corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
     let height = drawn.getBoundingClientRect().height;
