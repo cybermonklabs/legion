@@ -31,9 +31,7 @@ import (
 // options (overrides.editSandboxOptions), or that changes the type of its probe (overrides.probe),
 // fails this package's tests, not the live proof the next time a kind cluster runs it.
 
-// gatewayClassKindRepository is the repository every issue of the proof is on: public, so the
-// pods' workspace-init and the repository cache clone it without GitHub asking for the
-// placeholder provisioning token, and small. Its default branch is gatewayClassKindDefaultBranch.
+// Use a public repository so the provision does not require a real GitHub App token.
 var gatewayClassKindRepository = ghrepo.MustParse("octocat/Hello-World")
 
 const gatewayClassKindDefaultBranch = "master"
@@ -124,7 +122,6 @@ func writeGatewayClassKindConfig(t *testing.T, dir string, f gatewayClassKindFil
 			"resources": map[string]any{
 				"issue": reservation, "controller": reservation,
 			},
-			"repository_cache": map[string]any{"volume": "1Gi", "resources": reservation},
 			// The pods run as the broker's worker account and trust the run's CA (kindBroker); the
 			// controller's pod, which names no account of its own, runs as that account too.
 			"pod":           f.broker.trustedBy(map[string]any{"env": map[string]string{}}),
@@ -225,7 +222,7 @@ func TestGatewayClassKindProofsLegionYAMLLoadsAsADaemonLaunchedControllerOnKuber
 	if token, err := os.ReadFile(cfg.OperatorTokenFile); err != nil || strings.TrimSpace(string(token)) != testOperatorToken {
 		t.Errorf("the operator token file holds %q (%v), want the harness's own", token, err)
 	}
-	for kind, reservation := range map[string]config.Reservation{"issue": k.Resources.Issue, "controller": k.Resources.Controller, "repository cache": k.RepositoryCache.Resources} {
+	for kind, reservation := range map[string]config.Reservation{"issue": k.Resources.Issue, "controller": k.Resources.Controller} {
 		for _, request := range []struct {
 			name      corev1.ResourceName
 			got, want string

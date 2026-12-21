@@ -59,10 +59,10 @@ type shortTimeoutRunner struct {
 func (r *shortTimeoutRunner) Timeout() time.Duration { return r.run.Timeout() }
 
 func (r *shortTimeoutRunner) Run(ctx context.Context, command Command) (Result, error) {
-	if command.Argv[0] == "git" && slices.Contains(command.Argv, "fetch") && slices.Contains(command.Argv, "https://github.com/acme/widgets") {
+	if command.Argv[0] == "git" && slices.Contains(command.Argv, "fetch") && slices.Contains(command.Argv, "origin") {
 		rewritten := append([]string(nil), command.Argv...)
 		for i, arg := range rewritten {
-			if arg == "https://github.com/acme/widgets" {
+			if arg == "origin" {
 				rewritten[i] = r.remote
 			}
 		}
@@ -83,11 +83,10 @@ func TestFetchKillsGitsWholeProcessTreeWhenItsTimeoutFires(t *testing.T) {
 	run := newLocalRunner(t)
 	server := hangingServer(t)
 	trustHangingServerCA(t, server)
-	req := fetchRequest(t)
 	timeout := 3 * time.Second
 
 	start := time.Now()
-	err := Fetch(context.Background(), &shortTimeoutRunner{remote: server.URL + "/widgets.git", timeout: timeout, run: run}, req)
+	_, err := transferIssueRefs(t, t.Context(), &shortTimeoutRunner{remote: server.URL + "/widgets.git", timeout: timeout, run: run}, staticToken(testInstallationToken), newTestClock(), func(string) {})
 	elapsed := time.Since(start)
 
 	if err == nil {

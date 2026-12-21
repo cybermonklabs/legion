@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -19,10 +18,8 @@ import (
 // The pod's own paths. The issue's disk is the pod's own generic ephemeral volume, created with the
 // pod and deleted with it; it is mounted whole at TreeRoot in workspace-init and the pod's one
 // launcher container, and no session is on it — every session is a row in the session database the
-// deployment names (Options.SessionStore). Workspace-init fills the clone directly on that volume
-// from the repository cache and GitHub. An ephemeral issue volume is created with its pod and
-// deleted with it (INFRA-80); a kept volume (runtime.kubernetes.sandbox.microvm.keep_volume) is
-// carried to the issue's next pod as the last pod left it.
+// deployment names (Options.SessionStore). An issue volume that is kept
+// (runtime.kubernetes.sandbox.microvm.keep_volume) is carried to the next pod.
 // LauncherDir, LauncherPrivateDir, StateDir, GHConfigDir and AgentSecretsKeyDir are where a
 // launcher role's process finds its own launcher token projection, memory-backed private directory
 // (where its launcher writes each generation's boot token and launch credentials), state directory,
@@ -45,8 +42,7 @@ import (
 // the directory of its parent's or else its source's owner, which it reads from GitHub with
 // GH_CONFIG_DIR's token. The kubelet rewrites a whole-volume
 // Secret projection in place when the Secret changes, and a bind of it sees the rewrite, so the
-// refresher's Secret update is what the next gh runs with. CacheRoot is where a repository cache's
-// pod mounts its own volume. The
+// refresher's Secret update is what the next gh runs with. The
 // issue's scratch is `/legion/scratch` (scratchRoot) on its volume, and the roles of the issue
 // share it: one temporary directory, one cache home, one data home and one bun install cache,
 // `/legion/scratch/{tmp,cache,data,bun/install/cache}`, every role told the same four
@@ -62,7 +58,6 @@ const (
 	// mounts any more: its one reader is `legion sessions import --tree-volume`, the copy of such
 	// a deployment's session files into the session table (SessionOnVolume).
 	SessionsSubPath    = "sessions"
-	CacheRoot          = "/legion/cache"
 	LauncherDir        = launcher.FixedRoot + "/" + launcher.RoleLauncherDir
 	LauncherPrivateDir = launcher.FixedRoot + "/" + launcher.RolePrivateDir
 	LauncherTokenFile  = launcher.LauncherTokenFile
@@ -285,14 +280,10 @@ func pathSpellings(p string) []string {
 	return spellings
 }
 
-// The keys of a claim's Secret that the runtime fills itself: the boot token and the provisioning
-// token for every claim, the Dispatch bearer when Dispatch is configured, and, in an issue pod's
-// provisioning Secret and its repository cache's Secret, the cache's bearer token.
 const (
 	bootTokenKey      = "LEGION_BOOT_TOKEN"
 	provisionTokenKey = "LEGION_PROVISION_TOKEN"
 	dispatchTokenKey  = "DISPATCH_TOKEN"
-	cacheTokenKey     = "LEGION_REPOSITORY_CACHE_TOKEN"
 )
 
 // envoyTokenKey is the launch secret that carries the daemon's Envoy bearer to every launch
@@ -439,39 +430,19 @@ const secretsReleasedAnnotation = "legion.dev/secrets-released"
 // sandbox_controller.go:1641), which is IssueClaimName.
 const issueVolume = "issue"
 
-// A repository cache's identity and parts. labelCache marks every object of a cache — its Sandbox,
-// pod template, pod and Secret — with the one value cacheMarker, for listing and passing over;
-// it names no repository, which a label value cannot hold (`/`) and a DNS-safe form of it cannot
-// be read back from. The repository is the annotation annotationCacheRepo alone, exactly as GitHub
-// names it, on the Sandbox, its pod template and its Secret (cacheRepository). The sweep marks a
-// cache whose repository left the cache set (Options.CacheRepositories) with
-// annotationCacheUnusedAt. cacheVolume is a cache Sandbox's one claim template and cacheContainer
-// its pod's one container.
-//
-// annotationCacheOldUnusedAt is the annotation the sweep of a release before INFRA-4401 marked such
-// a cache with. The sweep reads it because INFRA-4401's A4 requires its first pass to take it off
-// every cache the sweep judges (sweepOldMarkedCache): a cache in the set loses it with the new one,
-// and one outside the set keeps the time of its first mark, the earlier of its marks that parse as
-// a time, retired at that pass when that mark is one retention old or more and otherwise marked
-// with that time under annotationCacheUnusedAt in the patch that removes it, so it retires one
-// retention after its first mark (one none of whose marks parses is marked with the time of that
-// pass instead). A cache the sweep cannot judge keeps it, and the next boot's census refuses that
-// cache by name, so once that first pass has run no cache a daemon boots beside carries it. The
-// literal goes in dispatch://INFRA-3532's pull request, once A4's first pass has run on every
-// daemon, with sweepOldMarkedCache, the one `if` of sweepCache that calls it, and its key in
-// markUnused's patch: that pass, which reads it, is why A8 keeps it until then.
-const (
-	labelCache                 = "legion.dev/cache"
-	cacheMarker                = "true"
-	annotationCacheRepo        = "legion.dev/cache-repo"
-	annotationCacheUnusedAt    = "legion.dev/cache-unused-at"
-	annotationCacheOldUnusedAt = "legion.dev/cache-unmapped-at"
-	cacheVolume                = "cache"
-	cacheContainer             = "cache"
-)
+// The boot census must still see project Sandboxes with no recognized workload labels
+// so it can refuse old layouts. Exclude only the former resources the operator owns now.
+const retiredSandboxLabel = "legion.dev/cache"
 
-// maxNameLength is a DNS-1123 label's length: a Sandbox name is also its pod's and, were one
-// asked for, its Service's.
+func projectWorkloadSelector(project string) string {
+	return labelProject + "=" + project + ",!" + retiredSandboxLabel
+}
+
+func retiredSandbox(labels map[string]string) bool {
+	_, retired := labels[retiredSandboxLabel]
+	return retired
+}
+
 const maxNameLength = 63
 
 // SandboxName is the Sandbox and pod name for an issue, or for the project controller. Every claim
@@ -514,24 +485,6 @@ func issueSandboxName(project, issue string) (string, error) {
 	}
 	return SandboxName(token), nil
 }
-
-// CacheSandboxName is the Sandbox and pod name of repo's cache in project: a DNS label derived from
-// the project and the repository, always ending in a dash and the first eight hex digits of the
-// sha256 of the repository's lowercased name, so two repositories whose slugs coincide
-// (acme/widgets-x and acme-widgets/x) still get two names; at most 63 characters. It is never
-// parsed back: the repository is the annotation's (cacheRepository).
-func CacheSandboxName(project string, repo ghrepo.Repository) string {
-	sum := sha256.Sum256([]byte(strings.ToLower(repo.String())))
-	return dnsName("legion-"+project+"-cache-"+repo.Owner()+"-"+repo.Name(), maxNameLength-1-hashLength) + "-" + hex.EncodeToString(sum[:])[:hashLength]
-}
-
-// cacheSecretName is a cache's Secret, which its Sandbox owns: the implement App's token for the
-// repository's owner, and the cache's bearer token its clients present.
-func cacheSecretName(sandbox string) string { return sandbox + "-token" }
-
-// cacheClaimName is a cache's volume claim, as the controller names the claim it makes from the
-// Sandbox's cacheVolume template.
-func cacheClaimName(sandbox string) string { return cacheVolume + "-" + sandbox }
 
 // issueClaimName is the volume claim the controller makes from the `issue` template of the
 // Sandbox named sandbox (IssueClaimName).

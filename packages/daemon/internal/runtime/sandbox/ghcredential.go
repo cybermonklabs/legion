@@ -32,10 +32,7 @@ import (
 // live role.
 const gitHubRefreshInterval = time.Minute
 
-// refreshGitHubCredentialsEvery runs refreshGitHubCredentials, then refreshCacheTokens, then
-// readCacheHealth, every interval until ctx ends: the informers' lifetime (start), so the walk never
-// reads a store nothing feeds. The walk uses the cache Secrets as they stand before that tick's
-// cache refresh.
+// The refresh shares the informers' lifetime so it never reads a store that has stopped updating.
 func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -45,8 +42,6 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 			return
 		case <-tick.C:
 			r.refreshGitHubCredentials(ctx)
-			r.refreshCacheTokens(ctx)
-			r.readCacheHealth(ctx)
 		}
 	}
 }
@@ -58,8 +53,7 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
 // defines) keeps its last credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
-// The walk covers Pending and Running pods of this project that are not being deleted. It skips
-// repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
+// The walk skips Secrets another Sandbox owns.
 // A pod waiting to be scheduled starts its launchers from the Secret as it is then.
 // The walk logs a missing default, a failed render, or a render missing the default directory.
 // A Secret with an empty default belongs to a controller launched while its App reached no owner,
@@ -70,38 +64,16 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // on a fresh read.
 // A refresh leaves the launcher token, annotations, default, and any keys no longer in the
 // render unchanged. It never deletes a key the running pod's fixed projection may still name.
-// Every live issue pod's provisioning
-// Secret is brought to the implement App's current lease for the pod's own repository too
-// (refreshProvisioningToken), whatever workspace-init has already done: the kubelet runs a pod's
-// init containers afresh whenever it rebuilds the pod's sandbox, at any point in the pod's life (a
-// relaunch that replaces the pod provisions it anew instead), and workspace-init re-reads the
-// token's file before every transfer, so a pod left on its boot token, aged past the hour GitHub
-// gives an installation token, could not fetch its repository again. The same Secret follows the
-// repository cache's bearer token in either init layout, so a pod that starts again without a
-// launch can fetch from a cache whose token changed. The walk reads the cache's own Secret, which
-// the cache authorizes requests against, not cacheBearer, the runtime's last remembered copy.
-// It mints the lease once per repository per tick and reads the cache Secret after the first
-// boot Secret for that repository. If the latest cache read yielded a usable token and a pod's
-// boot Secret holds a different one, the walk reads the cache Secret again: a launch may have
-// written a newer token. When a cache token changes, each later pod that still holds the old
-// one costs one more cache read. The repository is the one the pod's workspace-init names, as
-// the walk listed the pod (fetchRepository), and the boot Secret records none: a launch that
-// moves the pod's Sandbox to another repository while a tick runs can have that tick write the
-// old repository's lease and cache token into the new boot Secret, and the next tick writes
-// both keys for the new repository.
-// A failed mint or an unreadable or malformed cache token is logged once per repository per
-// tick, and a missing cache Secret is skipped in silence.
-// Each available token is written independently of the other. The gh bundles are built once per
-// App role and repository of the tick, through one memo the walk takes from the daemon's source
-// (Options.GitHubBundles), so a tick over an issue pod reads its two Apps' installations and not
-// each of its roles'.
+// Even a pod whose workspace-init already finished needs a current provisioning lease: the
+// kubelet can rerun init containers after rebuilding the pod's sandbox. The GitHub bundles are
+// built once per App role and repository per tick.
 func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	// mints memoizes this tick's provisioning leases by lower-cased repository — nothing here
 	// knows of a configured repository rename, which the daemon's adapter maps, so Acme/legion
 	// and acme/legion are one call — and records a mint that failed as "" beside one that worked,
 	// so a repository is asked, and a failure logged, at most once a tick whatever the answer. A
 	// lease names the one repository its pod clones, so two repositories of one owner are two
-	// mints. The walk is one goroutine, so this map and cacheReads need no lock.
+	// mints.
 	bundles := r.newGitHubBundles()
 	mints := map[string]string{}
 	provisioning := func(repo ghrepo.Repository) string {
@@ -117,33 +89,6 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			token = ""
 		}
 		mints[key] = token
-		return token
-	}
-	cacheReads := map[string]string{}
-	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	readCacheToken := func(repo ghrepo.Repository, cache, bootToken string) string {
-		// A memo hit can leave the cache key alone, but it cannot supply a token to write.
-		if token, read := cacheReads[cache]; read && (token == "" || token == bootToken) {
-			return token
-		}
-		reading, cancel := call(ctx)
-		secret, err := secrets.Get(reading, cacheSecretName(cache), metav1.GetOptions{})
-		cancel()
-		var token string
-		switch {
-		case err == nil:
-			if bearer := secret.Data[cacheTokenKey]; cacheBearerShape.Match(bearer) {
-				token = string(bearer)
-			} else {
-				err = errors.New("the token is not 64 lowercase hex characters")
-			}
-		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
-			err = nil
-		}
-		if err != nil {
-			r.log.Warn("sandbox runtime: repository cache token read failed", "repo", repo.String(), "cache", cache, "err", err)
-		}
-		cacheReads[cache] = token
 		return token
 	}
 	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
@@ -179,8 +124,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if owner == nil {
 			continue
 		}
-		// The pod's own repository, read once for its boot Secret's two tokens and every slot's
-		// bundle (refreshGitHubCredential), is the pod's, not the slot's.
+		// Each slot's credentials and the provisioning lease follow the pod's repository.
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
@@ -199,11 +143,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if _, issue := kind.(issuePod); !issue || !named {
 			continue
 		}
-		lease := provisioning(repo)
-		cache := CacheSandboxName(r.project, repo)
-		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, lease, cache, func(bootToken string) string {
-			return readCacheToken(repo, cache, bootToken)
-		})
+		r.refreshProvisioningToken(ctx, pod, owner.UID, repo, provisioning(repo))
 	}
 }
 
@@ -214,23 +154,12 @@ func refreshable(pod *corev1.Pod) bool {
 	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
-// refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
-// with the implement App's lease for repo and the token held by its repository cache's Secret.
-// Workspace-init reads the lease's file anew before every transfer from GitHub (workspace.Fetch),
-// and the kubelet rewrites the projected files within its sync period. This keeps both tokens
-// current even after the kubelet rebuilds the pod's sandbox and runs its init containers again.
-// An empty lease or cache token means that its source could not supply it, so that key is left
-// as it was. Only differing, known tokens are set, in one write that leaves all other keys as
-// they were. Each attempt reads the pod's boot Secret first and skips a Secret another Sandbox
-// owns. It writes a cache token only from a cache Secret read made after that boot Secret read
-// in the same attempt, and updates at the version it read, so a launch on the same repository
-// that wrote a newer token before that read leaves a token the second read agrees with, and one
-// that writes after it makes the update conflict; a launch that moves the pod's Sandbox to
-// another repository while the tick runs is the one exception (refreshGitHubCredentials).
-// A conflicting write is retried once: the walk reads the boot Secret again, and reads the
-// cache's Secret again only when the tick's read found a usable token that the boot Secret does
-// not hold. Other failures are logged and tried at the next tick.
-func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease, cache string, readCacheToken func(bootToken string) string) {
+// A running pod cannot change its Secret projection. Preserve every other key and retry a
+// conflicting write once against the current Secret.
+func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod, uid types.UID, repo ghrepo.Repository, lease string) {
+	if lease == "" {
+		return
+	}
 	name := secretName(pod.Name)
 	failed := func(err error) {
 		r.log.Warn("sandbox runtime: provisioning token refresh failed", "sandbox", pod.Name, "repo", repo.String(), "err", err)
@@ -245,30 +174,16 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 		if !ownedBySandbox(secret.OwnerReferences, uid) {
 			return
 		}
-		bootToken := string(secret.Data[cacheTokenKey])
-		cacheToken := readCacheToken(bootToken)
-		leaseChanged := lease != "" && string(secret.Data[provisionTokenKey]) != lease
-		cacheChanged := cacheToken != "" && bootToken != cacheToken
-		if !leaseChanged && !cacheChanged {
+		if string(secret.Data[provisionTokenKey]) == lease {
 			return
 		}
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
 		}
-		if leaseChanged {
-			secret.Data[provisionTokenKey] = []byte(lease)
-		}
-		if cacheChanged {
-			secret.Data[cacheTokenKey] = []byte(cacheToken)
-		}
+		secret.Data[provisionTokenKey] = []byte(lease)
 		_, err = secrets.Update(ctx, secret, metav1.UpdateOptions{})
 		if err == nil {
-			if leaseChanged {
-				r.log.Info("sandbox runtime: provisioning token refreshed", "sandbox", pod.Name, "repo", repo.String())
-			}
-			if cacheChanged {
-				r.log.Info("sandbox runtime: repository cache token refreshed", "sandbox", pod.Name, "repo", repo.String(), "cache", cache)
-			}
+			r.log.Info("sandbox runtime: provisioning token refreshed", "sandbox", pod.Name, "repo", repo.String())
 			return
 		}
 		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {

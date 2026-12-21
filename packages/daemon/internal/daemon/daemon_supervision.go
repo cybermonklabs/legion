@@ -19,13 +19,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -92,12 +90,6 @@ type supervision struct {
 	// passed (kubernetes), so the image rows of the capability report read present.
 	imageReport bootprobe.ImageReport
 	probed      bool
-	// cacheStatuses is the runtime's repository caches, each with its last health read, which the
-	// tick's capability report reads their room from (caches) and the state route reads once a
-	// request (source.caches): repositoryCachesOf(runtime), nil under any runtime but the Sandbox
-	// runtime, which alone keeps caches. A field, so that a test gives the report caches of its own
-	// without a cluster.
-	cacheStatuses func() []sandbox.CacheStatus
 	// reportMu guards reportedGaps and reports: the tick's reads, the API's readies and boot's run
 	// on different goroutines. reportedGaps are the open capabilities the last report logged
 	// (reportCapabilities). reports is each claim's latest capability report, as its
@@ -354,12 +346,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, err
 	}
-	cached := p.cacheRepositories
-	if cached == nil {
-		// A daemon with no workflow has no records to read, so it keeps no repository cache.
-		cached = func() []ghrepo.Repository { return nil }
-	}
-	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st, cached)
+	rt, err := p.newRuntime(supervising, listener, dial, apps, claimApps, p.repository, st)
 	if err != nil {
 		cancel()
 		endDrain()
@@ -479,19 +466,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	return supervisionOf, nil
 }
 
-// newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
-// daemon's configuration, logger and plan, the runtime rt and its repository caches
-// (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
-// (reportsOfClaims). The state route reads nothing else the boot gives a supervision
-// (stateSource); the image probe's report comes after, from run. openSupervision builds the
-// daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
-// state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
-// so a field set here reaches the fixtures as it reaches the daemon's state.
+// The state fixtures use the same constructor as boot so both project the same supervision state.
 func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runtime, sup *supervisor, claims []supervise.Claim,
 	reports []capabilities.Report) *supervision {
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
-		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
+		reports:        reportsOfClaims(reports, claims),
 		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
 	}
 }

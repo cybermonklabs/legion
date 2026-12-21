@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -89,16 +88,8 @@ type repositories struct {
 	// which an issue that has a repository never reaches, since bundleDirs always holds a directory
 	// for that repository's own owner. No token reaches a repository because of any of it.
 	entries map[string]*repositoryEntry
-	// live is each repository a live issue record of the project names, by its lowercased
-	// <owner>/<name>, as the record keeps GitHub's spelling of it (record.Issue.GitHubRepo): what
-	// the refresher reads again while its answer is bad (badLive) and what a read of the live
-	// records compares with the set before it (uncheckedLive). It is read from the records where
-	// the repository caches' set is, at the boot and at every read of the live records
-	// (workflowRuntime.refreshCacheRepositories), and added to at each recording (hearRecorded).
-	// legion state does not read it: the state lists the repositories of its own read of the
-	// records (view), so its list and its issues come from one snapshot. It is not kept in the
-	// entries: a restart empties them while the records still name the repositories their trees
-	// work in, and an entry holds a read for the repository of an issue Legion never records.
+	// The refresher uses the live records to decide which repository answers to read again.
+	// State reads its own snapshot instead so its repository list agrees with its issue list.
 	live map[string]ghrepo.Repository
 }
 
@@ -460,23 +451,7 @@ func (r *repositories) uncheckedLive(before map[string]ghrepo.Repository) []ghre
 	return unchecked
 }
 
-// view is the state's repositories block (api.RepositoriesView) over live, the repositories the
-// live records of the state's own read name by their lowercased <owner>/<name>
-// (repositoriesOf, source.State): one entry for each, sorted by that key, under the name the
-// records keep it under; the name the rename rule serves it under, where that is the other name
-// of its configured pair; from the served name's own entry, each role App's installation once
-// GitHub answered both reads and readError; and its repository cache from caches, matched
-// whatever the case, where the Kubernetes runtime has made one. Each of those whose served name's
-// entry holds a webhookApp is the block's withoutWebhookApp, under the name the records keep it
-// under with that as its reason, in the same order: the one place the block reports Dispatch's
-// webhook App. The rest of caches, each cache of a repository no live record names, kept until
-// its retention ends (workflowRuntime.cacheRepositories), is the block's caches. It reads the
-// entries alone and performs no I/O.
-func (r *repositories) view(live map[string]ghrepo.Repository, caches []sandbox.CacheStatus) api.RepositoriesView {
-	byRepo := make(map[string]sandbox.CacheStatus, len(caches))
-	for _, cache := range caches {
-		byRepo[strings.ToLower(cache.Repo.String())] = cache
-	}
+func (r *repositories) view(live map[string]ghrepo.Repository) api.RepositoriesView {
 	view := api.RepositoriesView{Live: make([]api.LiveRepositoryView, 0, len(live))}
 	r.mu.RLock()
 	for _, key := range slices.Sorted(maps.Keys(live)) {
@@ -495,30 +470,9 @@ func (r *repositories) view(live map[string]ghrepo.Repository, caches []sandbox.
 				view.WithoutWebhookApp = append(view.WithoutWebhookApp, api.WebhookAppGapView{Repo: entry.Repo, Reason: held.webhookApp})
 			}
 		}
-		if cache, held := byRepo[key]; held {
-			entry.Cache = new(cacheView(cache))
-			delete(byRepo, key)
-		}
 		view.Live = append(view.Live, entry)
 	}
 	r.mu.RUnlock()
-	for _, cache := range caches {
-		if _, unnamed := byRepo[strings.ToLower(cache.Repo.String())]; unnamed {
-			view.Caches = append(view.Caches, cacheView(cache))
-		}
-	}
-	return view
-}
-
-// cacheView is a repository cache as the state shows it.
-func cacheView(cache sandbox.CacheStatus) api.CacheView {
-	view := api.CacheView{
-		Repo: cache.Repo.String(), Sandbox: cache.Sandbox, State: cache.State, Reason: cache.Reason, Ready: cache.Ready,
-		Address: cache.Address, HealthError: cache.HealthError, RetainedUntil: cache.RetainedUntil,
-	}
-	if health := cache.Health; health != nil {
-		view.Head, view.LastFetchAt, view.Bytes = health.Head, health.LastFetchAt, health.Bytes
-	}
 	return view
 }
 
@@ -1125,22 +1079,9 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	}
 }
 
-// republishHeard is the refresher's fourth job: it publishes the whole heard set again after
-// JetStream refused an update a repository the daemon works asked for (heardPending, hearOrPend).
-// The set is every repository the records, their links and their open pull requests name
-// (heardRepositories), read in a read-only transaction of its own, with every repository the held
-// set names and every one whose own update was refused (heardMissed), so a publication adds and
-// never takes away: the records are never deleted, and a launch's repository is heard as a
-// record's is (workLaunched). It tells GitHub
-// intake of the set under no transaction of the pool (updateSubscription): the update is a stream
-// call, and a missing durable consumer has it create one, which reads the same pool for the
-// stream's stored position, so a transaction waiting on it asks the pool for a second connection
-// while holding one, and every connection of the pool sat idle in a transaction of that shape once
-// the stream answered slowly (INFRA-3169). It holds heardMu for both steps, the lock every write of
-// the held set takes (hearRepository), so a recording whose repository the snapshot missed adds it
-// after this publication and is never narrowed away by it. It clears heardPending once the
-// publication applies, and a failure is logged and left pending, for the refresher to run it again
-// on reads().retry.
+// Hold heardMu through the snapshot and JetStream update so a repository heard concurrently
+// cannot be lost. Release the pool transaction before publishing: creating a missing consumer
+// reads its stored position from that same pool. A failed publication stays pending.
 func (w *workflowRuntime) republishHeard(ctx context.Context) error {
 	w.heardMu.Lock()
 	defer w.heardMu.Unlock()
@@ -1224,24 +1165,18 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 	}
 }
 
-// refreshLive is the refresher's sixth job, the live records read again: the cache set and the
-// repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// lock every fact applies under (intake.SerializeFacts), so a record committed meanwhile is either
-// in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
-// checked on each repository the read added that no preparation checked (uncheckedLive), each
-// check bounded by reads().attempt and repositoryReads of them at once. Each write that can
-// change the live records asks for it at its commit (projectRecords), one read covering every
-// request made before it starts; a read that fails is logged and run again on reads().retry.
+// Serialize the live read with admission so it cannot miss a record whose commit hook added
+// its repository just before the read replaced the live set.
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	err := serializedTx(read, w.pool, "serialize the read of the live records with admission", func(ctx context.Context, tx pgx.Tx) error {
-		return w.refreshCacheRepositories(ctx, tx)
+		return w.readLiveRepositories(ctx, tx)
 	})
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
-			w.log.Warn("workflow: the live records were not read again for the repository caches; reading them again",
+			w.log.Warn("workflow: live repository read failed",
 				"retryIn", w.reads().retry.Initial.String(), "error", err)
 		}
 		return err
@@ -2136,11 +2071,7 @@ func (w *workflowRuntime) repositoryUnread(resolved string) bool {
 	return waiting
 }
 
-// heardAtBoot is what GitHub intake hears when the boot opens it: every repository a record of
-// the project, its links or its open pull requests name, and each configured rename's partner of
-// them (heardRepositories). It keeps that set and the repository caches' own
-// (refreshCacheRepositories), so a record written after it widens both without reading the
-// records again (hearRecorded).
+// The boot subscription and live repository views must come from the same database snapshot.
 func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository, error) {
 	var heard []ghrepo.Repository
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2148,7 +2079,7 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 		if heard, err = w.heardRepositories(ctx, tx); err != nil {
 			return err
 		}
-		return w.refreshCacheRepositories(ctx, tx)
+		return w.readLiveRepositories(ctx, tx)
 	})
 	if err != nil {
 		return nil, err
@@ -2159,22 +2090,8 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 	return heard, nil
 }
 
-// hearRecorded has GitHub intake hear the repository an issue has just been recorded on, the
-// runtime keep a repository cache of it, and legion state report it, from the moment a record
-// first names it, with no restart. The workflow calls it inside the transaction that writes the
-// record (workflow.Config.HearRepository), and the consumer's filters change once that
-// transaction has committed and never before (pg.OnCommit), so an admission rolled back
-// subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
-// fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
-// connection to the pool and released the advisory lock the serializer holds for the
-// transaction's life (intake.ApplyFact, intake.SerializeFacts), so the call waits on JetStream
-// holding neither. A write outside any commit scope — a test applying a record of its own —
-// changes nothing here; the boot's own set covers it (heardAtBoot).
-//
-// A consumer update JetStream refuses leaves the record as it is, marks the heard set pending
-// (heardPending) and wakes the refresher's fourth job, which publishes the set whole
-// (republishHeard): nothing inside the transaction can fail on it, so no JetStream trouble rolls
-// an admission back.
+// Update JetStream after the commit returns its connection and releases the fact lock. A failed
+// subscription update must not roll back admission.
 func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	if recorded == "" || !pg.CommitScoped(ctx) {
 		return
@@ -2186,7 +2103,6 @@ func (w *workflowRuntime) hearRecorded(ctx context.Context, recorded string) {
 	}
 	pg.OnCommit(ctx, func() {
 		w.repositories.addLive(repo)
-		w.cacheRepository(repo)
 		w.hearOrPend(ctx, repo)
 	})
 }
@@ -2264,9 +2180,7 @@ func (w *workflowRuntime) updateSubscription(ctx context.Context, repositories [
 	return w.consumers.SetRepositories(ctx, repositories)
 }
 
-// heardNames is whether held, a set the daemon publishes to its readers — the one GitHub intake
-// was given (heard), or the cache set (cacheRepos) — names repo, compared without case as GitHub
-// compares names. A nil set, before the boot has published one, names nothing.
+// Compare without case, as GitHub does. Before boot publishes a set, it names nothing.
 func heardNames(held *[]ghrepo.Repository, repo ghrepo.Repository) bool {
 	if held == nil {
 		return false
@@ -2276,56 +2190,21 @@ func heardNames(held *[]ghrepo.Repository, repo ghrepo.Repository) bool {
 	})
 }
 
-// cacheRepositories is the repositories the runtime keeps a repository cache of, read at every
-// orphan sweep and handed to it as a function that performs no I/O
-// (sandbox.Options.CacheRepositories): the repositories of the project's live issue records, which
-// is where the work is, and each repository a launch worked since the last read of them
-// (workLaunched). A repository gets its cache — one volume and one pod — from the moment a record
-// names it, and loses it after its retention once no live record names it. Before the first read
-// of the records it is none.
-func (w *workflowRuntime) cacheRepositories() []ghrepo.Repository {
-	if cached := w.cacheRepos.Load(); cached != nil {
-		return *cached
-	}
-	return nil
-}
-
-// refreshCacheRepositories reads the cache set again: the repository of every live issue record of
-// the project (record.Store.LiveIssues), as tx reads them. It runs at the boot (heardAtBoot) and at
-// every read of the live records (refreshLive), so a repository whose last issue is done leaves
-// the set at the next read and its cache retires after its retention; a repository a record first
-// names joins it at the recording itself (hearRecorded), and one a launch works at the launch
-// (workLaunched), until the next read.
-//
-// The same read gives the repository state the repositories the live records name
-// (repositories.setLive), which the refresher reads again while their answers are bad (badLive).
-// legion state reads the live records itself, in the state's own snapshot (source.State), and
-// names their repositories by the same rule (repositoriesOf), so a daemon that boots over
-// a live tree reports its repository from the records alone, before any event of it.
-func (w *workflowRuntime) refreshCacheRepositories(ctx context.Context, tx pgx.Tx) error {
+func (w *workflowRuntime) readLiveRepositories(ctx context.Context, tx pgx.Tx) error {
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 	if err != nil {
-		return fmt.Errorf("read the repositories the project's live records name for the repository caches: %w", err)
+		return fmt.Errorf("read the repositories the project's live records name: %w", err)
 	}
 	live, err := repositoriesOf(issues)
 	if err != nil {
 		return err
 	}
-	w.cacheReposMu.Lock()
-	w.storeCacheRepositories(live)
-	w.cacheReposMu.Unlock()
 	w.repositories.setLive(live)
 	return nil
 }
 
-// repositoriesOf is the repository each of issues, any slice of records, names, once each by its
-// lowercased <owner>/<name>, as the record keeps GitHub's spelling of it (record.Issue.GitHubRepo),
-// the first record's spelling where several name one; a record that keeps none names nothing, and
-// one whose spelling is no <owner>/<name> refuses the read, naming the issue. It is the one reading
-// of the repositories records name: the live records' for the cache set and the repository state's
-// live set (refreshCacheRepositories) and for legion state's repositories block (source.State),
-// and every record's for what GitHub intake hears (heardRepositories) and for the refresher's
-// preparation at its start (recordedRepositories).
+// Preserve GitHub's spelling for display and use a case-insensitive key to deduplicate.
+// An unfilled record has no spelling and is not a repository.
 func repositoriesOf(issues []record.Issue) (map[string]ghrepo.Repository, error) {
 	live := map[string]ghrepo.Repository{}
 	for _, issue := range issues {
@@ -2342,38 +2221,6 @@ func repositoriesOf(issues []record.Issue) (map[string]ghrepo.Repository, error)
 		live[strings.ToLower(repo.String())] = repo
 	}
 	return live, nil
-}
-
-// cacheRepository adds repo to the cache set, for a record that first names it or a launch that
-// works it: the sweep makes its cache at its next pass, with no restart. A repository the set
-// already names costs one atomic load of the set and a comparison against each repository in it
-// (heardNames), with no lock and no allocation, since every answer for an issue the workflow does
-// not record adds its repository (unrecordedRepository), a tmux pane's credential refresh at each
-// tick among them. Two records committed at once run their commit hooks on two goroutines, so the
-// read and the write of an addition are one step (cacheReposMu) and neither loses the other's
-// repository.
-func (w *workflowRuntime) cacheRepository(repo ghrepo.Repository) {
-	if heardNames(w.cacheRepos.Load(), repo) {
-		return
-	}
-	w.cacheReposMu.Lock()
-	defer w.cacheReposMu.Unlock()
-	cached := map[string]ghrepo.Repository{}
-	for _, held := range w.cacheRepositories() {
-		cached[strings.ToLower(held.String())] = held
-	}
-	if _, held := cached[strings.ToLower(repo.String())]; held {
-		return
-	}
-	cached[strings.ToLower(repo.String())] = repo
-	w.storeCacheRepositories(cached)
-}
-
-// storeCacheRepositories publishes cached as the cache set, sorted by name, for the sweep to read
-// without a lock of its own. Its caller holds cacheReposMu.
-func (w *workflowRuntime) storeCacheRepositories(cached map[string]ghrepo.Repository) {
-	repos := sortedRepositories(cached)
-	w.cacheRepos.Store(&repos)
 }
 
 // sortedRepositories is the repositories of named, a map by each one's lowercased <owner>/<name>,
@@ -2492,17 +2339,9 @@ func (w *workflowRuntime) openPullRequestRepositories(ctx context.Context, tx pg
 // A pod provisions its workspace from the repository and its default branch, so a launch on
 // none would be refused.
 //
-// A recorded issue whose repository the cache set does not hold — a production check's look on
-// a done issue, whose repository no live record names any longer, or an issue a correction just
-// moved — has that repository prepared first, as the refresher prepares each record's at its
-// start (prepareLive), and the repository joins the cache set and the heard set (workLaunched); a
-// read there that fails or refuses is kept in its entry and logged, and refuses nothing, since the
-// record decides the repository. The next read of the live records replaces the cache set, so a
-// repository no live record names is stamped at the next sweep and retires after its retention,
-// unless a later launch names it again. An issue the workflow does not record, an operator's
-// claim, works the repository Dispatch resolves it to (unrecordedRepository) and carries no
-// correction, as an issue no correction has reached carries none: neither has a repository the
-// issue left (record.Issue.RepoCorrection).
+// A launch on a repository outside the live set (for example, a production check on a done
+// issue) cannot rely on live repository refreshes. A failed preparation does not override
+// the repository or branch already recorded for the issue.
 //
 // A record that holds a correction has the pull requests it left read too, in the same
 // transaction: the correction moved the issue's record alone, so a pull request opened before it
@@ -2551,12 +2390,12 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	if !launch {
 		return read, nil
 	}
-	if !heardNames(w.cacheRepos.Load(), repo) {
+	if !w.repositories.isLive(repo) {
 		if _, err := w.prepareLive(ctx, repo, w.onceRecordedBranches(ctx)); err != nil && ctx.Err() == nil {
 			w.log.Warn("workflow: a launch's preparation of its record's repository did not answer, so the launch works the record's repository on what the record holds",
 				"issue", key, "repo", repo.String(), "reason", err)
 		}
-		w.workLaunched(ctx, repo)
+		w.hearOrPend(ctx, repo)
 	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
@@ -2605,17 +2444,14 @@ func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key st
 // and Dispatch's webhook App. The answer is kept by issue key (keptRepository) for as long as the
 // issue holds its workspace, so every claim of the issue works one repository: its later
 // launches, its working copy's adoption and a tmux pane's credential refresh, which runs at every
-// refresh tick. The repository joins the cache set and the heard set (workLaunched) at every
-// answer, the kept one's too: a read of the live records replaces the cache set (refreshLive), and
-// no record of the issue names the repository there, so without it a later launch of the issue
-// would leave its repository's cache to be stamped and retired while the issue's pod works in it.
+// refresh tick. An operator's issue has no record for boot to subscribe from.
 //
 // Each refusal fails that one launch, naming its cause, and the daemon stays up: Dispatch not
 // answering, an issue that resolves to no repository, a role App that is not installed on the
 // repository, and a read of GitHub that did not answer.
 func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	if kept, held := w.keptRepository(key); held {
-		w.workLaunched(ctx, kept.Name)
+		w.hearOrPend(ctx, kept.Name)
 		return kept.Name, kept.DefaultBranch, nil
 	}
 	issue, err := w.dispatch.IssueRow(ctx, key)
@@ -2633,7 +2469,7 @@ func (w *workflowRuntime) unrecordedRepository(ctx context.Context, key string) 
 	if err != nil {
 		return ghrepo.Repository{}, "", fmt.Errorf("prepare %s, the repository Dispatch resolves %s to: %w", repo, key, err)
 	}
-	w.workLaunched(ctx, read.Name)
+	w.hearOrPend(ctx, read.Name)
 	w.launchedMu.Lock()
 	defer w.launchedMu.Unlock()
 	if w.launched == nil {
@@ -2670,14 +2506,6 @@ func (w *workflowRuntime) dropLaunchedRepository(issue string) {
 	w.launchedMu.Lock()
 	defer w.launchedMu.Unlock()
 	delete(w.launched, strings.ToLower(issue))
-}
-
-// workLaunched has the runtime keep a repository cache of repo and GitHub intake hear it, for a
-// launch that works it (issueLaunchRepository, unrecordedRepository), until the next read of the
-// live records replaces the cache set (refreshLive).
-func (w *workflowRuntime) workLaunched(ctx context.Context, repo ghrepo.Repository) {
-	w.cacheRepository(repo)
-	w.hearOrPend(ctx, repo)
 }
 
 // recordOf is key's issue record, nil when the workflow does not record it.
@@ -3345,10 +3173,9 @@ func (w *workflowRuntime) followReasons() []string {
 // issue stays owed for the next pass, which reads it fresh, as a row GitHub did not answer stays
 // owed. The pod an issue's correction leaves on the repository it left is replaced by the
 // ordinary per-issue update round, which reads the record, and each correction asks for a read
-// of the live records at the commit (projectRecords' CorrectIssueRepository), which takes that
-// repository out of the cache set and the live set once no other live record names it. The
-// records are read first, so a project the workflow records no issue of asks Dispatch for no
-// listing.
+// of the live records at the commit so the refresher stops reading the old repository when
+// no other live record names it.
+// A project the workflow records no issue of asks Dispatch for no listing.
 func (w *workflowRuntime) followListing(ctx context.Context, only map[string]bool) (left map[string]bool, err error) {
 	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelReads()

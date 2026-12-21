@@ -54,19 +54,10 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 	}
 }
 
-// runtimeFactory builds the runtime over the worker stream (C3): ctx is supervision's lifetime,
-// listener the stream listener, address the one every agent's shim dials (shimAddress), tokens the
-// workflow's App tokens and repository the workflow's repository of an issue (issueRepository;
-// both nil without a workflow), roleApps the boot's one reader of a claim's App (roleApps), which
-// the runtime's gh credential and its walks read, st the store the runtime reads, and cached the
-// repositories the Sandbox runtime keeps a repository cache of: the repositories of the project's
-// live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
-// none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
-// one repository at a time (appauth.GitHubCredential, repositories.servesRepository), is the
-// repository state's own and is given to the factory where it is built. openSupervision hands it
-// the plan the workflow completed, so no factory reads a field the workflow sets after prepare.
+// The workflow completes the plan after prepare. The factory receives that plan's repository
+// lookup and role App reader when the runtime is built, not when the factory is defined.
 type runtimeFactory func(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source, roleApps appauth.RoleApps,
-	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error)
+	repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store) (runtime.Runtime, error)
 
 // writeOnIssue posts one message on the issue, with the document it links when it links one,
 // through the outbox's Dispatch message row that the plan's enqueue writes, and answers whether

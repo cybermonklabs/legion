@@ -2,12 +2,16 @@ package leakguard
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -295,6 +299,131 @@ func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	if n := countLines(t, fetches) - first; n != 0 {
 		t.Errorf("the push read again from a blobless clone that lacks none of its files fetched %d times more, want none", n)
 	}
+}
+
+func TestSharedCheckFetchesOnlyThePushItScans(t *testing.T) {
+	t.Parallel()
+	checker := os.Getenv("LEGION_TEST_SHARED_LEAK_CHECK")
+	if checker == "" {
+		t.Skip("LEGION_TEST_SHARED_LEAK_CHECK must name the pinned shared checker's launcher")
+	}
+	p := &prefetchPush{root: t.TempDir(), fixture: fixturegit.Isolated(t, t.TempDir())}
+	seed := filepath.Join(p.root, "seed")
+	p.fixture.Run(p.root, fixturegit.InitWorkTree(seed, "main")...)
+	var cold []string
+	for _, stage := range []string{"base", "middle", "tip"} {
+		for i := range 8 {
+			name := filepath.Join(seed, fmt.Sprintf("example-%d.txt", i))
+			if err := os.WriteFile(name, []byte(fmt.Sprintf("Example line for stage %s, item %d.\n", stage, i)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.fixture.Run(seed, "git", "add", ".")
+		p.fixture.Run(seed, "git", "commit", "--quiet", "-m", "Example "+stage)
+		switch stage {
+		case "base":
+			p.base = p.fixture.Run(seed, "git", "rev-parse", "HEAD")
+			p.fixture.Run(seed, "git", "switch", "-qc", "work")
+		case "middle":
+			for line := range strings.Lines(p.fixture.Run(seed, "git", "ls-tree", "-r", "HEAD")) {
+				cold = append(cold, strings.Fields(line)[2])
+			}
+		case "tip":
+			p.head = p.fixture.Run(seed, "git", "rev-parse", "HEAD")
+		}
+	}
+	p.promisor = destinationAt(t, p.fixture, seed, "main", "work")
+	p.fixture.Run(p.promisor, "git", "config", "uploadpack.allowFilter", "true")
+	p.fixture.Run(p.promisor, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
+	p.destination = destinationAt(t, p.fixture, seed, p.base+":"+heldMain)
+	update := PushRequest{Remote: "target", URL: p.destination, Updates: []Update{{
+		LocalRef: "refs/heads/work", LocalSHA: p.head, RemoteRef: "refs/heads/work", RemoteSHA: noSHA,
+	}}}
+	warmTips := func(repo, calls string) int {
+		t.Helper()
+		for _, ref := range []string{p.base, p.head} {
+			p.fixture.Run(repo, "git", "checkout", "--quiet", "--detach", ref)
+		}
+		if missing := p.lacked(t, repo, cold...); missing != 8 {
+			t.Fatalf("warmed clone lacks %d intermediate blobs, want 8", missing)
+		}
+		return countLines(t, calls)
+	}
+	control, calls := p.clone(t, true, "origin", "")
+	before := warmTips(control, calls)
+	p.fixture.Run(control, "sh", "-c", `printf '%s\n' "$@" | git cat-file --batch >/dev/null`, "_", cold[0], cold[1])
+	if tries := countLines(t, calls) - before; tries != 2 {
+		t.Fatalf("unbatched reads reached upload-pack %d times, want 2", tries)
+	}
+	for _, tc := range []struct {
+		name    string
+		partial bool
+		calls   int
+	}{{"full", false, 0}, {"blobless", true, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, calls := p.clone(t, tc.partial, "origin", "")
+			before := 0
+			if tc.partial {
+				before = warmTips(repo, calls)
+			}
+			var stderr bytes.Buffer
+			guard := New(Options{
+				Check: checker, RoleState: t.TempDir(), Env: p.fixture.Env, Stderr: &stderr,
+				Visibility: func(context.Context, string) (Visibility, error) {
+					t.Error("the Go rule pass looked up visibility without a rule file")
+					return Public, nil
+				},
+			})
+			req := update
+			req.Dir = repo
+			if err := guard.Push(bound(t), req); err != nil {
+				t.Fatalf("the pinned shared check refused the clean push: %v\n%s", err, &stderr)
+			}
+			if tries := countLines(t, calls) - before; tries != tc.calls {
+				t.Errorf("the shared check reached upload-pack %d times, want %d", tries, tc.calls)
+			}
+			if missing := p.lacked(t, repo, cold...); missing != 0 {
+				t.Errorf("%d outgoing blobs still missing after the shared check", missing)
+			}
+		})
+	}
+	t.Run("private destination", func(t *testing.T) {
+		const url = "http://github.com/fixtureowner/private-widget"
+		cache := filepath.Join(p.root, "cache", "public-leak-check")
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cache, "fixtureowner_private-widget"), []byte("private\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var reads atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reads.Add(1)
+			http.NotFound(w, r)
+		}))
+		defer server.Close()
+		repo, calls := p.clone(t, true, "origin", "")
+		before := warmTips(repo, calls)
+		client := p.fixture.With("http_proxy="+server.URL, "GIT_ALLOW_PROTOCOL=file:http", "XDG_CACHE_HOME="+filepath.Dir(cache))
+		if _, err := client.Try(repo, "git", "ls-remote", url); err == nil || reads.Load() != 1 {
+			t.Fatalf("negative control: Git's advertisement reached the proxy %d times, error %v", reads.Load(), err)
+		}
+		guard := New(Options{Check: checker, RoleState: t.TempDir(), Env: client.Env})
+		req := update
+		req.Dir, req.URL = repo, url
+		if err := guard.Push(bound(t), req); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load() - 1; got != 0 {
+			t.Errorf("a skipped private destination received %d requests", got)
+		}
+		if tries := countLines(t, calls) - before; tries != 0 {
+			t.Errorf("a skipped private push reached upload-pack %d times", tries)
+		}
+		if missing := p.lacked(t, repo, cold...); missing != 8 {
+			t.Errorf("a skipped private push left %d cold blobs missing, want eight", missing)
+		}
+	})
 }
 
 // linesOf is each of ids as a line.

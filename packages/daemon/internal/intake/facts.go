@@ -4488,11 +4488,9 @@ const ownWriteSettleWait = time.Second
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx
 // commits or rolls back, no fact resolves a repository and commits an issue recorded on it. The
-// boot's reconcile, which records issues in its own transaction, takes it, as do the daemon's
-// read of the live records for its repository caches, across that read and its publication, and
-// its backfill of a record's repository columns (internal/daemon's refreshLive and
-// backfillLater), so no read of the records is published over an issue an admission recorded
-// meanwhile. The subscription update itself is outside this lock and outside any transaction of
+// Boot reconcile and the daemon's repository backfill take it too, so neither can publish a read
+// over an issue an admission recorded meanwhile. The subscription update itself is outside this
+// lock and outside any transaction of
 // that pool: a stream call made under either left every connection of the pool idle in a
 // transaction waiting on JetStream (cybermonklabs/legion#3786), so the daemon's publication of the
 // whole heard set reads the records in a transaction of its own and calls JetStream after it, and a

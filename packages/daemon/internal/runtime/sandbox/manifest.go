@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -319,9 +318,6 @@ type launch struct {
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
 	prompt string
-	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
-	// pod but the controller's), which workspace-init is told.
-	cacheURL string
 	// Each role's own sorted owner directories of its gh bundle, which its gh volume projects;
 	// gitHubDefault is the owner whose directory every role holds and is every agent's
 	// GH_CONFIG_DIR.
@@ -640,9 +636,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
-	if spec.Role != claim.RoleController {
-		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
-	}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -1436,22 +1429,16 @@ const (
 // never ones an agent put there. Nothing here sizes a wait on another pod: each issue pod
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
 // The git origin comes last, and only where the deployment configures one (gitOriginEnvironment).
-func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
+func (r *Runtime) initEnvironment() []corev1.EnvVar {
 	return slices.Concat([]corev1.EnvVar{
 		{Name: "PATH", Value: imagePath},
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
-		{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL},
-		{Name: repocache.CacheTokenFileEnv, Value: ProvisionDir + "/" + cacheTokenKey},
 	}, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
-// ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose
-// duration follows the repository's size. The stream from the repository cache is the one part of
-// the fill outside those bounds: it ends when it falls below the low-speed bound rather than on any
-// clock, so a stream that keeps receiving runs on into the slack this bound holds over what its
-// fill actually waited and checked. The sum counts no term for the commands that keep
-// CommandTimeout: what covers them is the boot timeout past the sum, so the sum is no worst case.
+// The boot timeout supplies slack for the short commands that are not part of the Git fetch,
+// shared clone setup, or workspace checkout bounds.
 func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }

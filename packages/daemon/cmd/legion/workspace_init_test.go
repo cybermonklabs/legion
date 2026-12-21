@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -35,9 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -73,20 +70,8 @@ fi
 PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
 
-// fakeGit maps GitHub to the fixture remote while recording the one-shot provisioning credential:
-// a fetch from github.com/acme/widgets into a repository — an issue pod's fill's, or the repository
-// cache's first fill's and refresh's — and a read of its HEAD (`ls-remote --symref`) each reach the
-// local bare remote instead, whose file transport joins the https the runner allows, after
-// appending the token file's path and what it held to WINIT_CREDENTIAL_LOG. A fetch first sleeps
-// WINIT_FETCH_SLEEP seconds when that is set. With WINIT_FETCH_FAILURES set (failFetches), a fetch
-// then counts itself in that directory's `attempts`, and an attempt whose number names a file there
-// fails as git does: it writes the file to stderr with @TOKEN@ replaced by the token it was handed,
-// and exits with the status the directory's `status` file holds. Every other invocation is the real
-// git's. With WINIT_GIT_CONFIG_LOG set, every invocation first appends one line to that file, in
-// one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
-// GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
-// separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
-// --config=git.executable-path=<this git>, and fakeJJ passes that flag on.
+// Route only the fixture's GitHub transport. Replacing the fetch argument instead would
+// stop Git from recognizing origin as the promisor remote.
 const fakeGit = `#!/bin/sh
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	tab=$(printf '\t')
@@ -98,11 +83,23 @@ if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	done
 	printf '%s\t%s\n' "$line" "$*" >> "$WINIT_GIT_CONFIG_LOG"
 fi
-while [ "$1" = "-c" ]; do
-	shift 2
-done
-if [ "$2" = fetch ]; then
-	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
+git_verb() {
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			-c) shift 2 ;;
+			--git-dir=*) shift ;;
+			*) verb=$1; return ;;
+		esac
+	done
+}
+verb=
+git_verb "$@"
+if [ "$verb" = fetch ] || [ "$verb" = ls-remote ]; then
+	if [ -n "$LEGION_PROVISIONING_TOKEN_FILE" ]; then
+		printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
+	fi
+fi
+if [ "$verb" = fetch ]; then
 	if [ -n "$WINIT_FETCH_SLEEP" ]; then
 		sleep "$WINIT_FETCH_SLEEP"
 	fi
@@ -114,19 +111,10 @@ if [ "$2" = fetch ]; then
 			exit "$(cat "$WINIT_FETCH_FAILURES/status")"
 		fi
 	fi
-	first="$1"
-	shift 2
-	while [ "$1" = "--no-tags" ] || [ "$1" = "--prune" ] || [ "$1" = "--quiet" ]; do
-		shift
-	done
-	shift
-	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" fetch --no-tags --prune --quiet "$WINIT_REMOTE" "$@"
 fi
-if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]; then
-	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
-	first="$1"
-	shift 5
-	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
+if [ "$verb" = fetch ] || [ "$verb" = ls-remote ]; then
+	GIT_ALLOW_PROTOCOL=file exec "$WINIT_REAL_GIT" \
+		-c "url.file://$WINIT_REMOTE.insteadOf=https://github.com/acme/widgets" "$@"
 fi
 exec "$WINIT_REAL_GIT" "$@"
 `
@@ -250,167 +238,6 @@ func fetchAttempts(t *testing.T, attempts string) int {
 	return count
 }
 
-func printedBytes(t *testing.T, value string) int64 {
-	t.Helper()
-	if !regexp.MustCompile(`^[0-9]{1,3}(,[0-9]{3})*$`).MatchString(value) {
-		t.Fatalf("%q is not a grouped byte count", value)
-	}
-	n, err := strconv.ParseInt(strings.ReplaceAll(value, ",", ""), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// narrowedCacheTarServer serves the default-branch-only tar a current repository cache publishes.
-func (v *issueVolume) narrowedCacheTarServer(t *testing.T) (string, int) {
-	return v.cacheTarServer(t, cacheFault{})
-}
-
-// cacheFault is what a test's repository cache does wrong, nothing when it is zero.
-// afterFirstHealth runs as the first /healthz is asked, which answers ready without
-// defaultBranchOnly, as an earlier release's cache does. notReady answers every /healthz 503, as a
-// cache with no clone yet does. damagedPack flips one byte in the middle of the tar's pack, so the
-// pack fails its checksum. fullPack puts a symbolic link to /dev/full at the path of the tar's pack
-// in the git directory of the clone provision is filling, once the /tar request's token is checked
-// and before the tar streams: the open of the pack follows the link, so the write of the pack to
-// the volume fails inside its copy.
-type cacheFault struct {
-	afterFirstHealth                func()
-	notReady, damagedPack, fullPack bool
-}
-
-// cacheTarServer serves, as the repository cache's GET /healthz and GET /tar, a ready cache of the
-// volume's remote's default branch, with fault, and returns its address and the tar's length. Any
-// other path, /packs among them, is the mux's plain 404 naming no repository, as a cache with no
-// bucket answers it.
-func (v *issueVolume) cacheTarServer(t *testing.T, fault cacheFault) (string, int) {
-	t.Helper()
-	cache := filepath.Join(t.TempDir(), "widgets.git")
-	if output, err := v.runner(t).Try(filepath.Dir(cache), v.env["WINIT_REAL_GIT"], "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", v.env["WINIT_REMOTE"], cache); err != nil {
-		t.Fatalf("clone cache: %v\n%s", err, output)
-	}
-	pack := ""
-	var stream bytes.Buffer
-	archive := tar.NewWriter(&stream)
-	err := filepath.WalkDir(cache, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || path == cache {
-			return err
-		}
-		relative, err := filepath.Rel(cache, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = name
-		if entry.IsDir() {
-			header.Name += "/"
-			return archive.WriteHeader(header)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if strings.HasSuffix(name, ".pack") {
-			pack = name
-			if fault.damagedPack {
-				body[len(body)/2] ^= 0xff
-			}
-		}
-		if err := archive.WriteHeader(header); err != nil {
-			return err
-		}
-		_, err = archive.Write(body)
-		return err
-	})
-	if err == nil {
-		err = archive.Close()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pack == "" {
-		t.Fatalf("the cache %s holds no pack", cache)
-	}
-	body := stream.Bytes()
-	waited := false
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(workspace.CacheRepositoryHeader, winitRepo)
-		switch r.URL.Path {
-		case "/healthz":
-			if fault.notReady {
-				http.Error(w, "the repository cache holds no clone yet", http.StatusServiceUnavailable)
-				return
-			}
-			if !waited && fault.afterFirstHealth != nil {
-				waited = true
-				fault.afterFirstHealth()
-				_, _ = w.Write([]byte(`{"ready":true}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true}`))
-		case "/tar":
-			if r.Header.Get("Authorization") != "Bearer "+cmdCacheToken {
-				w.Header().Del(workspace.CacheRepositoryHeader)
-				http.Error(w, "the repository cache token is required", http.StatusUnauthorized)
-				return
-			}
-			if fault.fullPack {
-				if err := v.linkToDevFull(pack); err != nil {
-					t.Errorf("put /dev/full at the clone's pack: %v", err)
-					http.Error(w, err.Error(), http.StatusInternalServerError)
-					return
-				}
-			}
-			_, _ = w.Write(body)
-		default:
-			w.Header().Del(workspace.CacheRepositoryHeader)
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server.URL, len(body)
-}
-
-// linkToDevFull puts a symbolic link to /dev/full at entry, a path inside the git directory of the
-// one temporary sibling of the volume's clone provision is filling (<clone>.clone-*).
-func (v *issueVolume) linkToDevFull(entry string) error {
-	parent := filepath.Dir(v.clone())
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		return err
-	}
-	var staging []string
-	prefix := filepath.Base(v.clone()) + ".clone-"
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
-			staging = append(staging, filepath.Join(parent, entry.Name()))
-		}
-	}
-	if len(staging) != 1 {
-		return fmt.Errorf("the clone's directory holds %d temporary siblings %q, want provision's one", len(staging), staging)
-	}
-	link := filepath.Join(staging[0], ".git", filepath.FromSlash(entry))
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		return err
-	}
-	return os.Symlink("/dev/full", link)
-}
-
 // runner runs one of the volume's own fixture commands — a git or jj that builds its remote or
 // reads one of its repositories, never the command under test. Every such command wants the same
 // environment, which is this one: fixtureenv.Isolated of a home of its own, so it reaches no
@@ -437,9 +264,18 @@ func (v *issueVolume) withRemote(t *testing.T, defaultBranch string) *issueVolum
 	} {
 		v.runner(t).Run(dir, argv...)
 	}
+	v.useRemote(t, remote, defaultBranch)
+	return v
+}
+
+func (v *issueVolume) useRemote(t *testing.T, remote, defaultBranch string) {
+	t.Helper()
+	gitDir := "--git-dir=" + remote
+	// The local upload-pack normally offers neither filtering nor wants for individual blobs.
+	v.git(t, gitDir, "config", "uploadpack.allowFilter", "true")
+	v.git(t, gitDir, "config", "uploadpack.allowAnySHA1InWant", "true")
 	v.env["WINIT_REMOTE"] = remote
 	v.defaultBranch = defaultBranch
-	return v
 }
 
 func (v *issueVolume) clone() string {
@@ -454,20 +290,12 @@ func (v *issueVolume) args(issue string) []string {
 	return []string{"provision", "--issue", issue, "--repo", winitRepo, "--root", v.root, "--credential-helper", winitHelper, "--default-branch", v.defaultBranch}
 }
 
-// runtimeOptionalEnv are the variables a runtime sets on an init container, or on a cache's
-// container, only for some launches; no run in these tests inherits them from whoever runs the
-// tests.
-var runtimeOptionalEnv = []string{"LEGION_PROVISION_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_URL", "LEGION_REPOSITORY_CACHE_TOKEN_FILE", "LEGION_REPOSITORY_CACHE_BUCKET"}
-
-// process is what a run of the command inside this test process reads instead of the process's
-// own (runIn): proc, with its environment less runtimeOptionalEnv and with the volume's env over it
-// (a test sets a variable by writing env, and unsets one of runtimeOptionalEnv by deleting it).
 func (v *issueVolume) process() workspaceProcess {
 	p := v.proc
 	p.environ = make([]string, 0, len(v.proc.environ)+len(v.env))
 	for _, entry := range v.proc.environ {
 		name, _, _ := strings.Cut(entry, "=")
-		if _, set := v.env[name]; !set && !slices.Contains(runtimeOptionalEnv, name) {
+		if _, set := v.env[name]; !set && name != provisionTokenFileEnv {
 			p.environ = append(p.environ, entry)
 		}
 	}
@@ -489,8 +317,6 @@ func (v *issueVolume) run(args []string) (code int, stdout, stderr string) {
 	return code, out.String(), errs.String()
 }
 
-// runContext is run under ctx, writing to stdout and stderr as the command goes: a cache test
-// reads the cache's lines while it serves.
 func (v *issueVolume) runContext(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return runIn(ctx, append([]string{"legion", "workspace-init"}, args...), stdout, stderr, v.process())
 }
@@ -514,9 +340,7 @@ func (v *issueVolume) answered(t *testing.T, what string, args []string) (code i
 	return a.code, a.stdout, a.stderr
 }
 
-// instantClock is provision's clock in a test: each wait passes at once, recorded, and moves the
-// clock on by its length. atFirstWait, when set, runs as the first wait starts: what changes while
-// provision waits.
+// An instantClock lets retry tests advance backoff without waiting for wall time.
 type instantClock struct {
 	now         time.Time
 	waits       []time.Duration
@@ -616,9 +440,6 @@ func (v *issueVolume) commitAddingAFile(t *testing.T, gitDir, parent, ref, name,
 	v.git(t, dir, "update-ref", ref, v.git(t, dir, "commit-tree", tree, "-p", parent, "-m", "adds "+name))
 }
 
-// Every refusal `provision` makes happens before anything touches the volume or runs a tool: no
-// one-shot credential is left in its TMPDIR and no git reached GitHub. A refusal of its input exits
-// 3, a cause outside the issue's volume, and a usage error exits 2.
 func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -716,8 +537,7 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			name: "a provisioning token file that is absent",
 			env:  func(t *testing.T, v *issueVolume) { v.env["LEGION_PROVISION_TOKEN_FILE"] = v.token + ".absent" },
 			code: 3,
-			// The refusal names no path: a path can hold a credential, so the rule of
-			// 2026-11-21 (daemon refusals print no credential) leaves it out.
+			// A path can itself contain a credential.
 			says: func(*issueVolume) string {
 				return "LEGION_PROVISION_TOKEN_FILE names a file that could not be read: it does not exist"
 			},
@@ -733,31 +553,6 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(v *issueVolume) string {
 				return "LEGION_PROVISION_TOKEN_FILE names " + v.token + ", which is empty"
 			},
-		},
-		{
-			name: "a LEGION_REPOSITORY_CACHE_URL that is not an http URL",
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "10.0.0.5:8418" },
-			code: 3,
-			says: func(*issueVolume) string {
-				return `LEGION_REPOSITORY_CACHE_URL must be an http:// URL (got "10.0.0.5:8418")`
-			},
-		},
-		{
-			name: "a LEGION_REPOSITORY_CACHE_URL with no LEGION_REPOSITORY_CACHE_TOKEN_FILE",
-			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
-			code: 3,
-			says: func(*issueVolume) string {
-				return "LEGION_REPOSITORY_CACHE_TOKEN_FILE is not set: a repository cache needs its token"
-			},
-		},
-		{
-			name: "a cache token file that is blank",
-			env: func(t *testing.T, v *issueVolume) {
-				v.env[cacheURLEnv] = "http://10.0.0.5:8418"
-				v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, "\n")
-			},
-			code: 3,
-			says: func(*issueVolume) string { return "LEGION_REPOSITORY_CACHE_TOKEN_FILE names " },
 		},
 		{
 			name: "no git on PATH",
@@ -831,22 +626,13 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 	}
 }
 
-// A fresh issue volume is provisioned by filling the issue's clone directly from GitHub or the
-// repository cache: its origin is still GitHub's and marked as gh's default repository
-// (`remote.origin.gh-resolved base`), and its jj workspace is on its bookmark. The clone has the
-// named credential helper, no gh shim and no tmux pane's `legion` launcher on the volume (a pod's
-// PATH names the image's gh and legion, and its credential is the gh files its role Secret
-// projects), the fill's log line, one log line naming the workspace, and no sessions directory: no
-// container of the pod mounts one, every session being a row in the database the deployment names
-// (INFRA-80). The permanent guard on the pod path: a recording `codegraph` stub is first on PATH
-// throughout, and this container must never call it (#1647) — only a synchronous warm-up regressing
-// back onto the init container's launch path would. The provisioning runs as a process of its own
-// (start), as an init container does, so the stub is first on that process's PATH, where the
-// warm-up looks for codegraph (exec.LookPath); a run inside this test process would hand the stub's
-// PATH to the command's children alone.
+// Run in a separate process so codegraph lookup uses the fixture's PATH, not the test runner's.
 func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "tree.txt", "direct checkout\n")
+	head := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
 
 	p := v.start(t, "LEGION-42")
 	code, printed := p.wait(t)
@@ -854,16 +640,22 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
 	}
 	workspace := v.workspace("LEGION-42")
-	const fill = "workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub ("
+	fill := regexp.MustCompile(`^workspace-init: no repository cache named: fetched the default branch of acme/widgets from GitHub \([1-9][0-9]{0,2}(?:,[0-9]{3})* bytes\)$`)
 	lines := slices.DeleteFunc(slices.Clone(printed), stepLine.MatchString)
-	if want := "workspace-init: " + workspace + " on legion/LEGION-42 from main"; len(lines) != 2 || !strings.HasPrefix(lines[0], fill) || lines[1] != want {
+	if want := "workspace-init: " + workspace + " on legion/LEGION-42 from main"; len(lines) != 2 || !fill.MatchString(lines[0]) || lines[1] != want {
 		t.Fatalf("stdout %q, want the fill line then %q, besides the step lines", printed, want)
 	}
 	if listed := v.jj(t, "workspace", "list", "-R", v.clone()); !strings.Contains(listed, "legion-42:") {
 		t.Fatalf("the clone's workspaces are %q, want legion-42 among them", listed)
 	}
-	if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "description.first_line()", "--ignore-working-copy", "-R", workspace); parent != "seed" {
-		t.Fatalf("the workspace sits on %q, want the remote's main", parent)
+	if parent := v.jj(t, "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", workspace); parent != head {
+		t.Fatalf("the workspace sits on %q, want the remote's main at %s", parent, head)
+	}
+	if body, err := os.ReadFile(filepath.Join(workspace, "tree.txt")); err != nil || string(body) != "direct checkout\n" {
+		t.Fatalf("checked out tree.txt = %q (%v), want %q", body, err, "direct checkout\n")
+	}
+	if promisor := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "config", "--bool", "remote.origin.promisor"); promisor != "true" {
+		t.Fatalf("remote.origin.promisor = %q, want true", promisor)
 	}
 	if origin := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "remote", "get-url", "origin"); origin != "https://github.com/acme/widgets" {
 		t.Fatalf("the clone's origin is %q, want GitHub's", origin)
@@ -916,16 +708,7 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	}
 }
 
-// The issue's checkout (`jj sparse reset`) writes every file of the repository's tree, so it runs
-// under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
-// Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their
-// own): a pod whose checkout outlasts that budget provisions all the same, rather than exiting 1
-// on a killed checkout and spending one of the claim's launches (INFRA-1265). The case reads the
-// bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
-// CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
-// clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is what is left of the test binary's deadline less 30 s, so no command
-// a loaded machine makes slow is stopped by it.
+// The checkout writes the whole tree, so it needs a different bound from ordinary Git and jj commands.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1030,12 +813,7 @@ func (v *issueVolume) provisioned(t *testing.T, issue string) string {
 	return stdout
 }
 
-// A git or jj process interrupted mid-write leaves its lock beside the file it was writing, and
-// every later git or jj write to that file fails on it until someone deletes it (LEGION-731: a
-// worktree's index.lock failed every provisioning of an issue's pods with "Could not acquire lock
-// for index file"). provision runs before the issue pod's launcher container starts, on a
-// volume no other pod mounts, so nothing can hold a lock there: it removes the workspace's stale
-// index.lock, logging its path and age, and the update-stale that failed on it succeeds.
+// No other pod mounts this issue volume, so a lock left by an interrupted process has no owner.
 func TestWorkspaceInitRemovesTheWorkspacesStaleIndexLock(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1208,12 +986,9 @@ func TestWorkspaceInitReportsAnUnavailableProvisioningToken(t *testing.T) {
 type initProcess struct {
 	cmd    *exec.Cmd
 	lines  chan string
-	stderr lockedBuffer
+	stderr testlog.Buffer
 	waited bool
 }
-
-// lockedBuffer is a process's stderr, readable while the process still writes it.
-type lockedBuffer = testlog.Buffer
 
 // start runs workspace-init for issue as a separate process in its own process group so a test
 // can kill it with whatever it spawned.
@@ -1287,199 +1062,32 @@ func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	return p.cmd.ProcessState.ExitCode(), rest
 }
 
-// holdsNoToken fails when any file under the volume's root contains the provisioning token
-// (tokenWalk), and first when the volume's token file holds any token but provisionToken, the one
-// the walk seeks: a walk for a token the fixture no longer writes would pass on a volume that holds
-// the one it does. It walks the root again while a walk passes over an entry that was gone when it
-// came to read it, as a file renamed after the walk listed its directory would be
-// (walkUntilComplete), and fails on the last walk's failure.
+// Check the mounted value first so a fixture that stops writing the planted token cannot pass.
 func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	t.Helper()
 	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
 		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
 	}
-	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
-		w := &tokenWalk{dir: v.root}
-		w.err = filepath.WalkDir(v.root, w.visit)
-		return w
-	})
-	for _, path := range walk.found {
-		t.Errorf("%s, %s holds the provisioning token", when, path)
-	}
-	if failure := walk.failure(when); failure != "" {
-		t.Fatal(failure)
-	}
-}
-
-// walkUntilComplete takes walks (walkOnce) until one ends with an error, finds the token or passes
-// over nothing, asking at testwait.Poll's pace and once more when bound has passed. It answers the
-// last walk, with the number of walks taken and whether that one ended the wait.
-func walkUntilComplete(bound time.Duration, walkOnce func() *tokenWalk) *tokenWalk {
-	var last *tokenWalk
-	walks := 0
-	complete := testwait.Holds(bound, testwait.Poll, func() bool {
-		last, walks = walkOnce(), walks+1
-		return last.err != nil || len(last.found) > 0 || len(last.gone) == 0
-	})
-	last.walks, last.complete = walks, complete
-	return last
-}
-
-// tokenWalk is one walk of dir by holdsNoToken: the number of files it read, each file that holds
-// the provisioning token, each entry it passed over, and the error that ended it; walkUntilComplete
-// adds how many walks it took and whether this one ended its wait. The process under test may still
-// be writing dir while the walk reads it: a serving cache makes the directory of each history check
-// beside its clone (repocache's streamedRepository) and removes it once the check ends
-// (historyChecked), git makes, renames and removes files of its own in that directory and in the
-// clone, and a walk passes only on what it read.
-type tokenWalk struct {
-	dir         string
-	read        int
-	found, gone []string
-	err         error
-	walks       int
-	complete    bool
-}
-
-// failure is why the walk fails holdsNoToken beside each token it found, or "" when it passes: an
-// error that ended it, an entry passed over on every walk until the bound passed, or no file read,
-// which would show nothing.
-func (w *tokenWalk) failure(when string) string {
-	switch {
-	case w.err != nil:
-		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
-	case !w.complete:
-		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
-	case w.read == 0:
-		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
-	}
-	return ""
-}
-
-// visit is the walk's filepath.WalkDirFunc. An entry below dir that is gone when the walk comes to
-// read it is passed over and kept in gone; dir itself must exist, and any other error ends the
-// walk.
-func (w *tokenWalk) visit(path string, entry os.DirEntry, err error) error {
-	if err == nil && entry.Type().IsRegular() {
-		var body []byte
-		if body, err = os.ReadFile(path); err == nil {
-			w.read++
-			if bytes.Contains(body, []byte(provisionToken)) {
-				w.found = append(w.found, path)
-			}
+	files := 0
+	err := filepath.WalkDir(v.root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
 		}
-	}
-	if path != w.dir && errors.Is(err, os.ErrNotExist) {
-		w.gone = append(w.gone, path)
-		return nil
-	}
-	return err
-}
-
-// holdsNoToken's walk passes over an entry it listed that the process under test then removed, and
-// keeps it as passed over: a file, as git removes the probe file it makes in a history check's new
-// repository (CI run 50618330370 failed on one), and a directory, as the cache removes the check's
-// own. The same walk still reports a file at the root and a file in a sibling of the removed
-// directory that hold the token, and a walk still ends on a root that is not there and on any other
-// error. Each listing is taken before the removal, as filepath.WalkDir takes each directory's.
-func TestHoldsNoTokenPassesOverWhatIsRemovedMidWalk(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	check := filepath.Join(dir, ".legion-history-check-1")
-	probe := filepath.Join(check, "repo.git", "tDnT5lw")
-	inSibling, atRoot := filepath.Join(dir, "acme", "widgets.git", "config"), filepath.Join(dir, "planted")
-	for path, body := range map[string]string{probe: "", inSibling: "token = " + provisionToken + "\n", atRoot: provisionToken + "\n"} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	listed := func(path string) os.DirEntry {
-		entries, err := os.ReadDir(filepath.Dir(path))
+		body, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
-		for _, entry := range entries {
-			if entry.Name() == filepath.Base(path) {
-				return entry
-			}
+		files++
+		if bytes.Contains(body, []byte(provisionToken)) {
+			t.Errorf("%s, %s holds the provisioning token", when, path)
 		}
-		t.Fatalf("%s is not listed", path)
 		return nil
-	}
-	steps := []struct {
-		what, path string
-		entry      os.DirEntry
-		err        error
-	}{
-		{"git's probe file, listed and then removed", probe, listed(probe), nil},
-		{"the check's directory, listed and then removed", check, listed(check), nil},
-		{"the token in a sibling of the check's directory", inSibling, listed(inSibling), nil},
-		{"the token at the root", atRoot, listed(atRoot), nil},
-	}
-	if err := os.RemoveAll(check); err != nil {
-		t.Fatal(err)
-	}
-	_, steps[1].err = os.ReadDir(check)
-	walk := &tokenWalk{dir: dir}
-	for _, step := range steps {
-		if err := walk.visit(step.path, step.entry, step.err); err != nil {
-			t.Errorf("%s: the walk ended with %v, want it to go on", step.what, err)
-		}
-	}
-	if want := []string{inSibling, atRoot}; !slices.Equal(walk.gone, []string{probe, check}) || !slices.Equal(walk.found, want) || walk.read != 2 {
-		t.Errorf("the walk passed over %q, found the token in %q and read %d files; want %q passed over and the token found in %q", walk.gone, walk.found, walk.read, []string{probe, check}, want)
-	}
-	missing := filepath.Join(t.TempDir(), "gone")
-	if err := filepath.WalkDir(missing, (&tokenWalk{dir: missing}).visit); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the walk of a root that is not there ended with %v, want it to fail", err)
-	}
-	if err := walk.visit(filepath.Dir(inSibling), listed(filepath.Dir(inSibling)), os.ErrPermission); !errors.Is(err, os.ErrPermission) {
-		t.Errorf("a refused read ended the walk with %v, want the refusal", err)
+	})
+	if err != nil || files == 0 {
+		t.Fatalf("%s, read %d files from %s (%v); token walk must read the volume", when, files, v.root, err)
 	}
 }
 
-// holdsNoToken walks again while a walk passes over an entry, so a token renamed during a walk is
-// found by the next: it stops at a walk that passed over nothing, found the token or ended with an
-// error, and fails when every walk passed over an entry until its bound, on an error, and on a walk
-// that read no file.
-func TestHoldsNoTokenWalksAgainUntilAWalkReadAllItListed(t *testing.T) {
-	t.Parallel()
-	passedOver := tokenWalk{dir: "root", read: 1, gone: []string{"root/config.lock"}}
-	whole := tokenWalk{dir: "root", read: 2}
-	renamed := tokenWalk{dir: "root", read: 2, found: []string{"root/config"}}
-	for _, tc := range []struct {
-		name      string
-		bound     time.Duration
-		walks     []tokenWalk
-		wantWalks int
-		wantFound []string
-		failure   string
-	}{
-		{"a walk that passed over an entry, then a whole one", time.Minute, []tokenWalk{passedOver, whole}, 2, nil, ""},
-		{"a walk that passed over a token renamed during it, then one that finds it", time.Minute, []tokenWalk{passedOver, renamed}, 2, []string{"root/config"}, ""},
-		{"walks that pass over an entry until the bound", 0, []tokenWalk{passedOver}, 1, nil, `each of 1 walks of root passed over an entry`},
-		{"a whole walk that read no file", time.Minute, []tokenWalk{{dir: "root"}}, 1, nil, "read no file"},
-		{"a walk that ended with an error", time.Minute, []tokenWalk{{dir: "root", err: os.ErrPermission}}, 1, nil, "walk root: permission denied"},
-	} {
-		next := 0
-		walk := walkUntilComplete(tc.bound, func() *tokenWalk {
-			w := tc.walks[min(next, len(tc.walks)-1)]
-			next++
-			return &w
-		})
-		failure := walk.failure("when")
-		if walk.walks != tc.wantWalks || !slices.Equal(walk.found, tc.wantFound) || (tc.failure == "") != (failure == "") || !strings.Contains(failure, tc.failure) {
-			t.Errorf("%s: %d walks, found %q, failure %q; want %d walks, found %q, failure holding %q", tc.name, walk.walks, walk.found, failure, tc.wantWalks, tc.wantFound, tc.failure)
-		}
-	}
-}
-
-// The issue pod's only init container provisions its clone directly: it receives the provisioning
-// token, makes the one-shot credential under its TMPDIR, and removes it once GitHub has answered.
-// Keeping the earlier two-container path makes this fail because provision refuses that token.
 func TestWorkspaceInitProvisionUsesTheProvisioningToken(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1584,10 +1192,23 @@ func TestWorkspaceInitProvisionKeepsOnlyTheIssueRefs(t *testing.T) {
 	if got := strings.TrimSpace(string(output)); got != "~*" {
 		t.Fatalf("remotes.origin.fetch-tags = %q, want ~*", got)
 	}
+	objectExists := func(object string) bool {
+		t.Helper()
+		cmd := exec.Command(v.env["WINIT_REAL_GIT"], gitDir, "cat-file", "-e", object)
+		cmd.Dir = v.root
+		cmd.Env = append(v.runner(t).Env, "GIT_NO_LAZY_FETCH=1")
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			t.Fatalf("git cat-file -e %s: %v", object, err)
+		}
+		return err == nil
+	}
+	if head := v.git(t, "--git-dir="+remote, "rev-parse", main); !objectExists(head) {
+		t.Fatalf("git cat-file cannot see the default branch commit %s in the clone", head)
+	}
 	for _, object := range []string{cold, tag} {
-		cmd := exec.Command(v.env["WINIT_REAL_GIT"], "--git-dir="+filepath.Join(v.clone(), ".git"), "cat-file", "-e", object)
-		cmd.Env = v.runner(t).Env
-		if err := cmd.Run(); err == nil {
+		if objectExists(object) {
 			t.Errorf("clone retains object %s outside the default and issue refs", object)
 		}
 	}
@@ -1644,83 +1265,56 @@ func TestWorkspaceInitPlainFetchesTolerateAbsentIssueBranches(t *testing.T) {
 	}
 }
 
-// A current cache streams its default branch into the clone's .git directory; GitHub then supplies
-// only this issue's branch. No object unique to an unrelated branch or tag reaches the pod. The
-// summary line follows the line that says /tar was the source because this cache serves no /packs.
-func TestWorkspaceInitProvisionStreamsANarrowedRepositoryCache(t *testing.T) {
+func TestWorkspaceInitRefreshesTheKeptClone(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	cache, length := v.narrowedCacheTarServer(t)
-	remote := v.env["WINIT_REMOTE"]
-	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/legion/LEGION-42", "issue.txt", "issue\n")
-	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/cold/x", "cold.txt", "cold\n")
-	v.git(t, "--git-dir="+remote, "tag", "-a", "v1", "-m", "version", "refs/heads/cold/x")
-	cold := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/cold/x")
-	tag := v.git(t, "--git-dir="+remote, "rev-parse", "v1^{tag}")
 	v.provisionEnv()
-	v.env[cacheURLEnv] = cache
-	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+	v.provisioned(t, "LEGION-42")
 
-	code, stdout, stderr := v.run(v.args("LEGION-42"))
-	if code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, stderr)
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "advanced.txt", "advanced\n")
+	head := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	stdout := v.provisioned(t, "LEGION-42")
+	lines := strings.Split(strings.TrimSpace(withoutStepLines(stdout)), "\n")
+	delta := regexp.MustCompile(`^workspace-init: the clone holds acme/widgets already: [1-9][0-9]{0,2}(?:,[0-9]{3})* bytes from GitHub for the delta \([1-9][0-9]* refs?\)$`)
+	last := "workspace-init: " + v.workspace("LEGION-42") + " on legion/LEGION-42 from main"
+	if len(lines) != 2 || !delta.MatchString(lines[0]) || lines[1] != last {
+		t.Fatalf("kept provision printed %q, want the delta summary and workspace path", stdout)
 	}
-	line := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(notServedLine) + `workspace-init: ([0-9,]+) bytes from the repository cache ` + regexp.QuoteMeta(cache) + ` in .+, its history verified in .+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs\)$`)
-	match := line.FindStringSubmatch(withoutStepLines(stdout))
-	if match == nil {
-		t.Fatalf("stdout %q, want /tar as the source, then the cache stream and GitHub delta", stdout)
-	}
-	if got := printedBytes(t, match[1]); got != int64(length) {
-		t.Fatalf("cache bytes %d, want tar length %d", got, length)
-	}
-	gitDir := "--git-dir=" + filepath.Join(v.clone(), ".git")
-	if got := v.git(t, gitDir, "rev-parse", "refs/remotes/origin/legion/LEGION-42"); got == "" {
-		t.Fatal("the clone has no remote issue branch fetched after the cache stream")
-	}
-	for _, object := range []string{cold, tag} {
-		command := exec.Command(v.env["WINIT_REAL_GIT"], gitDir, "cat-file", "-e", object)
-		command.Env = v.runner(t).Env
-		if err := command.Run(); err == nil {
-			t.Errorf("clone retains object %s outside the cache default and issue delta", object)
-		}
+	if main := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "rev-parse", "refs/remotes/origin/main"); main != head {
+		t.Fatalf("the clone's origin/main is %s, want %s", main, head)
 	}
 }
 
-// A cache wait must not leave the GitHub transfer holding the token that provision read before the
-// wait. The first health answer is intentionally from an earlier cache release, without its narrow
-// capability; it rewrites the mounted token before the next ready answer.
-func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.T) {
+func TestWorkspaceInitRenewsTheProvisioningTokenBeforeRetry(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
-	const (
-		oldToken = "ghs_before_cache_wait"
-		newToken = "ghs_after_cache_wait"
-	)
-	if err := os.WriteFile(v.token, []byte(oldToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cache, _ := v.cacheTarServer(t, cacheFault{afterFirstHealth: func() {
-		if err := os.WriteFile(v.token, []byte(newToken+"\n"), 0o600); err != nil {
-			panic(err)
-		}
-	}})
 	v.provisionEnv()
-	v.env[cacheURLEnv] = cache
-	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+	v.failFetches(t, 128, http408Failure)
+	const renewed = "ghs_renewed_provision"
+	clock := v.instantClock()
+	clock.atFirstWait = func() {
+		if err := os.WriteFile(v.token, []byte(renewed+"\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
 
 	code, stdout, stderr := v.run(v.args("LEGION-42"))
 	if code != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	credential, err := os.ReadFile(v.credentialLog)
-	if err != nil {
-		t.Fatal(err)
+	var tokens []string
+	for _, line := range logLines(t, v.credentialLog) {
+		_, token, _ := strings.Cut(line, " ")
+		tokens = append(tokens, token)
 	}
-	if strings.Contains(string(credential), oldToken) || !strings.Contains(string(credential), newToken) {
-		t.Fatalf("GitHub credentials %q, want only the token minted after the cache wait", credential)
+	if want := []string{provisionToken, provisionToken, renewed}; !slices.Equal(tokens, want) {
+		t.Fatalf("credentials used by ref read and both fetch attempts = %q, want %q", tokens, want)
 	}
-	if strings.Contains(stdout+stderr, oldToken) {
-		t.Fatalf("output exposed the token read before the cache wait: stdout %q stderr %q", stdout, stderr)
+	for _, token := range []string{provisionToken, renewed} {
+		if strings.Contains(stdout+stderr, token) {
+			t.Fatalf("output contains provisioning token %q: stdout %q, stderr %q", token, stdout, stderr)
+		}
 	}
 }
 
@@ -1789,49 +1383,6 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// workspace-init's lines and its failures pass the URL rule. A repository cache that cannot be
-// reached is logged on stdout while `provision` waits for it, and named on stderr in the failure the
-// wait ends in, each time with the error of the ask (workspace's askCache), which quotes
-// LEGION_REPOSITORY_CACHE_URL with its user name and its query. The product writes each line
-// through redact.Writer; the expectation is redact.URLCredentials of the same text, read from the
-// rule and never written out here, and neither the user name nor the query reaches the init log.
-// A cache that is never ready is a cause outside the issue's volume, so `provision` exits
-// workspace.InitExitOutsideVolume. The wait reads and sleeps on the clock of the volume's process
-// (issueVolume.proc), whose waits pass at once: on the process's own clock it would last
-// workspace.CacheWaitTimeout.
-func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
-	t.Parallel()
-	v := newIssueVolume(t)
-	// An address nothing listens on, so every ask of the cache fails at its dial.
-	cache := testport.Refused(t)
-	v.provisionEnv()
-	v.env[cacheURLEnv] = "http://legion-reader@" + cache + "/widgets?token=planted-query-token-7"
-	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
-	clock := v.instantClock()
-
-	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))
-	cacheURL := v.env[cacheURLEnv]
-	shown := redact.URLCredentials(cacheURL)
-	// The ask is GET <cache>/healthz (internal/workspace's cacheNotReady), and Go's error quotes
-	// that URL, so the rule is given the line as the product writes it, the route included.
-	if want := redact.URLCredentials("workspace-init: waiting for the repository cache " + cacheURL + " to be ready: Get \"" + cacheURL + "/healthz\": "); !strings.HasPrefix(withoutStepLines(stdout), want) {
-		t.Errorf("stdout %q, want the wait logged as %q", stdout, want)
-	}
-	if want := "the repository cache " + shown + " was not ready within " + workspace.CacheWaitTimeout.String(); code != workspace.InitExitOutsideVolume || !strings.Contains(stderr, want) {
-		t.Errorf("exit %d, stderr %q; want %d naming %q", code, stderr, workspace.InitExitOutsideVolume, want)
-	}
-	for _, credential := range []string{"legion-reader", "planted-query-token-7"} {
-		if strings.Contains(stdout+stderr, credential) {
-			t.Errorf("workspace-init provision wrote stdout %q and stderr %q, which hold %q", stdout, stderr, credential)
-		}
-	}
-	if len(clock.waits) == 0 {
-		t.Errorf("the wait for the cache slept on no wait of the volume's clock")
-	}
-}
-
-// The two transient failures a production fetch met from GitHub, as git prints them: an HTTP/2
-// stream GitHub cancelled mid-pack, and a 408 on the pack request.
 const (
 	curl92Failure = "error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\n" +
 		"fatal: early EOF\n" +
@@ -1877,23 +1428,15 @@ func TestWorkspaceInitProvisionRetriesATransientFetchFailure(t *testing.T) {
 	}
 }
 
-// Neither a retried attempt's log line nor the final failure carries the provisioning token, even
-// where git echoes it: internal/workspace writes the token as *** wherever git echoed it, and the
-// product then writes the line through redact.Writer, which removes a URL's userinfo whole. The
-// expectation is redact.URLCredentials of the scrubbed line, read from the rule and never written
-// out here.
 func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 	const (
-		unreachable = "fatal: unable to access 'https://x-access-token:@TOKEN@@github.com/acme/widgets/': Failed to connect to github.com port 443 after 127010 ms: Couldn't connect to server\n"
+		unreachable = "fatal: unable to access 'https://x-access-token:@TOKEN@@github.com/acme/widgets/?token=planted-query-token-7': Failed to connect to github.com port 443 after 127010 ms: Couldn't connect to server\n"
 		invalid     = "remote: Invalid username or token @TOKEN@."
-		refused     = "fatal: Authentication failed for 'https://x-access-token:@TOKEN@@github.com/acme/widgets/'"
+		refused     = "fatal: Authentication failed for 'https://x-access-token:@TOKEN@@github.com/acme/widgets/?token=planted-query-token-7'"
 	)
 	v.failFetches(t, 128, unreachable, invalid+"\n"+refused+"\n")
-	// scrubbed is a line the fake git writes (the token it was handed in place of @TOKEN@) as
-	// internal/workspace hands it on: the token as ***, its scrub (remote.scrub,
-	// fetchCredential.scrub), which the package exports nothing to read from.
 	scrubbed := func(line string) string { return strings.ReplaceAll(line, "@TOKEN@", "***") }
 	v.instantClock()
 	v.provisionEnv()
@@ -1902,12 +1445,10 @@ func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	if code != workspace.InitExitOutsideVolume {
 		t.Fatalf("exit %d, stderr %q; want %d", code, stderr, workspace.InitExitOutsideVolume)
 	}
-	if strings.Contains(stdout+stderr, provisionToken) {
-		t.Fatalf("provision logged the provisioning token:\nstdout %q\nstderr %q", stdout, stderr)
-	}
-	// The user name git's URL carries, which the rule removes with the token.
-	if strings.Contains(stdout+stderr, "x-access-token") {
-		t.Fatalf("provision logged the URL's user name:\nstdout %q\nstderr %q", stdout, stderr)
+	for _, credential := range []string{provisionToken, "x-access-token", "planted-query-token-7"} {
+		if strings.Contains(stdout+stderr, credential) {
+			t.Fatalf("provision logged %q:\nstdout %q\nstderr %q", credential, stdout, stderr)
+		}
 	}
 	if want := redact.URLCredentials("workspace-init: fetch attempt 1 failed; retrying in 5s: " + scrubbed(unreachable)); withoutStepLines(stdout) != want {
 		t.Fatalf("stdout %q, want %q besides the step lines", stdout, want)
@@ -1919,20 +1460,6 @@ func TestWorkspaceInitProvisionLogsNoToken(t *testing.T) {
 	}
 }
 
-// `provision` exits 3 (workspace.InitExitOutsideVolume) for a cause outside the issue's volume,
-// which a new volume does not cure, and 1 for every other failure: the runtime keeps a kept volume
-// for the first and replaces it for the second. Each failing git prints git's own output, the
-// lines internal/workspace reads in gitFailures.
-//
-// The fill's fetch from GitHub exits 3 when it fails with an HTTP status, a host that did not
-// resolve, a pack stream cut with no cause line, a credential GitHub refused or a repository GitHub
-// did not find, when a read of the provisioning token before a retry fails, and when it runs past
-// the bound of its stage, the bound of the volume's process (issueVolume.proc's fetchBound;
-// workspace.FetchTimeout in production). It exits 1 for curl 23, a write to the volume that
-// failed, and for a bad object in the clone. A repository cache that is never ready, or that
-// refuses the /tar request, exits 3. A cache tar whose write to the volume fails inside the copy,
-// or whose pack fails its checksum, exits 1. The refusals before the volume, a bad flag among them,
-// are TestWorkspaceInitRefusesBeforeTouchingTheVolume's.
 func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.T) {
 	t.Parallel()
 	const access = "fatal: unable to access 'https://github.com/acme/widgets/': "
@@ -1940,15 +1467,6 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 	failing := func(status int, stderr string) func(*testing.T, *issueVolume, *instantClock) {
 		return func(t *testing.T, v *issueVolume, _ *instantClock) {
 			v.failFetches(t, status, slices.Repeat([]string{stderr}, 6)...)
-		}
-	}
-	// fromCache is a fill from a repository cache of the volume's remote with fault, to which the
-	// fill presents token for the tar.
-	fromCache := func(fault cacheFault, token string) func(*testing.T, *issueVolume, *instantClock) {
-		return func(t *testing.T, v *issueVolume, _ *instantClock) {
-			cache, _ := v.cacheTarServer(t, fault)
-			v.env[cacheURLEnv] = cache
-			v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, token)
 		}
 	}
 	// timedOut is how the error of a transfer that ran out of its time begins: its git command,
@@ -1959,13 +1477,10 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 	}
 	timedOut += " --git-dir="
 	for _, tc := range []struct {
-		name string
-		// prepare sets up the volume's git, its cache, the clock and the bound.
+		name    string
 		prepare func(t *testing.T, v *issueVolume, clock *instantClock)
 		code    int
 		says    string
-		// then, when set, checks what provision left.
-		then func(t *testing.T, v *issueVolume)
 	}{
 		{name: "a 403", prepare: failing(128, "remote: Write access to repository not granted.\n"+access+"The requested URL returned error: 403\n"),
 			code: 3, says: "The requested URL returned error: 403"},
@@ -1996,34 +1511,6 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 				}
 			}
 		}, code: 3, says: "fetch attempt 2: read the provisioning token: "},
-		{name: "a repository cache that is never ready", prepare: fromCache(cacheFault{notReady: true}, cmdCacheToken),
-			code: 3, says: "was not ready within " + workspace.CacheWaitTimeout.String()},
-		{name: "a repository cache that refuses the tar", prepare: fromCache(cacheFault{}, "another-cache's-token"),
-			code: 3, says: "/tar answered 401 Unauthorized"},
-		{name: "a cache entry whose write fails inside the copy", prepare: func(t *testing.T, v *issueVolume, clock *instantClock) {
-			if info, err := os.Stat("/dev/full"); err != nil || info.Mode()&os.ModeCharDevice == 0 {
-				t.Skipf("this case writes a cache entry to Linux's /dev/full, which this system does not have (%v)", err)
-			}
-			fromCache(cacheFault{fullPack: true}, cmdCacheToken)(t, v, clock)
-		}, code: 1, says: "no space left on device", then: func(t *testing.T, v *issueVolume) {
-			if info, err := os.Stat("/dev/full"); err != nil || info.Mode()&os.ModeCharDevice == 0 {
-				t.Errorf("/dev/full is %v (%v) after provision, want the device the link named", info, err)
-			}
-			parent := filepath.Dir(v.clone())
-			entries, err := os.ReadDir(parent)
-			var staging []string
-			prefix := filepath.Base(v.clone()) + ".clone-"
-			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), prefix) {
-					staging = append(staging, filepath.Join(parent, entry.Name()))
-				}
-			}
-			if err != nil || len(staging) != 0 {
-				t.Errorf("provision left %q (%v) beside the clone", staging, err)
-			}
-		}},
-		{name: "a pack that fails its checksum", prepare: fromCache(cacheFault{damagedPack: true}, cmdCacheToken),
-			code: 1, says: "which does not verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2035,11 +1522,18 @@ func TestWorkspaceInitProvisionExitsThreeForAFailureOutsideTheVolume(t *testing.
 			if code != tc.code || !strings.Contains(stderr, tc.says) {
 				t.Fatalf("exit %d, stderr %q, stdout %q; want %d naming %q", code, stderr, stdout, tc.code, tc.says)
 			}
-			if _, err := os.Stat(filepath.Join(v.clone(), ".jj")); !errors.Is(err, os.ErrNotExist) {
+			if _, err := os.Stat(v.clone()); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the failed provision left a clone in place (%v)", err)
 			}
-			if tc.then != nil {
-				tc.then(t, v)
+			parent := filepath.Dir(v.clone())
+			entries, err := os.ReadDir(parent)
+			if err != nil {
+				t.Fatalf("read the directory where the clone was staged: %v", err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), filepath.Base(v.clone())+".clone-") {
+					t.Errorf("the failed provision left a staged clone: %s", filepath.Join(parent, entry.Name()))
+				}
 			}
 		})
 	}

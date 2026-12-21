@@ -155,9 +155,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	if err := r2.ReconcileOrphans(g.ctx, known, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := cacheSweeper(t, r2).SweepRepositoryCaches(g.ctx); err != nil {
-		t.Fatal(err)
-	}
 	for _, loc := range []runtime.Locator{issue, controller} {
 		want := "sandbox runtime: " + loc.Sandbox.Name + " runs as ServiceAccount " + defaultServiceAccount +
 			", the configured ServiceAccount is " + otherAccount + "; its agents hold that identity until the pod is replaced" +
@@ -168,9 +165,6 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherServiceAccount(t *test
 	}
 	if warnings(child.Sandbox.Name) != 0 {
 		t.Errorf("the boot reconciliation warned of %s, whose pod runs as the configured account: %q", child.Sandbox.Name, logs.String())
-	}
-	if cache := CacheSandboxName(testProject, spec.Repository); warnings(cache) != 0 {
-		t.Errorf("the boot reconciliation warned of the cache %s, which its own sweep makes again: %q", cache, logs.String())
 	}
 }
 

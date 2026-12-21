@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Legion no longer provisions, refreshes or deletes its own Git caches.
+  New issue pods fetch through the operator's Git route and bring only the blobs needed for checkout.
+  Review preparation fetches only the missing blobs when its pinned snapshots already have their commits and trees.
+  The shared pre-push check batches just the missing outgoing blobs it will read, after it selects what the push exposes.
+  Remove the retired Kubernetes settings when pinning this daemon; the loader refuses them.
+  Daemon API entry `20261221082246_remove-repository-cache` removes the cache fields from state.
+time: 2026-12-21T08:38:36Z
+custom:
+  Issue: INFRA-9378

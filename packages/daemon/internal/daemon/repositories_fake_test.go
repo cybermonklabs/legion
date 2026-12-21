@@ -12,17 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// launchReadRuntime is a workflow runtime over pool and records whose launch read
-// (issueLaunchRepository) prepares no repository: each of cached is in the cache set, as the read
-// of the live records leaves each repository a live record names, so a launch on one reads GitHub
-// nothing and the read is the record's alone.
-func launchReadRuntime(pool *store.Pool, records record.Store, log *slog.Logger, cached ...string) *workflowRuntime {
-	w := &workflowRuntime{pool: pool, records: records, log: log}
+// Treat the test repositories as live so these launch tests need no GitHub installation reads.
+func launchReadRuntime(pool *store.Pool, records record.Store, log *slog.Logger, live ...string) *workflowRuntime {
+	w := &workflowRuntime{pool: pool, records: records, log: log, repositories: newRepositories("", ghrepo.Renames{})}
 	held := map[string]ghrepo.Repository{}
-	for _, repo := range cached {
+	for _, repo := range live {
 		held[strings.ToLower(repo)] = ghrepo.MustParse(repo)
 	}
-	w.storeCacheRepositories(held)
+	w.repositories.setLive(held)
 	return w
 }
 

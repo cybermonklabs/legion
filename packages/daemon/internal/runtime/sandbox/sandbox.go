@@ -67,7 +67,6 @@ import (
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
-var _ runtime.RepositoryCacheSweeper = (*Runtime)(nil)
 
 // apiTimeout bounds one call the runtime makes: each request of its requests' Kubernetes client,
 // from the moment the client's rate limiter lets it go (requestConfig), and any call its clients do
@@ -158,17 +157,11 @@ type Runtime struct {
 	// keptVolumeBound is how long a launch gives a pod with a kept volume to start where the boot
 	// timeout is shorter (startBound): keptVolumeAttachWait, which a test sets short.
 	keptVolumeBound time.Duration
-	// cacheStartBound is how long a launch's wait gives a repository cache that its pod's fill can
-	// only be waiting for to leave starting (cacheWontServe): workspace.CacheStartTimeout, which a
-	// test sets short.
-	cacheStartBound time.Duration
 	// renames is Options.RepositoryRenames.
 	renames ghrepo.Renames
 	// clock is what the runtime's polled waits run on: each await's budget and recheck (every wait
-	// of the probe, a role launcher's, a pod's end, a new pod's, a Sandbox's deletion and a
-	// repository cache's Service), the deadlines awaitRoleLauncher, ensureSandbox and
-	// ensureCacheSandbox measure against, and the deadline relaunch gives a role's start after its
-	// launcher's wait. clock.Real outside the tests; a test that asserts which of those deadlines a
+	// of the probe, a role launcher's, a pod's end, a new pod's or a Sandbox's deletion); it is
+	// clock.Real outside the tests. A test that asserts which of those deadlines a
 	// launch meets sets a clocktest.Fake here before it starts the launch. The launch try's own
 	// bound (launchBound), resend's backoff, awaitSandboxDeleted and stopIssuedChild's wait for a
 	// stop stay on the wall clock, and now (Options.Now) is a time source of its own: the present
@@ -229,19 +222,7 @@ type Runtime struct {
 	// it (PodDrift, once per claim of the deployment per tick) read a string rather than
 	// marshalling that configuration again.
 	podShapes map[podShapeKey]string
-	// cacheConfig is how each repository's cache is made, cacheRepositories the repositories the
-	// caches follow, those of the project's live issue records and of the launches since the
-	// daemon last read them, paused the project's pause flag, under which the sweep keeps no cache
-	// (Options.RepositoryCache, Options.CacheRepositories, Options.Paused), and cacheDial opens
-	// every connection the health read makes (net.Dialer's own; a test routes the Service's name
-	// itself).
-	cacheConfig       RepositoryCache
-	cacheRepositories func() []ghrepo.Repository
-	paused            func() (int64, bool)
-	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
-	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
-	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
-	// withGitOriginCA); "" and nil add nothing to either pod.
+	// Git origin settings reach workspace-init; the CA is scoped to the configured base URL.
 	gitBaseURL string
 	gitCA      []byte
 	// originTips is Options.OriginTips, which every workspace read that lists work is weighed
@@ -250,18 +231,12 @@ type Runtime struct {
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
-	lifetime  context.Context
-	dyn       dynamic.Interface
-	kube      kubernetes.Interface
-	sandboxes cache.SharedIndexInformer
-	pods      cache.SharedIndexInformer
-	// services is every Service of the namespace, whatever its labels: the Agent Sandbox controller
-	// labels a cache's Service with no project, and one it did not make carries what its maker gave
-	// it (cacheServiceRefusal).
-	services cache.SharedIndexInformer
-	// sandboxFeed, podFeed and serviceFeed are whether each informer's latest list or watch request
-	// succeeded.
-	sandboxFeed, podFeed, serviceFeed feed
+	lifetime             context.Context
+	dyn                  dynamic.Interface
+	kube                 kubernetes.Interface
+	sandboxes            cache.SharedIndexInformer
+	pods                 cache.SharedIndexInformer
+	sandboxFeed, podFeed feed
 
 	mu sync.Mutex
 	// changed is closed and replaced on every informer event, waking every wait.
@@ -346,17 +321,6 @@ type Runtime struct {
 	// does not release the same pod a second time (INFRA-3149). It names an object by uid, so a
 	// Sandbox made again under the same name answers present. Every read and write under mu.
 	taken map[string]sandboxTaken
-	// occupiedCaches are the cache names RepositoryCache found held by another repository's cache and
-	// has logged, so each is logged once.
-	occupiedCaches map[string]bool
-	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
-	// The next pass starts after this name. Read and written under mu.
-	cacheSweepAfter string
-	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
-	cacheHealth map[string]cacheHealthRead
-	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its
-	// Sandbox's name: what the health read presents, and what an issue pod's Secret is given.
-	cacheBearers map[string]string
 	// gatewayClassBoot is the running daemon's boot id (RecordBoot / RecordWorkflowBoot), which
 	// the daemon tells the runtime once it has recorded its boot, through GatewayClassDifferences.
 	// It is the fencing counter every write of the project controller pod's gateway-class mark
@@ -403,12 +367,6 @@ func configure(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// checkSupervision refuses opts that lack what only supervision reads — launching, relaunching,
-// adopting and sweeping a claim's pod, and making, refreshing and sweeping the repository caches:
-// the provisioning token source, the roles' gh-files function and the owners it serves them for,
-// the store, the connection directory, a worker stream address a pod can dial, the repository
-// caches' configuration and the repositories they follow. A runtime that runs the image probe
-// alone (newProber) reads none of them.
 func checkSupervision(opts Options) error {
 	refuse := func(format string, args ...any) error { return fmt.Errorf("sandbox runtime: "+format, args...) }
 	switch {
@@ -424,13 +382,8 @@ func checkSupervision(opts Options) error {
 		return refuse("no store")
 	case opts.Conns == nil:
 		return refuse("no connection directory")
-	case opts.CacheRepositories == nil:
-		return refuse("no repository set for the repository caches")
 	case opts.Contracts.Daemon <= 0 || opts.Contracts.FirstFloor <= 0 || opts.Contracts.Floor < opts.Contracts.FirstFloor:
 		return refuse("contracts %+v: the daemon's contract and the first floor must be positive, and the floor no lower than the first floor", opts.Contracts)
-	}
-	if err := opts.RepositoryCache.check(opts.Pod); err != nil {
-		return refuse("%v", err)
 	}
 	host, ok := strings.CutPrefix(opts.StreamURL, "tcp://")
 	if _, _, err := net.SplitHostPort(host); !ok || err != nil {
@@ -443,11 +396,7 @@ func checkSupervision(opts Options) error {
 // defaults, touching no cluster. A runtime it builds alone runs the image probe and nothing else
 // (newProber); configure adds supervision's requirements to it.
 func configureProber(opts Options) (*Runtime, error) {
-	// The three provisioning phases' bounds together (ProvisionBound): the fetch's clocked budget
-	// (workspace.FetchBudget: the cache wait, the bucket attempt, /tar's verification and the
-	// delta), which its stream from the repository cache runs outside of, the shared clone's own,
-	// and the issue's own checkout's.
-	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
+	provisionBound := workspace.FetchTimeout + workspace.CloneTimeout + workspace.CheckoutTimeout
 	// The longest a launch try gives a pod to start (startBound), which the try's bound counts in
 	// awaitRoleLauncher's backstop (launchBound): the kept-volume bound where the microvm block
 	// keeps an issue pod's volume and that bound is longer than the boot timeout, and the boot
@@ -606,7 +555,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
-		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
+		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
@@ -620,10 +569,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
-		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
+		slotFences: map[slotKey]*slotFence{},
+		gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
-		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -658,17 +606,8 @@ func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
 	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
 }
 
-// checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the
-// repository cache's), is not a reservation, or nil when it is one: cpu and memory each limited and
-// requested as positive quantities, the request no greater than the limit — equal, the kubelet's
-// Guaranteed rule for the one container, at the daemon's defaults; below, which makes the pod
-// Burstable, where the deployment set a lower request; ephemeral-storage requested as a positive
-// quantity no greater than its positive limit — QoS reads cpu and memory alone, so the disk bound
-// need not be one value as both: it is the node-disk isolation between pods of unrelated trees
-// sharing a node, a limit the kubelet evicts the offending pod alone for passing, over a request
-// the scheduler fits to the node's allocatable disk; and no other resource named, since the daemon
-// sizes nothing else (daemon/kubernetes.go, requirements) and an extended resource here would be
-// one no operator configured.
+// Only CPU and memory count toward Guaranteed quality of service. The disk limit
+// isolates pods that share a node, and the disk request is what the scheduler accounts for.
 func checkRequirements(what string, requirements corev1.ResourceRequirements) error {
 	for _, list := range []struct {
 		name string
@@ -710,11 +649,6 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-// startInformers runs the three informers over c's informers' clients — the Sandboxes and pods
-// selected on the project label, every Service of the namespace — until ctx ends, and waits for the
-// three stores to sync; every other request of the runtime goes through c's requests' clients, each
-// read and write of them sent again while the API server answers a launch's overloaded
-// (patientDynamic, patientKube).
 func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.dyn, r.kube, r.lifetime = patientDynamic{c.requests.dyn, r}, patientKube{c.requests.kube, r}, ctx
 	// Kill reports outlive a launcher connection, but not the runtime that received them.
@@ -722,9 +656,8 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.launchers.memoryKills.ctx, r.launchers.memoryKills.clock = ctx, r.clock
 	sandboxes := c.informers.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 	pods := c.informers.kube.CoreV1().Pods(r.namespace)
-	services := c.informers.kube.CoreV1().Services(r.namespace)
-	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
-	project := labelProject + "=" + r.project
+	r.sandboxFeed.resource, r.podFeed.resource = "Sandbox", "pod"
+	project := projectWorkloadSelector(r.project)
 	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
@@ -735,14 +668,7 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
-		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
-			return services.List(ctx, o)
-		},
-		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-			return services.Watch(ctx, o)
-		})
-	for _, informer := range []cache.SharedIndexInformer{r.sandboxes, r.pods, r.services} {
+	for _, informer := range []cache.SharedIndexInformer{r.sandboxes, r.pods} {
 		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 			AddFunc:    func(obj any) { r.notify(obj, false) },
 			UpdateFunc: func(_, obj any) { r.notify(obj, false) },
@@ -754,7 +680,6 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)
 	go r.pods.RunWithContext(running)
-	go r.services.RunWithContext(running)
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	// Whether the stores are being fed is the feeds' answer, not client-go's watch-error handler:
@@ -768,9 +693,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 			stop()
 			return fmt.Errorf("sandbox runtime: the informers did not sync: %w", ctx.Err())
 		case <-tick.C:
-			if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check(), r.serviceFeed.check()); err != nil {
+			if err := errors.Join(r.sandboxFeed.check(), r.podFeed.check()); err != nil {
 				stop()
-				return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes, pods and Services failed before the stores synced: %w",
+				return fmt.Errorf("sandbox runtime: listing the namespace %s's Sandboxes and pods failed before the stores synced: %w",
 					r.namespace, err)
 			}
 		}
@@ -850,7 +775,7 @@ func call(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func (r *Runtime) synced() bool {
-	return r.sandboxes.HasSynced() && r.pods.HasSynced() && r.services.HasSynced()
+	return r.sandboxes.HasSynced() && r.pods.HasSynced()
 }
 
 // notify wakes every wait and marks every watched claim whose Sandbox or pod changed for the
@@ -873,8 +798,6 @@ func (r *Runtime) notify(obj any, gone bool) {
 	switch o := obj.(type) {
 	case *corev1.Pod:
 		name, pod = o.Name, o
-	case *corev1.Service:
-		name = o.Name
 	case *unstructured.Unstructured:
 		name, event = o.GetName(), o
 	default:
@@ -979,8 +902,7 @@ func (r *Runtime) storedPod(name string) *corev1.Pod {
 //
 // The answer names whose claims can name the pod: an issue pod's exact issue key, read from its
 // workspace-init container (provisionedIssue), not from its issue label, which past 63 characters
-// is shortened and hashed; the controller's pod, by its labels (podKindOf); and neither for a
-// repository cache, which carries the project's label and provisions no issue.
+// is shortened and hashed; the controller's pod is identified by its labels.
 func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 	for _, obj := range r.pods.GetStore().List() {
 		pod, ok := obj.(*corev1.Pod)
@@ -1026,9 +948,7 @@ func terminal(p *corev1.Pod) bool {
 // drains, runtime.DriftImage), and a launch into it keeps it (relaunch); a release whose daemon
 // can no longer serve such a pod raises the floor, and the round that the floor kind opens
 // replaces it (Contracts.Below). The controller's pod, which no round covers, is replaced by the next
-// launch into it, an installing one included (roundCovers, podImageDrift), and the repository
-// cache's own pod, which holds no worker, by its next sweep (reconcileCachePod). ReconcileOrphans
-// warns of each one it finds. A nil pod holds no drift: it is replaced for being absent.
+// launch into it, an installing one included. ReconcileOrphans warns of image drift.
 func imageDrift(p *corev1.Pod, image string) (string, bool) {
 	if p == nil {
 		return "", false
@@ -1066,17 +986,14 @@ func serviceAccountOr(name string) string {
 // accountDrift is the ServiceAccount p runs as, and whether it is not account, the one this
 // runtime creates p's kind of pod with, which each caller passes for the pod it holds: the kind's
 // own (podKind.serviceAccount — the controller's runtime.kubernetes.pod.controller_service_account
-// where the operator names one), the cache's own for a cache pod whose bucket is on
-// (cachePodAccount), and runtime.kubernetes.pod.service_account for every other pod. A pod runs as
+// where the operator names one), and runtime.kubernetes.pod.service_account otherwise. A pod runs as
 // the account it was created with for its whole life — the field is fixed on the pod, and nothing
 // the daemon writes to the Sandbox moves it — so an operator who changes any of those accounts
 // reaches a running pod only by replacing it: until then its agents hold the identity the old
 // account grants, whatever the configuration now says they may reach. Such a pod is replaced by
 // its own update round, which first asks every worker in it to do the steps of its update message
 // (supervise.UpdateTask), where a round covers its kind (roundCovers, PodDrift), by the next
-// launch of one of its roles where no round does (relaunch), and by reconcileCachePod at the next
-// ensure of a cache's (a sweep, or a new issue pod of its repository); ReconcileOrphans warns of
-// each one it finds but a cache's, as all of them do for imageDrift.
+// launch of one of its roles where no round does. ReconcileOrphans warns of each one it finds.
 // The comparison is of the live pod's spec.ServiceAccountName, never the Sandbox's stored
 // template: the API server keeps a named account as written. It reads an unset account as
 // `default` on both sides, because the two sides spell the same account differently — the daemon
@@ -1231,11 +1148,7 @@ func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 }
 
 // daemonSuspendedAct is the act the daemon's end of a pod is recorded under (meanToEndPodOf) where
-// that end is a suspension with no words of its own: a repository cache's own (reconcileCachePod),
-// which suspend sends, and each suspension that names nothing beside its mode (daemonEnd,
-// suspendOver) — an issue's close and release (endIssuePod), a launch's suspension of a pod whose
-// end carries no reason to record (suspendRecordingEnd), and a failed launch's
-// (suspendFailedLaunch), which records it from the pod store alone (meanToEndStoredPodOf).
+// a suspension has no words of its own, such as an issue's close or a failed launch.
 // suspendOver records it only where it suspends a Sandbox not yet Suspended: one already Suspended
 // takes no patch that ends its pod, so the launch that writes the reset mark on such a Sandbox
 // (relaunch) records nothing. It is given by what the suspension names, never read from the shape
@@ -1247,37 +1160,14 @@ const daemonSuspendedAct = "the daemon suspended the pod's sandbox"
 // that end is a delete of the pod's Sandbox: deleteSandbox's and deleteFenced's.
 const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 
-// suspend sets the Sandbox read as s Suspended, the daemon's own end of the pod s owns in no words
-// of its own: it records first that the daemon means to end that pod, under daemonSuspendedAct
-// (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
-// record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
-// so no patch it sends records the end in other words, or in none.
-// It returns the patched Sandbox, with the generation the controller must acknowledge.
-//
-// A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
-// that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
-// patch, but from suspendOver, which records the end itself (daemonEnd) and so does not call
-// this. Every other suspension records its end beside its own patch. A merge patch that suspends
-// a Sandbox records it under the act of what the suspension names, a live pod's replacement, or
-// under daemonSuspendedAct where the reset mark alone makes it; a pod's own end names no act,
-// since that pod ended of its own (suspendOver). The relabel of a Sandbox its issue's old tree
-// left Running records it under an act of its own, then sends the mode's operation
-// (suspendedMode) among the relabel's operations, in the relabel's one patch (ensureSandbox). The
-// two deletes write theirs (deleteSandbox, deleteFenced).
-func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
-	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
-	return r.sendSuspended(ctx, s)
-}
-
 // suspendedMode is the JSON patch operation that sets a Sandbox Suspended. The bare JSON patch of
 // the mode sends it alone (sendSuspended), and the relabel of a Sandbox its issue's old tree left
 // Running sends it among the relabel's operations (ensureSandbox).
 var suspendedMode = jsonPatchOp{Op: "add", Path: "/spec/operatingMode", Value: modeSuspended}
 
 // sendSuspended sends the bare JSON patch of the mode, suspendedMode alone, fenced to the Sandbox
-// read as s (patch): a Sandbox replaced in between is never written. It records nothing: its two
-// callers, suspend and suspendOver, record the daemon's end of the pod before they call it. It
-// returns the Sandbox as patched, with the generation the controller must acknowledge.
+// read as s (patch): a Sandbox replaced in between is never written. The caller records the daemon's
+// end of the pod before the patch.
 func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, error) {
 	return r.patch(ctx, s, suspendedMode)
 }
@@ -1626,10 +1516,8 @@ func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) 
 // (recordAddresses), so a controller relaunched into it since makes the delete a conflict, and the
 // next sweep judges it again. The image probe's Sandbox (labelled legion.dev/probe) is no claim's
 // and never an orphan: the probe deletes it, and its shutdown time has the controller delete it
-// otherwise (probe.go). A repository cache's Sandbox (labelled legion.dev/cache) is no claim's
-// either: reconciliation skips it, and SweepRepositoryCaches keeps, repairs or retires it
-// separately. Known claims with locators join the watch unless it already holds a newer
-// incarnation, and are evaluated at once: in one hold of r.mu, in which the line of
+// otherwise (probe.go). Known claims with locators join the watch unless it already holds a newer
+// incarnation. The sweep evaluates them together in one hold of r.mu, in which the line of
 // each pod end read while no claim of its pod was watched is written too (adopt, tellEndReadings).
 // A pod's event reads its end under r.mu as well (captureEndReading), so at a boot, whose
 // informers read every end that came while no daemon ran before that hold, an event before the
@@ -1675,7 +1563,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	r.adopt(located)
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
-		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
+		if u.GetLabels()[labelProbe] != "" || u.GetDeletionTimestamp() != nil {
 			continue
 		}
 		r.warnPodDrift(u)
@@ -1702,8 +1590,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 // controller's pod, which no round covers, is replaced by its next launch that installs no plugin.
 // A Sandbox whose labels name no kind (podKindOf) is held to no account, since there is none its
 // kind takes; the sweep names it instead. A same-named pod u does not own is an earlier Sandbox's,
-// on its way out, and is nothing of u's to warn about. ReconcileOrphans skips cache Sandboxes:
-// SweepRepositoryCaches replaces their pods for either drift without waiting for a launch.
+// on its way out, and is nothing of u's to warn about.
 func (r *Runtime) warnPodDrift(u *unstructured.Unstructured) {
 	pod := r.storedPod(u.GetName())
 	if !ownedBy(pod, u.GetUID()) {
@@ -1852,8 +1739,7 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}
-	// The pod this Sandbox owns goes with it — the orphan sweep's, a released controller claim's,
-	// a repository cache's — so that end is the daemon's own (meanToEndPod).
+	// The owned pod ends through garbage collection, not through its own process.
 	r.meanToEndPodOf(ctx, s, daemonDeletedAct)
 	name, uid, version := s.Name, s.UID, s.ResourceVersion
 	policy := metav1.DeletePropagationForeground

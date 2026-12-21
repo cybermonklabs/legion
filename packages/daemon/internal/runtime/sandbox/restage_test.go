@@ -710,9 +710,8 @@ func servedOwnerDirs(t *testing.T, repos []ghrepo.Repository) []string {
 // Those addresses are the rest of what this holds, in each state: the role's generation is started
 // with GH_CONFIG_DIR naming the directory the issue's recorded repository routes to by the
 // bundle's pairs — the owner serving it now, the directory `legion gh` answers that repository
-// from (ghconfig.RouteDir) — its pod is addressed at the cache of the repository that record
-// names, not the one GitHub holds it under now, and that cache's token is minted for the owner
-// serving the repository now: the token and GH_CONFIG_DIR follow a rename, never an address.
+// from (ghconfig.RouteDir). The provisioning token comes from the owner serving the repository,
+// while workspace-init keeps the recorded repository name.
 func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	t.Parallel()
 	stateA := []ghrepo.Repository{servingSmoke}
@@ -734,36 +733,32 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	if held := ghItems(t, pod, claim.RoleTester); !slices.Equal(held, ghItemsFor(renamedDirs...)) {
 		t.Fatalf("the tester's gh volume projects %+v, want the two files of each of %q: the directories a daemon of either state serves, and the owner predicate's own answer", held, renamedDirs)
 	}
-	cache := CacheSandboxName(testProject, spec.Repository)
-	// reading is what k5 records of one owner-set state: whether the runtime reports the pod's gh
-	// address moved, the GH_CONFIG_DIR the role's generation is started with, the repository cache
-	// workspace-init is addressed at, and the owner that cache's token is minted for.
 	type reading struct {
-		moved                           bool
-		configDir, cacheURL, cacheToken string
+		moved     bool
+		configDir string
+		repo      ghrepo.Repository
+		token     string
 	}
 	read := func(r *Runtime) reading {
 		t.Helper()
 		_, moved := r.movedGhDirs(g.pod(loc.Sandbox.Name), claim.RoleTester)
+		repo, _ := fetchRepository(g.pod(loc.Sandbox.Name))
 		return reading{
-			moved:      moved,
-			configDir:  startEnv(lastStart(t, g, workerToken))["GH_CONFIG_DIR"],
-			cacheURL:   g.initEnv(loc.Sandbox.Name)["LEGION_REPOSITORY_CACHE_URL"],
-			cacheToken: string(g.secret(cacheSecretName(cache)).Data[provisionTokenKey]),
+			moved:     moved,
+			configDir: startEnv(lastStart(t, g, workerToken))["GH_CONFIG_DIR"],
+			repo:      repo,
+			token:     provisioned(g, loc.Sandbox.Name),
 		}
 	}
 	want := reading{
-		moved:      false,
-		configDir:  ghconfig.Dir(GHConfigDir, servingSmoke.Owner()),
-		cacheURL:   g.r.cacheURL(cache),
-		cacheToken: "ghs_provision_" + servingSmoke.Owner(),
+		moved:     false,
+		configDir: ghconfig.Dir(GHConfigDir, servingSmoke.Owner()),
+		repo:      spec.Repository,
+		token:     "ghs_provision_" + servingSmoke.Owner(),
 	}
 
 	if got := read(g.r); got != want {
 		t.Fatalf("state A reads %+v, want %+v", got, want)
-	}
-	if moved := CacheSandboxName(testProject, servingSmoke); g.sandbox(moved) != nil {
-		t.Errorf("the launch made a cache named %s, the repository GitHub holds the record's under: only the token follows a rename, never an address", moved)
 	}
 	if held := heldInPod(g.r, pod, claim.Roles); len(held) > 0 {
 		t.Fatalf("state A holds %+v in the pod, which a pod created now is not handed", held)
@@ -791,7 +786,7 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
 		t.Fatalf("Resume in state B replaced the pod %s, which holds the issue's disk", loc.Sandbox.PodUID)
 	}
-	r2.refreshCacheTokens(g.ctx)
+	r2.refreshGitHubCredentials(g.ctx)
 	if got := read(r2); got != want {
 		t.Fatalf("state B reads %+v, want %+v", got, want)
 	}
@@ -799,9 +794,9 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 		t.Fatalf("state B holds %+v in the pod, which a pod created now is not handed", held)
 	}
 	later := launchOf(t, r2, childSpec(t))
-	if dir := ghconfig.Dir(GHConfigDir, later.gitHubDefault); later.cacheURL != want.cacheURL || dir != want.configDir {
-		t.Errorf("a launch of another issue recorded on %s names the cache %q and GH_CONFIG_DIR %q, want %q and %q: a pod created in state B lands where this one stands",
-			recordedSmoke, later.cacheURL, dir, want.cacheURL, want.configDir)
+	if dir := ghconfig.Dir(GHConfigDir, later.gitHubDefault); later.spec.Repository != want.repo || dir != want.configDir {
+		t.Errorf("a launch of another issue names repository %s and GH_CONFIG_DIR %q, want %s and %q",
+			later.spec.Repository, dir, want.repo, want.configDir)
 	}
 
 	// The control k5 names: the same pod against a daemon serving an owner it projects no

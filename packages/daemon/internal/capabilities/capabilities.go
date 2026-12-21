@@ -42,7 +42,6 @@ const (
 	ClaudeCode           Name = "claude-code"
 	ResourceLimits       Name = "resource-limits"
 	PoolCapacity         Name = "pool-capacity"
-	RepositoryCacheRoom  Name = "repository-cache-room"
 	Network              Name = "network"
 	OperatorSetup        Name = "operator-setup"
 	ProductionIdentities Name = "production-identities"
@@ -60,8 +59,7 @@ const (
 	// sessions' reports, and a row no live session has reported reads unchecked
 	// (Deployment.Sessions; LEGION-663, INFRA-927).
 	SiteLive Site = "live"
-	// SiteDeployment is measured by the daemon from its deployment — its legion.yaml, what boot
-	// learned, and its repository caches' last health reads — and a legion.yaml line may decide it:
+	// SiteDeployment is measured by the daemon from configuration or at boot:
 	// no worker image or issue pod can show it.
 	SiteDeployment Site = "deployment"
 	// SiteWithheld is withheld by the cited issue: a worker never gets it, by design.
@@ -104,7 +102,6 @@ var Table = []Capability{
 	{Name: ClaudeCode, Site: SiteImage, Summary: "runs a phase worker on Claude Code: the claude-envoy plugin that worker loads, which the image carries, and the pin a pod installs Claude Code from at launch and verifies it against"},
 	{Name: ResourceLimits, Site: SiteDeployment, Summary: "runs within the CPU and memory the deployment's pod resources give it", MeasuredFrom: "the deployment's configuration"},
 	{Name: PoolCapacity, Site: SiteDeployment, Summary: "starts on a cluster whose nodes have room for the image probe's reservation at boot", MeasuredFrom: "the image probe pod's scheduling at boot"},
-	{Name: RepositoryCacheRoom, Site: SiteDeployment, Summary: "fills its workspace from a repository cache with room on its volume to fetch and repack the clone", MeasuredFrom: "each repository cache's last health read"},
 	{Name: Network, Site: SiteWithheld, Summary: "reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload", Citation: "dispatch://LEGION-5"},
 	{Name: OperatorSetup, Site: SiteWithheld, Summary: "installs or configures its own dependencies in the pod: Legion owns its dependencies", Citation: "dispatch://LEGION-200"},
 	{Name: ProductionIdentities, Site: SiteWithheld, Summary: "acts under a production identity of its own", Citation: "dispatch://LEGION-551, dispatch://LEGION-205"},

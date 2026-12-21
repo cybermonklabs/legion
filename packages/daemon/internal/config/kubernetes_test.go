@@ -83,11 +83,6 @@ func TestLoadForValidationSettlesEveryMemberOfTheKubernetesBlock(t *testing.T) {
         metadata:
           workload_pool: `+testWorkloadPool+`
           identity_provider: `+testIdentityProvider+`
-    repository_cache:
-      volume: 50Gi
-      refresh_minutes: 5
-      retain_hours: 24
-      resources: {cpu: 2}
     scheduling:
       node_selector: {karpenter.k8s.aws/instance-family: m7i, zone: 4}
       tolerations:
@@ -183,12 +178,6 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 				{Name: "team-share", MountPath: "/mnt/team", ReadOnly: true},
 				{Name: "nas", MountPath: "/mnt/nas"},
 			},
-		},
-		// The cache's reservation sets cpu alone, requested in full; the rest is the default's,
-		// field by field.
-		RepositoryCache: RepositoryCacheConfig{
-			Volume: "50Gi", RefreshMinutes: 5, RetainHours: 24,
-			Resources: Reservation{CPU: "2", CPURequest: "2", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
 		},
 		IdleRelease: IdleReleaseConfig{IdleMinutes: 20, BackstopMinutes: 120},
 		// A microVM project whose one canary runs in gVisor. The microvm block names no storage
@@ -342,10 +331,6 @@ func TestLoadForValidationDefaultsTheKubernetesBlock(t *testing.T) {
 		{"session_store", block.SessionStore, ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}},
 		{"setup", block.Setup, []string(nil)},
 		{"test_postgres", block.TestPostgres, false},
-		{"repository_cache", block.RepositoryCache, RepositoryCacheConfig{
-			Volume: "20Gi", RefreshMinutes: 10, RetainHours: 168,
-			Resources: Reservation{CPU: "1", CPURequest: "1", Memory: "4Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"},
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !reflect.DeepEqual(tc.got, tc.want) {
@@ -355,6 +340,32 @@ func TestLoadForValidationDefaultsTheKubernetesBlock(t *testing.T) {
 	}
 	if block.Resources != DefaultResources() {
 		t.Errorf("DefaultResources() = %#v, want the settled block's %#v: it is what the sandbox tests and the live proof build from", DefaultResources(), block.Resources)
+	}
+}
+
+func TestLoadForValidationRefusesRetiredRepositoryCache(t *testing.T) {
+	t.Run("without retired key", func(t *testing.T) {
+		cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile), noEnv)
+		if err != nil {
+			t.Fatalf("LoadForValidation: %v", err)
+		}
+		if block := cfg.Runtime.Kubernetes; block == nil || block.Namespace != "legion" {
+			t.Fatalf("Kubernetes settings = %+v, want namespace legion", block)
+		}
+	})
+
+	for _, tc := range []struct{ name, lines string }{
+		{"null scalar", "    repository_cache: null\n"},
+		{"non-null scalar", "    repository_cache: false\n"},
+		{"nested settings", "    repository_cache:\n      volume: 40Gi\n      resources: {cpu: 2}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+tc.lines), noEnv)
+			const want = "unknown key runtime.kubernetes.repository_cache"
+			if err == nil || err.Error() != want {
+				t.Fatalf("LoadForValidation error = %v, want %q", err, want)
+			}
+		})
 	}
 }
 
@@ -410,106 +421,6 @@ func TestAPodCanRequestLessMemoryThanItsLimit(t *testing.T) {
 	}
 	if controller := cfg.Runtime.Kubernetes.Resources.Controller; controller.Burstable() {
 		t.Errorf("controller %+v reads Burstable, want the default's Guaranteed", controller)
-	}
-}
-
-// The repository cache's reservation settles as a pod's: an explicit lower memory request is kept
-// under its limit, a raised cpu limit alone is requested in full, and the rest is the default's.
-func TestTheRepositoryCacheCanRequestLessMemoryThanItsLimit(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    repository_cache: {resources: {cpu: \"2\", memory: 16Gi, memory_request: 4Gi}}\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	want := Reservation{CPU: "2", CPURequest: "2", Memory: "16Gi", MemoryRequest: "4Gi", EphemeralStorage: "2Gi", EphemeralStorageRequest: "1Gi"}
-	if got := cfg.Runtime.Kubernetes.RepositoryCache.Resources; got != want {
-		t.Errorf("the repository cache's reservation = %+v, want %+v", got, want)
-	}
-}
-
-// The two repository_cache keys that keep the cache's packs in a Cloud Storage bucket are a pair.
-// Both absent is off, with neither value and every other member at its default. Both supplied are
-// read as written. One without the other is refused naming the missing key, a blank value and an
-// unfilled `${…}` placeholder naming the key itself, a bucket that is no bucket's name naming the
-// shape, and an account that is no ServiceAccount's name (a capital or an underscore, a slash, or
-// past 253 characters) naming the key; the bucket or the account is named as written only where it
-// has a key's shape. A cache account that is the one the issue
-// pods run as is refused: the configured runtime.kubernetes.pod.service_account, or, where that is
-// unset, the namespace's `default`, which is what every issue pod then runs as. The bucket's grant
-// goes to the cache's account, and on that account it would reach every issue pod. So is the
-// controller's own account, runtime.kubernetes.pod.controller_service_account, on which the grant
-// would reach the controller's pod.
-func TestRepositoryCacheBucketSettings(t *testing.T) {
-	const key = "runtime.kubernetes.repository_cache"
-	cache := func(members string) string { return kubernetesFile + "    repository_cache: {" + members + "}\n" }
-	withPodAccount := func(account, members string) string {
-		return kubernetesFile + "    pod: {service_account: " + account + "}\n    repository_cache: {" + members + "}\n"
-	}
-	for _, tc := range []struct {
-		name, body      string
-		bucket, account string
-		want            string
-	}{
-		{name: "both absent", body: kubernetesFile},
-		{name: "both absent beside the block's other members", body: cache("volume: 20Gi")},
-		{name: "both supplied", body: cache("bucket: example-legion-packs, service_account: legion-cache"),
-			bucket: "example-legion-packs", account: "legion-cache"},
-		{name: "both supplied beside a pod account, the bucket dotted", body: withPodAccount("legion-worker", "bucket: packs.example_legion-2, service_account: legion-cache"),
-			bucket: "packs.example_legion-2", account: "legion-cache"},
-		{name: "the bucket alone", body: cache("bucket: example-legion-packs"),
-			want: key + ".bucket needs " + key + ".service_account: the cache pods alone write the bucket, and they run as a ServiceAccount no other pod runs as to hold its grant alone"},
-		{name: "the account alone", body: cache("service_account: legion-cache"),
-			want: key + ".service_account needs " + key + ".bucket: the cache pods run as a ServiceAccount of their own only to write the bucket"},
-		{name: "a blank bucket", body: cache(`bucket: "", service_account: legion-cache`), want: key + ".bucket must not be empty"},
-		{name: "a blank account", body: cache(`bucket: example-legion-packs, service_account: " "`), want: key + ".service_account must not be empty"},
-		{name: "a placeholder bucket", body: cache(`bucket: "${CACHE_BUCKET}", service_account: legion-cache`),
-			want: key + `.bucket is an unfilled placeholder: put the Cloud Storage bucket's name in its place`},
-		{name: "a placeholder account", body: cache(`bucket: example-legion-packs, service_account: "${CACHE_SERVICE_ACCOUNT}"`),
-			want: key + `.service_account is an unfilled placeholder: put the ServiceAccount the cache pods run as in its place`},
-		{name: "a bucket's address rather than its name", body: cache("bucket: gs://example-legion-packs, service_account: legion-cache"),
-			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
-		{name: "a bucket in capitals", body: cache("bucket: Example-Legion-Packs, service_account: legion-cache"),
-			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
-		{name: "a bucket part past 63 between two dots", body: cache("bucket: example." + strings.Repeat("p", 64) + ", service_account: legion-cache"),
-			want: key + `.bucket must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
-		{name: "a bucket of a key's shape and two characters", body: cache("bucket: ab, service_account: legion-cache"),
-			want: key + `.bucket "ab" must be a Cloud Storage bucket's name: 3 to 222 lowercase letters, digits, dashes, underscores and dots, beginning and ending with a letter or a digit, with 1 to 63 of them between two dots`},
-		{name: "an account in capitals with an underscore", body: cache("bucket: example-legion-packs, service_account: Legion_Cache"),
-			want: serviceAccountRefusal(key + ".service_account")},
-		{name: "an account of a key's shape with an underscore", body: cache("bucket: example-legion-packs, service_account: legion_cache"),
-			want: serviceAccountRefusal(key + `.service_account "legion_cache"`)},
-		{name: "an account holding a slash", body: cache("bucket: example-legion-packs, service_account: a/b"),
-			want: serviceAccountRefusal(key + ".service_account")},
-		{name: "an account past 253 characters", body: cache("bucket: example-legion-packs, service_account: " + strings.Repeat("a", 300)),
-			want: serviceAccountRefusal(key + ".service_account")},
-		{name: "the configured pod account", body: withPodAccount("legion-worker", "bucket: example-legion-packs, service_account: legion-worker"),
-			want: key + `.service_account "legion-worker" must differ from runtime.kubernetes.pod.service_account, the account the issue pods run as: the bucket's grant to it would reach every issue pod`},
-		{name: "default where no pod account is set", body: cache("bucket: example-legion-packs, service_account: default"),
-			want: key + `.service_account "default" must differ from the account the issue pods run as, the namespace's default while runtime.kubernetes.pod.service_account is unset: the bucket's grant to it would reach every issue pod`},
-		{name: "the controller's own account", body: "controller: daemon\n" + kubernetesFile +
-			"    pod: {service_account: legion-worker, controller_service_account: legion-controller}\n    repository_cache: {bucket: example-legion-packs, service_account: legion-controller}\n",
-			want: key + `.service_account "legion-controller" must differ from runtime.kubernetes.pod.controller_service_account, the account the controller's pod runs as: the bucket's grant to it would reach the controller's pod`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv)
-			if tc.want != "" {
-				if err == nil || err.Error() != tc.want {
-					t.Fatalf("LoadForValidation error =\n%v\nwant\n%q", err, tc.want)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("LoadForValidation: %v", err)
-			}
-			got := cfg.Runtime.Kubernetes.RepositoryCache
-			if got.Bucket != tc.bucket || got.ServiceAccount != tc.account {
-				t.Errorf("the repository cache's bucket and account are %q and %q, want %q and %q", got.Bucket, got.ServiceAccount, tc.bucket, tc.account)
-			}
-			want := DefaultRepositoryCache()
-			want.Bucket, want.ServiceAccount = tc.bucket, tc.account
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("the repository cache settles to %+v, want the defaults with the pair %+v", got, want)
-			}
-		})
 	}
 }
 
@@ -1047,46 +958,6 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 			name: "test_postgres a mapping",
 			body: kubernetesFile + "    test_postgres: {on: true}\n",
 			want: "runtime.kubernetes.test_postgres must be true or false",
-		},
-		{
-			name: "repository_cache volume zero",
-			body: kubernetesFile + "    repository_cache: {volume: 0}\n",
-			want: "runtime.kubernetes.repository_cache.volume must be a positive Kubernetes quantity (e.g. 20Gi or 500m)",
-		},
-		{
-			name: "repository_cache retain_hours zero",
-			body: kubernetesFile + "    repository_cache: {retain_hours: 0}\n",
-			want: "runtime.kubernetes.repository_cache.retain_hours must be a positive integer",
-		},
-		{
-			name: "repository_cache refresh_minutes zero",
-			body: kubernetesFile + "    repository_cache: {refresh_minutes: 0}\n",
-			want: "runtime.kubernetes.repository_cache.refresh_minutes must be a positive integer",
-		},
-		{
-			name: "repository_cache an unknown member",
-			body: kubernetesFile + "    repository_cache: {size: 20Gi}\n",
-			want: "unknown key runtime.kubernetes.repository_cache.size",
-		},
-		{
-			name: "repository_cache not a mapping",
-			body: kubernetesFile + "    repository_cache: 20Gi\n",
-			want: "runtime.kubernetes.repository_cache must be a mapping",
-		},
-		{
-			name: "repository_cache ephemeral storage request past its limit",
-			body: kubernetesFile + "    repository_cache: {resources: {ephemeral_storage: 1Gi, ephemeral_storage_request: 2Gi}}\n",
-			want: "runtime.kubernetes.repository_cache.resources.ephemeral_storage_request 2Gi exceeds ephemeral_storage 1Gi",
-		},
-		{
-			name: "repository_cache memory request past its limit",
-			body: kubernetesFile + "    repository_cache: {resources: {memory: 4Gi, memory_request: 8Gi}}\n",
-			want: "runtime.kubernetes.repository_cache.resources.memory_request 8Gi exceeds memory 4Gi",
-		},
-		{
-			name: "repository_cache cpu request past the default limit",
-			body: kubernetesFile + "    repository_cache: {resources: {cpu_request: \"2\"}}\n",
-			want: "runtime.kubernetes.repository_cache.resources.cpu_request 2 exceeds cpu 1",
 		},
 		{
 			// The tree-volume layout's key (LEGION-632): refused naming the key that replaced it, not

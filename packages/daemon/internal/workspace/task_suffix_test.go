@@ -20,8 +20,7 @@ var besideWorkingCopies = map[string]bool{
 	"removingSuffix": true,
 	// The file whose flock is a task's working copy's lock, beside it (lockTaskCopy).
 	"taskCopyLockSuffix": true,
-	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
-	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.
+	// An incomplete clone is not a working copy.
 	"cloneSuffix": false,
 }
 

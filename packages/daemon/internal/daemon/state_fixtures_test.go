@@ -117,10 +117,7 @@ func stringConstant(path, name string) (string, error) {
 // builds it (stateSource), over a supervision of the stored claims and capability reports as
 // openSupervision builds one (newSupervision) and the workflow's own admission (workflowAdmission),
 // and asks GET /legion/v1/state of the API server over that source as `legion state` asks it
-// (served). So each fixture is what (*source).State, the deployment as
-// supervision.deploymentWith states it and the state route's own reads beside its source answer
-// over the seed: a value no writer accepts fails the seed, a field the source adds, drops or
-// moves moves the fixture, and a value no rule of the daemon serves over the seed cannot reach one.
+// (served), so the fixture fails if the actual state route no longer serves part of the seed.
 //
 // Each fixture is the body as the route serves it to a caller at this daemon's own contract (what
 // served answers), with 0 in place of `daemon.schemaVersion` (withNoSchemaVersion) and less the
@@ -208,9 +205,6 @@ type composition struct {
 	// attempts waited on the pool's capacity, with the scheduler's reason.
 	probed bool
 	image  bootprobe.ImageReport
-	// caches are the runtime's repository caches as their last health read found them
-	// (supervision.cacheStatuses); nil is a runtime that keeps none.
-	caches []sandbox.CacheStatus
 	// repositories is the repository state (plan.repositories), holding what GitHub and Dispatch
 	// last answered of each name as the refresher's writers keep it (repositories.keepRead,
 	// keepWebhookAnswer); nil is the boot's own, which holds no answer yet.
@@ -248,10 +242,7 @@ func (s *seeding) served(c composition) []byte {
 	if c.secretsIssued {
 		p.secretsLogin = issuedSecretsLogin(s.t)
 	}
-	// The supervision the boot builds over them (newSupervision, as openSupervision builds it),
-	// with no runtime: the composition runs none, and gives the repository caches and the Dispatch
-	// token counts by hand. It holds no refresh gate, which openSupervision adds for the run path and
-	// the state route never reads. The image probe's report is set after, as run sets it.
+	// The fixture supplies the Dispatch token counts without starting a live runtime.
 	var machines *supervisor
 	if c.armed {
 		machines = supervisorOn(s.t, supervise.Deps{Clock: clock, Runtime: fake.NewRuntime()}, claims...)
@@ -260,9 +251,6 @@ func (s *seeding) served(c composition) []byte {
 	}
 	supervising := newSupervision(cfg, log, p, nil, machines, claims, reports)
 	supervising.imageReport, supervising.probed = c.image, c.probed
-	if c.caches != nil {
-		supervising.cacheStatuses = func() []sandbox.CacheStatus { return c.caches }
-	}
 	// The workflow's records, engine and admission (openWorkflow), over the seed's own record store:
 	// the admission's reading is the state's architect-stalled arms. The composition runs no wake
 	// pacer, so it holds no place for a held catch-up (catchUpPacing). The seed's one catch-up row

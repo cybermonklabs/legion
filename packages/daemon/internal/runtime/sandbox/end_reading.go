@@ -657,15 +657,8 @@ const endReadingLine = "sandbox runtime: read what ended a watched pod"
 // and the reading that then decides it, where one does, is the one the line names. Such an end is
 // charged like any end, and each claim's own supervise line says what that claim got.
 //
-// A pod the runtime watches no claim of gets no line when its end is read. The line is the record
-// of the watched roles an end ended, and a pod no claim of this runtime runs in ends none: the pods
-// informer carries the image probe's pod and each repository cache's pod beside the issue and
-// controller pods, and every one of those ends — a probe pod ends at every boot — would otherwise
-// write, at warning level, a line for an end from outside the pod that names ended=[]. The reading
-// itself is kept whether or not the line is written: a claim of the pod may be watched by the time
-// the end is evaluated, as at a boot, where the informers read every pod before the reconciliation
-// adopts the claims, and that reconciliation writes the line then (tellEndReadings). Called with
-// r.mu held.
+// A pod end may arrive before boot adopts its claims. Keep the reading, but don't log until a
+// watched claim identifies a role it ended. Called with r.mu held.
 func (r *Runtime) logEndReading(uid string, end endReading) bool {
 	if end.reading == "" {
 		return false

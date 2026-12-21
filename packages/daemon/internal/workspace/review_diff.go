@@ -29,11 +29,7 @@ func (d ReviewDiff) Decision() string {
 	return fmt.Sprintf("full pull request diff from the merge base %s: %s", d.From, d.Full)
 }
 
-// ReadReviewPullDiff diffs the recorded head against previous when previous is a verified ancestor
-// of head, else against the verified merge base of base and head. No previous head, one the shared
-// store does not hold, or one verified not to be an ancestor gives the full diff and says why
-// (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read. Each
-// Git starts with start (reviewReaderRunner).
+// ReadReviewPullDiff uses only prepared objects so the read never contacts a workspace remote.
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
 	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
 		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
@@ -58,25 +54,39 @@ func (store *reviewObjectStore) pullDiff(ctx context.Context, base, head, previo
 	if err != nil {
 		return ReviewDiff{}, err
 	}
-	diff := ReviewDiff{From: previous, Full: full}
-	if full != "" {
-		if diff.From, err = store.mergeBase(ctx, base, head); err != nil {
+	if full == "" {
+		patch, err := store.diffBetween(ctx, previous, head)
+		if err == nil {
+			return ReviewDiff{From: previous, Patch: patch}, nil
+		}
+		var object *reviewObjectError
+		if !errors.As(err, &object) || object.kind != "blob" || !errors.Is(err, errReviewObjectMissing) || !store.hasPromisorPacks() {
 			return ReviewDiff{}, err
 		}
+		// Launch prepares only the pinned snapshots, not every preceding version of their files.
+		full = "the incremental diff needs a file version missing from the workspace's object store"
 	}
-	before, err := store.rootTree(ctx, diff.From)
+	from, err := store.mergeBase(ctx, base, head)
 	if err != nil {
 		return ReviewDiff{}, err
+	}
+	patch, err := store.diffBetween(ctx, from, head)
+	return ReviewDiff{From: from, Full: full, Patch: patch}, err
+}
+
+func (store *reviewObjectStore) diffBetween(ctx context.Context, from, head string) ([]byte, error) {
+	before, err := store.rootTree(ctx, from)
+	if err != nil {
+		return nil, err
 	}
 	after, err := store.rootTree(ctx, head)
 	if err != nil {
-		return ReviewDiff{}, err
+		return nil, err
 	}
 	if err := store.importChanges(ctx, before, after); err != nil {
-		return ReviewDiff{}, err
+		return nil, err
 	}
-	diff.Patch, err = store.render(ctx, before, after)
-	return diff, err
+	return store.render(ctx, before, after)
 }
 
 // fullDiffReason is "" when previous is a verified ancestor of head, else why the diff is the

@@ -1664,13 +1664,6 @@
       "source": "boot"
     },
     {
-      "name": "repository-cache-room",
-      "status": "open",
-      "detail": "1 of 3 repository caches ran out of room: acme/widgets on a 20.0 GiB volume (claim cache-legion-legion-cache-acme-widgets-d782c874) with 0.1 GiB available, its clone 6.2 GiB; its repack failed for lack of space at 2126-09-16T02:15:33Z. Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume",
-      "configLine": "capabilities.decided.repository-cache-room: \"\u003creason\u003e\"",
-      "source": "caches"
-    },
-    {
       "name": "network",
       "status": "withheld",
       "detail": "dispatch://LEGION-5: reaches beyond the pod's own network: the pod is the boundary, except a workload a role starts where its deployment's cluster admits it, carrying the pod label that deployment's declaration names for a workload asking to be reachable, and the Service fronting that workload"
@@ -1700,16 +1693,6 @@
         "apps": {
           "implement": true,
           "review": true
-        },
-        "cache": {
-          "repo": "acme/widgets",
-          "sandbox": "legion-legion-cache-acme-widgets-d782c874",
-          "state": "ready",
-          "ready": true,
-          "address": "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418",
-          "head": "34a7ac80e9c3389ffbc1bbeece371ccacc043992",
-          "lastFetchAt": "2126-09-22T09:02:30Z",
-          "bytes": 6612345678
         }
       },
       {
@@ -1729,13 +1712,6 @@
         "apps": {
           "implement": true,
           "review": true
-        },
-        "cache": {
-          "repo": "zeta/tools",
-          "sandbox": "legion-legion-cache-zeta-tools-1b2c3d4e",
-          "state": "failing",
-          "reason": "container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
-          "ready": false
         }
       }
     ],
@@ -1743,15 +1719,6 @@
       {
         "repo": "zeta/tools",
         "reason": "Dispatch's GitHub App is not installed on zeta/tools: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed"
-      }
-    ],
-    "caches": [
-      {
-        "repo": "acme/legacy",
-        "sandbox": "legion-legion-cache-acme-legacy-0a1b2c3d",
-        "state": "starting",
-        "ready": false,
-        "retainedUntil": "2126-09-29T09:00:00Z"
       }
     ]
   },
@@ -1823,19 +1790,6 @@
         ],
         "test_postgres": true,
         "test_postgres_disk": "8Gi",
-        "repository_cache": {
-          "volume": "40Gi",
-          "refresh_minutes": 15,
-          "retain_hours": 48,
-          "resources": {
-            "cpu": "500m",
-            "cpu_request": "500m",
-            "memory": "1Gi",
-            "memory_request": "1Gi",
-            "ephemeral_storage": "2Gi",
-            "ephemeral_storage_request": "1Gi"
-          }
-        },
         "idle_release": {
           "idle_minutes": 10,
           "backstop_minutes": 60

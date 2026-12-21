@@ -67,7 +67,6 @@ var placeholderValues = map[string]string{
 	"budget":           "1m",
 	"roleReferences":   "x",
 	"roleConfigFiles":  "tester=" + absentRoot + "/overlay.yml",
-	"refresh":          "10m",
 	"claude":           absentRoot + "/claude",
 	"mcpConfig":        absentRoot + "/mcp.json",
 	"pluginDir":        absentRoot + "/plugin",

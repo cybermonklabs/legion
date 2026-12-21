@@ -414,7 +414,7 @@ func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 // runtime is refused without (checkSupervision), and the rig's `legion` and agent command.
 func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store,
 	) (legionruntime.Runtime, error) {
 		opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, lookup(nil),
 			slog.New(slog.NewJSONHandler(r.logs, nil)))
@@ -441,7 +441,6 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
 		}
 		opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return []string{controllerSandboxOwner} }
-		opts.CacheRepositories = func() []ghrepo.Repository { return nil }
 		opts.Tools.Legion = r.legion
 		opts.Agent = r.agent
 		opts.DaemonURL, opts.EnvoyURL = cfg.DaemonURL, cfg.EnvoyURL

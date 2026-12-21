@@ -37,8 +37,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
 
-## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
-
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
 ## [role-profile-tmux.sh](docs/role-profile-tmux.md)
@@ -96,8 +94,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [sandbox-patch-answers-kind.sh](docs/sandbox-patch-answers-kind.md)
 
 ## [gateway-class-kind.sh](docs/gateway-class-kind.md)
-
-## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
 

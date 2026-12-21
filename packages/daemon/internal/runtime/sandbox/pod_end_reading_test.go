@@ -343,8 +343,8 @@ func TestAnEvictedPodsEndIsObservedFromItsConditionOrItsReason(t *testing.T) {
 // Sandbox an issue's old tree left Running, which suspends it in the relabel's own patch and
 // records its end beside it (ensureSandbox). A launch whose pod is not live enough to displace and
 // the suspension of a failed launch, which name nothing beside the mode (suspendOver, daemonEnd),
-// and a repository cache's own (suspend) end their pod through that patch, and whoever sends it
-// records the end under daemonSuspendedAct first, so that none of them can end a pod without one.
+// must record the end under daemonSuspendedAct first, so a suspension is not mistaken for an
+// unrelated pod failure.
 // The record is consumed by the end it was written for, so the runtime holds none afterwards. The
 // pod store can lag the API: the Agent Sandbox controller may have made the pod a moment ago, and
 // the informer not yet delivered it. The relabel, the suspending patch and a delete of the Sandbox
@@ -956,12 +956,7 @@ func TestAReReadOfAnEndTakesNoRecordTheDaemonWroteAfterThePodShowedIt(t *testing
 	}
 }
 
-// The line is the record of the watched roles an end ended, so a pod this runtime watches no claim
-// of gets none. The pods informer carries the image probe's pod and each repository cache's pod
-// beside the issue and controller pods, and a probe pod ends at every boot: with no such rule
-// every boot would write, at warning level, a line for an end from outside the pod that names
-// ended=[]. The reading itself is made all the same, since a claim of the pod may be watched by
-// the time the end is evaluated.
+// A pod end read before a claim joins the watch must not produce a warning for an empty role list.
 func TestNoLineIsWrittenForTheEvictedPodNoWatchedClaimRunsIn(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}

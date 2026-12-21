@@ -317,18 +317,12 @@ func pluginsLine(cfg config.Config) string {
 // a file that sets no lower request prints none, its pods all Guaranteed. Then, when the image
 // probe's attempt budget is derived above slow_command_timeout_seconds (daemon.ProbeBudget), one
 // plain line names the derived bound and why; then, when the file names
-// runtime.kubernetes.pod.controller_service_account, one names the ServiceAccount the controller's
-// pod runs as beside the one every other pod runs as, and, while the repository cache's bucket is
-// set, the one a repository cache's pod runs as (controllerAccountLine); a file that names no
-// controller account prints no such line, its controller running as
-// runtime.kubernetes.pod.service_account; then one names the repository cache each repository a
-// live record names gets, as the file settles it;
-// then a last plain line names the plugin pair this daemon would install for a stale-plugin
+// runtime.kubernetes.pod.controller_service_account, one names both pod identities
+// (controllerAccountLine). The plugins line names the pair this daemon would install for a stale-plugin
 // relaunch — the file's or the binary's — or, with neither, the gap, and, when worker_backends
 // runs any role on Claude Code, one sentence more saying that such a role's plugin is the image's
 // (pluginsLine); it is its own line rather than a capability row, since it would otherwise be
-// open on every unreleased build. All of them run only under kubernetes, since the probe and the
-// caches run only there.
+// open on every unreleased build.
 func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err == nil {
@@ -393,12 +387,8 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, line)
 		}
 		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
-			fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
+			fmt.Fprintln(stdout, controllerAccountLine(pod))
 		}
-		cache := cfg.Runtime.Kubernetes.RepositoryCache
-		fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
-			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
-			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
 		fmt.Fprintln(stdout, pluginsLine(cfg))
 	}
 	return 0
@@ -461,26 +451,14 @@ func roleLine(role config.Role) string {
 	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
-// controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
-// printed only when the file names one (which only `controller: daemon` may): the ServiceAccount the
-// controller's pod runs as, and the one every other pod runs as, the namespace's default when
-// service_account is unset, but a repository cache's pod while the cache's bucket is set, which runs as
-// the cache's own account (runtime.kubernetes.repository_cache.service_account) and is named last.
-// The accounts are named together because each is an identity of its own: a secrets broker that
-// grants the legion-daemon service's secrets by account grants them to the controller only when it
-// names the controller's account for that service too.
-func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheConfig) string {
+// The broker grants the controller the daemon's secrets only if its service account is also listed.
+func controllerAccountLine(pod config.PodConfig) string {
 	others := pod.ServiceAccount + " (runtime.kubernetes.pod.service_account)"
 	if pod.ServiceAccount == "" {
 		others = "the namespace's default (runtime.kubernetes.pod.service_account is unset)"
 	}
-	line := "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
-		" (runtime.kubernetes.pod.controller_service_account); "
-	if cache.Bucket == "" {
-		return line + "every other pod runs as " + others
-	}
-	return line + "every other pod but a repository cache's runs as " + others +
-		"; a repository cache's pod runs as " + cache.ServiceAccount + " (runtime.kubernetes.repository_cache.service_account)"
+	return "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
+		" (runtime.kubernetes.pod.controller_service_account); every other pod runs as " + others
 }
 
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
@@ -509,16 +487,6 @@ func watchedWorkflowsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
 		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
 		key, strings.Join(entries, ", "), alertline.TopicVariable)
-}
-
-// reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when
-// the request is the limit, as at the defaults, and `<request> under <limit>` when the file set a
-// lower request.
-func reservedUnder(request, limit string) string {
-	if request == limit {
-		return limit
-	}
-	return request + " under " + limit
 }
 
 // start runs a legion in this process until its context is done. The registry entry is this

@@ -18,7 +18,7 @@ func TestPGDiskTheSettingReachesTheSandboxRuntime(t *testing.T) {
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
 	k := config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		StorageClass: "gp2", IssueVolume: "50Gi", Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
+		StorageClass: "gp2", IssueVolume: "50Gi", Resources: config.DefaultResources(),
 		TestPostgres: true, TestPostgresDisk: "20Gi",
 	}
 	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())

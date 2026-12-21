@@ -74,7 +74,6 @@ func ProcError(op Op, err error) *Error {
 // ProcUnsupported is the policy code for a kernel without pidfd support.
 const ProcUnsupported = "unsupported"
 
-// ProcWaitError sorts Wait4 for the launcher, subreaper and repository cache.
 // ECHILD means absent from this caller's children, not absent from /proc.
 // ESRCH says the process is gone. EINTR leaves this pass to use Wait4's pid
 // result and keep going, just as on success; every other error ends the pass.

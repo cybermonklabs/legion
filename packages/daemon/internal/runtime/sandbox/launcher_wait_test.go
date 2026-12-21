@@ -328,14 +328,7 @@ func TestTheLauncherDeadlineFollowsProvisioningUpToItsBound(t *testing.T) {
 	}
 }
 
-// The launch's wait for its pod's launcher outlasts the fill's whole clocked budget, which its
-// waits and clocked stages keep to, so a fill still within it is never cut short by the launch, and
-// one that runs out of one of those bounds fails, naming why, before the launch would give up. The
-// stream from the repository cache is the one part outside them, on the low-speed bound rather than
-// a clock (workspace.CacheStreamLowSpeedBytes), and it runs on into the slack this wait holds over
-// what the fill actually waited. With the default 2-minute boot timeout and the runtime's own
-// bound: a pod pulled in a minute whose fill waits 35 minutes for its repository's cache is still
-// waited on, and one whose fill runs its whole FetchBudget keeps the boot timeout.
+// A Git transfer can run to its own deadline before the launcher wait gives up.
 func TestTheLauncherWaitOutlastsTheFetchsWholeBudget(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -346,8 +339,8 @@ func TestTheLauncherWaitOutlastsTheFetchsWholeBudget(t *testing.T) {
 		last time.Duration
 		want time.Duration
 	}{
-		{"a fill waiting 35 minutes for its repository's cache", 35 * time.Minute, 35*time.Minute + boot},
-		{"a fill running its whole budget", workspace.FetchBudget, workspace.FetchBudget + boot},
+		{"a transfer in progress", workspace.FetchTimeout / 2, workspace.FetchTimeout/2 + boot},
+		{"a transfer running to its own deadline", workspace.FetchTimeout, workspace.FetchTimeout + boot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := launcherDeadline(first, first.Add(tc.last), boot, g.r.ProvisionBound()).Sub(first); got != tc.want {
@@ -357,10 +350,7 @@ func TestTheLauncherWaitOutlastsTheFetchsWholeBudget(t *testing.T) {
 	}
 }
 
-// A launch that gives up on a pod whose workspace-init is still running says so, with the state of
-// the repository cache that fills its clone: workspace-init's own failure, which would name it, has
-// not come.
-func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T) {
+func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRunningInit(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
@@ -372,7 +362,7 @@ func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T)
 
 	select {
 	case err := <-result:
-		want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
+		want := "; its workspace-init is still running"
 		if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Spawn = %v, want the launcher wait's timeout naming workspace-init and %q", err, want)
 		}
@@ -714,11 +704,8 @@ func TestAKeptVolumePodWaitsOutADetach(t *testing.T) {
 			return sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: block}, func(o *Options) { o.TerminationGrace = grace })
 		}
 		on, off := at(keptMicroVM()), at(testMicroVM())
-		// 6 h 15 min 11 s: launchBound at the default boot timeout and grace over ProvisionBound's 295
-		// minutes, the fetch's whole budget, its attempt on the cache's bucket among its terms, with
-		// the shared clone's bound and the checkout's.
-		if got, want := off.LaunchBound(), launchBound(boot, boot, off.ProvisionBound(), grace, len(claim.Roles)); got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
-			t.Fatalf("LaunchBound with keep_volume off = %s, want %s (6h15m11s)", got, want)
+		if got, want := off.LaunchBound(), launchBound(boot, boot, off.ProvisionBound(), grace, len(claim.Roles)); got != want {
+			t.Fatalf("LaunchBound with keep_volume off = %s, want %s", got, want)
 		}
 		if got, want := on.LaunchBound(), launchBound(boot, keptVolumeAttachWait, on.ProvisionBound(), grace, len(claim.Roles)); got != want || got != off.LaunchBound()+keptVolumeAttachWait-boot {
 			t.Fatalf("LaunchBound with keep_volume on = %s, want %s: %s more than with it off", got, want, keptVolumeAttachWait-boot)

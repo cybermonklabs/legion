@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -339,6 +343,73 @@ func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.
 		if g.sandbox(kept) == nil {
 			t.Fatalf("Sandbox %s was swept as an orphan", kept)
 		}
+	}
+}
+
+func TestRetiredSandboxIsExcludedFromRuntimeInventory(t *testing.T) {
+	t.Parallel()
+	const retiredName = "legion-legion-cache-acme-widgets-d782c874"
+	retiredLabels := map[string]string{labelProject: testProject, "legion.dev/cache": "true"}
+	retired := withClaimTemplate(t, sandboxRunning(t, retiredName, retiredLabels, "cache"), "cache")
+	retired.SetAnnotations(map[string]string{"legion.dev/cache-repo": "acme/widgets"})
+	retiredPod := podObject(retiredName, recorded, string(retired.GetUID()), retiredLabels, runningStatus())
+	retiredPod.Spec = corev1.PodSpec{Containers: []corev1.Container{{Name: "cache", Image: testImage}}}
+
+	orphanLabels := map[string]string{labelProject: testProject, labelTree: "LEGION-9", labelIssue: "LEGION-9"}
+	orphan := sandboxRunning(t, "legion-legion-legion-9", orphanLabels, "roles")
+	for _, u := range []*unstructured.Unstructured{retired, orphan} {
+		if err := unstructured.SetNestedField(u.Object, "high", "spec", "podTemplate", "metadata", "labels", labelGatewayClass); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := newRig(t, []k8sruntime.Object{retired, retiredPod, orphan}, withoutController())
+	sandboxes := g.dyn.Resource(sandboxGVR).Namespace(testNamespace)
+	if err := rejectLegacyIssueSandboxes(g.ctx, sandboxes, testProject, g.opts.IssueDisks(), g.opts.Log); err != nil {
+		t.Fatalf("boot census rejected existing objects: %v", err)
+	}
+	if _, exists, err := g.r.sandboxes.GetStore().GetByKey(testNamespace + "/" + orphan.GetName()); err != nil || !exists {
+		t.Fatalf("issue Sandbox in informer: %t, %v", exists, err)
+	}
+	if _, exists, err := g.r.sandboxes.GetStore().GetByKey(testNamespace + "/" + retiredName); err != nil || exists {
+		t.Errorf("retired Sandbox in informer: %t, %v, want absent", exists, err)
+	}
+	if g.r.storedPod(retiredName) != nil {
+		t.Error("retired pod was loaded into the pod informer")
+	}
+	for resource, actions := range map[string][]k8stesting.Action{"sandboxes": g.dyn.Actions(), "pods": g.kube.Actions()} {
+		watches := 0
+		for _, action := range actions {
+			if action.Matches("watch", resource) {
+				watches++
+				selector := action.(k8stesting.WatchAction).GetWatchRestrictions().Labels
+				if selector.Matches(labels.Set(retiredLabels)) || !selector.Matches(labels.Set(orphanLabels)) {
+					t.Errorf("%s watch selector %q must exclude the retired object and include the issue", resource, selector)
+				}
+			}
+		}
+		if watches == 0 {
+			t.Errorf("no watch on %s", resource)
+		}
+	}
+
+	targets, err := g.r.GatewayClassDifferences(g.ctx)
+	if err != nil || len(targets) != 1 || targets[0].SandboxUID != string(orphan.GetUID()) {
+		t.Errorf("gateway-class differences = %+v, %v; want only the issue Sandbox", targets, err)
+	}
+	target := runtime.GatewayClassTarget{Sandbox: retiredName, SandboxUID: string(retired.GetUID())}
+	if got, err := g.r.WriteGatewayClass(g.ctx, target); err != nil || got.Outcome != runtime.GatewayClassGone {
+		t.Errorf("write of a previously queued gateway-class target = %+v, %v; want gone", got, err)
+	}
+	g.store.close("LEGION-9")
+	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+		t.Errorf("orphan sweep: %v", err)
+	}
+	if g.sandbox(orphan.GetName()) != nil {
+		t.Error("the orphaned issue Sandbox survived the sweep")
+	}
+	got, err := sandboxes.Get(g.ctx, retiredName, metav1.GetOptions{})
+	if err != nil || !reflect.DeepEqual(got, retired) {
+		t.Errorf("retired Sandbox disappeared or changed: %v, %v", got, err)
 	}
 }
 

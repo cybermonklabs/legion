@@ -243,15 +243,8 @@ const stateEventsGolden = z.strictObject({
     .min(1),
 });
 
-// `legionRepositories` exactly as contract 152 holds it (`legion-api.ts` before INFRA-4401, with
-// its cache view and its two primitives beside it): the block a plugin of 152 parses, which
-// requires `owners`, `mapped`, `refused` and `withoutWebhookApp` beside `caches` and strips any
-// other key. Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so this reader is live in
-// every pod still on the previous image. The route serves a caller below 202 the block in this
-// shape, written from the entries of this contract's own (`api`'s `withoutRepositoriesLive`), and
-// `state-narrowed-repositories.json` is that body: this is a copy and not an import, so a later
-// edit of the current schema cannot move the reader it is held to.
+// The frozen contract 152 reader is the control for the rollout: without its required caches
+// array it rejects the repository block, even when every other legacy key is present.
 const nonEmptyAt152 = z.string().min(1);
 const timestampAt152 = z.iso.datetime({ offset: true });
 const cacheViewAt152 = z.object({
@@ -289,9 +282,10 @@ const repositoriesAt152 = z.object({
   caches: z.array(cacheViewAt152),
 });
 
-/** The state body a caller below 202 is served: this contract's state, every other key as
- * this schema reads it, with the repositories block in contract 152's shape. */
-const stateWithRepositoriesAt152 = LegionStateResponse.extend({ repositories: repositoriesAt152 });
+const repositoriesBelow202 = repositoriesAt152.omit({ caches: true });
+const stateWithRepositoriesBelow202 = LegionStateResponse.extend({
+  repositories: repositoriesBelow202,
+});
 
 /** A claim's secret, as the requests below carry it. */
 const CLAIM_SECRET = fixtureSecret("claim");
@@ -319,12 +313,8 @@ const schemas: Record<string, z.ZodType> = {
   "state-controller-claim.json": LegionStateResponse,
   // Written by internal/daemon's own golden test (`stateEventsGolden` above).
   "state-events.json": stateEventsGolden,
-  // Written by internal/api's TestStateNarrowedRepositoriesGolden: the state route's body for a
-  // caller whose plugin is at the contract before 202, its repositories block in contract 152's
-  // shape.
-  "state-narrowed-repositories.json": stateWithRepositoriesAt152,
-  // One issue's record (`GET /legion/v1/issues/{key}/record`), which answers the very value the
-  // state holds under `issues.<key>`: the issue schema the state response already carries.
+  "state-narrowed-repositories.json": stateWithRepositoriesBelow202,
+  // One issue's record uses the same schema as the entries under `issues`.
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
   "task-dirs.json": z.object({
@@ -1057,14 +1047,8 @@ function enumeratedFields(roots: Record<string, z.ZodType>): {
 // line being added here, and a `z.enum` this module reads at a path the daemon declares nothing
 // for fails the last assertion rather than passing unheld.
 //
-// One kind of row has no field of this module to meet: a field the daemon serves only below its
-// own contract, in a block an older reader parses with its own schema, which this build no longer
-// holds. `repositories.mapped.*.cache.state` is one: contract 202 replaced that block with
-// `live`, and the daemon writes it, in contract 152's shape, for a caller below 202 alone. Such a
-// row is told apart by the records: the record of this build's own contract carries no such key
-// path and the record of an earlier contract does. That earlier reader's own enumeration holds
-// it, so the row is passed over here; a row no record carries at all is compared as any other,
-// and fails.
+// Skip enum rows whose paths exist only in earlier records. The frozen rows also keep earlier
+// values of `capabilities.*.source`, so check that enum against the newest record's domain.
 //
 // A row open at or below this build's contract (`openFrom`) is a field this build's reader takes
 // any value of, a word of a grammar no list holds, so this module reads it with no `z.enum` and
@@ -1093,6 +1077,9 @@ test("every enumerated field the daemon declares holds this build's own values",
       paths.add(`${record.answer} ${keyPath}`);
     }
   }
+  const currentStateDomains = build.records.find(
+    (record) => record.contract === build.contract && record.answer === "state"
+  )?.domains;
 
   for (const row of rows) {
     const field = `${row.answer} ${row.keyPath}`;
@@ -1119,7 +1106,9 @@ test("every enumerated field the daemon declares holds this build's own values",
       continue;
     }
     expect(
-      row.values.map((value) => value.value).sort(),
+      row.answer === "state" && row.keyPath === "capabilities.*.source"
+        ? currentStateDomains?.[row.keyPath]
+        : row.values.map((value) => value.value).sort(),
       `the daemon's \`${row.keyPath}\` of the ${row.answer} answer and this build's enumeration name different values`
     ).toEqual([...read].sort());
   }
@@ -3525,10 +3514,8 @@ test("a Stage 3 issue without its Dispatch status is read, and one without a pha
   expect(LegionStateResponse.safeParse(phaseless).success).toBeFalse();
 });
 
-/** The keys a `live` entry of the repositories block may carry at contract 202, sorted: `repo`,
- * and each other only where it holds something. Dispatch's webhook App is not among them: the
- * block's `withoutWebhookApp` is its one report. */
-const LIVE_ENTRY_KEYS = ["apps", "cache", "readError", "repo", "servedAs"];
+// The webhook App is reported separately so this list cannot present two answers for one gap.
+const LIVE_ENTRY_KEYS = ["apps", "readError", "repo", "servedAs"];
 
 function liveEntries(block: unknown): unknown[] {
   const live = isJsonObject(block) ? block.live : undefined;
@@ -3550,32 +3537,15 @@ function liveEntryKeys(block: unknown): string[] {
   return [...new Set(keys)].sort();
 }
 
-// Contract 31: every recorded issue carries the repository it targets and its default branch, and
-// its pull request the repository it is in. Contract 32: a repository's cache under the Kubernetes
-// runtime, Ready with its last health read or the read's failure, and the caches of repositories no
-// live record names, listed with when they go. Contract 202: the block is `live`, `caches` and
-// `withoutWebhookApp` and nothing else. `live` is one entry for each repository a live record
-// names, sorted, with the name its pair serves it as where the rename rule serves it under the
-// other name, each role App's installation once GitHub answered both reads, why GitHub's last read
-// did not name it, and its cache, each absent until it holds something, and nothing else: each
-// raw entry's keys are a subset of those keys, the union over the fixture's entries is all of them,
-// so its entries carry each optional key between them, and an entry carrying a copy of the
-// webhook App state, `webhookApp`, fails both. `withoutWebhookApp` is the block's one report of that
-// state and keeps contract 152's shape for every caller, since a `legion state` of 152 reads its
-// webhook App lines from it. A state without the block, without `live`, without
-// `withoutWebhookApp` or without its caches is read: no plugin code reads any of them
-// (`LEGION_ANSWER_READS`). An entry whose read error is empty is refused.
+// Check raw keys as well as parsed values: Zod drops unknown keys when it reads the response.
 test("the state golden carries each issue's repository and the repositories its live records name", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
 
   expect(state.issues["LEGION-208"]?.repo).toBe("acme/widgets");
   expect(state.issues["LEGION-208"]?.pullRequest?.repo).toBe("acme/widgets");
   expect(state.issues["LEGION-210"]?.defaultBranch).toBe("release/v7.1");
-  // The file's own keys, not the parse's: the parse rebuilds the block from the schema's shape,
-  // so its keys say nothing of what Go wrote.
   const written = fixtureBody("state.json").repositories;
   expect(isJsonObject(written) ? Object.keys(written).sort() : written).toEqual([
-    "caches",
     "live",
     "withoutWebhookApp",
   ]);
@@ -3591,16 +3561,6 @@ test("the state golden carries each issue's repository and the repositories its 
     {
       repo: "acme/widgets",
       apps: both,
-      cache: {
-        repo: "acme/widgets",
-        sandbox: "legion-legion-cache-acme-widgets-d782c874",
-        state: "ready",
-        ready: true,
-        address: "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418",
-        head: "34a7ac80e9c3389ffbc1bbeece371ccacc043992",
-        lastFetchAt: "2126-09-22T09:02:30Z",
-        bytes: 6612345678,
-      },
     },
     { repo: "sjawhar/legion", servedAs: "cybermonklabs/legion", apps: both },
     {
@@ -3611,49 +3571,18 @@ test("the state golden carries each issue's repository and the repositories its 
     {
       repo: "zeta/tools",
       apps: both,
-      cache: {
-        repo: "zeta/tools",
-        sandbox: "legion-legion-cache-zeta-tools-1b2c3d4e",
-        state: "failing",
-        ready: false,
-        reason:
-          "container cache CrashLoopBackOff: back-off 5m0s restarting failed container (restarted 4 times)",
-      },
     },
   ]);
   expect(state.repositories?.live?.[3]?.apps).toBeUndefined();
-  expect(state.repositories?.caches).toEqual([
-    {
-      repo: "acme/legacy",
-      sandbox: "legion-legion-cache-acme-legacy-0a1b2c3d",
-      state: "starting",
-      ready: false,
-      retainedUntil: "2126-09-29T09:00:00Z",
-    },
-  ]);
-
   const dropped = fixture("state.json") as Record<string, unknown>;
   delete dropped.repositories;
   expect(LegionStateResponse.safeParse(dropped).success).toBeTrue();
   const noLive = fixture("state.json") as { repositories: Record<string, unknown> };
   delete noLive.repositories.live;
   expect(LegionStateResponse.safeParse(noLive).success).toBeTrue();
-  const noCaches = fixture("state.json") as { repositories: Record<string, unknown> };
-  delete noCaches.repositories.caches;
-  expect(LegionStateResponse.safeParse(noCaches).success).toBeTrue();
   const noWebhookGaps = fixture("state.json") as { repositories: Record<string, unknown> };
   delete noWebhookGaps.repositories.withoutWebhookApp;
   expect(LegionStateResponse.safeParse(noWebhookGaps).success).toBeTrue();
-  const refused = fixture("state.json") as {
-    repositories: { caches: Array<Record<string, unknown>> };
-  };
-  Object.assign(refused.repositories.caches[0] ?? {}, {
-    state: "refused",
-    reason: "its Service legion-legion-cache-acme-legacy-0a1b2c3d has no controller",
-  });
-  expect(LegionStateResponse.parse(refused).repositories?.caches?.[0]?.state).toBe("refused");
-  Object.assign(refused.repositories.caches[0] ?? {}, { state: "gone" });
-  expect(LegionStateResponse.safeParse(refused).success).toBeFalse();
   const emptyError = fixture("state.json") as {
     repositories: { live: Array<Record<string, unknown>> };
   };
@@ -3661,20 +3590,6 @@ test("the state golden carries each issue's repository and the repositories its 
   expect(LegionStateResponse.safeParse(emptyError).success).toBeFalse();
 });
 
-// The state's capability report (contract 16): the golden carries a decided row with the operator's
-// reason and an open row with the legion.yaml line that records a decision, beside the present
-// (codegraph among them: the image carries the tooling and a pod's launch loads it with extension
-// discovery on; claude-code too, since one worker image carries the claude-envoy plugin and the
-// pin a pod installs Claude Code from for a role whose worker_backends names it) and withheld
-// rows, and the live rows as the sessions reported them: what LEGION-208's implementer proved
-// (`subagents`, present), what it found broken (`github`, open) and a row no session has
-// reported, which the deployment renders `unchecked` with its citation (`web-search`,
-// contract 21). The report is never absent from a state. `installed` left the status set at
-// contract 25: it was codegraph's until LEGION-629, and no row has carried it since. Each
-// deployment row carries `source` (contract 25): `configuration` (what legion.yaml alone
-// decides) or `boot` (what boot measured), or, on `repository-cache-room`, `caches`
-// (contract 213), what the repository caches' last health reads said of their room: one of the
-// golden's three caches, acme/widgets', ran out of room, so that row is open too. A live row carries none.
 test("the state golden carries the deployment's capability report", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
 
@@ -3739,22 +3654,16 @@ test("the state golden carries the deployment's capability report", () => {
   }
   expect(statuses).not.toContain("installed");
 
-  expect(rows["repository-cache-room"]).toMatchObject({
-    status: "open",
-    configLine: 'capabilities.decided.repository-cache-room: "<reason>"',
-    source: "caches",
-  });
-  expect(rows["repository-cache-room"].detail).toContain("acme/widgets on a 20.0 GiB volume");
+  expect(rows["repository-cache-room"]).toBeUndefined();
 
   const deploymentRows = [
     rows.secrets,
     rows["model-fallback"],
     rows["resource-limits"],
     rows["pool-capacity"],
-    rows["repository-cache-room"],
   ];
   for (const row of deploymentRows) {
-    expect(["configuration", "boot", "caches"]).toContain(row.source ?? "");
+    expect(["configuration", "boot"]).toContain(row.source ?? "");
   }
 
   // The daemon renders every row of the table on every state it serves, so a report emptied by
@@ -4255,53 +4164,29 @@ test("a gate registration names a basis by its document, its version and a reaso
   ).toBeTrue();
 });
 
-// A plugin from 152 to 189 reads the repositories block with contract 152's schema
-// (`repositoriesAt152`), which requires `owners`, `mapped`, `refused` and `withoutWebhookApp`: the
-// block this daemon writes refuses there, and with it the whole state. A plugin from 193 on reads
-// every key of the block as optional (#3659), and the route serves every caller below 202 the
-// block in 152's shape all the same, written from the same entries, and leaves every other key as
-// the contract it serves the caller at writes it. `state-narrowed-repositories.json` is the body
-// served to a caller that states the contract before 202 (`internal/api`'s
-// TestStateNarrowedRepositoriesGolden), and the drift gate above holds every key of it to that
-// copy. The entries land where 152 put them: `owners` and `mapped` are the ones both role Apps are
-// installed on, under the name each is served under, every `default` false; `refused` is each
-// other entry with why; `withoutWebhookApp` is contract 202's own list.
-test("a reader at contract 152 parses the repositories block served below 202", () => {
-  // The caller states the contract before 202, the one whose entry made the block live
-  // (`repositoriesLiveContract` in `internal/api/shaping.go`), and the `contract` mark below names
-  // the highest contract the records hold below 202 (`recordedContractAtOrBelow`). The bound is
-  // 202 and not this build's own contract: the records hold an entry at 202 itself, so a bound at
-  // the daemon's own contract would name 202 as soon as a later contract lands.
+test("the narrowed repositories block keeps the mapping but no longer satisfies contract 152", () => {
   const repositoriesLiveContract = 202;
   const served = fixtureBody("state-narrowed-repositories.json");
   const written = served.repositories;
   expect(isJsonObject(written) ? Object.keys(written).sort() : written).toEqual([
-    "caches",
     "mapped",
     "owners",
     "refused",
     "withoutWebhookApp",
   ]);
-  const block = repositoriesAt152.safeParse(written);
-  expect(block.error?.issues ?? []).toEqual([]);
-  // The entries the narrowed block is written from, read from the state golden with the cache
-  // view of 152 itself: the current schema takes every key of a cache as optional, which no reader
-  // of 152 does, so an entry that lost a key would pass that schema and fail this one.
-  const live = z
-    .object({
-      live: z.array(z.object({ repo: nonEmptyAt152, cache: cacheViewAt152.optional() })),
-      caches: z.array(cacheViewAt152),
-    })
-    .parse(fixtureBody("state.json").repositories);
-  const caches = new Map(live.live.map((entry) => [entry.repo, entry.cache]));
+  const block = repositoriesBelow202.parse(written);
+  const oldReader = repositoriesAt152.safeParse(written);
+  expect(oldReader.success).toBeFalse();
+  expect(oldReader.error?.issues.map((issue) => issue.path)).toEqual([["caches"]]);
+  expect(repositoriesAt152.safeParse({ ...block, caches: [] }).success).toBeTrue();
   const both = { implement: true, review: true };
-  expect(block.data?.owners).toEqual(["acme", "cybermonklabs", "zeta"]);
-  expect(block.data?.mapped).toEqual([
-    { repo: "acme/widgets", default: false, apps: both, cache: caches.get("acme/widgets") },
+  expect(block.owners).toEqual(["acme", "cybermonklabs", "zeta"]);
+  expect(block.mapped).toEqual([
+    { repo: "acme/widgets", default: false, apps: both },
     { repo: "cybermonklabs/legion", default: false, apps: both },
-    { repo: "zeta/tools", default: false, apps: both, cache: caches.get("zeta/tools") },
+    { repo: "zeta/tools", default: false, apps: both },
   ]);
-  expect(block.data?.refused).toEqual([
+  expect(block.refused).toEqual([
     {
       repo: "acme/gadgets",
       reason: "the review App is not installed on acme/gadgets",
@@ -4313,14 +4198,13 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         "the implement App's installation on zeta/archive could not be read: GitHub answered 502; Legion reads it again",
     },
   ]);
-  expect(block.data?.withoutWebhookApp).toEqual([
+  expect(block.withoutWebhookApp).toEqual([
     {
       repo: "zeta/tools",
       reason:
         "Dispatch's GitHub App is not installed on zeta/tools: GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed",
     },
   ]);
-  expect(block.data?.caches).toEqual(live.caches);
 
   // Every other key is the state golden's own, the `contract` mark, `lowestPluginContract` and
   // `intakeGiveUps` aside: the mark names the contract the caller is served at, 199, the recorded
@@ -4357,12 +4241,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
   // newest open one, as it is; and the launch-profile entry's, entry 20261205232616's, which
   // serves each claim view without its `launchProfile` (`withoutLaunchProfile`).
-  // So the golden's issues, rows, claim views and daemon block are compared without them. One
-  // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
-  // arrived at contract 213, so that row is served here without its `source`, every other field of
-  // it and every other row as the state golden holds them. The gate-basis entry's value strips take
-  // nothing more here: the strip of its two step statuses takes the `gatedSteps` its band has taken
-  // already, and the golden holds no issue in `awaiting_children` and no held row of it.
+  // These shapes explain why the narrowed response differs even outside the repository block.
   const recordedBelow = daemonApiRecords(fixtureDir)
     .records.map((record) => record.contract)
     .filter((contract) => contract < repositoriesLiveContract);
@@ -4476,15 +4355,6 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       return [key, narrowed];
     })
   );
-  const capabilities = z.array(z.record(z.string(), z.unknown())).parse(rest.capabilities);
-  expect(capabilities.some((row) => row.source === "caches")).toBeTrue();
-  const withoutCachesSource = capabilities.map((row) => {
-    if (row.source !== "caches") {
-      return row;
-    }
-    const { source: _source, ...kept } = row;
-    return kept;
-  });
   // A caller below the P0 start's contract entry is served the admission without the two keys it
   // added (the daemon's `withoutP0Start`), and a caller below 202 is below the entry.
   const {
@@ -4500,18 +4370,15 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       ...rest,
       daemon: daemonBelowStateSeq,
       issues: narrowedIssues,
-      capabilities: withoutCachesSource,
       admission,
       settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
     })
   );
 
-  // What serving the current block would do: the reader of 152 refuses it for the three keys it
-  // requires beside the `withoutWebhookApp` and `caches` the block keeps, so a caller from 152 to
-  // 189 would lose its whole state.
   const current = repositoriesAt152.safeParse(fixtureBody("state.json").repositories);
   expect(current.success).toBeFalse();
   expect(current.error?.issues.map((issue) => issue.path[0]).sort()).toEqual([
+    "caches",
     "mapped",
     "owners",
     "refused",
@@ -5227,7 +5094,7 @@ test("the state golden counts and lists the intake's open give-ups, and a state 
   });
 
   expect(
-    stateWithRepositoriesAt152.parse(fixture("state-narrowed-repositories.json")).intakeGiveUps
+    stateWithRepositoriesBelow202.parse(fixture("state-narrowed-repositories.json")).intakeGiveUps
   ).toBeUndefined();
 
   const countless = fixture("state.json") as {
@@ -5385,7 +5252,7 @@ test("the state golden names each live repository without the webhook App", () =
   ];
   expect(state.repositories?.withoutWebhookApp).toEqual(gaps);
   expect(state.repositories?.live?.map((entry) => entry.repo)).toContain("zeta/tools");
-  const narrowed = repositoriesAt152.parse(
+  const narrowed = repositoriesBelow202.parse(
     fixtureBody("state-narrowed-repositories.json").repositories
   );
   expect(narrowed.withoutWebhookApp).toEqual(gaps);

@@ -449,18 +449,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// It is built at every rate, the pacing off included, where it grants every request: one
 	// gate to hand the machines and the refresh pass, and one place that reads a rate of zero.
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
-	// The Apps' logins and the proof of each App's key wait out GitHub's transient failures within
-	// the start's retry and its rate limit until the time GitHub names, within the start's own bound
-	// (appCallBounds), and the boot budget bounds neither, as it does not bound the plugin gate
-	// or the image probe: the work after them has a budget of its own. The key proof under the
-	// App's JWT mints no token for an owner (proveAppKeys); every other step of the boot that reads
-	// GitHub or writes a cache's credential mints the token that step needs. The fill of a record
-	// that lacks its repository columns (backfillRepositories) makes one read per such record,
-	// bounded by the read attempt bound (repositoryReadBounds.attempt), and a read that fails leaves the record for the refresher
-	// rather than refusing the boot. The one-time rename pass (renameAtBoot, below) reads GitHub for
-	// a configured pair only while a stored row still names the pair's `from` (renamePass.run). The
-	// refresher prepares the records' repositories once the API serves (prepareAtStart), beside
-	// the boot.
+	// The app reads, plugin gate and image probe have their own deadlines outside the boot budget.
+	// An unanswered GitHub read leaves its record for the refresher rather than refusing boot.
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
@@ -540,7 +530,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.worksCurrentRun = workflow.worksCurrentRun
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
-		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
@@ -587,13 +576,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		// The project's pause runs its stops on this runtime's outbox, so
-		// it is built with the workflow, before supervision: the machines are handed its flag, its
-		// stop transaction and its let-out stamp (openSupervision), the Kubernetes runtime's
-		// repository cache sweep reads its flag through the holder the runtime's factory closed
-		// over (plan.pauseFlag), which newProjectPause fills before the runtime is built, and the
-		// boot loads its flag before any claim is restored (supervision.start).
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log, plan.pauseFlag)
+		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log)
 		if err != nil {
 			workflow.stop()
 			st.Close()

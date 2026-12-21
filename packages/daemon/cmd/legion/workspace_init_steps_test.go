@@ -2,15 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,8 +12,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -126,103 +116,6 @@ func (wallClockWithNoWaits) Now() time.Time { return time.Now() }
 
 func (wallClockWithNoWaits) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
-type bucketFault int
-
-const (
-	bucketWhole bucketFault = iota
-	// bucketRefusesDownloads answers every download 403, as Cloud Storage answers an address it
-	// does not take.
-	bucketRefusesDownloads
-	// bucketDamagedPack serves the pack with one byte flipped, and the manifest states the flipped
-	// bytes' size and SHA-256: it downloads whole, and fails the checksum git wrote into it.
-	bucketDamagedPack
-)
-
-func (v *issueVolume) bucketCacheServer(t *testing.T, fault bucketFault) string {
-	t.Helper()
-	tarCache, _ := v.narrowedCacheTarServer(t)
-	upstream, err := url.Parse(tarCache)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clone := filepath.Join(t.TempDir(), "widgets.git")
-	if output, err := v.runner(t).Try(filepath.Dir(clone), v.env["WINIT_REAL_GIT"], "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", v.env["WINIT_REMOTE"], clone); err != nil {
-		t.Fatalf("clone the bucket's cache: %v\n%s", err, output)
-	}
-	manifest := workspace.PackManifest{Bucket: cmdTestBucket}
-	objects := map[string][]byte{}
-	err = filepath.WalkDir(clone, func(file string, entry os.DirEntry, err error) error {
-		if err != nil || file == clone {
-			return err
-		}
-		relative, err := filepath.Rel(clone, file)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		body, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		if path.Dir(name) != "objects/pack" {
-			manifest.Refs = append(manifest.Refs, workspace.PackRef{Path: name, Bytes: body})
-			return nil
-		}
-		if fault == bucketDamagedPack && strings.HasSuffix(name, ".pack") {
-			body[len(body)/2] ^= 0xff
-		}
-		object := workspace.PackPrefix(ghrepo.MustParse(winitRepo)) + path.Base(name)
-		sum := sha256.Sum256(body)
-		objects["/"+cmdTestBucket+"/"+object] = body
-		manifest.Objects = append(manifest.Objects, workspace.PackObject{Name: object, Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:])})
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(manifest.Objects) != 2 {
-		t.Fatalf("the bucket's cache %s holds the objects %v, want one pack and its index", clone, manifest.Objects)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(upstream)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		object, isObject := objects[r.URL.Path]
-		switch {
-		case r.URL.Path == "/packs":
-			if r.Header.Get("Authorization") != "Bearer "+cmdCacheToken {
-				http.Error(w, "the repository cache token is required", http.StatusUnauthorized)
-				return
-			}
-			w.Header().Set(workspace.CacheRepositoryHeader, winitRepo)
-			if err := json.NewEncoder(w).Encode(manifest); err != nil {
-				t.Errorf("answer /packs: %v", err)
-			}
-		case isObject && fault == bucketRefusesDownloads:
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte("<Error><Code>AccessDenied</Code></Error>"))
-		case isObject:
-			_, _ = w.Write(object)
-		default:
-			proxy.ServeHTTP(w, r)
-		}
-	}))
-	base := "http://" + server.Listener.Addr().String()
-	for i, object := range manifest.Objects {
-		manifest.Objects[i].URL = base + "/" + cmdTestBucket + "/" + object.Name + "?X-Goog-Signature=steps"
-	}
-	server.Start()
-	t.Cleanup(server.Close)
-	return server.URL
-}
-
 var freshCloneSteps = []string{
 	"github-delta", "ref-pruning", "jj-init", "jj-clone-working-copy", "jj-track", "jj-configuration",
 	"workspace-registration", "configuration", "checkout",
@@ -232,17 +125,6 @@ var keptCloneSteps = []string{"jj-configuration", "github-delta", "ref-pruning",
 
 func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 	t.Parallel()
-	fromCache := func(t *testing.T, v *issueVolume, cache string) {
-		v.env[cacheURLEnv] = cache
-		v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
-	}
-	fromTar := func(t *testing.T, v *issueVolume) {
-		cache, _ := v.narrowedCacheTarServer(t)
-		fromCache(t, v, cache)
-	}
-	fromBucket := func(fault bucketFault) func(*testing.T, *issueVolume) {
-		return func(t *testing.T, v *issueVolume) { fromCache(t, v, v.bucketCacheServer(t, fault)) }
-	}
 	for _, tc := range []struct {
 		path string
 		// prepare readies the volume the row's provision of LEGION-42 runs on.
@@ -251,7 +133,7 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 		failed  bool
 	}{
 		{
-			path:  "a. a new clone with no repository cache",
+			path:  "a. a new clone fetched from GitHub",
 			steps: slices.Concat([]string{"inputs", "stale-locks", "clone-stage"}, freshCloneSteps),
 		},
 		{
@@ -266,26 +148,6 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				}
 			},
 			steps: slices.Concat([]string{"inputs", "stale-locks", "workspace-delete", "clone-stage"}, freshCloneSteps),
-		},
-		{
-			path:    "b. a new clone from a repository cache's /tar, which serves no /packs",
-			prepare: fromTar,
-			steps:   slices.Concat([]string{"inputs", "stale-locks", "clone-stage", "cache-wait", "bucket-attempt", "cache-transfer", "pack-check", "history-check"}, freshCloneSteps),
-		},
-		{
-			path:    "c. a new clone from a repository cache's bucket",
-			prepare: fromBucket(bucketWhole),
-			steps:   slices.Concat([]string{"inputs", "stale-locks", "clone-stage", "cache-wait", "bucket-attempt", "pack-check", "history-check"}, freshCloneSteps),
-		},
-		{
-			path:    "d. a new clone from /tar after the bucket's download failed",
-			prepare: fromBucket(bucketRefusesDownloads),
-			steps:   slices.Concat([]string{"inputs", "stale-locks", "clone-stage", "cache-wait", "bucket-attempt", "cache-transfer", "pack-check", "history-check"}, freshCloneSteps),
-		},
-		{
-			path:    "d2. a new clone from /tar after the bucket's pack failed its check",
-			prepare: fromBucket(bucketDamagedPack),
-			steps:   slices.Concat([]string{"inputs", "stale-locks", "clone-stage", "cache-wait", "bucket-attempt", "pack-check", "cache-transfer", "pack-check", "history-check"}, freshCloneSteps),
 		},
 		{
 			path:    "e0. a kept clone with no workspace of the issue's",
@@ -324,11 +186,10 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 		{
 			path: "g. a fetch from GitHub that fails after its retries",
 			prepare: func(t *testing.T, v *issueVolume) {
-				fromTar(t, v)
 				v.failFetches(t, 128, slices.Repeat([]string{curl92Failure}, 5)...)
 				v.proc.clock = wallClockWithNoWaits{}
 			},
-			steps:  []string{"inputs", "stale-locks", "clone-stage", "cache-wait", "bucket-attempt", "cache-transfer", "pack-check", "history-check", "github-delta"},
+			steps:  []string{"inputs", "stale-locks", "clone-stage", "github-delta"},
 			failed: true,
 		},
 	} {

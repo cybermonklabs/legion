@@ -801,7 +801,7 @@ func TestAGatewayClassRowIsKeyedSoItsProjectsOutboxRunsIt(t *testing.T) {
 		{Issue: "LEGION-208", SandboxUID: "uid-issue"},
 		{Controller: true, SandboxUID: "uid-controller"},
 		{Issue: "OTHER-5", SandboxUID: "uid-spawn"},
-		{Sandbox: "legion-cache-acme-widgets", SandboxUID: "uid-cache"},
+		{Sandbox: "legion-legion-probe", SandboxUID: "uid-probe"},
 	}
 	rt.ScriptGatewayClassDifferences(boot, nil)
 	if err := w.queueGatewayClassBoot(context.Background(), rt); err != nil {

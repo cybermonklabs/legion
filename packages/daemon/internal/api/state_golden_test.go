@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -174,11 +175,6 @@ runtime:
     setup: [/bin/sh, -c, 'echo fixture-setup']
     test_postgres: true
     test_postgres_disk: 8Gi
-    repository_cache:
-      volume: 40Gi
-      refresh_minutes: 15
-      retain_hours: 48
-      resources: {cpu: 500m, memory: 1Gi}
     memory_guard:
       issue_pods:
         enabled: true
@@ -332,9 +328,7 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 // (apifixture.WithoutContractMarks) and held to that number here, as internal/daemon's
 // TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds takes out state.json's marks with the
 // same strip; the `caller` is 199, which no entry moves, and stays.
-// `packages/contracts/src/legion-api.test.ts` parses it with a copy of contract 152's schema of
-// the block, so the narrowing is held to the reader it is written for, and its drift gate holds
-// every key of the file to that copy.
+// The contract fixture retains the older reader's requirements; this capture tests today's reply.
 func TestStateNarrowedRepositoriesGolden(t *testing.T) {
 	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
 	body, taken := apifixture.WithoutContractMarks(t, stateStating(t, server, statePodAddr+":41000", repositoriesLiveContract-1), "daemon")
@@ -342,6 +336,66 @@ func TestStateNarrowedRepositoriesGolden(t *testing.T) {
 		t.Errorf("the state served below repositoriesLiveContract has the daemon mark %v, want %v, this daemon's own contract", taken, want)
 	}
 	stateGolden(t, "state-narrowed-repositories.json", body)
+}
+
+func TestStateOmitsRetiredRepositoryCache(t *testing.T) {
+	state := populatedState(t)
+	server := stateServer(t, state, podClaims(repositoriesLiveContract-1))
+	for _, tc := range []struct {
+		name, repoList string
+		contract       int
+	}{
+		{"current reader", "live", DaemonAPIVersion()},
+		{"reader of the narrowed repositories block", "mapped", repositoriesLiveContract - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := stateStating(t, server, statePodAddr+":41000", tc.contract)
+			keys, repositories := repositoriesServed(t, body)
+			if slices.Contains(keys, "caches") {
+				t.Errorf("repositories still carries caches: %s", repositories)
+			}
+			repos := keysOf(t, repositories)
+			var entries []map[string]json.RawMessage
+			if err := json.Unmarshal(repos[tc.repoList], &entries); err != nil || len(entries) == 0 {
+				t.Fatalf("repositories.%s = %s, want nonempty array: %v", tc.repoList, repos[tc.repoList], err)
+			}
+			for _, entry := range entries {
+				if _, present := entry["cache"]; present {
+					t.Errorf("repository %s still carries cache", entry["repo"])
+				}
+			}
+			rows := capabilityRowsServed(t, body)
+			for name, source := range map[string]string{"resource-limits": "configuration", "pool-capacity": "boot"} {
+				if !slices.ContainsFunc(rows, func(row map[string]any) bool {
+					return row["name"] == name && row["source"] == source
+				}) {
+					t.Errorf("state does not carry capability %q from %q", name, source)
+				}
+			}
+			for _, row := range rows {
+				if row["name"] == "repository-cache-room" || row["source"] == "caches" {
+					t.Errorf("state still carries a retired capability: %v", row)
+				}
+			}
+			var settings struct {
+				Settings struct {
+					Runtime struct {
+						Kubernetes map[string]json.RawMessage
+					}
+				}
+			}
+			if err := json.Unmarshal(body, &settings); err != nil {
+				t.Fatal(err)
+			}
+			kubernetes := settings.Settings.Runtime.Kubernetes
+			if _, present := kubernetes["test_postgres_disk"]; !present {
+				t.Fatal("state carries no test_postgres_disk in its settled Kubernetes settings")
+			}
+			if _, present := kubernetes["repository_cache"]; present {
+				t.Errorf("settled settings still carry repository_cache: %s", kubernetes["repository_cache"])
+			}
+		})
+	}
 }
 
 // One issue's record, what `GET /legion/v1/issues/{key}/record` answers: the very `api.Issue`

@@ -25,24 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The daemon's half of a project's pause (dispatch://INFRA-3759). The pause's records and its two
-// transactions are the store's (internal/store/pause.go, and the stop records' operations in
-// internal/store/pause_stops.go), its flag and its acts the pause service's (internal/pause), and
-// what a machine does while the project is paused the supervisor's (internal/supervise/pause.go).
-// What is the daemon's is what joins them:
-//
-//   - the stop transaction a machine's pause suspension ends in (projectPause.stopped,
-//     supervise.Deps.PauseStopped, decision 6), the let-out moment of a paced launch
-//     (projectPause.wakeLetOut, Deps.WakeLetOut, decision 14), and the start of its wait in the
-//     pacing's queue (projectPause.wakeQueued, Deps.WakeQueued);
-//   - what runs after a pause or a resume commits (projectPause.Paused and projectPause.Resumed,
-//     the service's Effects, decisions 3 and 22);
-//   - the boot's read of the flag before any claim is restored, and its pass over the claims a
-//     restart finds live while paused (supervision.start, decision 18 and R5);
-//   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4);
-//   - the flag the Kubernetes runtime's repository cache sweep reads, which keeps no cache while
-//     the project is paused (pauseFlag, sandbox.Options.Paused).
-
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
 // claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
 // uncertain stands. The wait is bounded rather than the backoff's minute, so a turn of an hour
@@ -96,13 +78,7 @@ type projectPause struct {
 	retry time.Duration
 }
 
-// newProjectPause builds the daemon's pause over st for cfg's project, and binds flag, the holder
-// the Kubernetes runtime's repository cache sweep reads the pause through (pauseFlag), to the
-// pause's flag; a daemon whose runtime keeps no repository cache hands it nil. Its flag reads no
-// pause until the boot loads it (supervision.start). ctx is the daemon's own, which ends when it
-// stops.
-func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, token string, w *workflowRuntime, clock supervise.Clock, log *slog.Logger,
-	flag *pauseFlag) (*projectPause, error) {
+func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, token string, w *workflowRuntime, clock supervise.Clock, log *slog.Logger) (*projectPause, error) {
 	pods, err := st.PodRecordsOf(cfg.Project)
 	if err != nil {
 		return nil, err
@@ -115,36 +91,7 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 		Effects: p, Log: log, Now: clock.Now}); err != nil {
 		return nil, err
 	}
-	if flag != nil {
-		flag.bind(p.service.Paused)
-	}
 	return p, nil
-}
-
-// pauseFlag is the seam between the Kubernetes runtime, which prepareSandbox builds before the
-// workflow opens, and the pause's flag (pause.Service.Paused), which exists only once the pause is
-// built with the workflow (newProjectPause): prepareSandbox makes one and hands its paused to the
-// runtime (sandbox.Options.Paused), whose repository cache sweep keeps no cache while the project
-// is paused, and the boot hands it to newProjectPause, which fills it the moment the pause is built
-// (plan.pauseFlag, daemon.run). A holder nothing filled reads the project as running, as a daemon
-// with no workflow, which has no pause, always runs.
-//
-// It is filled once, in the boot's own goroutine, before the runtime is built and so before any
-// sweep reads it: there is nothing to lock, and nothing ever replaces what was filled.
-type pauseFlag struct {
-	read func() (int64, bool)
-}
-
-// bind gives the holder the pause service's flag.
-func (f *pauseFlag) bind(read func() (int64, bool)) { f.read = read }
-
-// paused is the runtime's Options.Paused: the open pause and true while the project is paused, 0
-// and false while it runs or while nothing filled the holder.
-func (f *pauseFlag) paused() (int64, bool) {
-	if f.read == nil {
-		return 0, false
-	}
-	return f.read()
 }
 
 // releaseBackstop is the idle release's backstop where the deployment releases pods

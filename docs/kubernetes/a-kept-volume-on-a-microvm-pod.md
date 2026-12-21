@@ -19,7 +19,7 @@ runtime:
 Only an issue pod that runs in a microVM keeps its volume ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
 That is an issue pod of a `microvm` project that `canary_issues` does not name, and an issue pod of a `gvisor` project that `canary_issues` names.
 A gVisor issue pod keeps its own ephemeral volume, whatever the key says.
-The key changes nothing for the controller's pod, a repository cache pod or the image probe's pod.
+The key changes nothing for the controller's pod or the image probe.
 
 **The claim.**
 The volume is the claim `issue-<sandbox name>`, which is `issue-legion-<project>-<issue key lowercased>` (`IssueClaimName`, `names.go`).
@@ -133,9 +133,7 @@ not cure:
 - A refusal before the command touches the volume: a refused argument, or a tool that is not on
   `PATH`, which is git or jj for `provision`.
 
-- A failed read of the provisioning token, its check of the repository cache's token, the wait for
-  the repository cache, a cache request that refuses or does not answer, or a transfer or ref
-  listing from GitHub that fails.
+- A failed read of the provisioning token or a failed Git ref listing or transfer.
 
 Exit 2 is the usage error of every `legion` command.
 Every other failure exits 1.
@@ -199,8 +197,9 @@ So a deployment that keeps volumes names a regional class in `microvm.storage_cl
 **What the next pod finds.**
 The issue's next pod finds the volume as the last pod left it: the clone, the workspace with each commit and edit that no role pushed, every ignored file, the scratch, the caches and each agent's state home.
 Each role's `$HOME`, its `/tmp` and a test Postgres are not on the volume, so they go with the pod.
-`workspace-init` keeps the clone and workspace it finds, fetching their GitHub delta and rewriting the clone's narrow refspecs and settings.
-On a volume kept across the 2026-11-26 layout change, an older clone can still name `/legion/feed` through its alternates; that path remains reachable through the whole-volume mount, and the clone keeps the older remote-tracking refs until the volume is made again.
+`workspace-init` reuses the clone and workspace it finds, fetches updates and rewrites the clone's narrow refspecs and settings.
+A kept volume may still hold an old clone that depends on `/legion/feed` as an alternate object store.
+Keep that directory with the clone until the volume is replaced.
 An agent that resumes on a kept volume is told `LEGION_WORKSPACE_RECREATED=false`, because the workspace keeps the creation record of its first pod.
 
 A workspace's directory names its repository, `/legion/workspaces/<owner>/<name>/<issue key lowercased>` (`workspace.Location`), and so does its clone.

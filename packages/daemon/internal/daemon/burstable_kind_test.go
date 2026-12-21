@@ -40,12 +40,7 @@ import (
 // kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
 
-// writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
-// dir: the worker stream bound at streamHost, the worker image, the cluster as kubeconfig's
-// kubeContext, and extra appended to its runtime.kubernetes block (a `resources` block here, the
-// share proof's `pod` block in share_volumes_kind_test.go). Its project names no repository in the
-// file, which the loader refuses; the repository the proof launches on is the runtime's cache set
-// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders.
+// The loader does not accept a repository on the project. Each test's launch spec names it.
 func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -93,18 +88,9 @@ runtime:
 // burstableLiveRuntimeOption adjusts the sandbox options before the proof starts the runtime.
 type burstableLiveRuntimeOption func(*sandbox.Options)
 
-// burstableLiveRuntime builds the Sandbox runtime from cfg as boot does for a first launch:
-// sandboxOptions over the loaded configuration on the cluster client rc and the worker stream
-// listener, with the proof's stand-ins: the store answers as the daemon's does for an issue's
-// first launch, the provisioning token is one a public repository never needs, every role's gh
-// files hold a placeholder token, the agent is a sleep stub, the cache set names cache alone, the
-// public repository the proof launches on, so the repository cache an issue pod's launch makes is
-// that repository's, and the shared public leak check is the stand-in setting's
-// (liveLeakCheckSetting), read by boot's own reader (leakCheckSource) through the stand-in App
-// outboxTokens under leakCheckAPI (serveLiveLeakCheck). It returns the options the runtime was
-// built from, which hold the issue pod's reservation as sandboxOptions translated it and the
-// runtime's reader of the leak check.
-func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
+// Use a public repository and a sleeping role to run a real workspace provision without
+// installation tokens or any model, Dispatch or NATS service.
+func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, repository ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
@@ -128,12 +114,10 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 		owner := strings.ToLower(repo.Owner())
 		return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}, nil
 	})
-	// The controller's own bundle, which its launch and its refresh both ask for by owner
-	// (sandbox.Options.ControllerCredential, appauth.ControllerCredential): the review App's, over
-	// the proof's one owner, since the project serves cache alone.
+	// A controller can ask for its own owner even though its launch has no issue repository.
 	opts.ControllerCredential = func(_ context.Context, defaultOwner string) (ghconfig.Bundle, error) {
 		rendered := ghconfig.Render("ghs_placeholder", string(appauth.Review), time.Now().Add(time.Hour))
-		owner := strings.ToLower(cache.Owner())
+		owner := strings.ToLower(repository.Owner())
 		if defaultOwner != "" {
 			owner = defaultOwner
 		}
@@ -143,7 +127,6 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	// serves none of its own: every pod it makes projects what it was launched with, and no pod
 	// has drifted from a directory the daemon serves (sandbox's movedGhDirs).
 	opts.GitHubDirs = func(ghrepo.Repository, []appauth.AppRole) []string { return nil }
-	opts.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cache} }
 	opts.Agent = burstableLiveStub
 	// Each pod's launcher is pushed the check before any role of the pod starts, and a launch
 	// whose launcher names the image's pin is refused without a reader (launchers.serveLeakCheck).
@@ -296,17 +279,8 @@ func builtinCommits(role claim.Role) runtime.PhaseCommits {
 	return runtime.PhaseCommits{Known: true, Commits: stepplan.Deployment{Roles: stepplan.BuiltinRoles()}.CommitsInPhase(role, nil)}
 }
 
-// kindProofOptions builds a one-repository kind proof's Sandbox runtime as the proof's driver does
-// before it reaches the cluster, and returns the options the runtime was built from, which hold
-// the pods' reservations as sandboxOptions translated them, for the proof's own test to check. The
-// proof's legion.yaml for project, written under the directory slug of a scratch directory with
-// resources appended to its runtime.kubernetes block (writeBurstableLiveConfig), passes the
-// daemon's loader and builds the runtime, with repo as the cache set, through sandboxOptions and
-// sandbox.New against an API server standing in for the kind cluster (burstableLiveRuntime). The
-// providers Secret the driver creates holds the key the file names (requireLiveProvidersSecret),
-// the runtime's reader of the leak check serves a check a pod's launcher installs
-// (requireLiveLeakCheckInstalls), and the root launch of each of issues, on repo at defaultBranch,
-// passes the spawn-spec checks. shared_clone_kind_test.go and issue_pod_start_kind_test.go use it.
+// Run the same configuration and launch preparation as the kind driver against an API stand-in,
+// so a configuration or launch contract change can fail without a Kubernetes cluster.
 func kindProofOptions(t *testing.T, project, slug string, repo ghrepo.Repository, defaultBranch, resources string, issues ...string) sandbox.Options {
 	t.Helper()
 	return kindProofOptionsWith(t, project, slug, repo, defaultBranch, resources, nil, issues...)

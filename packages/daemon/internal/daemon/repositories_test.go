@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/repocache"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -299,13 +297,8 @@ func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 	}
 }
 
-// A read of a repository's default branch that GitHub never answers is bounded by
-// its read attempt bound (repositoryReadBounds.attempt), as every other read of a preparation is (prepareName), so it holds up neither
-// the refresher's first job nor any job after it. Here GitHub holds zeta/tools' read open until its
-// reader goes: the first job keeps the read's deadline as zeta/tools' read error and records on
-// acme/widgets, and the refresher's loop then runs its sixth job at the close of zeta/tools'
-// tree, which takes the repository out of the cache set. Control: with prepareName's read made on
-// the caller's context, the first job never returns and zeta/tools keeps no answer.
+// An unanswered default-branch read must not block later refresh work, such as removing a
+// repository from the live set after its last tree closes.
 func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testing.T) {
 	t.Parallel()
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, r *http.Request) {
@@ -329,8 +322,8 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	closed := anchorOn(anchorTools, "zeta/tools")
 	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
 	putOutboxIssue(t, w.pool, w.records, closed)
-	testwait.Eventually(t, "the refresher's sixth job taking zeta/tools out of the cache set at its tree's close", func() bool {
-		return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
+	testwait.Eventually(t, "zeta/tools leaving the live set after its tree closes", func() bool {
+		return slices.Equal(slices.Sorted(maps.Keys(w.repositories.liveNames())), []string{"acme/widgets"})
 	})
 }
 
@@ -406,7 +399,7 @@ func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer
 			t.Fatalf("acme/gadgets is recorded on while its implement App's read fails (%v)", failure)
 		}
 		want := "the implement App's installation on acme/gadgets could not be read: " + failure.Error()
-		view := w.repositories.view(liveOf(t, "acme/gadgets"), nil)
+		view := w.repositories.view(liveOf(t, "acme/gadgets"))
 		if len(view.Live) != 1 || view.Live[0].ReadError != want || view.Live[0].Apps != nil {
 			t.Fatalf("state's entry for acme/gadgets = %#v, want no Apps and the read error %q", view.Live, want)
 		}
@@ -510,7 +503,7 @@ func (d *webhookDispatch) checks(repo string) int {
 // liveView is the state's repositories block over the repositories w's live records name, as
 // legion state reads it (repositories.view).
 func liveView(w *workflowRuntime) api.RepositoriesView {
-	return w.repositories.view(w.repositories.liveNames(), nil)
+	return w.repositories.view(w.repositories.liveNames())
 }
 
 // liveOf is the live map a read of records naming repos, one record each, hands view
@@ -766,49 +759,14 @@ func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
 	}})}
 }
 
-// The state's repositories block carries each repository a live record names with its cache,
-// matched by repository whatever its case, with its last health read; a cache of a repository no
-// live record names is listed apart with when the sweep retires it; a repository with no cache
-// carries none.
-func TestTheStatesViewCarriesTheRepositoryCaches(t *testing.T) {
-	t.Parallel()
-	repos := newRepositories("LEGION", ghrepo.Renames{})
-	repos.fill(ghrepo.MustParse("Acme/Widgets"), ghrepo.MustParse("zeta/tools"))
-	fetched := time.Date(2026, 10, 16, 19, 20, 30, 0, time.UTC)
-	retained := time.Date(2026, 10, 23, 9, 0, 0, 0, time.UTC)
-	view := repos.view(liveOf(t, "Acme/Widgets", "zeta/tools"), []sandbox.CacheStatus{
-		{Repo: ghrepo.MustParse("acme/legacy"), Sandbox: "legion-legion-cache-acme-legacy-0a1b2c3d", State: "failing",
-			Reason: "container cache ImagePullBackOff: pull access denied (restarted 0 times)", RetainedUntil: retained},
-		{Repo: ghrepo.MustParse("acme/widgets"), Sandbox: "legion-legion-cache-acme-widgets-d782c874", State: "ready", Ready: true, Address: "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418",
-			Health: &repocache.Health{Ready: true, Repo: "acme/widgets", Head: "34a7ac80", LastFetchAt: fetched, Bytes: 6612345678}},
-	})
-	want := api.RepositoriesView{
-		Live: []api.LiveRepositoryView{
-			{Repo: "Acme/Widgets", Apps: &api.AppInstallationsView{Implement: true, Review: true}, Cache: &api.CacheView{
-				Repo: "acme/widgets", Sandbox: "legion-legion-cache-acme-widgets-d782c874", State: "ready", Ready: true, Address: "http://legion-legion-cache-acme-widgets-d782c874.legion.svc:8418",
-				Head: "34a7ac80", LastFetchAt: fetched, Bytes: 6612345678,
-			}},
-			{Repo: "zeta/tools", Apps: &api.AppInstallationsView{Implement: true, Review: true}},
-		},
-		Caches: []api.CacheView{{Repo: "acme/legacy", Sandbox: "legion-legion-cache-acme-legacy-0a1b2c3d", State: "failing", Reason: "container cache ImagePullBackOff: pull access denied (restarted 0 times)", RetainedUntil: retained}},
-	}
-	if !reflect.DeepEqual(view, want) {
-		t.Fatalf("view = %+v\nwant %+v", view, want)
-	}
-}
-
-// The state's repositories are exactly the repositories the live records of its own read name
-// (INFRA-4401 D9), once each whatever their case, each from what GitHub last answered for the name
-// it is served under: both role Apps installed, one App missing, or nothing yet where GitHub has
-// not answered. A read a preparation kept for a repository no live record names puts nothing in
-// the state: the preparation of a person's own todo issue keeps one, and no tree works there.
+// A prepared repository with no live issue must not appear in state.
 func TestTheStatesRepositoriesAreTheOnesTheLiveRecordsName(t *testing.T) {
 	t.Parallel()
 	repos := newRepositories("LEGION", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("Acme/Widgets"))
 	repos.keepRead(ghrepo.MustParse("zeta/tools"), appInstallations{implement: appInstallation{answered: true, installed: true}, review: appInstallation{answered: true}}, "")
 	repos.recordRepository("stranger/tools", ghbranch.Repository{Name: ghrepo.MustParse("Stranger/Tools"), DefaultBranch: "trunk"})
-	view := repos.view(liveOf(t, "Acme/Widgets", "acme/widgets", "zeta/tools", "orbit/gadgets"), nil)
+	view := repos.view(liveOf(t, "Acme/Widgets", "acme/widgets", "zeta/tools", "orbit/gadgets"))
 	want := []api.LiveRepositoryView{
 		{Repo: "Acme/Widgets", Apps: &api.AppInstallationsView{Implement: true, Review: true}},
 		{Repo: "orbit/gadgets"},
@@ -816,9 +774,6 @@ func TestTheStatesRepositoriesAreTheOnesTheLiveRecordsName(t *testing.T) {
 	}
 	if !reflect.DeepEqual(view.Live, want) {
 		t.Fatalf("state's live repositories = %+v\nwant %+v", view.Live, want)
-	}
-	if view.Caches != nil {
-		t.Fatalf("state's caches = %+v, want none", view.Caches)
 	}
 }
 
@@ -836,7 +791,7 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	repos.keepWebhookAnswer(ghrepo.MustParse("acme/widgets"), failed)
 	repos.keepWebhookAnswer(ghrepo.MustParse("orbit/gadgets"), "")
 	repos.keepWebhookAnswer(ghrepo.MustParse("stranger/tools"), notInstalledWebhookApp("stranger/tools"))
-	view := repos.view(liveOf(t, "zeta/tools", "Acme/Widgets", "orbit/gadgets"), nil)
+	view := repos.view(liveOf(t, "zeta/tools", "Acme/Widgets", "orbit/gadgets"))
 	want := []api.WebhookAppGapView{
 		{Repo: "Acme/Widgets", Reason: failed},
 		{Repo: "zeta/tools", Reason: notInstalledWebhookApp("zeta/tools")},
@@ -844,7 +799,7 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	if !reflect.DeepEqual(view.WithoutWebhookApp, want) {
 		t.Fatalf("state's withoutWebhookApp = %+v\nwant %+v", view.WithoutWebhookApp, want)
 	}
-	if gaps := repos.view(liveOf(t, "orbit/gadgets"), nil).WithoutWebhookApp; len(gaps) != 0 {
+	if gaps := repos.view(liveOf(t, "orbit/gadgets")).WithoutWebhookApp; len(gaps) != 0 {
 		t.Fatalf("state's withoutWebhookApp over orbit/gadgets alone = %+v, want none", gaps)
 	}
 }
@@ -896,13 +851,13 @@ func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testin
 			for name, r := range tc.reads {
 				repos.keepRead(ghrepo.MustParse(name), r.apps, r.readError)
 			}
-			view := repos.view(live, nil)
+			view := repos.view(live)
 			want := []api.LiveRepositoryView{{Repo: "Acme/Widgets", ReadError: widgetsFailed}, tc.want}
 			if !reflect.DeepEqual(view.Live, want) {
 				t.Fatalf("live = %+v\nwant %+v", view.Live, want)
 			}
-			if view.WithoutWebhookApp != nil || view.Caches != nil {
-				t.Fatalf("withoutWebhookApp = %+v, caches = %+v, want neither", view.WithoutWebhookApp, view.Caches)
+			if view.WithoutWebhookApp != nil {
+				t.Fatalf("withoutWebhookApp = %+v, want none", view.WithoutWebhookApp)
 			}
 		})
 	}
@@ -1274,15 +1229,7 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	}
 }
 
-// A later launch of an issue the workflow does not record puts the repository kept for the issue
-// back in the cache set once a read of the live records has replaced the set (INFRA-4401 D8:
-// "unless a later launch names it again"): no record of the issue names the repository there, and
-// a repository out of the set is stamped at the sweep and retired after retain_hours while the
-// issue's pod still works in it. The launch answers from what is kept for the issue
-// (keptRepository), reading neither Dispatch nor GitHub again. Control: with workLaunched deleted
-// from unrecordedRepository's kept path, the cache set stays without Acme/Widgets after the second
-// launch.
-func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T) {
+func TestALaterLaunchOfAKeptIssueUsesItsRepositoryAfterALiveRefresh(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
@@ -1292,16 +1239,11 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 		workspaceHeld:   func(string, ghrepo.Repository) bool { return true }}
-	cached := func() []string { return repositoryNames(w.cacheRepositories()) }
-
-	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || !slices.Equal(cached(), []string{"Acme/Widgets"}) {
-		t.Fatalf("LEGION-9's first launch = %v with the cache set %v, want Acme/Widgets in it", err, cached())
+	if repo, branch, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
+		t.Fatalf("LEGION-9's first launch works %s@%s, %v; want Acme/Widgets@main", repo, branch, err)
 	}
 	if err := w.refreshLive(ctx); err != nil {
 		t.Fatalf("read the live records again: %v", err)
-	}
-	if got := cached(); len(got) != 0 {
-		t.Fatalf("the cache set after the read of the live records = %v, want none: no live record names Acme/Widgets", got)
 	}
 	repo, branch, err := launchedRepository(ctx, w, "LEGION-9")
 	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
@@ -1309,9 +1251,6 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 	}
 	if reads, asked := client.rowReads("LEGION-9"), installs.reads("implement acme/widgets"); reads != 1 || asked != 1 {
 		t.Fatalf("Dispatch was read %d times and GitHub's installation %d times for LEGION-9, want once each: the second launch answers from what is kept", reads, asked)
-	}
-	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {
-		t.Fatalf("the cache set after LEGION-9's second launch = %v, want Acme/Widgets back in it", got)
 	}
 }
 

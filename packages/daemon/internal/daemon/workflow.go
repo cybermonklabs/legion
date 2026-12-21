@@ -402,8 +402,7 @@ type workflowRuntime struct {
 	// when the repository was unread already, recording nothing, so without the mark a preparation
 	// that failed inside a recovery's own window — an issue moved to todo after its listing was
 	// read — is invisible to the pass that then lets the repository go, and that issue's note of
-	// its silence is read by no later pass (settleRecovery). cacheRepos is what the runtime keeps
-	// a repository cache of (cacheRepositories), published for the sweep to read without a lock.
+	// its silence is read by no later pass (settleRecovery).
 	heardMu      sync.Mutex
 	heard        atomic.Pointer[[]ghrepo.Repository]
 	heardPending atomic.Bool
@@ -411,8 +410,6 @@ type workflowRuntime struct {
 	unread       map[string]string
 	unreadMarks  map[string]uint64
 	unreadMarked uint64
-	cacheReposMu sync.Mutex
-	cacheRepos   atomic.Pointer[[]ghrepo.Repository]
 	// launched is the repository and default branch kept for each issue the workflow does not
 	// record, by its lowercased key, at the first launch of a claim on it (unrecordedRepository),
 	// under launchedMu; workspaceHeld is whether an issue still holds its workspace, which a kept
@@ -1048,13 +1045,8 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	if err != nil {
 		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
-	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
-	// changes register (pg.OnCommit), as ApplyFact does for a fact, and it records issues, so it
-	// takes the lock every fact applies under: a read of the live records for the repository
-	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
-	// writes end as a fact does (intake.OpenSettlers), before it commits.
-	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
-	// another fact takes its turn.
+	// A live repository refresh must not publish over this transaction as it records an issue.
+	// Keep the fact turn until the listing's report reaches the owed-pass timer.
 	turn, err := w.pool.FactTurn(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)

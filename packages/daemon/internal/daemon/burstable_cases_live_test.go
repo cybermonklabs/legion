@@ -11,9 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// burstableLiveRepository is a public repository, so the pod's workspace-init and repository
-// cache clone it without GitHub asking for the placeholder provisioning token; its default branch
-// is master.
+// Use a public repository so the provision does not require a real GitHub App token.
 var burstableLiveRepository = ghrepo.MustParse("octocat/Hello-World")
 
 // burstableLiveCases are the two deployments the proof launches: the issue pod requesting 8Gi of

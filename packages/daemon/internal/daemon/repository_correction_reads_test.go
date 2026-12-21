@@ -768,13 +768,8 @@ func TestAFollowMovingTwoIssuesOntoARepositoryMissingAnAppSharesItsRefusal(t *te
 	}
 }
 
-// A follow that moves the last live record off a repository asks for a read of the live records
-// at its commit (projectRecords' CorrectIssueRepository, refreshLive), as the rename pass does
-// after its writes: the repository the issue left leaves the cache set and the live set, so its
-// cache retires and the refresher stops reading it. The follow writes no other record that would
-// ask. The record starts on answeredRepo, which no anchor names, moved there through the bare
-// store, which asks for nothing. Control: with the correction asking for no read, the cache set
-// keeps answeredNamed.
+// This follow writes only the repository correction, so that write must ask for the live
+// refresh. The old repository has no other live issue to keep it in the set.
 func TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain(t *testing.T) {
 	t.Parallel()
 	w, client, _ := changingRig(t, &installations{})
@@ -782,9 +777,9 @@ func TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain(t *testin
 	bare := w.records.(projectRecords).Store
 	recordCorrectionRoot(t, w.pool, bare, key, key, 0)
 	correctRecord(t, w.pool, bare, key, answeredNamed, "main", time.Now().UTC())
-	cached := func(repo string) bool { return slices.Contains(repositoryNames(w.cacheRepositories()), repo) }
+	left, moved := ghrepo.MustParse(answeredNamed), ghrepo.MustParse(strangerNamed)
 	w.wakeLive()
-	testwait.Eventually(t, answeredNamed+" in the cache set before the follow", func() bool { return cached(answeredNamed) })
+	testwait.Eventually(t, answeredNamed+" in the live set before the follow", func() bool { return w.repositories.isLive(left) })
 	client.show(issue(key, strangerRepo, "in_progress", true, "", 1))
 
 	w.requestFollow()
@@ -792,9 +787,8 @@ func TestAFollowThatMovesARecordOffARepositoryReadsTheLiveRecordsAgain(t *testin
 	if got := recordedIssue(t, w, key); got == nil || got.Repo != strangerNamed {
 		t.Fatalf("%s = %+v, want it moved onto %s by the follow", key, got, strangerNamed)
 	}
-	left := ghrepo.MustParse(answeredNamed)
-	testwait.Eventually(t, answeredNamed+" out of the cache set and the live set, and "+strangerNamed+" cached", func() bool {
-		return !cached(answeredNamed) && !w.repositories.isLive(left) && cached(strangerNamed)
+	testwait.Eventually(t, "the live set replaces "+answeredNamed+" with "+strangerNamed, func() bool {
+		return !w.repositories.isLive(left) && w.repositories.isLive(moved)
 	})
 }
 

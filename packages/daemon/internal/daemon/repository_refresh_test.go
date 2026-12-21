@@ -2322,16 +2322,9 @@ func TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff(t *testing.T) {
 	failPastTheBound(t, func(h *heldRecovery) { h.failNotice.Store(true) }, func(h *heldRecovery) { h.failNotice.Store(false) })
 }
 
-// At boot the daemon hears every repository the project's records name and its configured
-// rename partner, if any (heardAtBoot, heardRepositories). It caches only the repositories
-// the live records name, without their rename partners (refreshCacheRepositories).
-// The live record names acme/widgets, which has the rename partner cybermonklabs/widgets.
-// The done record names orbit/gadgets. The daemon hears all three but caches only acme/widgets.
-//
-// The stand-in Dispatch fails the test on any request. If boot read either repository set from
-// Dispatch, the request would fail the test. If boot added rename partners to the cache set,
-// the test would find cybermonklabs/widgets in it.
-func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
+// Boot subscribes to repositories of finished issues and to rename partners, without consulting
+// Dispatch. Neither becomes live unless a live issue names it.
+func TestTheBootHearsAllRecordedRepositoriesButRefreshesOnlyLiveOnes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2357,9 +2350,6 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 	}
 	if got, want := repositoryNames(heard), []string{"acme/widgets", "cybermonklabs/widgets", "orbit/gadgets"}; !slices.Equal(got, want) {
 		t.Fatalf("the boot hears %v, want %v: the records' repositories and their configured rename partners", got, want)
-	}
-	if got, want := repositoryNames(w.cacheRepositories()), []string{"acme/widgets"}; !slices.Equal(got, want) {
-		t.Fatalf("the boot caches %v, want %v: the live record's repository alone, with no partner", got, want)
 	}
 	if got := slices.Sorted(maps.Keys(w.repositories.liveNames())); !slices.Equal(got, []string{"acme/widgets"}) {
 		t.Fatalf("the live records name %v, want acme/widgets alone", got)
@@ -2462,17 +2452,15 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		}
 	})
 	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
-		// refreshLive: the close of zeta/tools' tree takes the repository out of the cache set at
-		// its commit, so the sweep stamps its cache and retires it after retain_hours.
 		w, _, _, _ := repositoryRigWith(t, &installations{})
-		if got := repositoryNames(w.cacheRepositories()); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
-			t.Fatalf("the cache set at boot = %v, want both anchors' repositories", got)
+		if got := slices.Sorted(maps.Keys(w.repositories.liveNames())); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
+			t.Fatalf("live repositories at boot = %v, want both anchors' repositories", got)
 		}
 		closed := anchorOn(anchorTools, "zeta/tools")
 		closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
 		putOutboxIssue(t, w.pool, w.records, closed)
-		testwait.Eventually(t, "zeta/tools out of the cache set once its tree closed", func() bool {
-			return slices.Equal(repositoryNames(w.cacheRepositories()), []string{"acme/widgets"})
+		testwait.Eventually(t, "zeta/tools leaving the live set after its tree closes", func() bool {
+			return slices.Equal(slices.Sorted(maps.Keys(w.repositories.liveNames())), []string{"acme/widgets"})
 		})
 	})
 }

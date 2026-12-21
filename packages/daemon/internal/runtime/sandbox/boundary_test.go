@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -35,7 +33,6 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -45,7 +42,7 @@ import (
 // Every agent of an issue can write its pod's disk: its pod's own generic ephemeral volume, or,
 // for a microVM pod under keep_volume, the claim that its Sandbox owns (keptVolume). These rigs run
 // an issue pod's workspace-init exactly as the manifest states it, with the mounted provisioning
-// and cache credentials, and model each volume's lifetime. An ephemeral disk dies with its pod; a
+// credentials, and model each volume's lifetime. An ephemeral disk dies with its pod; a
 // kept volume reaches the issue's next pod (TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod).
 
 // canaryToken is the provisioning Secret's value in every pod the rig runs.
@@ -67,9 +64,6 @@ type initRig struct {
 	// bin holds isolated wrappers around the host git and jj for agent commands.
 	bin    string
 	legion string
-	github *gitHubStandIn
-	// cache is the repository cache of boundaryRepo that workspace-init fills the clone from.
-	cache *httptest.Server
 	// network is what every process reaching a remote is told: the egress proxy, the trust store
 	// holding the stand-in's CA, and the hosts reached directly.
 	network []string
@@ -122,11 +116,10 @@ func newInitRigOf(t *testing.T, legion string, opts Options) *initRig {
 			t.Fatal(err)
 		}
 	}
-	rig.github = newGitHubStandIn(t, root)
-	rig.cache = newCacheStandIn(t, rig.github.remote)
+	github := newGitHubStandIn(t, root)
 	rig.network = []string{
-		"HTTPS_PROXY=" + rig.github.proxy.URL, "https_proxy=" + rig.github.proxy.URL,
-		"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost", "GIT_SSL_CAINFO=" + rig.github.caFile,
+		"HTTPS_PROXY=" + github.proxy.URL, "https_proxy=" + github.proxy.URL,
+		"NO_PROXY=127.0.0.1,localhost", "no_proxy=127.0.0.1,localhost", "GIT_SSL_CAINFO=" + github.caFile,
 	}
 	rig.cpus = podCPUs(opts.Resources.Issue.Limits[corev1.ResourceCPU])
 	for _, name := range []string{"git", "jj"} {
@@ -261,8 +254,6 @@ func (rig *initRig) initialize(pod *rigPod) error {
 				switch item.Key {
 				case provisionTokenKey:
 					value = canaryToken
-				case cacheTokenKey:
-					value = boundaryCacheToken
 				}
 				path := filepath.Join(dir, item.Path)
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -329,10 +320,6 @@ func (rig *initRig) runContainer(podDir string, volumes map[string]string, c cor
 	env := []string{}
 	for _, v := range c.Env {
 		value := remap(kubeExpand(v.Value, declared))
-		// The cache's address names its Service in the cluster; here it is the rig's stand-in.
-		if v.Name == "LEGION_REPOSITORY_CACHE_URL" {
-			value = rig.cache.URL
-		}
 		env = append(env, v.Name+"="+value)
 	}
 	if _, set := declared["TMPDIR"]; !set {
@@ -596,8 +583,6 @@ func writeFile(t *testing.T, path, body string) {
 type gitHubStandIn struct {
 	proxy  *httptest.Server
 	caFile string
-	// remote is the bare repository the stand-in serves as boundaryRepo.
-	remote string
 }
 
 func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
@@ -611,6 +596,7 @@ func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
 	}
 	for _, argv := range [][]string{
 		fixturegit.InitBare(remote, "main")[1:],
+		{"--git-dir=" + remote, "config", "uploadpack.allowFilter", "true"},
 		fixturegit.InitWorkTree(seed, "main")[1:],
 		{"-C", seed, "commit", "--quiet", "--allow-empty", "-m", "seed"},
 		{"-C", seed, "push", "--quiet", remote, "HEAD:main"},
@@ -622,7 +608,7 @@ func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
 	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g := &gitHubStandIn{caFile: caFile, remote: remote}
+	g := &gitHubStandIn{caFile: caFile}
 	backend := &cgi.Handler{
 		Path: git, Args: []string{"http-backend"},
 		Env: []string{"GIT_PROJECT_ROOT=" + projects, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"},
@@ -636,101 +622,6 @@ func newGitHubStandIn(t *testing.T, root string) *gitHubStandIn {
 		backend.ServeHTTP(w, r)
 	})
 	return g
-}
-
-// boundaryCacheToken is the bearer token the rig's Secret projections hold for the repository
-// cache, and the one the stand-in cache takes.
-const boundaryCacheToken = "the-repository-cache-token"
-
-// newCacheStandIn is the repository cache of boundaryRepo as workspace-init reaches it at the
-// address the runtime names: its /healthz answers ready with defaultBranchOnly, its /tar only the bearer boundaryCacheToken,
-// it names sjawhar/legion-smoke on every answer it gives, is ready at once, and streams as its
-// /tar the refs and packs (workspace.CacheEntry) of a bare clone of remote's default branch.
-func newCacheStandIn(t *testing.T, remote string) *httptest.Server {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/healthz":
-			w.Header().Set(workspace.CacheRepositoryHeader, "sjawhar/legion-smoke")
-			_, _ = w.Write([]byte(`{"ready":true,"defaultBranchOnly":true,"repo":"sjawhar/legion-smoke","bytes":1}`))
-		case "/tar":
-			if r.Header.Get("Authorization") != "Bearer "+boundaryCacheToken {
-				http.Error(w, "the repository cache's token is required", http.StatusUnauthorized)
-				return
-			}
-			body, err := cacheTar(remote)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set(workspace.CacheRepositoryHeader, "sjawhar/legion-smoke")
-			_, _ = w.Write(body)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	return server
-}
-
-// cacheTar is a tar stream of the refs and packs of a bare clone of remote's default branch, as
-// the repository cache streams its own.
-func cacheTar(remote string) ([]byte, error) {
-	dir, err := os.MkdirTemp("", "boundary-cache-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	clone := filepath.Join(dir, "clone.git")
-	command := exec.Command("git", "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", remote, clone)
-	command.Dir = dir
-	command.Env = fixtureenv.Isolated(dir)
-	if output, err := command.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("clone %s: %w\n%s", remote, err, output)
-	}
-	var stream bytes.Buffer
-	archive := tar.NewWriter(&stream)
-	err = filepath.WalkDir(clone, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || path == clone {
-			return err
-		}
-		relative, err := filepath.Rel(clone, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		header, err := tar.FileInfoHeader(info, "")
-		if err != nil {
-			return err
-		}
-		header.Name = name
-		if entry.IsDir() {
-			header.Name += "/"
-			return archive.WriteHeader(header)
-		}
-		body, err := os.ReadFile(path)
-		if err == nil {
-			err = archive.WriteHeader(header)
-		}
-		if err == nil {
-			_, err = archive.Write(body)
-		}
-		return err
-	})
-	if err == nil {
-		err = archive.Close()
-	}
-	return stream.Bytes(), err
 }
 
 // tlsTerminatingProxy is an HTTP proxy that answers every CONNECT itself: it terminates TLS with

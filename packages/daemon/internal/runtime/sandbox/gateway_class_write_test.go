@@ -282,8 +282,8 @@ func TestTheGatewayClassWriteRuleWritesOnlyANewerCounter(t *testing.T) {
 
 // A row's write changes the gateway-class label and its counter on its Sandbox's template and
 // nothing else, for each kind of target: an issue with a record, an issue with no record of the
-// project, the controller at the boot's id, a Sandbox named by its name, and a marked repository
-// cache's and image probe's Sandbox. It logs one line per attempt and leaves every other label and
+// project, the controller at the boot's id, a Sandbox named by its name, and a marked image probe.
+// It logs one line per attempt and leaves every other label and
 // annotation of the template, the Sandbox's own labels and its operatingMode as they were, and
 // starts no pod. It also holds a write over a Suspended Sandbox, a refusal, a Sandbox gone at the
 // patch or made again under its name after a refusal, and a removal racing a first record of its
@@ -358,10 +358,6 @@ func TestTheGatewayClassWriteChangesOnlyItsLabel(t *testing.T) {
 	t.Run("a Sandbox named by its name whose key got a record since", func(t *testing.T) {
 		t.Parallel()
 		byName(t, issueName(t, long), issueLabelsOf(long), func(s *fakeStore) { s.setGatewayClass(long, p0(4)) }, true, "4")
-	})
-	t.Run("a marked repository cache's Sandbox", func(t *testing.T) {
-		t.Parallel()
-		byName(t, "legion-legion-cache-acme-widgets-0a1b2c3d", map[string]string{labelProject: testProject, labelCache: cacheMarker}, nil, false, "")
 	})
 	t.Run("a marked image probe's Sandbox", func(t *testing.T) {
 		t.Parallel()
@@ -1284,7 +1280,7 @@ func TestEachMarkWriteAttemptLogsItsOutcome(t *testing.T) {
 		}
 	}
 	// launchAttempts is a launch of the issue of rootSpec over objects, whose record is P0 at 2,
-	// each of whose requests of its own Sandbox (not its repository cache's) is recorded in seq as
+	// each of whose requests of its own Sandbox is recorded in seq as
 	// its kind (a get, a create, a template, a mark, running, or another patch) and answered by
 	// answer, by its order among its kind (from 1), or let through with false.
 	launchAttempts := func(t *testing.T, objects []k8sruntime.Object, answer func(l *markLaunch, kind string, nth int) (bool, error)) (*markLaunch, *markSequence) {
@@ -1695,9 +1691,6 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	issue := func(key, uid, label, counter string) planted {
 		return planted{name: issueName(t, key), uid: uid, labels: issueLabelsOf(key), mode: modeSuspended, label: label, counter: counter}
 	}
-	cache := func(name, uid, label string) planted {
-		return planted{name: name, uid: uid, labels: map[string]string{labelProject: testProject, labelCache: cacheMarker}, mode: modeRunning, label: label, counter: ""}
-	}
 	probe := func(name, uid, label string) planted {
 		return planted{name: name, uid: uid, labels: map[string]string{labelProject: testProject, labelProbe: "image"}, mode: modeRunning, label: label}
 	}
@@ -1713,8 +1706,6 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 		issue("LEGION-310", "uid-310", "", ""),                // an earlier release's P1, no mark and no counter
 		issue("OTHER-311", "uid-311", gatewayClassHigh, "2"),  // a key with no record, marked at counter 2
 		issue("LEGION-314", "uid-314", "", "1"),               // P1 agreeing, whose pod carries its own high
-		cache("legion-legion-cache-acme-widgets-0a1b2c3d", "uid-cache-marked", gatewayClassHigh),
-		cache("legion-legion-cache-acme-gadgets-4e5f6a7b", "uid-cache-unmarked", ""),
 		probe(probeSandboxName, "uid-probe-marked", gatewayClassHigh),
 		probe(probeSandboxName+"-0a1b2c3d", "uid-probe-unmarked", ""),
 		{name: SandboxName(controllerToken), uid: "uid-controller", labels: controllerSandboxLabels(), mode: modeRunning, counter: "3"},
@@ -1775,7 +1766,6 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 		{Issue: "LEGION-308", SandboxUID: "uid-308"},
 		{Issue: "OTHER-311", SandboxUID: "uid-311"},
 		{Issue: "LEGION-315", SandboxUID: "uid-315"},
-		{Sandbox: "legion-legion-cache-acme-widgets-0a1b2c3d", SandboxUID: "uid-cache-marked"},
 		{Sandbox: probeSandboxName, SandboxUID: "uid-probe-marked"},
 		{Controller: true, SandboxUID: "uid-controller"},
 	}

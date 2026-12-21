@@ -63,8 +63,7 @@ func (v *issueVolume) withFixtureTree(t *testing.T, defaultBranch string, nested
 		t.Fatalf("git fast-import: %v\n%s", err, out)
 	}
 
-	v.env["WINIT_REMOTE"] = remote
-	v.defaultBranch = defaultBranch
+	v.useRemote(t, remote, defaultBranch)
 	return nestedCount + 4, large
 }
 

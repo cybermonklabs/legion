@@ -16,9 +16,7 @@ import (
 // to the one and starting to the other. localInitFailure lives here too. It reads failedInit's
 // failure again, for a kept volume (keptVolume): whether the failure is the volume's own fault,
 // which a new volume cures. And so does beforeLaunchers, the widest of these readings: a pod whose
-// launchers cannot have started, which a stop reads as having nothing to stop (Suspend). settingUp
-// joins beforeLaunchers and failedInit: a pod still setting up that its init has not killed, whose
-// repository's cache a paused project's sweep keeps (retirePausedCache).
+// launchers cannot have started, which a stop reads as having nothing to stop (Suspend).
 // neverStarted lives here too, though it reads a pod's conditions rather than its init containers,
 // and judges every pod the runtime launches, the project controller's as well as an issue's: a pod
 // scheduled onto a node that never made it ready to start, which a relaunch replaces rather than
@@ -172,20 +170,6 @@ func beforeLaunchers(pod *corev1.Pod) bool {
 		status := initContainerStatus(pod, c.Name)
 		return status == nil || status.State.Terminated == nil || status.State.Terminated.ExitCode != 0
 	})
-}
-
-// settingUp is whether pod has not finished setting up and still may: it is not being deleted, it
-// is before its launchers (beforeLaunchers: Pending, with an init container that has no status yet
-// or has not ended 0), and no init container's end is its death (failedInit). A pod waiting to be
-// scheduled or for its images, and a workspace-init that runs, waits for its repository's cache or
-// is restarted inside the grace, are all setting up, since each workspace-init still reads the
-// cache. A pod being deleted, a pod past Pending and a pod dead in its init read it no more.
-func settingUp(pod *corev1.Pod) bool {
-	if pod.DeletionTimestamp != nil || !beforeLaunchers(pod) {
-		return false
-	}
-	failed, _ := failedInit(pod)
-	return failed == ""
 }
 
 // startingGrace is the longest neverStarted leaves a pod just scheduled onto a node to start,

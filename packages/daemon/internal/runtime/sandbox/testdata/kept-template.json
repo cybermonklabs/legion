@@ -203,8 +203,7 @@
       "secret": {
         "defaultMode": 288,
         "items": [
-          { "key": "LEGION_PROVISION_TOKEN", "path": "LEGION_PROVISION_TOKEN" },
-          { "key": "LEGION_REPOSITORY_CACHE_TOKEN", "path": "LEGION_REPOSITORY_CACHE_TOKEN" }
+          { "key": "LEGION_PROVISION_TOKEN", "path": "LEGION_PROVISION_TOKEN" }
         ],
         "secretName": "acme-1"
       }

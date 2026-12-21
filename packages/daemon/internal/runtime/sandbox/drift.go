@@ -260,8 +260,7 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 // (runtime.DriftUnreadableShape). Nil means nothing drifted.
 //
 // It reads the stored Sandbox's template, never the pod: GKE Autopilot rewrites a pod's
-// requirements at admission, so a pod need not match the template it was made from, which is why
-// the repository cache's own check reads the template too (templateResized).
+// requirements at admission, so a pod need not match the template it was made from.
 //
 // A template carrying no shape at all was written before this release, and is compared here by
 // image alone, exactly as imageDrift compares a pod (its roles are read apart, from its launcher's

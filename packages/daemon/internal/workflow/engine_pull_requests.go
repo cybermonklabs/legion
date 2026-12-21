@@ -30,10 +30,7 @@ func (e *Engine) samePullRequest(a, b record.PullRequest) bool {
 // HearRepository QUEUES the repository an issue has just been recorded on, or its record corrected
 // onto, inside the transaction that writes the record (Config.HearRepository). It makes no stream
 // call under the lock and cannot fail the transaction: hearRecorded publishes once the transaction
-// has returned, and only then does GitHub intake hear the repository and the runtime keep a
-// repository cache of it. Admission calls it for the roots and orphans it records, and the engine
-// for the children it records and the records it corrects; a deployment that configures none is
-// told nothing.
+// has returned. That makes the repository visible to GitHub intake only for a committed record.
 func (e *Engine) HearRepository(ctx context.Context, repo string) {
 	if hear := e.cfg.HearRepository; hear != nil {
 		hear(ctx, repo)

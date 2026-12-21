@@ -28,8 +28,6 @@ import (
 //     launcher's cleanup removes it;
 //   - GitLocksOf, the launcher's sweep's read, each answer removed as the sweep removes it;
 //   - RemoveStaleGitLocks, workspace-init's removal of the same list;
-//   - RemoveStaleCacheLocks, removeLocksUnder and the removal of objects/pack/tmp_*, as the
-//     repository cache's start calls it.
 //
 // The pack itself, git pack-refs run by the launcher's sweep, is internal/launcher's
 // TestRefPackFollowsNoLink, over the same second axis. That axis is fixturegit.GitLayout, read
@@ -82,9 +80,6 @@ func TestEachRemovalFollowsNoLink(t *testing.T) {
 		}},
 		{"RemoveStaleGitLocks, workspace-init's", func(t *testing.T, ws Workspace, _ string) {
 			_ = RemoveStaleGitLocks(ws, time.Now(), func(string) {})
-		}},
-		{"RemoveStaleCacheLocks, the repository cache's start", func(t *testing.T, _ Workspace, gitDir string) {
-			_ = RemoveStaleCacheLocks(gitDir, time.Now(), func(string) {})
 		}},
 	}
 	for _, operation := range operations {

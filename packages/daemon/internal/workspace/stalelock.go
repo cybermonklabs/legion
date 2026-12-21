@@ -559,55 +559,6 @@ func PackLeftoversOf(workspace Workspace) ([]string, error) {
 	return left, nil
 }
 
-// RemoveStaleCacheLocks removes every git lock file in the repository cache's bare repository
-// gitDir: the `<file>.lock` a fetch killed mid-update leaves beside a ref, packed-refs, HEAD or the
-// shallow file, which blocks every later update of that file, and the packed-refs.new at gitDir's
-// top that a git killed while it wrote packed-refs leaves, which blocks every later write of
-// packed-refs, the fetch's prune of a packed ref among them (removeLocksUnder). It also removes the
-// regular `tmp_*` files a transfer killed mid-pack leaves under objects/pack, including
-// `tmp_pack_*` and `tmp_idx_*`: git renames a received pack once whole, so one left there is a
-// pack that never arrived, which nothing reads. No other object is touched. Each removal is logged with
-// the file's path and age, and one it cannot remove is an error naming it. The cache's only writer
-// is Fetch, called by its process under the `maint` mutex, which also keeps its repack from running
-// beside a fetch (repocache's refresh), so no lock, transfer or repack there is live when Fetch
-// starts.
-func RemoveStaleCacheLocks(gitDir string, now time.Time, log func(string)) error {
-	why := "the repository cache's only writer is the fetch now starting"
-	if err := removeLocksUnder(gitDir, now, log, why); err != nil {
-		return err
-	}
-	// The partial packs are looked for only where git writes them, and only when none of gitDir,
-	// objects and objects/pack is a link: listing a linked directory would reach files outside the
-	// cache. Fetch removes a cache with a linked directory before this runs (OwnCacheRepository's
-	// foreignCache), and the check stands so that this sweep alone never follows one either.
-	pack := filepath.Join(gitDir, "objects", "pack")
-	for _, dir := range []string{gitDir, filepath.Dir(pack), pack} {
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-			return nil
-		}
-	}
-	entries, _ := os.ReadDir(pack)
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasPrefix(name, "tmp_") {
-			continue
-		}
-		path := filepath.Join(pack, name)
-		info, err := os.Lstat(path)
-		if err != nil {
-			return fmt.Errorf("read the partial pack %s: %w", path, err)
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		if err := os.Remove(path); err != nil {
-			return fmt.Errorf("remove the partial pack %s: %w", path, err)
-		}
-		log(fmt.Sprintf("removed the partial pack %s, last written %s ago: %s", path, now.Sub(info.ModTime()).Round(time.Second), why))
-	}
-	return nil
-}
-
 // walkLocks visits every `*.lock` file under dir but those under skip, one subtree it walks over,
 // or none when skip is empty. A directory that does not exist holds no locks and is no error, and
 // every other error of the walk is answered naming dir.
@@ -630,35 +581,6 @@ func walkLocks(dir, skip string, visit func(path string, entry fs.DirEntry) erro
 	})
 }
 
-// removeLocksUnder removes every `*.lock` file under dir, and then dir's own packed-refs.new, which
-// a git killed while it wrote packed-refs leaves and which blocks every later write of packed-refs,
-// a fetch's prune of a packed ref among them, as a lock does. It logs each removal with its age and
-// why no process can hold the file. Only dir's top-level packed-refs.new counts, when it is there
-// and no directory: a ref named refs/heads/packed-refs.new is a ref, and stays. A dir that is a
-// symlink, or no directory at all, has nothing removed under it: the walk descends into no link,
-// and the read of packed-refs.new through dir follows the walk's rule, so neither removes a file
-// of the directory a link names. It removes inside the walk, so a walk that ends on a later error
-// leaves removed what it had already removed.
-func removeLocksUnder(dir string, now time.Time, log func(string), why string) error {
-	err := walkLocks(dir, "", func(path string, _ fs.DirEntry) error {
-		return removeStaleLock(path, now, log, why)
-	})
-	if err != nil {
-		return err
-	}
-	switch info, err := os.Lstat(dir); {
-	case errors.Is(err, fs.ErrNotExist), err == nil && !info.IsDir():
-		return nil
-	case err != nil:
-		return fmt.Errorf("look for a left packed-refs.new in %s: %w", dir, err)
-	}
-	left, err := leftAtTop(dir, "packed-refs.new")
-	if err != nil || left == "" {
-		return err
-	}
-	return removeStaleLock(left, now, log, why)
-}
-
 // leftAtTop is the file name at the top of gitDir where it is there and no directory, and ""
 // where it is not: the packed-refs.lock or packed-refs.new a git that a signal ended can leave
 // there. Only that one path counts, so a ref of the same name under refs is never answered. A read
@@ -674,17 +596,7 @@ func leftAtTop(gitDir, name string) (string, error) {
 	return "", nil
 }
 
-// removeStaleLock removes one stale lock file and writes its line: the path, how long before now
-// it was last written, rounded to the second as the rest of this tree prints a duration, and why
-// no process can be holding it, which is the caller's to say. A read or a removal that fails is
-// an error naming the file, and it fails the work that asked for the removal: the issue pod's
-// provisioning or the cache's fetch.
-//
-// Both of its callers remove stale locks under repositories of their own: removeLocksUnder under
-// the repository cache's (RemoveStaleCacheLocks), and RemoveStaleGitLocks under the issue clone's
-// (the list GitLocksOf answers).
-// It is written once: a second copy would take a change to one of the three texts here — the line
-// an operator greps for and the two failures — and leave the other copy as it was.
+// The caller must first rule out a live writer for this lock.
 func removeStaleLock(path string, now time.Time, log func(string), why string) error {
 	info, err := os.Lstat(path)
 	if err != nil {

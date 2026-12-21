@@ -494,12 +494,7 @@ func TestARepositoryARoleAppIsNotInstalledOnIsRefusedAndAdmittedAtTheNextPrepara
 	}
 }
 
-// Recording an issue on a repository no record named before puts that repository in the GitHub
-// consumer's filters in the same pass, with no restart: work in a repository the project never
-// worked gets the same event service as work in one it did (R5). The repository caches follow
-// the same records, the repositories of the project's live records, and the state lists the
-// repository from the same moment (R6). Control (dispatch://INFRA-4401 check a-go, item 3b): with
-// the record-driven path deleted (hearRecorded), the repository stays unheard.
+// A new recorded repository must enter the GitHub subscription without waiting for a restart.
 func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -508,9 +503,6 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
 	if filters := githubFilterSubjects(t, stream); slices.Contains(filters, heard) {
 		t.Fatalf("GitHub filters = %v before any record, want %s unheard", filters, heard)
-	}
-	if cached := repositoryNames(w.cacheRepositories()); slices.Contains(cached, strangerNamed) {
-		t.Fatalf("the repository caches follow %v before any record, want %s among none of them", cached, strangerNamed)
 	}
 	if _, listed := liveEntry(w, strangerNamed); listed {
 		t.Fatalf("the state lists %s before any record names it", strangerNamed)
@@ -531,30 +523,21 @@ func TestRecordingAnIssueOnANewRepositoryHearsItInTheSamePass(t *testing.T) {
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
 		t.Fatalf("GitHub filters = %v, want %s heard from the record that names it", filters, heard)
 	}
-	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
-		t.Fatalf("the repository caches follow %v, want %s among them: a live record names it", cached, strangerNamed)
-	}
 	if _, listed := liveEntry(w, strangerNamed); !listed {
 		t.Fatalf("the state does not list %s, want it listed: a live record names it", strangerNamed)
 	}
 }
 
-// A launch of an issue whose record names a repository the cache set does not hold — a production
-// check's look on a done issue, whose repository no live record names any longer — prepares that
-// repository first and adds it to the cache set and the heard set (issueLaunchRepository,
-// INFRA-4401 D8), so the pod it launches finds the repository's cache, with no restart. The launch
-// works the record's repository at the record's default branch. Control (dispatch://INFRA-4401
-// check a-go, item 3b): with the launch's preparation deleted (repositoryOf's launch path), the
-// repository is neither cached nor heard. The done record is written through the bare store, so
-// no read of the live records it would ask for replaces the cache set the launch adds to.
-func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
+// The bare store writes a done issue that neither the boot nor the live refresh has seen.
+// Launch must prepare its repository and subscribe to events on it.
+func TestALaunchPreparesAndSubscribesToARepositoryOutsideTheLiveSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	w, _, installs, stream := preparationRig(t, &installations{})
 	putOutboxIssue(t, w.pool, w.records.(projectRecords).Store, doneOn("LEGION-942", "LEGION", strangerNamed, "trunk"))
 	heard := "notifications.github." + strings.ReplaceAll(strangerNamed, "/", ".") + ".>"
-	if slices.Contains(repositoryNames(w.cacheRepositories()), strangerNamed) || slices.Contains(githubFilterSubjects(t, stream), heard) {
-		t.Fatalf("%s cached or heard before the launch, want neither: no live record names it and the boot did not read its record", strangerNamed)
+	if filters := githubFilterSubjects(t, stream); slices.Contains(filters, heard) {
+		t.Fatalf("GitHub filters = %v before the launch, want %s unheard", filters, heard)
 	}
 	repo, branch, err := launchedRepository(ctx, w, "LEGION-942")
 	if err != nil || repo.String() != strangerNamed || branch != "trunk" {
@@ -562,9 +545,6 @@ func TestALaunchAddsItsRepositoryToTheCacheSetAndTheHeardSet(t *testing.T) {
 	}
 	if reads := installs.reads("implement " + strangerNamed); reads != 1 {
 		t.Fatalf("the launch made %d reads of the implement App's installation on %s, want its preparation's one", reads, strangerNamed)
-	}
-	if cached := repositoryNames(w.cacheRepositories()); !slices.Contains(cached, strangerNamed) {
-		t.Fatalf("the cache set after the launch = %v, want %s in it", cached, strangerNamed)
 	}
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, heard) {
 		t.Fatalf("GitHub filters after the launch = %v, want %s heard", filters, heard)

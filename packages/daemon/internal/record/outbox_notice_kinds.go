@@ -378,7 +378,7 @@ const BranchRefusedNotice NoticeKind = "branch-refused"
 // that volume still above its low mark, or of the trimmer having switched itself off: the one
 // word anybody in Legion gets that the disk the roles of an issue share is filling under them.
 // It is the architect's and not the controller's because the work that filled the
-// volume is the issue's — a repository cache, a build tree, a test run's artefacts — and the
+// volume is the issue's — a build tree or a test run's artifacts — and the
 // architect is who can stop or redirect it.
 const VolumeNearFullNotice NoticeKind = "volume-near-full"
 

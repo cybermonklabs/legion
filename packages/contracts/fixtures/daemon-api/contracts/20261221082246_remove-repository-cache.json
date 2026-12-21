@@ -1,0 +1,56 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "removeKeyPaths": [
+        "repositories.caches",
+        "repositories.caches.*",
+        "repositories.caches.*.ready",
+        "repositories.caches.*.repo",
+        "repositories.caches.*.retainedUntil",
+        "repositories.caches.*.sandbox",
+        "repositories.caches.*.state",
+        "repositories.live.*.cache",
+        "repositories.live.*.cache.address",
+        "repositories.live.*.cache.bytes",
+        "repositories.live.*.cache.head",
+        "repositories.live.*.cache.healthError",
+        "repositories.live.*.cache.lastFetchAt",
+        "repositories.live.*.cache.ready",
+        "repositories.live.*.cache.reason",
+        "repositories.live.*.cache.repo",
+        "repositories.live.*.cache.sandbox",
+        "repositories.live.*.cache.state"
+      ],
+      "removeValues": {
+        "capabilities.*.source": [
+          "caches"
+        ],
+        "repositories.caches.*.state": [
+          "cloning",
+          "failing",
+          "ready",
+          "refused",
+          "starting"
+        ],
+        "repositories.live.*.cache.state": [
+          "cloning",
+          "failing",
+          "ready",
+          "refused",
+          "starting"
+        ],
+        "repositories.mapped.*.cache.state": [
+          "cloning",
+          "failing",
+          "ready",
+          "refused",
+          "starting"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

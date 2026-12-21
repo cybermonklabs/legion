@@ -24,12 +24,8 @@ import (
 // apiextensions client would pull k8s.io/apiextensions-apiserver into the module graph.
 var crdGVR = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
 
-// CheckInstalled is the boot refusal of LEGION-206 Requirement 10: the Sandbox CRD must exist and
-// serve the version this runtime speaks, and the controller's Deployment must have an available
-// replica. Each piece is checked, and every one missing is named, whether the API answered 404,
-// 403 — under a resourceNames grant a piece that does not exist is forbidden, not absent — or
-// the Deployment has no available replica. Its clients pace themselves and bound each request as
-// the runtime's requests do (requestConfig).
+// An absent resource can also be forbidden under a resourceNames grant, so the boot error names
+// both the object and the API server's refusal.
 func CheckInstalled(ctx context.Context, rc *rest.Config, ref InstallRef) error {
 	c, err := clientsOf(requestConfig(rc))
 	if err != nil {
@@ -156,26 +152,14 @@ func (d IssueDisks) templates(project, label string) []volumeClaimTemplate {
 // stop the whole daemon until an operator deleted one Sandbox per open issue by hand. The census
 // logs it by name with the reason instead, so the pending replacement is visible without holding
 // anything up. It logs nothing for a Sandbox that already has its launch's shape.
-//
-// A repository cache's Sandbox (labelled legion.dev/cache) is judged by its own shape alone
-// (cacheSandboxShape), never as a pod of a kind, and refused, as `cache Sandbox <name>`, when it is
-// not one this runtime builds. The refusal names every one of them, each with its reason, and how
-// many there are, so an operator removes them all before the next boot rather than one per refused
-// boot.
 func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceInterface, project string, disks IssueDisks, log *slog.Logger) error {
-	list, err := sandboxes.List(ctx, metav1.ListOptions{LabelSelector: labelProject + "=" + project})
+	list, err := sandboxes.List(ctx, metav1.ListOptions{LabelSelector: projectWorkloadSelector(project)})
 	if err != nil {
 		return fmt.Errorf("sandbox runtime: census existing issue Sandboxes before layout migration: %w", err)
 	}
 	var refused []string
 	for _, object := range list.Items {
 		if object.GetLabels()[labelProbe] != "" {
-			continue
-		}
-		if object.GetLabels()[labelCache] != "" {
-			if reason := cacheSandboxShape(object); reason != "" {
-				refused = append(refused, "cache Sandbox "+object.GetName()+reason)
-			}
 			continue
 		}
 		kind, err := podKindOf(object.GetLabels())

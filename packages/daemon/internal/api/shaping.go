@@ -821,7 +821,6 @@ func frozenValueStrips() []valueStrip {
 		{state: withoutUnadmittedStrandedStates, dropped: droppedStrandedState},
 		{issue: withoutUnadmittedWaitAnswer, dropped: droppedWaitAnswer},
 		{issue: withoutWaitingOnIssue, dropped: droppedLineKind},
-		{state: withoutUnadmittedCapabilitySources, dropped: droppedCapabilitySource},
 		{issue: withoutUnadmittedHoldReason, dropped: droppedHoldReason},
 		{state: withoutUnadmittedHeldWords, dropped: droppedHeldWord},
 	}
@@ -911,21 +910,15 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 // carries it too, since that decision follows restore as a value strip does (refusedAfterTheStop).
 const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
 
-// droppedStrandedState, droppedWaitAnswer, droppedLineKind, droppedCapabilitySource,
-// droppedStepStatus, droppedPhase, droppedHoldReason and droppedHeldWord are
-// what the rows of valueStrips name as dropped. They are named rather than written in the rows
-// because the tests that read the daemon's log and the mixed pod's body name a row by them
-// (narrowing_test.go, shaped_answers_test.go). Each names what its row takes by the table's rule
-// rather than by today's value, so the line stays true of a value the table declares later.
+// These names tie each value strip's log line to the code and tests for that strip.
 const (
-	droppedStrandedState    = "the entries of strandedClaims in a state this caller does not admit"
-	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
-	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
-	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
-	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
-	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
-	droppedHoldReason       = "the holdReason of every issue held for a reason this caller does not admit"
-	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
+	droppedStrandedState = "the entries of strandedClaims in a state this caller does not admit"
+	droppedWaitAnswer    = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
+	droppedLineKind      = "the waiting line's kind of every member of a kind this caller does not admit"
+	droppedStepStatus    = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
+	droppedPhase         = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
+	droppedHoldReason    = "the holdReason of every issue held for a reason this caller does not admit"
+	droppedHeldWord      = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
 )
 
 // memoryContract is the daemon contract that added the issues' memory group to the state
@@ -1244,51 +1237,8 @@ const repositoryAppsContract = 152
 // that constant, and the contract the keys arrived at stays where it is.
 const pauseContract = 178
 
-// repositoriesLiveContract is the daemon contract that made the state's `repositories` block the
-// repositories the project's live records name (version.go's 202, dispatch://INFRA-4401): `live`,
-// one entry per repository with what GitHub and Dispatch answered of it, beside `caches` and
-// `withoutWebhookApp`, which it keeps in contract 152's shape for every caller, in place of
-// `owners`, `mapped` and `refused`. A plugin from 152 to 189 reads the block with the schema of
-// contract 152, which requires those three keys, and one below 152 with an earlier schema that
-// requires them too, so the block this contract writes refuses that plugin's whole state, as surely
-// as a key a strict reader does not name. A plugin from 193 on reads every key of the block as
-// optional (main's #3659), so that block would not refuse its state, and it is served the older
-// block all the same. Every caller below this contract is served the block in contract 152's
-// shape, written from the same entries (withoutRepositoriesLive), and every other caller the block
-// this contract writes. shapedAnswersContract stands below it with no row of stateNarrowings
-// between the two, so a caller at or above shapedAnswersContract and below this contract is served
-// the block in contract 152's shape and every other key as a caller at shapedAnswersContract is.
-// That holds at whichever recorded contract at or below its own the caller is served
-// (recordedContractAtOrBelow). The block's one enumerated field, the cache's `state` at
-// `repositories.live.*.cache.state`, arrived with it (answers.go's liveCacheStates), so the band
-// takes every value of it off with the key and no value strip is owed.
-//
-// It is a literal of its own and never DaemonAPIVersion: the number a later contract takes
-// moves that constant, and the contract this block arrived at stays where it is. It moves only
-// with dispatch://INFRA-4401's own number, and answers.go's SupportedContracts names the constant
-// rather than its number for that reason.
+// Readers below repositoriesLiveContract still receive the mapped and refused lists.
 const repositoriesLiveContract = 202
-
-// cachesSourceContract is the daemon contract dispatch://INFRA-4036 landed under (version.go's
-// 213), and the contract that added `caches` to a capability row's `source`: the
-// repository-cache-room row's, what the repository caches' last health reads said of their
-// room (capabilities.SourceCaches). A plugin from 25, the contract that added `source`, up to it
-// reads the field with a `z.enum` of the two words before it, `configuration` and `boot`, which
-// refuses a word it does not name and with it the whole state body. The word is a value added to
-// an enumerated field rather than a key, so it rides a value strip and no band: a caller whose
-// restore is below this contract is served such a row without its `source`
-// (withoutUnadmittedCapabilitySources), which that schema takes as optional. The number is
-// written once as the word's arrival, in the declared table (answers.go's capabilitySources),
-// and the strip reads it from there.
-//
-// It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
-// that constant, and the contract the word arrived at stays where it is. It moves only with the
-// number of the entry that added the word (version.go's 213), which is why answers.go's
-// frozenContracts names it rather than its number:
-// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
-// headers, so a renumber that moves that entry and leaves this constant behind names a contract
-// no entry declares and fails there.
-const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an
 // experiment's arm set at the issue's draw (version.go's 220). A plugin before it is served every
@@ -2134,41 +2084,6 @@ func withoutWaitingOnIssue(issue Issue, restore int) (Issue, bool) {
 	return issue, true
 }
 
-// withoutUnadmittedCapabilitySources is state whose capability report carries no `source` that
-// restore's reader does not admit. It follows the declared table (answers.go's
-// capabilitySources) and takes any word the table holds back from restore
-// (fieldArrivals.heldBack says which words and why): today the `caches` of cachesSourceContract,
-// the source of the repository-cache-room row, and tomorrow any word the table gives a later
-// arrival. Only `source` goes, which every reader from 25 up takes as optional, and `source` is
-// `omitempty`, so the emptied field writes no key. The row itself stays, its name, status,
-// detail, decision and config line as they are: a capability's `name` is a plain string to every
-// schema, so the rest of the row parses, and a controller on an older plugin still has the right
-// to see the gap. So does every row whose word restore's reader admits, and every row that
-// carries no `source`, which is no word of the field at all.
-//
-// It reports whether it took a word, which is what the log line of this strip is written from
-// (tookOff). A report that carries no such word is returned as it is, with no copy made;
-// otherwise the slice is copied before a row of it is written, so the state the source answered
-// is left as it was for the next caller.
-func withoutUnadmittedCapabilitySources(state State, restore int) (State, bool) {
-	arrivals := arrivalsAt("capabilities.*.source")
-	unadmitted := func(row CapabilityState) bool {
-		return row.Source != "" && arrivals.heldBack(row.Source, restore)
-	}
-	if !slices.ContainsFunc(state.Capabilities, unadmitted) {
-		return state, false
-	}
-	rows := make([]CapabilityState, len(state.Capabilities))
-	for i, row := range state.Capabilities {
-		if unadmitted(row) {
-			row.Source = ""
-		}
-		rows[i] = row
-	}
-	state.Capabilities = rows
-	return state, true
-}
-
 // withoutUnadmittedHoldReason is the issue with no `holdReason` where that reason is one
 // restore's reader does not admit. It follows the declared table (answers.go's holdReasons) and
 // takes any reason the table holds back from restore (fieldArrivals.heldBack says which reasons
@@ -2865,8 +2780,8 @@ func placedByPod(id AnswerID, body any) bool {
 // pod, and the controller's claim for the controller's pod. It answers nil, and reads nothing, for
 // a daemon that knows no caller's pod (Options.CallerPod is nil, as under the tmux runtime), for a
 // caller that states its contract (pluginContractHeader), whom its header alone places, for a
-// caller in no pod of the project, for a pod that names no claim (a repository cache), and for a
-// server with no supervisor to read from. A read that fails is logged and answers nil too, which
+// caller in no pod of the project, for a pod that names no claim, and for a server with no
+// supervisor to read from. A read that fails is logged and answers nil too, which
 // serves this daemon's own body, as a caller with no claims is served (contractsFor).
 func (s *server) placingClaims(r *http.Request) []supervise.Claim {
 	if s.supervisor == nil {

@@ -77,19 +77,6 @@
         ],
         "test_postgres": true,
         "test_postgres_disk": "8Gi",
-        "repository_cache": {
-          "volume": "40Gi",
-          "refresh_minutes": 15,
-          "retain_hours": 48,
-          "resources": {
-            "cpu": "500m",
-            "cpu_request": "500m",
-            "memory": "1Gi",
-            "memory_request": "1Gi",
-            "ephemeral_storage": "2Gi",
-            "ephemeral_storage_request": "1Gi"
-          }
-        },
         "idle_release": {
           "idle_minutes": 10,
           "backstop_minutes": 60

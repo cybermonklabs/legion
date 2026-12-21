@@ -113,11 +113,7 @@ type State struct {
 	// — each open deployment row with the legion.yaml line that records a decision. Never null; a
 	// gap is reported here, never refused (contract 16).
 	Capabilities []CapabilityState `json:"capabilities"`
-	// Repositories is the repositories the project's live records name, each with what GitHub and
-	// Dispatch answered of it and its cache, the ones of them Dispatch's webhook App is not known to
-	// be installed on, and the caches of repositories no live record names (RepositoriesView). Never
-	// null: a daemon with no workflow reports none.
-	Repositories RepositoriesView `json:"repositories"`
+	Repositories RepositoriesView  `json:"repositories"`
 	// Settings is the daemon's resolved legion.yaml with every credential, credential source and
 	// credential file path left out, keyed as the file is (SettingsOf). Required, never null
 	// inside: every collection in it is emitted non-nil (contract 35).
@@ -255,43 +251,12 @@ func (v IntakeGiveUpsView) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// RepositoriesView is the repositories the daemon works in, as legion state reports them
-// (INFRA-4401 A6): Live, one entry for each repository the project's live records name — the
-// records of the state's own read, so the list and the issues beside it come from one snapshot —
-// WithoutWebhookApp, each of those that Dispatch's webhook App is not known to be installed on,
-// with why, and Caches, the repository caches of repositories no live record names, each kept until
-// its RetainedUntil (contract 32). All three are never null on the wire, Live sorted by each
-// repository's lowercased <owner>/<name>, WithoutWebhookApp in Live's order and Caches as the
-// runtime lists them. A repository is served once GitHub answered that both role Apps are installed
-// on it, whatever names it, so no entry is reported as a project's default or as refused for want
-// of a listing in Dispatch.
-//
-// WithoutWebhookApp is the block's one report of Dispatch's webhook App, and no Live entry carries
-// a copy of it. It keeps the shape contract 152 gave it for every caller: an operator's `legion
-// state` states no contract and asks from no pod, so the route serves it this block whatever
-// binary it is, and a `legion state` of 152 reads its webhook App lines from this list alone. A
-// body without the key, as a daemon before contract 43 serves, decodes nil.
-//
-// narrowed is set on the copy the state route serves a caller below shaping.go's
-// repositoriesLiveContract (api's withoutRepositoriesLive). A plugin from 152 to 189 reads the
-// block with the schema of contract 152, which requires `owners`, `mapped`, `refused` and
-// `withoutWebhookApp` beside `caches` and knows no `live`, and one below 152 with an earlier schema
-// that requires them too, so it would refuse the whole state for the block this contract writes,
-// which lacks the first three. A plugin from 193 on reads every key of the block as optional
-// (main's #3659), and it is served the older block all the same. MarshalJSON writes that one body
-// in the shape contract 152 gave the block, from these same entries (at152), rather than this
-// block with keys taken out, since no part of it is a block that schema parses.
-//
-// appsHidden is set on the copy the route serves a caller below shaping.go's
-// repositoryAppsContract (api's withoutRepositoryApps): the strict reader at 46 and 48 knows no
-// `apps` on an entry of `mapped` or `refused` and refuses the whole body for it, so at152 leaves
-// the key off every entry of that older block. Every such caller is below repositoriesLiveContract
-// too, so the flag is read by at152 alone, and the block this contract writes carries `apps`
-// wherever an entry holds it.
+// RepositoriesView is read in the same snapshot as the live issue records it describes.
+// WithoutWebhookApp is kept apart from Live because an older operator reads the gap list directly.
+// The narrowed view also keeps the old readers' distinction between mapped and refused repositories.
 type RepositoriesView struct {
 	Live              []LiveRepositoryView `json:"live"`
 	WithoutWebhookApp []WebhookAppGapView  `json:"withoutWebhookApp"`
-	Caches            []CacheView          `json:"caches"`
 	narrowed          bool
 	appsHidden        bool
 }
@@ -301,16 +266,12 @@ type RepositoriesView struct {
 // pair (`repository_renames`) where the rename rule serves it under that one, absent otherwise;
 // and, from what GitHub last answered for the name it is served under, Apps, each role App's
 // installation on it, absent until GitHub answered both reads; ReadError, why GitHub's last read
-// did not name it — a refusal such as a 404, or a read that did not answer — absent once a read
-// named it; and, under the Kubernetes runtime, Cache, its repository cache once the runtime has
-// made one (absent before, and under tmux). What Dispatch answered of its webhook App is in the
-// block's WithoutWebhookApp alone.
+// did not name it. What Dispatch answered about its webhook App is in WithoutWebhookApp alone.
 type LiveRepositoryView struct {
 	Repo      string                `json:"repo"`
 	ServedAs  string                `json:"servedAs,omitempty"`
 	Apps      *AppInstallationsView `json:"apps,omitempty"`
 	ReadError string                `json:"readError,omitempty"`
-	Cache     *CacheView            `json:"cache,omitempty"`
 }
 
 // NotInstalled is the sentence naming each role App GitHub answered is not installed on the name r
@@ -349,30 +310,7 @@ type AppInstallationsView struct {
 	Review    bool `json:"review"`
 }
 
-// CacheView is a repository cache as the Kubernetes runtime shows it: its repository and Sandbox;
-// its state — starting, cloning, ready, failing with the kubelet's reason, or refused, naming the
-// Service of its name that is not its own and why — and, while its pod is Ready behind its own
-// Service, its address; from its last health read (the runtime's minute tick) the default
-// branch's head, when it last fetched GitHub and the bytes it serves, or why its /healthz could not
-// be read; and, for a repository no live record names any more, until when it is kept (contract
-// 32).
-type CacheView struct {
-	Repo          string    `json:"repo"`
-	Sandbox       string    `json:"sandbox"`
-	State         string    `json:"state"`
-	Reason        string    `json:"reason,omitempty"`
-	Ready         bool      `json:"ready"`
-	Address       string    `json:"address,omitempty"`
-	Head          string    `json:"head,omitempty"`
-	LastFetchAt   time.Time `json:"lastFetchAt,omitzero"`
-	Bytes         int64     `json:"bytes,omitzero"`
-	HealthError   string    `json:"healthError,omitempty"`
-	RetainedUntil time.Time `json:"retainedUntil,omitzero"`
-}
-
-// MarshalJSON keeps the three lists arrays on the wire, and writes the block in contract 152's
-// shape on the copy the route narrows for a caller below repositoriesLiveContract (narrowed,
-// at152).
+// MarshalJSON keeps the lists as arrays even when the daemon has no repositories to report.
 func (r RepositoriesView) MarshalJSON() ([]byte, error) {
 	if r.narrowed {
 		return json.Marshal(r.at152())
@@ -385,20 +323,15 @@ func (r RepositoriesView) MarshalJSON() ([]byte, error) {
 	if out.WithoutWebhookApp == nil {
 		out.WithoutWebhookApp = []WebhookAppGapView{}
 	}
-	if out.Caches == nil {
-		out.Caches = []CacheView{}
-	}
 	return json.Marshal(out)
 }
 
-// repositoriesAt152 is the repositories block as contract 152 wrote it, which a plugin of that
-// contract, or of one before it, requires whole: every list sorted and never null.
+// repositoriesAt152 retains the repository mapping keys an older reader still needs.
 type repositoriesAt152 struct {
 	Owners            []string                 `json:"owners"`
 	Mapped            []servedRepositoryAt152  `json:"mapped"`
 	Refused           []refusedRepositoryAt152 `json:"refused"`
 	WithoutWebhookApp []WebhookAppGapView      `json:"withoutWebhookApp"`
-	Caches            []CacheView              `json:"caches"`
 }
 
 // servedRepositoryAt152 is an entry of contract 152's `mapped`: a repository both role Apps are
@@ -409,7 +342,6 @@ type servedRepositoryAt152 struct {
 	Repo    string                `json:"repo"`
 	Default bool                  `json:"default"`
 	Apps    *AppInstallationsView `json:"apps,omitempty"`
-	Cache   *CacheView            `json:"cache,omitempty"`
 }
 
 // refusedRepositoryAt152 is an entry of contract 152's `refused`: a repository a role App is not
@@ -433,23 +365,14 @@ type WebhookAppGapView struct {
 // refused nor answered both role Apps' installation reads of yet.
 const notAnsweredAt152 = "GitHub has not answered for it yet"
 
-// at152 is r in contract 152's shape, written from r's entries alone: owners, the lowercased
-// owner of the name each entry both role Apps are installed on is served under, once each and
-// sorted; mapped, each of those entries under that name, with its Apps and its cache and a false
-// `default`, sorted by that name; refused, each other entry under its own name, with its Apps
-// where GitHub answered both reads and why — its ReadError, the Apps not installed on it
-// (NotInstalled), or GitHub's answer not come yet; and withoutWebhookApp and caches, as r holds
-// them. On a block whose appsHidden is set, no entry of mapped or refused carries `apps`.
+// at152 classifies the same repositories for readers that require separate mapped and refused lists.
 func (r RepositoriesView) at152() repositoriesAt152 {
 	block := repositoriesAt152{
 		Owners: []string{}, Mapped: []servedRepositoryAt152{}, Refused: []refusedRepositoryAt152{},
-		WithoutWebhookApp: r.WithoutWebhookApp, Caches: r.Caches,
+		WithoutWebhookApp: r.WithoutWebhookApp,
 	}
 	if block.WithoutWebhookApp == nil {
 		block.WithoutWebhookApp = []WebhookAppGapView{}
-	}
-	if block.Caches == nil {
-		block.Caches = []CacheView{}
 	}
 	for _, repo := range r.Live {
 		apps := repo.Apps
@@ -460,7 +383,7 @@ func (r RepositoriesView) at152() repositoriesAt152 {
 			served := repo.servedName()
 			owner, _, _ := strings.Cut(served, "/")
 			block.Owners = append(block.Owners, strings.ToLower(owner))
-			block.Mapped = append(block.Mapped, servedRepositoryAt152{Repo: served, Apps: apps, Cache: repo.Cache})
+			block.Mapped = append(block.Mapped, servedRepositoryAt152{Repo: served, Apps: apps})
 			continue
 		}
 		reason := cmp.Or(repo.ReadError, repo.NotInstalled(), notAnsweredAt152)
@@ -479,10 +402,7 @@ func (r RepositoriesView) at152() repositoriesAt152 {
 // reach the state); Detail is the row's evidence whatever the status; Decision is the operator's
 // reason on a decided row; ConfigLine is, on an open deployment row, the legion.yaml line that
 // records a decision (`capabilities.decided.<name>: "<reason>"`); an open live row has none.
-// Source is, on a deployment row, "configuration" (what legion.yaml alone decides), "boot" (what
-// boot measured) or "caches" (what the repository caches' last health reads said of their room,
-// served without the word to a caller whose stated contract, else its pod's lowest, is below
-// cachesSourceContract: withoutUnadmittedCapabilitySources); absent on every other row.
+// Source is absent for rows not measured from deployment configuration or at boot.
 type CapabilityState struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`

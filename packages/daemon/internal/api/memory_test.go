@@ -43,13 +43,9 @@ func drawnAt(t *testing.T, experiment string) string {
 // reviewing root of it carries what its round waits on from GitHub, every issue of a live tree
 // carries that tree's quiet time, the issues of its drawn tree carry the experiment answers they
 // hold, every root carries whether its tree runs, one issue carries the correction of its
-// repository and one the change Dispatch has named that the daemon has not applied, its capability
-// report holds the repository caches' row with that source's own word, and the body carries the
-// daemon's Dispatch credential under dispatch_token_broker. The same record ten seconds into a
-// pause is the paused state (pausedState), which carries `paused`; narrowing_test.go's
-// narrowingState puts that pause beside this state, so one state proves every band of
-// stateNarrowings, that they compose, and the value strip of a capability row's `source` beside
-// them. It stands no member of the line of the kind 132 added, whose value strip
+// repository and one the change Dispatch has named that the daemon has not applied. The body
+// carries the daemon's Dispatch credential under dispatch_token_broker. The fixture stands no
+// member of the line of the kind 132 added, whose value strip
 // waiting_on_issue_test.go proves, and the pause's other key, `lastPause`, is the last-pause
 // fixture's. What the quiet-time band is measured on in finer grain — both halves on each member
 // of one tree, and neither on an issue whose tree has left the workflow — is quiet_time_test.go's
@@ -252,7 +248,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// served no object, and a caller served this daemon's own body is served it.
 		credential bool
 		// repos is whether the caller is served the repositories block repositoriesLiveContract
-		// writes, `live` beside `caches` and `withoutWebhookApp`, so a caller at it or above is
+		// writes, `live` beside `withoutWebhookApp`, so a caller at it or above is
 		// served that block and every caller below it the block in contract 152's shape, from the
 		// same entries. No pod's claims place a caller at it (callerKind.reaches), so the rows
 		// served it are the three this daemon serves its own body.
@@ -286,14 +282,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// start waits for the issue's pod (startWaitsForPodContract's entry, which added it), so a
 		// pod below the entry's number is not served the key.
 		waits bool
-		// caches is whether the caller is served the repository-cache-room row's `source`,
-		// `caches` (cachesSourceContract), the contract that added the word. The word is a value,
-		// held back from every caller whose pod's lowest contract is below that contract
-		// (withoutUnadmittedCapabilitySources), and every pod this table places is below it: a
-		// claim at shapedAnswersContract or above is in no pod's reckoning (podContracts). So the
-		// rows served this daemon's own body are served the word, and every other row the row
-		// without it.
-		caches bool
 		// giveUps is whether the caller is served `intakeGiveUps`, the intake's open give-ups
 		// (intakeGiveUpsContract, the contract that added the key): a pod whose claims record a
 		// contract below shapedAnswersContract is not served the key and a pod at or above it is
@@ -392,8 +380,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// The band from pauseContract to below shapedAnswersContract, the last band a pod's
 		// reading reaches (callerKind.reaches): every key a later row of stateNarrowings adds is
 		// held back, `intakeGiveUps` and the four repository keys among them, the repositories
-		// block written in the shape contract 152 gave it, as is the repository caches' row's
-		// `source`, the value cachesSourceContract added, and the step issue served as at work, at
+		// block written in the shape contract 152 gave it, and the step issue served as at work, at
 		// the band's foot and at its top alike. The populated state holds no pause, so these rows
 		// read as the band below them. The pause's band is read over pausedState, by
 		// TestTheStateRouteServesAPodItsPluginContractsPause. A claim at shapedAnswersContract or
@@ -402,9 +389,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// (contract_shapes_test.go).
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},
 		{name: "a pod just below shapedAnswersContract", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: shapedAnswersContract - 1},
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, entryRole: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
@@ -582,12 +569,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 						delete(issue.(map[string]any), "priorityFrom")
 					}
 				}
-			}
-			// A pod below cachesSourceContract is served the repository caches' capability row
-			// without its `source` (api's withoutUnadmittedCapabilitySources), which is every pod
-			// this table places.
-			if !tc.caches {
-				stripCachesSources(want)
 			}
 			// A pod below slotsReadingContract is served no slots reading, the five keys that
 			// contract added (api's withoutSlotsReading, withoutRanksAndSlotStates), which is every

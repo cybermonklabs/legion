@@ -224,16 +224,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// it carries every other option; the plan holds it by pointer, as it holds the two holders
 	// above.
 	p.launchRounds = &launchRounds{}
-	// The holder the runtime's repository cache sweep reads the project's pause through, made
-	// here and filled once the pause is built with the workflow (pauseFlag, daemon.run), held by
-	// the plan by pointer as the three holders above are.
-	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
-	opts.Paused = p.pauseFlag.paused
 	// A test's own edit of them (overrides.editSandboxOptions), none in production.
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
@@ -422,10 +417,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if a := k.AgentSecrets; a != nil {
 		agentSecrets = &sandbox.AgentSecrets{URL: a.URL, Audience: a.Audience, TokenExpiry: time.Duration(a.TokenExpirySeconds) * time.Second, ExchangeAudience: a.ExchangeAudience}
 	}
-	cache, err := repositoryCache(k.RepositoryCache)
-	if err != nil {
-		return sandbox.Options{}, err
-	}
 	// The trimmer's settings reach an accepted issue-pod launcher on the answer to its hello
 	// (sandbox Runtime.LauncherResolver). Nil is what the launcher reads as "no settings", on
 	// which its trimmer reads and deletes nothing, so a deployment that turned
@@ -483,7 +474,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ProbeInterval:          cfg.ProbeInterval,
 		SlowCommandTimeout:     cfg.SlowCommandTimeout,
 		AgentSecrets:           agentSecrets,
-		RepositoryCache:        cache,
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
 	}
@@ -538,25 +528,6 @@ func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 		}
 	}
 	return settled
-}
-
-// repositoryCache is runtime.kubernetes.repository_cache as the runtime takes it: the volume as a
-// quantity, the intervals as durations, the reservation as a container's requirements, and the
-// bucket with the ServiceAccount the cache pods alone run as, as the file wrote them, both "" while
-// off.
-func repositoryCache(c config.RepositoryCacheConfig) (sandbox.RepositoryCache, error) {
-	volume, err := resource.ParseQuantity(c.Volume)
-	if err != nil {
-		return sandbox.RepositoryCache{}, fmt.Errorf("runtime.kubernetes.repository_cache.volume: %w", err)
-	}
-	resources, err := requirements("runtime.kubernetes.repository_cache.resources", c.Resources)
-	if err != nil {
-		return sandbox.RepositoryCache{}, err
-	}
-	return sandbox.RepositoryCache{
-		Volume: volume, Refresh: time.Duration(c.RefreshMinutes) * time.Minute, Retain: time.Duration(c.RetainHours) * time.Hour,
-		Resources: resources, Bucket: c.Bucket, ServiceAccount: c.ServiceAccount,
-	}, nil
 }
 
 // providersSecrets are the launch secrets a pod reads from the providers Secret's key of the same
@@ -679,9 +650,6 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}, nil
 }
 
-// sandboxRuntime builds the Sandbox runtime with installation-wide role and controller tokens,
-// repository routing, the cache source, and the shared credential drift records.
-//
 // kills is the memory guards' kill holder (memoryGuardKills).
 //
 // reports is the holder the launchers' volume reports reach the workflow's fact path through
@@ -697,8 +665,8 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store) (runtime.Runtime, error) {
+		opts.Conns, opts.StreamURL, opts.Store, opts.RepositoryRenames = listener, address, st, renames
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
@@ -950,22 +918,9 @@ func volumeMissing(missing []shimwire.LauncherVolumeMissing) []record.VolumeMiss
 	return kept
 }
 
-// implementTokens is the workflow's implement App as a sandbox's provisioning token source.
-// Its token reaches the installation at read-only permissions. A refused read lease fails
-// the mint rather than falling back to the owner's write token.
-//
-// It is the one token source the Sandbox runtime's three mint sites share (runtime/sandbox's
-// provision, its gh credential refresh and its repository cache Secret), so the repository a
-// configured rename moved to another owner is turned here, once, into the name whose installation
-// holds it now (serving): nothing under runtime/sandbox knows of a rename.
-//
-// Only the token follows the rename. Every address those three sites build — the pod's clone and
-// the repository cache's volume and Service — stays the repository the record names, which a
-// transfer must not move: GitHub's own documentation of a transfer says "All links to the previous
-// repository location are automatically redirected to the new location. When you use `git clone`,
-// `git fetch`, or `git push` on a transferred repository, these commands will redirect to the new
-// repository location or URL", so a clone or a fetch addressed at the name the record keeps reaches
-// the repository GitHub holds today.
+// A refused read lease must not fall back to a write token. Only the mint follows a repository
+// transfer, because the token must come from the new owner's installation. The clone URL keeps
+// the recorded name and follows GitHub's redirect.
 type implementTokens struct {
 	apps    appauth.Tokens
 	serving func(ghrepo.Repository) ghrepo.Repository

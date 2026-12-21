@@ -382,11 +382,8 @@ const direntBuffer = 8192
 // (TestRemoveTreeOfADeepTreeHoldsItsMemoryBound). That cost is Linux's alone: on darwin os reads a
 // directory through one DIR stream with no pool, while x/sys's ReadDirent, which this walk calls,
 // reopens the directory at each read and skips the entries it returned before (Getdirentries in
-// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. Of the callers
-// the macOS `legion` CLI reaches, none removes a large tree: they remove a leak check's scratch copy
-// of a few files. The daemon and the pods' hidden `legion workspace-init` commands (provision, and
-// cache in cmd/legion's workspace_cache.go) remove clones this way, and no documented setup runs any
-// of them on darwin.
+// x/sys's syscall_darwin.go), reads that grow with the square of a directory's size. The macOS
+// CLI removes small scratch trees; the daemon and Kubernetes provisioner remove large clones.
 type walk struct {
 	buf []byte
 }

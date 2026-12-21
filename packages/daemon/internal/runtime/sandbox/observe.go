@@ -497,9 +497,6 @@ func (r *Runtime) ended(ctx context.Context, v view, container string, role clai
 		fmt.Fprintf(&detail, "; sandbox Finished=%s %s", finished.Status, finished.Reason)
 	}
 	if initExit != nil {
-		if container == initContainer {
-			detail.WriteString(r.fetchCacheState(pod))
-		}
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", container, r.logTail(ctx, pod.Name, container))
 	} else {
 		fmt.Fprintf(&detail, "; last lines of %s:\n%s", role, r.roleLog(ctx, pod.Name, container, role, builtRoles(pod.Spec)))
@@ -541,112 +538,6 @@ func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
 	}
 }
 
-// fetchCacheState is what a failed workspace-init's detail says of the repository cache that fills
-// its clone: that cache's state, with the kubelet's reason while it is failing, or that the
-// repository has none. The repository is the one workspace-init names (fetchRepository); a pod
-// whose workspace-init names none says nothing.
-func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
-	repo, ok := fetchRepository(pod)
-	if !ok {
-		return ""
-	}
-	status, found := r.RepositoryCache(repo)
-	if !found {
-		// Every issue pod is given its repository's cache address (prepare), so a pod whose cache
-		// the runtime cannot find waits for one that never answers and fails at CacheWaitTimeout.
-		return fmt.Sprintf("; the runtime knows no repository cache of %s, which workspace-init waits for", repo)
-	}
-	state := fmt.Sprintf("; the repository cache of %s, which workspace-init fills the clone from, is %s", repo, status.State)
-	if status.Reason != "" {
-		state += ": " + status.Reason
-	}
-	return state
-}
-
-// fillWait is how the attempt of an issue pod's workspace-init that is running stands to the
-// repository cache it fills the pod's clone from (fillWaitOf).
-type fillWait struct {
-	// waiting is whether the attempt can only be waiting for the cache still: the cache's pod has
-	// not been ready at any moment since before the attempt began, or, for an attempt the kubelet
-	// restarted, since before the pod's first began. workspace-init asks the cache every
-	// workspace.CachePoll and goes on at its first ready answer, so an attempt that began while the
-	// cache was ready, or that saw it ready since, may be past it, and a restarted one may hold the
-	// clone an earlier attempt filled.
-	waiting bool
-	// state is the cache's state from its pod (cachePodState), and since the moment from which
-	// that pod has not been ready: its Ready condition's last change, or its creation where the
-	// kubelet has written no Ready condition yet or wrote it False at its first status of the pod
-	// and has not changed it since (readyBornFalse).
-	state string
-	since time.Time
-}
-
-// readyBornWithin is how close to a pod's StartTime its Ready condition's last change must be for
-// that condition to be the one the kubelet wrote at its first status of the pod (readyBornFalse):
-// both moments come from the one call that writes that status, a second apart at most.
-const readyBornWithin = 2 * time.Second
-
-// readyBornFalse is whether pod's Ready condition, ready, is False as the kubelet wrote it at its
-// first status of the pod, so the pod has never been ready: the kubelet stamps the condition's
-// transition and the pod's StartTime at that status, and keeps the transition while the condition
-// does not change. A pod that was ready and then was not changed the condition long after it
-// started, its first fill taking minutes at the least.
-func readyBornFalse(pod *corev1.Pod, ready *corev1.PodCondition) bool {
-	return ready.Status != corev1.ConditionTrue && pod.Status.StartTime != nil &&
-		!ready.LastTransitionTime.After(pod.Status.StartTime.Add(readyBornWithin))
-}
-
-// fillWaitOf reads fillWait for pod from the stores alone: its workspace-init's status, the
-// repository that container names (fetchRepository), that repository's cache Sandbox as the
-// informer holds it, undecoded (storedObject), and the cache's pod. An attempt that is not
-// running, a repository with no cache the stores hold, a cache whose Sandbox owns no live pod, and
-// a cache whose pod says it is ready, or has not been not-ready since before the attempt began,
-// are no wait.
-func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
-	status := initContainerStatus(pod, initContainer)
-	repo, named := fetchRepository(pod)
-	if status == nil || status.State.Running == nil || !named {
-		return fillWait{}
-	}
-	began := status.State.Running.StartedAt.Time
-	if status.RestartCount > 0 {
-		// A workspace-init the kubelet restarted keeps the clone an earlier attempt renamed into
-		// place and uses it without the cache (initRestartGrace, workspace's ensureRepoClone), so
-		// the cache must not have been ready since the pod's first attempt, which began no earlier
-		// than the pod's StartTime; a pod that shows none is no wait.
-		if pod.Status.StartTime == nil {
-			return fillWait{}
-		}
-		began = pod.Status.StartTime.Time
-	}
-	name := CacheSandboxName(r.project, repo)
-	u, err := r.storedObject(name)
-	if err != nil || u == nil || u.GetLabels()[labelCache] == "" {
-		return fillWait{}
-	}
-	if held, err := cacheRepository(u.GetAnnotations()); err != nil || !sameRepository(held, repo) {
-		return fillWait{}
-	}
-	cache := r.storedPod(name)
-	if !ownedBy(cache, u.GetUID()) || cache.DeletionTimestamp != nil {
-		return fillWait{}
-	}
-	since := cache.CreationTimestamp.Time
-	if ready := podCondition(cache, corev1.PodReady); ready != nil {
-		if ready.Status == corev1.ConditionTrue {
-			return fillWait{}
-		}
-		if !ready.LastTransitionTime.IsZero() && !readyBornFalse(cache, ready) {
-			since = ready.LastTransitionTime.Time
-		}
-	}
-	state, _ := cachePodState(cache, true)
-	if began.IsZero() || since.IsZero() || since.After(began) || state == cacheReady {
-		return fillWait{}
-	}
-	return fillWait{waiting: true, state: state, since: since}
-}
-
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
 // false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
@@ -660,7 +551,7 @@ func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
 
 // provisionedIssue is the exact issue key the workspace-init container of spec names (--issue),
 // which the runtime wrote there from the launch's issue (issuePod.initContainers), and false for
-// a pod spec that names none: the controller's pod and a repository cache provision no issue. It
+// a pod spec that names none, including the controller's pod. It
 // is the key a claim of the pod's issue holds, where the pod's issue label holds it shortened and
 // hashed past 63 characters (labelValue).
 func provisionedIssue(spec corev1.PodSpec) (string, bool) {

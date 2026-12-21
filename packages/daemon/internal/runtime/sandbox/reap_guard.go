@@ -36,8 +36,7 @@ func (r *Runtime) guardSessionVolumeReap(ctx context.Context, s *sandbox) error 
 // sessionVolumeKind is the kind of s where s owns a volume whose file sessions
 // a claim can record. An issue Sandbox owns such a volume when its pod keeps its
 // volume (keptVolume) or when it is of the release before the pod-owned disk. A
-// controller Sandbox always owns its working volume. Repository caches and issue
-// pods on an ephemeral disk carry no claim session.
+// controller Sandbox always owns its working volume. An ephemeral disk carries no claim session.
 func (r *Runtime) sessionVolumeKind(s *sandbox) (podKind, bool) {
 	kind, err := podKindOf(s.Labels)
 	if err != nil || !ownsIssueVolume(s) {

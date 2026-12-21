@@ -25,7 +25,6 @@
 #   bash scripts/e2e/multi-repo-acceptance.sh pin <C> <T merge sha>
 #   bash scripts/e2e/multi-repo-acceptance.sh done <KEY>...
 #   bash scripts/e2e/multi-repo-acceptance.sh second-owner <O child KEY> <pod> [role]
-#   bash scripts/e2e/multi-repo-acceptance.sh cache <issue KEY> <pod> [container]
 #   bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x before <T child KEY>
 #   bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x after <run id> <T child KEY>
 #   bash scripts/e2e/multi-repo-acceptance.sh negative no-repo <KEY>
@@ -89,7 +88,6 @@ usage() {
   echo "  pin <C> <T merge sha>" >&2
   echo "  done <KEY>..." >&2
   echo "  second-owner <O child KEY> <pod> [role]" >&2
-  echo "  cache <issue KEY> <pod> [container]" >&2
   echo "  negative pr-in-x before <T child KEY>" >&2
   echo "  negative pr-in-x after <run id> <T child KEY>" >&2
   echo "  negative no-repo <KEY>" >&2
@@ -108,7 +106,6 @@ validate_argv() {
     pin) [ "$#" = 3 ] || usage ;;
     done) [ "$#" -ge 2 ] || usage ;;
     second-owner) { [ "$#" = 3 ] || [ "$#" = 4 ]; } || usage ;;
-    cache) { [ "$#" = 3 ] || [ "$#" = 4 ]; } || usage ;;
     negative)
       [ "$#" -ge 2 ] || usage
       case "$2" in
@@ -129,7 +126,7 @@ validate_argv() {
   # (PROJECT-123) before anything else happens. A key is the last argument of every negative form.
   local keys=() arg
   case "$1" in
-    children | branch-base | second-owner | cache) keys=("$2") ;;
+    children | branch-base | second-owner) keys=("$2") ;;
     done) keys=("${@:2}") ;;
     negative) keys=("${!#}") ;;
   esac
@@ -575,9 +572,9 @@ as_role_probe() {
 # .pullRequest.repo) and GitHub confirms it merged there (gh api .../pulls/<n> --jq .merged; the
 # daemon's `verifying` or `done` phase, where a merged issue waits for its checks and then stands
 # once they pass, is never merge proof by itself);
-# the pod is bound to the issue by its legion.dev/issue label, as
-# `cache` binds it. The credential evidence is lib/as-role.py's, run once under one resolved agent
-# process: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's own
+# The credential probe uses the pod's legion.dev/issue label to bind it to the issue. It runs
+# lib/as-role.py under one resolved agent process and requires that process's LEGION_GH_OWNERS_DIR,
+# GH_CONFIG_DIR and LEGION_GH_PATH to match the image's own paths
 # (a difference fails: the pod is not the shape this check is about, or the agent rewrote its
 # environment); `gh api repos/<T> --jq .full_name` reads T and says T; and GitHub's answer, with the
 # credential the image's own `legion git-credential` hands out, to the request a `git push` opens
@@ -675,33 +672,6 @@ cross-owner reach: the same request for $LEGION_E2E_REPO_T as role: HTTP $push_t
 $push_t_body
 " >/dev/null
   check second-owner "$ok"
-}
-
-# cache <issue KEY> <pod> [container]: the named pod's legion.dev/issue label matches the issue,
-# its `workspace-init` log carries the producer's exact, anchored cache-stream-with-delta success
-# line, and the daemon's state shows that issue's repository cache ready.
-cache_success_re='^workspace-init: [0-9,]+ bytes from the repository cache .+ in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$'
-cache_check() {
-  local key=$1 pod=$2 container=${3:-workspace-init} repo ready logs_file ok=1
-  command -v kubectl >/dev/null || fail "cache: kubectl is required and is not on PATH"
-  require_pod_for_issue "$pod" "$key"
-  logs_file="$MULTIREPO_EVIDENCE_DIR/cache-logs-$key.raw"
-  raw_fetch "$logs_file" "kubectl logs $pod -c $container" kubectl logs "$pod" -c "$container"
-  grep -qE "$cache_success_re" "$logs_file" || ok=0
-  local state_file
-  state_file=$(state_raw cache)
-  repo=$(jq -r --arg k "$key" '.issues[$k].repo // "none"' "$state_file")
-  [ "$repo" != "none" ] || ok=0
-  ready=$(jq -r --arg r "$repo" '.repositories.live[] | select((.repo|ascii_downcase)==($r|ascii_downcase)) | .cache.ready' "$state_file")
-  [ "$ready" = true ] || ok=0
-  summary cache "issue: $key
-pod: $pod ($container)
-repo: $repo
-cache.ready: $ready
----
-$(cat "$logs_file")
-" >/dev/null
-  check cache "$ok"
 }
 
 # ---- the two-call baseline protocol (negative pr-in-x, negative repo-edit) ------------------
@@ -1000,7 +970,6 @@ case "$1" in
     done_check "$@"
     ;;
   second-owner) second_owner "$2" "$3" "${4:-}" ;;
-  cache) cache_check "$2" "$3" "${4:-}" ;;
   negative)
     case "$2" in
       pr-in-x) negative_pr_in_x "$3" "${4:-}" "${5:-}" ;;

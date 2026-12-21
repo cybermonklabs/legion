@@ -199,14 +199,8 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	if isClone(actual.Argv) {
 		actual.Argv[3] = r.remote
 	}
-	// A fetch into the repository cache's bare clone or an issue pod's clone, and its read of
-	// GitHub's HEAD, name GitHub in their argv, too.
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
-		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
-				actual.Argv[i] = "file://" + r.remote
-			}
-		}
+		actual.Argv = slices.Concat(actual.Argv[:1], []string{"-c", "url.file://" + r.remote + ".insteadOf=https://github.com/acme/widgets"}, actual.Argv[1:])
 	}
 	// The production runner's environment is this process's as it stands at this command, as
 	// NewRunner's would be, so what a test sets with t.Setenv reaches provisioning, with the test's
@@ -304,6 +298,8 @@ func seedTemplate(t *testing.T, defaultBranch string) string {
 	}
 	remote := filepath.Join(root, "remote.git")
 	runSetup(t, root, fixturegit.InitBare(remote, defaultBranch)...)
+	runSetup(t, remote, "git", "config", "uploadpack.allowFilter", "true")
+	runSetup(t, remote, "git", "config", "uploadpack.allowAnySHA1InWant", "true")
 
 	seed := filepath.Join(root, "seed")
 	runSetup(t, root, fixturegit.JJInit(seed, true)...)
@@ -1592,12 +1588,7 @@ func TestLocationMatchesProvisionedWorkspacePath(t *testing.T) {
 	}
 }
 
-// A `.` or `..` segment would put the shared clone somewhere else under the state directory, and
-// provisioning removes an incomplete clone there: `--repo ../..` once removed the tree volume's
-// root. A Repository cannot hold one: Parse refuses every such input, and only Parse makes a
-// non-zero Repository (ghrepo's TestParse and TestRepositoryExportsNoField). The one value a caller
-// can build, the zero Repository, is refused by Provision and Fetch before either runs a command or
-// touches the state directory.
+// The zero repository must be refused before its path reaches any disk operation.
 func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
@@ -1609,11 +1600,6 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 	request.StateDir, request.Repo = state, ghrepo.Repository{}
 	if _, err := Provision(context.Background(), run, request); err == nil || err.Error() != "workspace repository is required" {
 		t.Errorf("Provision with the zero Repository = %v, want it refused", err)
-	}
-	fetch := fetchRequest(t)
-	fetch.Root, fetch.Repo = state, ghrepo.Repository{}
-	if err := Fetch(context.Background(), run, fetch); err == nil || err.Error() != "workspace repository is required" {
-		t.Errorf("Fetch with the zero Repository = %v, want it refused", err)
 	}
 	if calls := run.Calls(); len(calls) != 0 {
 		t.Errorf("the refusals ran %+v", calls)

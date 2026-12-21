@@ -265,8 +265,8 @@ const sandboxSettingsBlock = `    sandbox:
 // populatedState cannot: an issue waiting on a person for a design gate, which is the
 // `waitingOn` of a kind the first body has none of; an issue whose wait a person declined to
 // answer, which is the value contract 68 added to `answeredBy` and the one this change's
-// serving-down of a value is for; a status write the daemon owes Dispatch; a repository cache
-// whose health read failed; the project's last pause, which a state carries only while no pause
+// serving-down of a value is for; a status write the daemon owes Dispatch; the project's last pause,
+// which a state carries only while no pause
 // stands, where pausedState carries the one that stands and populatedState carries neither
 // (contract 178); and the settings of a tmux deployment (shapeSettingsFile). Every key of these
 // is a key the state route writes, so the records describe each of them, the settings keys no
@@ -363,16 +363,6 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			NextAt:    time.Date(2026, 9, 22, 9, 20, 0, 0, time.UTC),
 			LastError: "dispatch: 503 Service Unavailable",
 		}},
-		// A cache the runtime made and whose last health read failed, which is the one key of a
-		// cache view the first body carries no example of. Both role Apps are installed on its
-		// repository, so a caller below repositoriesLiveContract reads it under `mapped`.
-		Repositories: RepositoriesView{
-			Live: []LiveRepositoryView{{Repo: "acme/widgets", Apps: &AppInstallationsView{Implement: true, Review: true}, Cache: &CacheView{
-				Repo: "acme/widgets", Sandbox: "legion-shapes-cache-acme-widgets-5f2a1b3c", State: "ready", Ready: true,
-				Address:     "http://legion-shapes-cache-acme-widgets-5f2a1b3c.legion.svc:8418",
-				HealthError: "read http://legion-shapes-cache-acme-widgets-5f2a1b3c.legion.svc:8418/healthz: context deadline exceeded",
-			}}},
-		},
 		LastPause: &last,
 		// This fixture carries both kinds of configured role prompts. Only the built-in step
 		// roles' prompt files need to exist at load.
@@ -401,11 +391,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 // so one more issue carries the one value of an issue's own `phase` above the floor,
 // `awaiting_children`. The project's pause waits on the stop of one claim of each role, so
 // `paused.waitsOn.*.role` carries every role, where pausedState's pause waits on an architect,
-// implementers and a reviewer alone. Its repositories block names five live repositories, both
-// role Apps installed on each, whose caches stand in the five states a cache can be in, so
-// `repositories.live.*.cache.state`
-// carries every word of that field, which arrived with the block at repositoriesLiveContract
-// (answers.go's liveCacheStates). The intake's open give-ups list one record of each reason, so
+// implementers and a reviewer alone. The intake's open give-ups list one record of each reason, so
 // `intakeGiveUps.newest.*.reason` carries every word, where populatedState's three records carry
 // three of the six.
 //
@@ -453,7 +439,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
 		record.ArchitectSlowBeforeGate}
-	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
 
@@ -553,14 +538,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
-	both := AppInstallationsView{Implement: true, Review: true}
-	live := make([]LiveRepositoryView, 0, len(cacheWords))
-	for _, state := range cacheWords {
-		repo := "acme/" + state
-		live = append(live, LiveRepositoryView{Repo: repo, Apps: &both, Cache: &CacheView{
-			Repo: repo, Sandbox: "legion-values-cache-acme-" + state, State: state,
-		}})
-	}
 	// One record of each reason, newest first as the projection lists them, all of one consumer.
 	const valuesConsumer = "legion-go-VALUES-dispatch"
 	giveUps := IntakeGiveUpsView{Consumers: []IntakeGiveUpCountView{
@@ -582,7 +559,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		Admission:    Admission{Cap: 1, Waiting: keys, Trees: keys, Held: held},
 		Issues:       issues,
 		WakesWaiting: wakes,
-		Repositories: RepositoriesView{Live: live},
 		Settings:     SettingsOf(settings),
 		// Built as the state's read builds it (PauseStateTx), holding no row: the paused state's
 		// pause carries the held rows.
@@ -632,15 +608,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 			issues = append(issues, state.Issues[key])
 		}
 	}
-	// The route writes one more body than the three states marshal to: the state served a caller
-	// below repositoriesLiveContract, whose `repositories` block is the one contract 152's shape
-	// writes from the same entries (shaping.go's withoutRepositoriesLive), and which no body at
-	// this daemon's own contract carries. The two censuses below read it, so the
-	// `repositories.mapped.*.cache.state` answers.go still declares is a key path a fixture body
-	// carries. The records are taken through the routes from the three states alone
-	// (carriedShapes), so it adds nothing to them.
-	older, _ := withoutRepositoriesLive(states[0])
-	bodies = append(bodies, older)
 	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	// The controller's pause, standing, and once the controller's resume ended it
 	// (controllerPause).
@@ -1077,6 +1044,27 @@ func domainsOf(fields []EnumeratedField, id AnswerID, contract int) map[string][
 	return domains
 }
 
+func retiredRepositoryCachePath(path string) bool {
+	for _, root := range [...]string{"repositories.caches", "repositories.live.*.cache", "repositories.mapped.*.cache"} {
+		if path == root || strings.HasPrefix(path, root+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// Keep the frozen enum rows for historical readers while ending their use in newly recorded shapes.
+func recordedDomainsOf(fields []EnumeratedField, answer AnswerID, contract int) map[string][]string {
+	domains := domainsOf(fields, answer, contract)
+	retiredAt := entryNumber(removeRepositoryCacheContract)
+	if answer == AnswerState && retiredAt <= DaemonAPIVersion() && contract >= retiredAt {
+		maps.DeleteFunc(domains, func(path string, _ []string) bool { return retiredRepositoryCachePath(path) })
+		source := "capabilities.*.source"
+		domains[source] = slices.DeleteFunc(domains[source], func(value string) bool { return value == "caches" })
+	}
+	return domains
+}
+
 // callerKind is one of the two ways a caller's contract reaches the daemon: the caller states it
 // in the `Legion-Plugin-Contract` header, or it states nothing and the claims of the pod its
 // address is in record it. Both are held to the records, and the second is the population this
@@ -1387,7 +1375,7 @@ func shapeRecords(served map[shapeKey]answerShape, fields []EnumeratedField) []c
 		}
 		records = append(records, contractShape{
 			Contract: key.contract, Answer: key.answer, NoBody: shape.noBody, KeyPaths: paths,
-			Domains: domainsOf(fields, key.answer, key.contract),
+			Domains: recordedDomainsOf(fields, key.answer, key.contract),
 		})
 	}
 	return sortedShapeRecords(records)
@@ -1631,6 +1619,10 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 	shaped := key.answer == AnswerState || key.answer == AnswerIssueRecord
 	ownRow := key.answer == AnswerReleaseRecords || key.answer == AnswerRefusal
 	for _, path := range served.paths {
+		if key.answer == AnswerState && retiredRepositoryCachePath(path) {
+			problems = append(problems, fmt.Sprintf("contract %d: state still carries retired path %q", key.contract, path))
+			continue
+		}
 		if !described[path] {
 			advice := "Write a band that leaves the key out below the contract that adds it (shaping.go's stateNarrowings)."
 			switch {
@@ -1645,6 +1637,10 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
+		// The cache retirement has no stand-in, even for callers below its entry.
+		if key.answer == AnswerState && key.contract < entryNumber(removeRepositoryCacheContract) && retiredRepositoryCachePath(path) {
+			continue
+		}
 		if !carried[path] {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
@@ -1815,7 +1811,7 @@ func recordSetProblems(t *testing.T) []string {
 			errorf("the records hold the %s answer at contract %d with its key paths out of order",
 				record.Answer, record.Contract)
 		}
-		wantDomains := domainsOf(tables[record.Contract].EnumeratedFields, record.Answer, record.Contract)
+		wantDomains := recordedDomainsOf(tables[record.Contract].EnumeratedFields, record.Answer, record.Contract)
 		for path, domain := range record.Domains {
 			admitted, declared := wantDomains[path]
 			if !declared {
@@ -2489,12 +2485,16 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if field.Answer == AnswerState && retiredRepositoryCachePath(field.KeyPath) {
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
 		}
 		for _, value := range field.Values {
-			if value.Since <= ServingFloor {
+			if value.Since <= ServingFloor ||
+				(field.Answer == AnswerState && field.KeyPath == "capabilities.*.source" && value.Value == "caches") {
 				continue
 			}
 			asked++

@@ -109,9 +109,7 @@ var liveChecks = []liveCheck{
 	{"respawn-before-register", (*liveRig).checkRespawnBeforeRegister, nil},
 	{"independent-provision", (*liveRig).checkIndependentProvision, nil},
 	{"second-owner", (*liveRig).checkSecondOwner, nil},
-	{"repository-cache", (*liveRig).checkRepositoryCache, nil},
-	{"cache-second-pod", (*liveRig).checkCacheSecondPod, nil},
-	{"cache-lost-volume", (*liveRig).checkCacheLostVolume, nil},
+	{"lost-volume", (*liveRig).checkLostVolume, nil},
 	{"re-adopt", (*liveRig).checkReAdopt, nil},
 	{"orphan-sweep", (*liveRig).checkOrphanSweep, nil},
 	{"cleanup-reaps-the-issue", (*liveRig).checkCleanupReapsTheIssue, nil},
@@ -144,35 +142,6 @@ const (
 // it wherever a node of the cluster has room, and the cluster's autoscaler adds a node when none
 // has.
 var liveIssueVolume = resource.MustParse("20Gi")
-
-// liveRepositoryCache is the daemon's default repository cache (config.DefaultRepositoryCache), as
-// sandboxOptions translates it.
-func liveRepositoryCache() RepositoryCache {
-	return RepositoryCache{
-		Volume: resource.MustParse("20Gi"), Refresh: 10 * time.Minute, Retain: 168 * time.Hour,
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("4Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("4Gi"), corev1.ResourceEphemeralStorage: resource.MustParse("2Gi")},
-		},
-	}
-}
-
-// cacheRepositories is the run's cache set as the runtime reads it (Options.CacheRepositories).
-func (r *liveRig) cacheRepositories() []ghrepo.Repository {
-	r.cachedMu.Lock()
-	defer r.cachedMu.Unlock()
-	return slices.Clone(r.cached)
-}
-
-// cacheRepository adds repo to the run's cache set, as the daemon's cache set gains a
-// repository at the commit of the first record that names it, before any issue of it launches.
-func (r *liveRig) cacheRepository(repo ghrepo.Repository) {
-	r.cachedMu.Lock()
-	defer r.cachedMu.Unlock()
-	if !slices.Contains(r.cached, repo) {
-		r.cached = append(r.cached, repo)
-	}
-}
 
 // liveIssueOverride is the issue pod's reservation the rig sets itself, as a deployment's
 // `runtime.kubernetes.resources.issue` does, field by field: its cpu and memory, which the stub
@@ -716,11 +685,6 @@ type liveRig struct {
 	// trees is the durable state every runtime of the run reads (Options.Store): every tree live
 	// until a check records its cleanup confirmed.
 	trees *fakeStore
-	// cached is the run's cache set (Options.CacheRepositories): each repository added just
-	// before its first issue pod launches (root-ready, second-owner), so no sweep makes a cache
-	// the run's first launch of that repository is to make.
-	cachedMu sync.Mutex
-	cached   []ghrepo.Repository
 
 	// The current runtime instance and its listener; stop ends both.
 	rt      *Runtime
@@ -869,7 +833,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 	}
 	r.prompt = prompt
 
-	cacheIssue, updateIssue, fleetIssue := cacheRunIssue(env.project), podUpdateRunIssue(env.project), podUpdateFleetRunIssue(env.project)
+	lostIssue, updateIssue, fleetIssue := runIssue(env.project), podUpdateRunIssue(env.project), podUpdateFleetRunIssue(env.project)
 	for _, c := range []struct {
 		name, tree, issue string
 		role              claim.Role
@@ -905,11 +869,7 @@ func newLiveRig(t *testing.T, env liveEnv) *liveRig {
 		// its branch onto the repository every run shares, as pod-update's workers push theirs.
 		{"fleet-a", fleetIssue, fleetIssue, claim.RoleArchitect},
 		{"fleet-b", fleetIssue, fleetIssue, claim.RoleImplementer},
-		// cache-b is one more issue pod on the run's repository, launched while its cache is Ready
-		// (cache-second-pod) and again after its volume is lost (cache-lost-volume). Its issue is
-		// its run's own (cacheRunIssue), since cache-lost-volume pushes the issue's branch onto the
-		// repository every run shares.
-		{"cache-b", cacheIssue, cacheIssue, claim.RoleArchitect},
+		{"lost-volume", lostIssue, lostIssue, claim.RoleArchitect},
 		// second-owner is an issue pod on the repository of the run's other owner (second-owner).
 		{"second-owner", "S4A-7", "S4A-7", claim.RoleImplementer},
 		// setup-negative is the throwaway issue the setup-negative check launches on a second
@@ -999,8 +959,6 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		Conns:                 ln,
 		Log:                   r.log,
 		SessionStore:          r.sessionStore,
-		RepositoryCache:       liveRepositoryCache(),
-		CacheRepositories:     r.cacheRepositories,
 	}
 	if r.env.agentSecretsURL != "" {
 		opts.AgentSecrets = &AgentSecrets{URL: r.env.agentSecretsURL, Audience: r.env.agentSecretsAudience, TokenExpiry: time.Hour}

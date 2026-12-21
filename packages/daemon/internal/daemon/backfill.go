@@ -36,9 +36,8 @@ import (
 // GitHub that fails, a shared clone or a pull request that names another repository — is left as
 // it is, and the issue, the repository and the cause are logged: one record's repository never
 // stops the boot, and the record is tried again by the refresher on its retry (b.reads.retry)
-// and at the next boot. Until it is filled, nothing hears or caches its repository
-// (heardRepositories, refreshCacheRepositories, which pass a record with no GitHub spelling by),
-// and each launch of its issue refuses, naming the cause (record.Issue.Repository). It answers
+// and at the next boot. Until then, the record has no GitHub spelling to subscribe to,
+// and a launch refuses it (record.Issue.Repository). It answers
 // whether a record is left (left), and an error only where a read or a write of the store, or
 // Dispatch's listing, failed. What it wrote, each write says at its commit: its log line, and
 // whatever records hooks (the refresher's backfillRecords). Each read of GitHub is bounded by
@@ -288,19 +287,8 @@ func (w *workflowRuntime) backfillLater(ctx context.Context) {
 	w.backfillPending.Store(left)
 }
 
-// backfillRecords is the records the refresher's backfill writes through (backfillLater). Each
-// record a fill or a name writes has GitHub intake hear the GitHub spelling it now keeps, as
-// intake hears the one a new record names (hearRecorded): through hearOrPend, which marks the
-// heard set pending only where JetStream refuses the update, and the other name of a configured
-// pair that holds it as well, as heardRepositories hears it beside a record's own. It also asks
-// the refresher to read the live records again (refreshLive), so a live record it wrote joins the
-// live set and the cache set. Both are hooks of the write's commit (pg.OnCommit): a write whose
-// reply is lost and that the store says committed is heard, and its retry, which finds no record
-// left to write, hears nothing twice. Neither asks for a follow of the record it wrote: a name
-// moves no record, and a change Dispatch made while a fill ran is followed by the engine where it
-// is applied (backfillLater says how). The boot's backfill writes through the bare records, since
-// it runs before GitHub intake hears anything and the boot's own read covers what it writes
-// (heardAtBoot).
+// Publish subscriptions and refresh live repositories only after commit. The boot backfill
+// uses bare records because the first subscription reads everything it writes.
 type backfillRecords struct {
 	record.Store
 	w *workflowRuntime

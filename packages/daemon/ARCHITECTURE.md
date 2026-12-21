@@ -158,9 +158,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
   The pod's launcher runs watchman as jj's file monitor for the issue's workspace, for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
-- A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
-  The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
-  This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
+- Issue pods fetch from GitHub with a one-shot provisioning credential; the Git environment the operator injects can route those requests without changing the repository URL.
+  A new clone keeps commits and trees, and fetches the blobs needed for checkout together.
+  Later reads can get historical blobs from the same Git remote.
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
