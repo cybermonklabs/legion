@@ -20,6 +20,7 @@ import { AgentName } from "./AgentName";
 import { resetCodeHighlighting } from "./code-highlighting";
 import { invalidateGitHubSnippets } from "./github-snippets";
 import { MarkdownBody } from "./MarkdownBody";
+import * as markdownEngine from "./markdown-engine";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { resetMermaidDiagrams } from "./mermaid-diagrams";
 import {
@@ -356,6 +357,76 @@ test("an inline body's words in an Inbox scope carry no tag: the part around it 
     view.unmount();
   }
 });
+
+/** Holds every body's call on the Markdown engine, as a page holds it while the engine still
+ *  loads, until `load`: then each call is answered as the loaded engine answers it, and each
+ *  later one at once. */
+function holdTheEngine(): { readonly load: () => void; readonly restore: () => void } {
+  const answer = markdownEngine.renderWithEngine;
+  const waiting: (() => void)[] = [];
+  let loaded = false;
+  const held = spyOn(markdownEngine, "renderWithEngine").mockImplementation((...call) => {
+    if (loaded) return answer(...call);
+    let cancel: (() => void) | undefined;
+    let cancelled = false;
+    waiting.push(() => {
+      if (!cancelled) cancel = answer(...call);
+    });
+    return () => {
+      cancelled = true;
+      cancel?.();
+    };
+  });
+  return {
+    load: () => {
+      loaded = true;
+      for (const run of waiting.splice(0)) run();
+    },
+    restore: () => held.mockRestore(),
+  };
+}
+
+// A body the engine has not answered for yet draws nothing of itself: inside an Inbox scope it is
+// marked pending, so the open waits for it as for a body still formatting; outside one it draws
+// as `main` draws it.
+test.each([
+  { body: "a stored text", stored: true },
+  { body: "a text short enough to parse on the page", stored: false },
+])(
+  "$body whose engine is still loading is marked pending from its first commit in an Inbox scope, and draws empty and unmarked outside one",
+  ({ stored }) => {
+    const engine = holdTheEngine();
+    const markdown = "Words the engine draws.";
+    const tree = stored ? displayTree(markdown) : undefined;
+    const view = render(
+      <>
+        <Selected>
+          <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+        </Selected>
+        <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+      </>
+    );
+    try {
+      const [inScope, outside] = view.container.querySelectorAll(".dispatch-markdown");
+      expect([inScope?.getAttribute("data-markdown-pending"), inScope?.textContent]).toEqual([
+        "true",
+        "",
+      ]);
+      expect(outside?.outerHTML).toBe(
+        '<div class="dispatch-markdown prose prose-sm break-words max-w-none"></div>'
+      );
+      act(() => engine.load());
+      expect([inScope?.hasAttribute("data-markdown-pending"), inScope?.textContent]).toEqual([
+        false,
+        markdown,
+      ]);
+      expect(outside?.textContent).toBe(markdown);
+    } finally {
+      view.unmount();
+      engine.restore();
+    }
+  }
+);
 
 test("a no-markup host keeps its literal text and tags nothing", () => {
   const view = render(

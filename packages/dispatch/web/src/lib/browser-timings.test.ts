@@ -6,13 +6,20 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { act } from "@testing-library/react";
+import { createElement } from "react";
 
 import { quietConsoleError } from "../__tests__/act-warnings";
+import { displayTree } from "../__tests__/display-trees";
 import { elementPaint, mockFirstScreen, spyOnTimingMarks } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
+import { renderWithQueries } from "../__tests__/query-provider";
 import { createApiClient } from "../api/client";
 import { moveTheBox } from "../features/doc/readers-place";
+import { MarkdownBody } from "../features/refs/MarkdownBody";
+import * as markdownEngine from "../features/refs/markdown-engine";
 import { buildIssuePath } from "../features/refs/page-routes";
+import { WHOLE_TEXT } from "../features/refs/task-comments";
 import { BrowserDraws, type Draw } from "./browser-timing-draws";
 import type * as BrowserTimings from "./browser-timings";
 import {
@@ -30,6 +37,7 @@ import {
   inboxOpenIdentifier,
   inboxOpenPrefix,
 } from "./inbox-open-end";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "./inbox-open-paint";
 import { waitForInboxOpen } from "./inbox-open-watch";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
@@ -5123,3 +5131,97 @@ test.each([
     );
   }
 );
+
+/** Holds every body's call on the Markdown engine, as a page holds it while the engine still
+ *  loads, until `load`: then each call is answered as the loaded engine answers it, and each
+ *  later one at once. */
+function holdTheEngine(): { readonly load: () => void; readonly restore: () => void } {
+  const answer = markdownEngine.renderWithEngine;
+  const waiting: (() => void)[] = [];
+  let loaded = false;
+  const held = spyOn(markdownEngine, "renderWithEngine").mockImplementation((...call) => {
+    if (loaded) return answer(...call);
+    let cancel: (() => void) | undefined;
+    let cancelled = false;
+    waiting.push(() => {
+      if (!cancelled) cancel = answer(...call);
+    });
+    return () => {
+      cancelled = true;
+      cancel?.();
+    };
+  });
+  return {
+    load: () => {
+      loaded = true;
+      for (const run of waiting.splice(0)) run();
+    },
+    restore: () => held.mockRestore(),
+  };
+}
+
+// A body whose engine is still loading draws nothing of itself, so the hold on it kept that part
+// of the view from the reader, as a body still formatting does: an open left before its native
+// paint is bounded below by the moment that body drew.
+test("an Inbox open whose body waited for its engine, left before its native paint, is bounded below by that body's pending hold", async () => {
+  await markdownEngine.warmMarkdownRenderer();
+  const engine = holdTheEngine();
+  const layout = spyOn(Element.prototype, "getBoundingClientRect");
+  try {
+    await withNativeInboxOpen(
+      async ({ timings, press, result, content, pane, screen, frame, to }) => {
+        // The result holds the waiting body alone.
+        pane.append(content);
+        layout.mockImplementation(function (this: Element) {
+          return result.contains(this) ? new DOMRect(0, 0, 200, 40) : new DOMRect(0, 0, 0, 0);
+        });
+        const holder = document.createElement("div");
+        result.append(holder);
+        const markdown = "Words the engine draws.";
+        const view = renderWithQueries(
+          createElement(
+            InboxOpenGenerationContext,
+            { value: "1" },
+            createElement(InboxOpenPaintScope, {
+              children: createElement(MarkdownBody, {
+                markdown,
+                taskComments: WHOLE_TEXT,
+                tree: displayTree(markdown),
+              }),
+              threadId: "row-1",
+            })
+          ),
+          { container: holder }
+        );
+        try {
+          await mutationsDelivered();
+          let current = true;
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => current, false, PREFIX);
+          frame(216);
+          frame(232);
+          to(500);
+          act(() => engine.load());
+          await mutationsDelivered();
+          frame(516);
+          frame(532);
+          to(800);
+          current = false;
+          to(1_532);
+          expect(screen.mark).toHaveBeenCalledTimes(1);
+          expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+            missed_paint: {
+              incomplete: "target_unpainted",
+              lower_bound: { hold: "pending_markdown", kept_view: true, ms: 416 },
+            },
+            render_source: "frame_bound",
+          });
+        } finally {
+          view.unmount();
+        }
+      }
+    );
+  } finally {
+    layout.mockRestore();
+    engine.restore();
+  }
+});

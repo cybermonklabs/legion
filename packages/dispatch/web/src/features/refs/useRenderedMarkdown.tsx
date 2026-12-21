@@ -148,9 +148,10 @@ export interface RenderedMarkdown {
   /** The element holds literal source because the engine was unavailable, the engine refused
    *  the source, or the final retained paint failed during reconciliation. */
   isFallback: boolean;
-  /** The parse worker still owes this body's formatting (`markdown-engine.ts`). The element
-   *  holds the body's own text, or the paint it had before the source changed: readable and
-   *  selectable, under nothing, either way. */
+  /** The parse worker still owes this body's formatting (`markdown-engine.ts`), or, in an Inbox
+   *  open's scope, the engine still loading owes it anything at all. The element holds the body's
+   *  own text, or the paint it had before the source changed: readable and selectable, under
+   *  nothing, either way. While the engine loads it holds nothing. */
   isPending: boolean;
   /** A `RefLink` portal into every reference anchor of the element, a `DispatchPicture` portal
    *  into every Dispatch picture's placeholder, and the provided decision card (`TextAskCard`)
@@ -944,7 +945,10 @@ class PreservingPaintRunner {
  * frames. Every paint, the pending one included, recomputes the ask hosts, the reference anchors
  * and the picture anchors in the same callback, so no portal is left pointing into a page that
  * has been replaced; a kept paint replaces nothing and keeps the portals it has. `onRendered`
- * fires on the paint that formats the body, never on the pending one.
+ * fires on the paint that formats the body, never on the pending one. The very first bodies a page
+ * draws wait for the engine to load, a stored or short text with nothing in its element: in an
+ * Inbox open's scope such a body is pending from the commit that mounts it until the engine
+ * answers, and outside one it is not.
  *
  * The wait for an answer belongs to this element, not to the render of one frame. A turn
  * streaming into the live view renders up to ten frames a second (`AgentThread.tsx`), and every
@@ -1529,12 +1533,14 @@ export function useRenderedMarkdown(
 
     inCommit.current = true;
     try {
-      return renderWithEngine(
+      let answered = false;
+      const cancel = renderWithEngine(
         markdown,
         tree,
         softBreaks,
         rawHtml,
         (answer) => {
+          answered = true;
           if (
             root.current !== element ||
             (runner !== undefined && preservingPaint.current !== runner) ||
@@ -1566,6 +1572,11 @@ export function useRenderedMarkdown(
         // newer frame (`markdown-engine.ts`).
         { keepAPostedParse: true }
       );
+      // The engine still loading answers a stored or short text nothing yet, and the element
+      // shows nothing of it: in an Inbox open's scope it is pending until the engine answers, so
+      // the open's watch holds for it as for a body still formatting.
+      if (!answered && inInboxScope) setIsPending(true);
+      return cancel;
     } finally {
       inCommit.current = false;
     }
