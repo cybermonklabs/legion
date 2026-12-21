@@ -230,20 +230,14 @@ type SessionRefusal struct {
 	ThisSession          bool
 }
 
-func (e *SessionRefusal) Error() string { return e.Words("") }
-
 func (e *SessionRefusal) Unwrap() error { return ErrRequestPending }
 
-func (e *SessionRefusal) Words(title string) string {
+func (e *SessionRefusal) Error() string {
 	words := fmt.Sprintf("%s: request %s is still pending", ErrRequestPending, e.RequestID)
 	if e.SessionID == "" {
 		return words + fmt.Sprintf("; it is this session's request for %q: ask again once it is decided", e.Reason)
 	}
-	who := "session " + e.SessionID
-	if title != "" {
-		who += fmt.Sprintf(" (%q)", title)
-	}
-	return words + fmt.Sprintf("; it is this session's request, made by %s for %q: ask again once it is decided", who, e.Reason)
+	return words + fmt.Sprintf("; it is this session's request, made by session %s for %q: ask again once it is decided", e.SessionID, e.Reason)
 }
 
 type notOwnerError string

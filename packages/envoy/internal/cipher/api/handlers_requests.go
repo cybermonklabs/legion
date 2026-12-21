@@ -198,46 +198,24 @@ func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, 
 type sessionRefusal struct {
 	// The refusal's code, REQUEST_PENDING.
 	Code string `json:"code"`
-	// The refusal's sentence: the request, the session that made it, by its title too where Envoy
-	// knows it, and the request's reason; for REQUEST_PENDING, whether it is this session's.
+	// The refusal's sentence names the pending request, its session id and reason.
 	Error string `json:"error"`
 	// RequestID is the pending request's id.
 	RequestID string `json:"request_id"`
 	// SessionID names the enrollment's session or, if unset, the session the request body named.
 	SessionID *string `json:"session_id"`
-	// That session's title as Envoy holds it; absent where Envoy holds none, could not be asked
-	// within a second, or the broker asks no Envoy.
-	SessionTitle string `json:"session_title,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
-	// Whether the request belongs to the asking session.
+	// Whether the broker knows the session ids match; false also covers an unknown id.
 	ThisSession bool `json:"this_session"`
 }
 
-// writeSessionRefusal is writeError for refusal, a requests.SessionRefusal, which its body names
-// as sessionRefusal does. title is the title Envoy holds for the session that made the request,
-// "" for none (server.sessionTitle), which msg, the refusal's sentence, names too.
-func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal, title string) {
+// writeSessionRefusal includes the pending request's diagnostics in a refusal.
+func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal) {
 	writeJSON(w, status, sessionRefusal{
 		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(refusal.SessionID),
-		SessionTitle: title, Reason: refusal.Reason, ThisSession: refusal.ThisSession,
+		Reason: refusal.Reason, ThisSession: refusal.ThisSession,
 	})
-}
-
-// sessionTitleWait bounds the call that asks Envoy for a session's title (Deps.SessionTitle): a
-// refusal waits on it at most this long, and names the session by its id alone after that.
-const sessionTitleWait = time.Second
-
-// sessionTitle is the title Envoy holds for session, "" for none: for a session id "", on a
-// broker that asks no Envoy (Deps.SessionTitle nil), and when Envoy does not answer within
-// sessionTitleWait.
-func (s *server) sessionTitle(ctx context.Context, session string) string {
-	if session == "" || s.deps.SessionTitle == nil {
-		return ""
-	}
-	ctx, cancel := context.WithTimeout(ctx, sessionTitleWait)
-	defer cancel()
-	return s.deps.SessionTitle(ctx, session)
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -355,10 +333,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.As(err, &pending):
-		// The overlap is within the same session. The refusal names the request and its reason,
-		// with the session's title when Envoy supplies one.
-		title := s.sessionTitle(r.Context(), pending.SessionID)
-		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Words(title), pending, title)
+		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
 		return
 	case errors.Is(err, requests.ErrPendingRequestLimit):
 		writeError(w, http.StatusConflict, "PENDING_REQUEST_LIMIT", err.Error())

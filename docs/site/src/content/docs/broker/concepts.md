@@ -1864,9 +1864,9 @@ The broker evaluates every name
   The use form asks the broker first. A live grant of the same session takes priority over a
   pending request. Otherwise the broker joins a pending request of that session for the same
   names, target and lifetime. If a pending request of that session overlaps but differs, the
-  broker returns `REQUEST_PENDING` and names the request, its session, its Envoy title when
-  available, and its reason. The use form waits for the named request to end, then asks again.
-  The sign-in renewer records request IDs only to keep the enrollment alive.
+  broker returns `REQUEST_PENDING` with the request, its session ID and reason. The use form
+  waits for the named request to end, then asks again. The sign-in renewer records request IDs
+  only to keep the enrollment alive.
   Sessions that share one sign-in get separate cards. An enrollment can hold 16 pending requests
   per secret across sessions. At the limit a new request gets `PENDING_REQUEST_LIMIT` and does
   not wait on another session's card.

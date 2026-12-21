@@ -171,6 +171,7 @@ func (ts *testServer) serviceLogin(t *testing.T) launcherLogin {
 }
 
 // A later pod of the same claim may read and cancel a request the first pod still holds.
+// The first pod can read the resulting cancellation.
 func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -181,7 +182,7 @@ func TestALaterEnrollmentOfTheSameClaimReadsAndCancels(t *testing.T) {
 	next := ts.enrolPod(t, daemon, plannerClaim, "planner-session-2")
 	ts.wantState(t, next, created.RequestID, "pending")
 	ts.wantCancelled(t, next, created.RequestID)
-	ts.wantState(t, next, created.RequestID, "cancelled")
+	ts.wantState(t, first, created.RequestID, "cancelled")
 }
 
 // TestAnotherClaimOfTheSameServiceCannotCancel: the claim, not the service, is whose a pod's
@@ -261,8 +262,7 @@ func TestAnotherVMOfTheSameServiceCannotReadTheRequest(t *testing.T) {
 // TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne: a pod's box ends while its
 // request is pending, and the next pod of its claim, under a session of its own, takes the request
 // with it. Asking for the same names again joins that request: one pending request, and one card
-// in the approver's Inbox. The move names the next pod's session as the request's, so that pod
-// cancels it.
+// in the approver's Inbox. The next pod can cancel it as a pod of the same claim.
 func TestAnEqualRequestFromTheNextPodOfTheClaimJoinsThePendingOne(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
