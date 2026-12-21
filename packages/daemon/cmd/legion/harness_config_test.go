@@ -50,14 +50,11 @@ func TestHarnessConfigActors(t *testing.T) {
 	}{
 		{"stdio actor from YAML", stdio, []string{"--stdio"}, missing},
 		{"stdio actor flag replaces YAML", "  stdio_actor: invalid\n", []string{"--stdio", "--stdio-actor", "person:a@example.com"}, missing},
-		{"stdio refuses the migration marker", "  stdio_actor: service:unrecorded\n", []string{"--stdio"}, `--stdio-actor "service:unrecorded"`},
 		{"callers from YAML", callers, nil, missing},
 		{"service name is separate from the YAML token path", strings.Replace(callers, "person:a@example.com", "service:api=e2e", 1), nil, missing},
-		{"listener refuses the migration marker", strings.Replace(callers, "person:a@example.com", "service:unrecorded", 1), nil, `--caller "service:unrecorded"`},
 		{"every caller in YAML is used", invalidCaller, nil, `--caller "invalid"`},
 		{"caller flag replaces YAML list", invalidCaller, []string{"--caller", "service:api=" + token}, missing},
 		{"every operator in YAML is used", invalidOperator, []string{"--stdio"}, `--operator "Invalid@example.com"`},
-		{"operators refuse the migration marker", stdio + "  operators: ['service:unrecorded']\n", []string{"--stdio"}, `--operator "service:unrecorded"`},
 		{"operator flag replaces YAML list", invalidOperator, []string{"--stdio", "--operator", "op@example.com"}, missing},
 		{"removed gateway token key", callers + "    token_file: " + token + "\n", []string{"--caller", "service:api=" + token}, "field token_file not found"},
 	}
@@ -68,6 +65,33 @@ func TestHarnessConfigActors(t *testing.T) {
 				code, stdout, stderr := legionRun(t, append([]string{"harness", command, "--config", cfg}, tc.flags...)...)
 				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.stderr) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, empty stdout and stderr containing %q", code, stdout, stderr, tc.stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestReservedActorRefused(t *testing.T) {
+	t.Parallel()
+	missing := t.TempDir() + "/missing-dsn"
+	token := writeFile(t, "token", "secret\n")
+	for _, tc := range []struct {
+		source, config, flag string
+		flags                []string
+	}{
+		{"stdio flag", "", "--stdio-actor", []string{"--stdio", "--stdio-actor", "service:unrecorded"}},
+		{"listener flag", "", "--caller", []string{"--listen", "127.0.0.1:0", "--caller", "service:unrecorded=" + token}},
+		{"stdio config", "  stdio_actor: service:unrecorded\n", "--stdio-actor", []string{"--stdio"}},
+		{"listener config", "  gateway:\n    listen: 127.0.0.1:0\n    callers:\n      - actor: service:unrecorded\n        token_file: " + token + "\n", "--caller", nil},
+		{"operators", "  stdio_actor: person:a@example.com\n  operators: ['service:unrecorded']\n", "--operator", []string{"--stdio"}},
+	} {
+		for _, command := range []string{"run", "gateway"} {
+			t.Run(command+"/"+tc.source, func(t *testing.T) {
+				cfg := writeFile(t, "harness.yaml", "harness:\n  postgres_dsn_file: "+missing+"\n"+tc.config)
+				args := append([]string{"harness", command, "--config", cfg}, tc.flags...)
+				code, stdout, stderr := legionRun(t, args...)
+				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.flag+` "service:unrecorded"`) {
+					t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the marker in %s", code, stdout, stderr, tc.flag)
 				}
 			})
 		}

@@ -239,15 +239,12 @@ func TestActingFor(t *testing.T) {
 	p.Meta = requestMeta(t, map[string]any{legionacp.KeyActingFor: bobActor})
 	_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodClose, p)
 	requireRefusal(t, err, -32600, "forbidden", sid.String())
-	for _, value := range []any{"service:daemon", "service:unrecorded", nil} {
+	for _, value := range []any{"service:daemon", nil} {
 		p.Meta = requestMeta(t, map[string]any{legionacp.KeyActingFor: value})
 		_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodClose, p)
 		rpcCode, data := errorData(t, err)
 		if rpcCode != -32602 || data.Code != "invalid_params" {
 			t.Fatalf("actingFor %v: got JSON-RPC %d with %+v, want invalid_params", value, rpcCode, data)
-		}
-		if value == "service:unrecorded" && !strings.Contains(data.Detail, "service:unrecorded") {
-			t.Fatalf("migration marker refusal did not name it: %+v", data)
 		}
 	}
 	p.Meta = carol
@@ -338,7 +335,7 @@ func TestStdioActor(t *testing.T) {
 	if got := actorExtension[legionacp.StateResult](c, legionacp.MethodState, legionacp.SessionParams{SessionID: sid.String()}).Owner; got != aliceActor {
 		t.Fatalf("owner = %q, want %s", got, aliceActor)
 	}
-	for _, actor := range []event.Actor{{}, event.SessionActor(sid), event.Service("unrecorded")} {
+	for _, actor := range []event.Actor{{}, event.SessionActor(sid)} {
 		g := &Gateway{opts: Options{StdioActor: actor}}
 		var out bytes.Buffer
 		err := g.ServeStdio(r.ctx, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}`+"\n"), &out)
@@ -372,7 +369,6 @@ func TestServeRefusesBadCallers(t *testing.T) {
 		{"empty token", []access.Caller{{Actor: alice}}, "empty token"},
 		{"shared token", []access.Caller{{Actor: alice, Token: []byte("shared")}, {Actor: bob, Token: []byte("shared")}}, "token"},
 		{"session actor", []access.Caller{{Actor: event.SessionActor(uuid.New()), Token: []byte("session-token")}}, "session:"},
-		{"migration marker", []access.Caller{{Actor: event.Service("unrecorded"), Token: []byte("marker-token")}}, "service:unrecorded"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ln := &countingListener{}
@@ -381,5 +377,32 @@ func TestServeRefusesBadCallers(t *testing.T) {
 				t.Fatalf("Serve returned %v after %d accepts, want %q and no accepts", err, ln.accepts, tt.want)
 			}
 		})
+	}
+}
+
+func TestReservedActorRefused(t *testing.T) {
+	t.Parallel()
+	marker := event.Service("unrecorded")
+	ctx := t.Context()
+	g := &Gateway{opts: Options{StdioActor: marker}}
+	var out bytes.Buffer
+	stream := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}` + "\n")
+	if err := g.ServeStdio(ctx, stream, &out); err == nil || !strings.Contains(err.Error(), marker.String()) || out.Len() != 0 {
+		t.Fatalf("ServeStdio with %s: error %v, wrote %q, want a refusal naming the marker before serving", marker, err, out.String())
+	}
+	ln := &countingListener{}
+	if err := g.Serve(ctx, ln, []access.Caller{{Actor: marker, Token: []byte("marker-token")}}); err == nil || !strings.Contains(err.Error(), marker.String()) || ln.accepts != 0 {
+		t.Fatalf("Serve with %s: error %v, %d accepts; want a refusal naming the marker before accepting", marker, err, ln.accepts)
+	}
+
+	r := newRig(t)
+	service := r.connectActor(r.serveActors(), "dispatch-token")
+	_, err := service.conn.CallExtension(service.ctx, legionacp.MethodClose, legionacp.CloseParams{
+		SessionID: uuid.NewString(),
+		Meta:      requestMeta(t, map[string]any{legionacp.KeyActingFor: marker.String()}),
+	})
+	rpcCode, data := errorData(t, err)
+	if rpcCode != -32602 || data.Code != "invalid_params" || !strings.Contains(data.Detail, marker.String()) {
+		t.Fatalf("actingFor %s answered JSON-RPC %d with %+v, want invalid_params naming the marker", marker, rpcCode, data)
 	}
 }

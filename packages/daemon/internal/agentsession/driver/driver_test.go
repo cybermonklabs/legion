@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1200,6 +1201,132 @@ func TestChildAuthority(t *testing.T) {
 	}
 	if slices.Contains(childKinds, event.KindToolStarted) || !slices.Contains(childKinds, event.KindChildEndPublished) {
 		t.Fatalf("the child's log holds %v, want no tool_started and a child_end_published", childKinds)
+	}
+}
+
+func onlyChild(t *testing.T, r *rig, parent uuid.UUID) uuid.UUID {
+	t.Helper()
+	children, err := r.log.Children(testwait.Context(t), parent)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("parent %s has children %v (%v), want exactly one", parent, children, err)
+	}
+	return children[0]
+}
+
+func TestRecursionLimit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.agent("grandchild", "You are the grandchild.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
+			switch req.system {
+			case "You lead.":
+				return calls(toolCall{"child", "task", `{"agent":"worker","task":"try to start a grandchild"}`}), nil
+			case "You work.":
+				return calls(toolCall{"grandchild", "task", `{"agent":"grandchild","task":"say hello"}`}), nil
+			}
+		}
+		return say("done"), nil
+	}
+	r.start("driver", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1})
+	r.send(parent, "task", "start a child")
+	r.await(parent, "the parent's turn to end", turnEnded(1))
+	child := onlyChild(t, r, parent)
+	if depth := r.head(child).Spec.Depth; depth != 0 {
+		t.Fatalf("child recursion limit = %d, want 0", depth)
+	}
+	end := r.await(child, "the child's turn to end", turnEnded(1))
+	if got := decode[event.TurnEnded](t, end).Code; got != event.CodeDone {
+		t.Errorf("the child ended %s, want done after the refused call", got)
+	}
+	grandchildren, err := r.log.Children(testwait.Context(t), child)
+	if err != nil || len(grandchildren) != 0 {
+		t.Fatalf("the depth-zero child started grandchildren %v (%v), want none", grandchildren, err)
+	}
+	result := decode[event.ToolResult](t, r.await(child, "the child's task result", kind(event.KindToolResult)))
+	if result.Status != event.StatusError || !result.Result.IsError || len(result.Result.Content) == 0 ||
+		!strings.Contains(result.Result.Content[0].Text, "this session's recursion limit allows no subagent") {
+		t.Fatalf("the depth-zero child's task answered %+v, want a refusal explaining its recursion limit", result)
+	}
+}
+
+func TestChildWorkspaceAndEnv(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code") {
+			switch req.system {
+			case "You lead.":
+				return calls(toolCall{"child", "task", `{"agent":"worker","task":"print the environment"}`}), nil
+			case "You work.":
+				return calls(toolCall{"env", "bash", `{"command":"env"}`}), nil
+			}
+		}
+		return say("done"), nil
+	}
+	r.start("driver", nil)
+	const key, value = "LEGION_CHILD_FIXTURE", "from-parent"
+	parent := r.session(sessionlog.SessionSpec{
+		Agent: "lead", Tools: []string{"task", "bash"}, Depth: 1, Workspace: r.ws,
+		Env: map[string]string{key: value},
+	})
+	r.send(parent, "task", "start the environment probe")
+	r.await(parent, "the parent's turn to end", turnEnded(1))
+	child := onlyChild(t, r, parent)
+	spec := r.head(child).Spec
+	if spec.Workspace == nil || *spec.Workspace != *r.ws {
+		t.Fatalf("child workspace = %+v, want %+v", spec.Workspace, r.ws)
+	}
+	if want := r.head(parent).Spec.Env; !maps.Equal(spec.Env, want) {
+		t.Fatalf("child environment = %v, want %v", spec.Env, want)
+	}
+	result := decode[event.ToolResult](t, r.await(child, "the child's env call to finish", kind(event.KindToolResult)))
+	if result.Status != event.StatusOK || result.Result.IsError {
+		t.Fatalf("the child's env call answered %+v, want success", result)
+	}
+	for _, part := range result.Result.Content {
+		if slices.Contains(strings.Split(part.Text, "\n"), key+"="+value) {
+			return
+		}
+	}
+	t.Fatalf("the child's env output did not contain %s=%s: %+v", key, value, result.Result.Content)
+}
+
+func TestChildSharesBudget(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		var reply agentloop.CallResult
+		switch {
+		case req.system == "You lead." && len(req.results()) == 0 && !strings.Contains(req.userText(), "ended with code"):
+			reply = calls(toolCall{"child", "task", `{"agent":"worker","task":"run until your turn's cost limit"}`})
+		case len(req.results()) < 2:
+			reply = calls(toolCall{"note", "notes", `{"text":"continue"}`})
+		default:
+			reply = say("made a third model call")
+		}
+		reply.Step.Usage.CostUSD = 0.06
+		return reply, nil
+	}
+	const limit, twoCalls = 0.10, 0.12
+	r.start("driver", func(c *Config) { c.CostLimit = limit })
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task", "notes"}, Depth: 1})
+	r.send(parent, "task", "start a child and continue")
+	parentEnd := decode[event.TurnEnded](t, r.await(parent, "the parent's turn to end", turnEnded(1)))
+	if parentEnd.Code != event.CodeCostLimit || parentEnd.Usage.CostUSD != twoCalls {
+		t.Fatalf("parent ended %s at $%.2f, want cost_limit after two calls costing $%.2f", parentEnd.Code, parentEnd.Usage.CostUSD, twoCalls)
+	}
+	child := onlyChild(t, r, parent)
+	childEnd := decode[event.TurnEnded](t, r.await(child, "the child's turn to end", turnEnded(1)))
+	if childEnd.Code != event.CodeCostLimit || childEnd.Usage.CostUSD != parentEnd.Usage.CostUSD {
+		t.Fatalf("child ended %s at $%.2f, want cost_limit after two calls under the parent's $%.2f cap", childEnd.Code, childEnd.Usage.CostUSD, limit)
 	}
 }
 

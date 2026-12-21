@@ -442,8 +442,8 @@ func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
 	}
 }
 
-func TestActorsMigration(t *testing.T) {
-	t.Parallel()
+func migratedLegacyLog(t *testing.T) (*PG, uuid.UUID, uuid.UUID) {
+	t.Helper()
 	l := openActorLog(t, []string{"op@example.com"})
 	ctx := testwait.Context(t)
 	all, err := loadMigrations(migrationFiles)
@@ -469,6 +469,13 @@ func TestActorsMigration(t *testing.T) {
 	if n, err := l.Migrate(ctx); err != nil || n != len(all)-1 || n == 0 {
 		t.Fatalf("migrate past the original schema: %d, %v", n, err)
 	}
+	return l, root, child
+}
+
+func TestActorsMigration(t *testing.T) {
+	t.Parallel()
+	l, root, child := migratedLegacyLog(t)
+	ctx := testwait.Context(t)
 	for _, row := range []struct {
 		sid       uuid.UUID
 		ancestors []uuid.UUID
@@ -481,9 +488,6 @@ func TestActorsMigration(t *testing.T) {
 	legacyWorkspace := &event.WorkspaceRef{ExecutorID: "E1", Dir: "/w/legacy"}
 	if _, err := l.Create(ctx, event.Service("dispatch"), SessionSpec{Workspace: legacyWorkspace}); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), root.String()) {
 		t.Fatalf("service claiming the migrated root's directory: %v; want ErrForbidden naming %s", err, root)
-	}
-	if sid, err := l.Create(ctx, event.Service("unrecorded"), SessionSpec{Key: "legacy-root"}); sid != uuid.Nil || !errors.Is(err, ErrWriter) {
-		t.Fatalf("the migration marker with the migrated root's key returned %s, %v; want ErrWriter and no session id", sid, err)
 	}
 	evs, err := l.Range(ctx, root, 1, 1)
 	if err != nil || len(evs) != 1 || evs[0].Actor.String() != "service:unrecorded" || evs[0].Actor.Via != "" {
@@ -498,20 +502,36 @@ func TestActorsMigration(t *testing.T) {
 	if err != nil || len(evs) != 1 || evs[0].Actor != relay {
 		t.Fatalf("new input in migrated log: %+v, %v; want an input from %s", evs, err, relay)
 	}
-	for _, actor := range []event.Actor{event.Service("unrecorded"), {Kind: event.ActorPerson, ID: "op@example.com", Via: "unrecorded"}} {
-		if _, _, err := l.AppendInput(ctx, root, actor, input(t, "invalid-actor", false, "not a live actor"), AppendOpts{}); !errors.Is(err, ErrWriter) {
-			t.Fatalf("appending from or through the migration marker %+v: %v; want ErrWriter", actor, err)
-		}
-	}
-	if err := l.Permit(ctx, root, event.Service("unrecorded"), access.Read); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("reading as the migration marker: %v; want ErrForbidden", err)
-	}
 	closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"})
 	if _, _, err := l.AppendInput(ctx, root, event.Person("x@example.com"), closeReq, AppendOpts{}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("an unlisted person closing a migrated root: %v; want ErrForbidden", err)
 	}
 	if seq, dup, err := l.AppendInput(ctx, root, event.Person("op@example.com"), closeReq, AppendOpts{}); seq != 3 || dup || err != nil {
 		t.Fatalf("operator closing the migrated root: (%d, %t, %v); want (3, false, nil)", seq, dup, err)
+	}
+}
+
+func TestReservedActorRefused(t *testing.T) {
+	t.Parallel()
+	l, root, _ := migratedLegacyLog(t)
+	ctx := testwait.Context(t)
+	marker := event.Service("unrecorded")
+	if sid, err := l.Create(ctx, marker, SessionSpec{Key: "legacy-root"}); sid != uuid.Nil || !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), marker.String()) {
+		t.Fatalf("the migration marker with the migrated root's key returned %s, %v; want ErrWriter naming the marker and no session id", sid, err)
+	}
+	if sid, err := l.Create(ctx, marker, SessionSpec{}); sid != uuid.Nil || !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), marker.String()) {
+		t.Fatalf("the migration marker creating a new root returned %s, %v; want ErrWriter naming the marker and no session id", sid, err)
+	}
+	for _, actor := range []event.Actor{marker, {Kind: event.ActorPerson, ID: "op@example.com", Via: "unrecorded"}} {
+		if _, _, err := l.AppendInput(ctx, root, actor, input(t, "invalid-actor", false, "not a live actor"), AppendOpts{}); !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), "unrecorded") {
+			t.Fatalf("appending from or through the migration marker %+v: %v; want ErrWriter naming the marker", actor, err)
+		}
+	}
+	if err := l.Permit(ctx, root, marker, access.Read); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("reading as the migration marker: %v; want ErrForbidden", err)
+	}
+	if seq := actorHead(t, l, root).HeadSeq; seq != 1 {
+		t.Fatalf("the refused actors advanced the migrated root's head to %d, want 1", seq)
 	}
 }
 
