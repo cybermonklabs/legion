@@ -24,7 +24,7 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 		}
 	}
 	if selected > 1 && len(starts) > 0 {
-		if err := extendTaskRuns(ctx, q, artifactID, selected, starts); err != nil {
+		if err := extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts); err != nil {
 			return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
 		}
 	}
@@ -36,9 +36,7 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 	return nil
 }
 
-func extendTaskRuns(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
-	// The block index can omit intermediate versions. An unchanged index entry cannot show
-	// whether that slug was absent or held by a different type in a version it skipped.
+func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
 	rows, err := q.Query(ctx, `
 		select number, markdown from artifact_versions
 		where artifact_id = $1 and number >= 1 and number < $2

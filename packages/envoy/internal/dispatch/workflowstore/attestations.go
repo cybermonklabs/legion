@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Attestation nodes keep the evidence the daemon reported even after a task leaves the plan, so
-// a late report can update its own fact without affecting the evidence for a recreated task.
-
 const (
 	AttributeAttester        = "attester"
 	AttributeTaskBlockID     = "task_block_id"
@@ -164,20 +161,19 @@ func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([
 	return readAttestations(ctx, q, issueKey, nil)
 }
 
-// The write's read-back selects its node even when the plan that uses it has not arrived.
-func readAttestations(ctx context.Context, q store.Queryer, issue string, only *string) ([]Attestation, error) {
+func readAttestations(ctx context.Context, q store.Queryer, issue string, readBackNodeID *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		with latest_plans as (
-			select distinct on (p.attributes->>'generation')
-				p.attributes->>'generation' as generation, p.attributes->'tasks' as tasks
+			select distinct on (p.attributes->>'`+AttributeGeneration+`')
+				p.attributes->>'`+AttributeGeneration+`' as generation, p.attributes->'`+AttributeTasks+`' as tasks
 			from workflow_tuples t
 			join workflow_nodes p on p.kind = t.from_kind and p.id = t.from_id
 			where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`'
 				and t.from_kind = '`+KindPlan+`' and t.asserted and $2::text is null
-			order by p.attributes->>'generation', p.made_at desc, p.id desc
+			order by p.attributes->>'`+AttributeGeneration+`', p.made_at desc, p.id desc
 		), task_blocks as (
 			select p.generation, jsonb_object_agg(task.id, coalesce(task.block_id, '')) as ids,
-				bool_or(coalesce(task.block_id, '') <> '') as scoped
+				bool_or(task.block_id <> '') as scoped
 			from latest_plans p
 			cross join lateral jsonb_to_recordset(p.tasks) as task(id text, block_id text)
 			group by p.generation
@@ -185,7 +181,7 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only *
 		select n.id, n.attributes, written.who, written.at
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join task_blocks p on p.generation = n.attributes->>'generation'
+		left join task_blocks p on p.generation = n.attributes->>'`+AttributeGeneration+`'
 		cross join lateral (
 			select v.who, v.at from workflow_tuples v
 			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
@@ -198,12 +194,12 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only *
 			and (
 				$2::text is not null
 				or (not coalesce(p.scoped, false)
-					and coalesce(n.attributes->>'task_block_id', '') = ''
-					and coalesce(n.attributes->>'attester_block_id', '') = '')
-				or (p.ids->>(n.attributes->>'task') = coalesce(n.attributes->>'task_block_id', '')
-					and p.ids->>(n.attributes->>'attester') = coalesce(n.attributes->>'attester_block_id', ''))
+					and coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '') = ''
+					and coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', '') = '')
+				or (p.ids->>(n.attributes->>'`+AttributeTask+`') = coalesce(n.attributes->>'`+AttributeTaskBlockID+`', '')
+					and p.ids->>(n.attributes->>'`+AttributeAttester+`') = coalesce(n.attributes->>'`+AttributeAttesterBlockID+`', ''))
 			)
-	`, issue, only)
+	`, issue, readBackNodeID)
 	if err != nil {
 		return nil, fmt.Errorf("read the attestations of %s: %w", issue, err)
 	}

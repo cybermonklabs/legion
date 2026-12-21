@@ -51,11 +51,23 @@ func planNode(issue record.Issue, walks []Walk, stored *record.StoredPlan) recor
 		attestersByTask = stored.PlanAttesters()
 		attesterLists = make([][]record.PlanAttester, len(walks))
 	}
+	var blockIDs map[string]string
+	if stored != nil && len(walks) > 1 {
+		blockIDs = make(map[string]string, len(stored.Tasks))
+		for i := range stored.Tasks {
+			task := &stored.Tasks[i]
+			if _, exists := blockIDs[task.Task]; !exists {
+				blockIDs[task.Task] = task.BlockID
+			}
+		}
+	}
 	node.Tasks = make([]record.PlanRecordTask, len(walks))
 	for i, w := range walks {
 		needs := append([]string{}, w.Needs...)
 		node.Tasks[i] = record.PlanRecordTask{ID: w.Task, Steps: plan.Words(record.NamedSteps(w.Steps)), Needs: &needs}
-		if task, ok := stored.TaskOf(w.Task); ok {
+		if blockIDs != nil {
+			node.Tasks[i].BlockID = blockIDs[w.Task]
+		} else if task, ok := stored.TaskOf(w.Task); ok {
 			node.Tasks[i].BlockID = task.BlockID
 		}
 		if attesterLists != nil {

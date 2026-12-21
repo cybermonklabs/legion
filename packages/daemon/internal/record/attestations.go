@@ -397,8 +397,6 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	return s.queueAttestationRecord(ctx, tx, a)
 }
 
-// Replay must not resolve the run again: entry numbers are role-local, and another role may have
-// started at the same place since the verdict was written.
 func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	var due time.Time
 	err := tx.QueryRow(ctx, `select now()`).Scan(&due)
@@ -417,7 +415,6 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
-// Only evidence whose task rows still belong to the registered plan feeds the workflow core.
 const currentAttestationTasks = `
 	join plan_tasks target on (target.issue, target.generation, target.task, target.block_id) =
 		(a.issue, a.generation, a.task, a.task_block_id)
@@ -441,17 +438,24 @@ func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, i
 	if err != nil {
 		return fmt.Errorf("bind the plan's legacy attestations: %w", err)
 	}
-	evidence, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
-		return scanAttestation(row, issue, generation)
-	})
-	if err != nil {
+	defer rows.Close()
+	var publish []Attestation
+	for rows.Next() {
+		a, err := scanAttestation(rows, issue, generation)
+		if err != nil {
+			return fmt.Errorf("bind the plan's legacy attestations: %w", err)
+		}
+		if a.Step != "" {
+			publish = append(publish, a)
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return fmt.Errorf("bind the plan's legacy attestations: %w", err)
 	}
-	for _, a := range evidence {
-		if a.Step != "" {
-			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
-				return err
-			}
+	rows.Close()
+	for _, a := range publish {
+		if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -483,8 +487,8 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
 		var a Attestation
 		var generation int64
-		err := row.Scan(&a.Issue, &generation, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt,
-			&a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report, &a.TaskBlockID, &a.AttesterBlockID, &a.Step)
+		fields := [14]any{&a.Issue, &generation}
+		err := row.Scan(a.appendScanFields(fields[:2])...)
 		a.Generation = uint64(generation)
 		return a, err
 	})
@@ -513,9 +517,14 @@ func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, ge
 
 func scanAttestation(row pgx.CollectableRow, issue string, generation uint64) (Attestation, error) {
 	a := Attestation{Issue: issue, Generation: generation}
-	err := row.Scan(&a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report,
-		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
+	var fields [12]any
+	err := row.Scan(a.appendScanFields(fields[:0])...)
 	return a, err
+}
+
+func (a *Attestation) appendScanFields(fields []any) []any {
+	return append(fields, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report,
+		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
 }
 
 func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {

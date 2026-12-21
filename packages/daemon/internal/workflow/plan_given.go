@@ -355,20 +355,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
 	held := heldPlan(given.stored, fact.Held)
-	known := make(map[string]plan.Task, len(held.Tasks))
-	for _, task := range held.Tasks {
-		known[task.ID] = task
-	}
-	for _, task := range fact.Plan.Tasks {
-		if task.Replaces(known[task.ID]) {
-			if given.replaced == nil {
-				given.replaced = make(map[string]bool)
-			}
-			given.replaced[task.ID] = true
-		}
-	}
+	changed, replaced := plan.ChangedAndReplacedTasks(held, fact.Plan)
+	given.replaced = replaced
 	var running []plan.Refusal
-	for _, id := range plan.ChangedTasks(held, fact.Plan) {
+	for _, id := range changed {
 		task, ok := given.stored.TaskOf(id)
 		if !ok {
 			given.changed = append(given.changed, id)

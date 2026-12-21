@@ -91,7 +91,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if err != nil {
 				return nil, err
 			}
-			stated[len(stated)-1] = tasks
+			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
 			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
 		},

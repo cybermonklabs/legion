@@ -1133,10 +1133,8 @@ type artifactVersionV2Query struct {
 	// Cache-Control: private, no-cache, and a document as its Markdown.
 	Download bool `query:"download"`
 	// Include=blocks adds a document version's own typed blocks, as /api/v1's blocks=true does.
-	Include []string `query:"include,comma" enum:"blocks"`
-	// TaskIdentities adds block_id to plan tasks when include=blocks. The suffix is the first
-	// version of the task's uninterrupted run up to the version requested.
-	TaskIdentities bool `query:"task-identities"`
+	Include        []string `query:"include,comma" enum:"blocks"`
+	TaskIdentities bool     `query:"task-identities"`
 }
 
 // getArtifactVersionV2 answers GET /api/v2/artifacts/{id}/versions/{number}: the version the
@@ -1165,7 +1163,11 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"), query.TaskIdentities, missing)
+	s.serveArtifactVersion(w, r, artifact, number, artifactVersionRead{
+		download:       query.Download,
+		blocks:         slices.Contains(query.Include, "blocks"),
+		taskIdentities: query.TaskIdentities,
+	}, missing)
 }
 
 // artifactChangesV2Query is GET /api/v2/artifacts/{id}/changes's query: the two versions of the

@@ -337,6 +337,12 @@ func neededID(word string) string {
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
 // defaults, and its block still names none).
 func ChangedTasks(held, next Plan) []string {
+	changed, _ := ChangedAndReplacedTasks(held, next)
+	return changed
+}
+
+// ChangedAndReplacedTasks also identifies the slugs that still exist but name new blocks.
+func ChangedAndReplacedTasks(held, next Plan) ([]string, map[string]bool) {
 	before := make(map[string]Task, len(held.Tasks))
 	for _, task := range held.Tasks {
 		before[task.ID] = task
@@ -344,9 +350,17 @@ func ChangedTasks(held, next Plan) []string {
 	heldRoles, nextRoles := rolesByName(held), rolesByName(next)
 	after := make(map[string]bool, len(next.Tasks))
 	changed := []string{}
+	var replaced map[string]bool
 	for _, task := range next.Tasks {
 		after[task.ID] = true
-		if was, ok := before[task.ID]; !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
+		was, ok := before[task.ID]
+		if task.Replaces(was) {
+			if replaced == nil {
+				replaced = make(map[string]bool)
+			}
+			replaced[task.ID] = true
+			changed = append(changed, task.ID)
+		} else if !ok || !sameBlock(was, task) || !sameRoles(task, heldRoles, nextRoles) {
 			changed = append(changed, task.ID)
 		}
 	}
@@ -356,7 +370,7 @@ func ChangedTasks(held, next Plan) []string {
 		}
 	}
 	slices.Sort(changed)
-	return changed
+	return changed, replaced
 }
 
 // OwnershipRefusals is why giver may not give next over held: one reason for each task of changed,
@@ -456,7 +470,7 @@ func (t Task) Replaces(held Task) bool {
 // (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
 // of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
-	return !a.Replaces(b) && a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
+	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
@@ -488,7 +502,7 @@ func unpinned(reference string) string {
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
-	if at >= 0 && to >= 0 && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
+	if at >= 0 && to >= 0 && !next.Tasks[to].Replaces(held.Tasks[at]) && sameBesideText(held.Tasks[at], next.Tasks[to]) &&
 		sameRoles(next.Tasks[to], rolesByName(held), rolesByName(next)) {
 		return nil
 	}

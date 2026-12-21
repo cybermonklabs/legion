@@ -53,8 +53,6 @@ type planRecordInput struct {
 	Tasks      []planTaskInput `json:"tasks" required:"true"`
 }
 
-// A task converts whole between the request, store and response. Keep the three field lists in
-// the same order so adding a field to one alone fails to compile rather than dropping data.
 type planTaskInput struct {
 	ID        string                `json:"id" required:"true"`
 	BlockID   string                `json:"block_id,omitempty"`
