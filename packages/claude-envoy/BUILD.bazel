@@ -127,9 +127,9 @@ _ALONE = [
 # under tests/ for the Bun processes it starts and expects open-asks-hook.test.ts among them. Both
 # targets reserve all four CPUs (cpu:4), so Bazel runs neither beside another test on a leg's
 # four-CPU runner.
-# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root, as in
-# bun_test_build_inputs below. The runner's Docker daemon is outside the sandbox's mounts, so the
-# target runs outside it.
+# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. The runner's Docker
+# daemon is outside the sandbox's mounts, so the target runs outside it.
 # Every Bun test target of this package fails a run that leaves anything in its TMPDIR
 # (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
@@ -146,6 +146,7 @@ bun_test(
     data = _TEST_DATA + _ALONE + _PACKS,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
+    store_in_copy = True,
     tags = [
         "cpu:4",
         "no-sandbox",
@@ -197,14 +198,16 @@ bun_test(
 # reads (`bun test tests/build-inputs.test.ts`): the build's two halves, run in a subprocess, each
 # read matched against scripts/build-inputs.txt with git in a scratch repository, run by the path
 # @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data). The
-# test refuses a read outside the repository's root, and the runner extracts the install's store
-# into the copy.
+# test refuses a read outside the repository's root, and the packages the bundles read are in the
+# install's store, so the store is inside the copy (store_in_copy): the runner extracts the
+# install's archive into it.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
     script = None,
+    store_in_copy = True,
     tmpdir_left_empty = True,
 )
 

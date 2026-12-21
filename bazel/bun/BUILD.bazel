@@ -66,8 +66,10 @@ bun_test(
 # runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
 # file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
 # at the top of the tree or below a directory the copy keeps, and one that is a source file, or of
-# no known kind, is refused, link or real file. An install comes from its declared archive, not
-# neighboring files. The runner it starts uses the declared tar, first on the PATH it passes.
+# no known kind, is refused, link or real file. An install comes from its declared outputs, or with
+# --store-in-copy its declared archive, never from an undeclared tree beside them. The runner it
+# starts makes that copy, and extracts that archive, with tar: the declared one, first on the PATH
+# it passes.
 bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],

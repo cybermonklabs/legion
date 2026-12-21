@@ -1321,8 +1321,9 @@ class Legs(unittest.TestCase):
     def leg_of(self, graph, job, label):
         return next(leg for leg in graph.selection()["legs"][job].values() if label in leg["labels"])
 
-    def test_an_archive_runfile_does_not_request_checkout_publication(self):
-        for archive in ("@bun_checkout//:install.tar", "@@+_repo_rules+bun_checkout//:install.tar"):
+    def test_an_install_output_does_not_request_checkout_publication(self):
+        for archive in ("@bun_checkout//:install.tar", "@@+_repo_rules+bun_checkout//:install.tar",
+                        "@bun_checkout//:store", "@bun_checkout//:members.txt"):
             with self.subTest(archive=archive):
                 fixture = {
                     "//a:archive_test": {"kind": "sh_test", "data": [archive]},

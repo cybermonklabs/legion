@@ -7,10 +7,12 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_checkout install.tar, or -> <directory> [option...] -- <command...>
-# The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
-# the one, from the root, the command runs in. A command whose first word is `bun` runs the
-# pinned Bun. Options:
+#   runner.sh <bun> <install, or -> <directory> [option...] -- <command...>
+# The first two are runfiles paths; `-` runs with no install (no node_modules). The install is
+# @bun_checkout's members.txt, beside which the runfiles hold the install's build outputs under
+# store/ (bazel/bun/store.bzl), or, with --store-in-copy, @bun_checkout's install.tar. The
+# directory is the one, from the root, the command runs in. A command whose first word is `bun`
+# runs the pinned Bun. Options:
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
 #                         test`: Bun gives the flags to the script's last command)
@@ -35,6 +37,9 @@
 #                         each file a BUN_RUNNER_RUNFILE_ONLY_ variable names, its kind `source` or
 #                         `generated` as Bazel's File.is_source gave it (bazel/bun/defs.bzl's
 #                         <name>_runfile_kinds)
+#   --store-in-copy       extract the install's archive, store and all, into the copy, in place of
+#                         the one link to the store: for tests that hold what a build reads to
+#                         paths inside the repository's root, which a store outside the copy is not
 #   --overlay PATH        a declared directory (a runfiles path under _main/, as the Bun's) whose
 #                         files are each at their path from the root: copy them onto the copy's
 #                         root, in place of the directory itself, before the install and
@@ -49,7 +54,7 @@
 set -euo pipefail
 
 bun="$TEST_SRCDIR/$1"
-deps_archive=$2
+install=$2
 directory=$3
 shift 3
 junit=false
@@ -58,6 +63,7 @@ tmpdir_left_empty=false
 checkout=false
 git_index=
 runfile_kinds=
+store_in_copy=false
 output_files=()
 overlays=()
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
@@ -89,6 +95,7 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
       shift
       runfile_kinds=$TEST_SRCDIR/$1
       ;;
+    --store-in-copy) store_in_copy=true ;;
     --overlay)
       [ "$#" -gt 1 ] || { echo "runner.sh: --overlay needs a runfiles path" >&2; exit 2; }
       shift
@@ -119,7 +126,7 @@ checkout_root() {
 }
 
 if [ "$checkout" = true ]; then
-  [ "$deps_archive" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
+  [ "$install" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
   [ "${#overlays[@]}" = 0 ] || { echo "runner.sh: --checkout runs in the checkout, which --overlay would write into" >&2; exit 2; }
   ws=$(checkout_root)
 else
@@ -190,11 +197,36 @@ if [ -n "$git_index" ]; then
     git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
 fi
 
-# The archive is a declared runfile. Extract it into the copy so the install's relative links
-# reach both its store and the workspace files the target declares, without reading @bun_deps'
-# repository directory or a checkout's node_modules.
-if [ "$deps_archive" != - ]; then
-  LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$deps_archive" -C "$ws"
+# node_modules of the install, from declared runfiles only. By default the store
+# (node_modules/.bun) is the one link below, to the install's build outputs, extracted once per
+# build (bazel/bun/store.bzl), and the install's other links are copied: they are relative, so
+# those into the store reach it through that one link, and those of workspace packages land on the
+# copy, which holds a workspace's files only where the target declares them. A module resolves to
+# its real path in the outputs, where the links of its dependencies are beside it.
+if [ "$install" != - ]; then
+  if [ "$store_in_copy" = true ]; then
+    LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
+  else
+    store=$TEST_SRCDIR/${install%/*}/store
+    [ -d "$store/node_modules" ] || { echo "runner.sh: no install outputs at $store; the target holds @bun_checkout//:store" >&2; exit 2; }
+    mkdir -p "$ws/node_modules"
+    entries=()
+    for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      if [ "${entry##*/}" = .bun ]; then
+        ln -s "$entry" "$ws/node_modules/.bun"
+      else
+        entries+=("$entry")
+      fi
+    done
+    [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$ws/node_modules/"
+    while IFS= read -r member; do
+      [ "$member" != node_modules ] || continue
+      [ -e "$store/$member" ] || continue
+      mkdir -p "$ws/${member%/*}"
+      cp -a -- "$store/$member" "$ws/${member%/*}/"
+    done < "$TEST_SRCDIR/$install"
+  fi
 fi
 
 export HOME="$TEST_TMPDIR/home"

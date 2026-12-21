@@ -6,6 +6,14 @@
 #     repository rule (repositories.bzl) makes install.tar with it, and publish verifies an
 #     existing install with it, so the two cannot drift.
 #
+#   bun-checkout.sh layout DIR MEMBER...
+#     Prints how the trees MEMBER... of DIR split into the outputs of a bun_store
+#     (bazel/bun/store.bzl), one line each, sorted by path: `tree\t<path>` for each largest
+#     directory that holds no symbolic link, `file\t<path>` for each regular file outside those,
+#     and `link\t<path>\t<target>` for each symbolic link. A Bazel directory output follows the
+#     links it holds, so the links are outputs of their own and no directory output holds one. It
+#     fails on an entry that is none of a file, a directory and a link.
+#
 #   bun-checkout.sh publish INSTALL [ROOT]
 #     Publishes @bun_checkout's INSTALL (its install.tar, beside members.txt, workspaces.txt and
 #     install.sha256) into the checkout ROOT. ROOT defaults to the checkout `bazel run` was called
@@ -82,6 +90,55 @@ archive() {
   else
     canonical_archive "$dir" "$@" > "$out"
   fi
+}
+
+layout() {
+  python3 - "$@" <<'EOF'
+import os
+import sys
+
+root, members = sys.argv[1], sys.argv[2:]
+
+
+def walk(relative):
+    """Each entry of the real directory relative, and whether a link is anywhere below it."""
+    entries, linked = [], False
+    for name in sorted(os.listdir(os.path.join(root, relative))):
+        path = relative + "/" + name
+        full = os.path.join(root, path)
+        if os.path.islink(full):
+            entries.append(("link", path, os.readlink(full)))
+            linked = True
+        elif os.path.isdir(full):
+            below, children = walk(path)
+            entries.append(("dir", path, below, children))
+            linked = linked or below
+        elif os.path.isfile(full):
+            entries.append(("file", path))
+        else:
+            sys.exit("bun-checkout.sh: %s is none of a file, a directory and a link" % path)
+    return linked, entries
+
+
+def emit(entries):
+    for entry in entries:
+        if entry[0] == "link":
+            print("link\t%s\t%s" % (entry[1], entry[2]))
+        elif entry[0] == "file":
+            print("file\t%s" % entry[1])
+        elif entry[2]:
+            emit(entry[3])
+        else:
+            print("tree\t%s" % entry[1])
+
+
+for member in members:
+    linked, entries = walk(member)
+    if linked:
+        emit(entries)
+    else:
+        print("tree\t%s" % member)
+EOF
 }
 
 refuse() {
@@ -167,12 +224,17 @@ case "${1:-}" in
     [ "$#" -ge 3 ] || refuse "usage: bun-checkout.sh archive DIR OUT MEMBER..."
     archive "$@"
     ;;
+  layout)
+    shift
+    [ "$#" -ge 2 ] || refuse "usage: bun-checkout.sh layout DIR MEMBER..."
+    layout "$@"
+    ;;
   publish)
     shift
     [ "$#" -ge 1 ] && [ "$#" -le 2 ] || refuse "usage: bun-checkout.sh publish INSTALL [ROOT]"
     publish "$@"
     ;;
   *)
-    refuse "usage: bun-checkout.sh archive DIR OUT MEMBER... | publish INSTALL [ROOT]"
+    refuse "usage: bun-checkout.sh archive DIR OUT MEMBER... | layout DIR MEMBER... | publish INSTALL [ROOT]"
     ;;
 esac
