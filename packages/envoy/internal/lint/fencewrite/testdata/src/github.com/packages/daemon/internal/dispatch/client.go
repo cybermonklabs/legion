@@ -55,3 +55,21 @@ func (c *HTTPClient) TokenThroughAClient(ctx context.Context, client *http.Clien
 func (c *HTTPClient) CommentsThroughAClient(ctx context.Context, client *http.Client) error {
 	return c.requestThrough(ctx, client, http.MethodGet, "/api/v1/comments", "", nil, nil)
 }
+
+func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return c.callKeyed(ctx, method, path, "", body, false)
+}
+
+func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
+	return nil, nil
+}
+
+func (c *HTTPClient) RaiseByCall(ctx context.Context, project string) error {
+	_, err := c.call(ctx, http.MethodPut, "/api/v2/projects/"+url.PathEscape(project)+"/legion/fence", nil)
+	return err
+}
+
+func (c *HTTPClient) TokenByCallKeyed(ctx context.Context) error {
+	_, err := c.callKeyed(ctx, http.MethodPost, "/api/v1/tokens", "token", nil, false)
+	return err
+}

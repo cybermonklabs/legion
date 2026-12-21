@@ -37,8 +37,8 @@ var wildcard = regexp.MustCompile(`\{[^}]*\}`)
 
 // ClientCall is one write call of the Legion daemon's client: the file of ClientDir that makes it,
 // relative to the repository root, and its line there; the transport method it calls, one of
-// clientTransports; its HTTP method as net/http spells it, never GET; and the
-// pattern its path builds, each wildcard written {} as Shape writes a route's.
+// clientTransports; its HTTP method as net/http spells it, never GET; and the pattern its path
+// builds, each wildcard written {} as Shape writes a route's.
 type ClientCall struct {
 	File      string
 	Line      int
@@ -112,12 +112,11 @@ func repositoryRoot(pass *analysis.Pass) (string, bool) {
 }
 
 // ReadClient is every write call the daemon's client makes, read from the source of each non-test
-// Go file of ClientDir under root, the repository root, in the order of their names: each call
-// <receiver>.<transport>(ctx, http.Method<X>, <path>, …) of a transport method (request,
-// requestKeyed, call or callKeyed), or <receiver>.<transport>(ctx, <client>, http.Method<X>,
-// <path>, …) of requestThrough or callThrough, on any receiver, whose X is not Get, but in the
-// bodies of those six, which forward their callers' method and path; its pattern built from the
-// path's string literals, each other operand of the path standing for one wildcard, a query
+// Go file of ClientDir under root, the repository root, in the order of their names: each call of a
+// transport method of clientTransports, on any receiver, whose method argument, at the transport's
+// index, is http.Method<X> with X not Get, but in the bodies of those transports, which forward
+// their callers' method and path; its pattern built from the string literals of its path, the
+// argument after the method, each other operand of the path standing for one wildcard, a query
 // dropped. A path may be a call of a function of the package (pathHelpers) that returns one such
 // expression. A transport call whose method is no http.Method* name or whose path it cannot read is
 // a problem, named by its file and line. It reads no route: a caller matches each call to the route
@@ -201,7 +200,7 @@ func readClientFile(fset *token.FileSet, file *ast.File, source string, helpers 
 		line := fset.Position(call.Pos()).Line
 		where := fmt.Sprintf("%s:%d: %s.%s", source, line, types.ExprString(selector.X), selector.Sel.Name)
 		if len(call.Args) < at+2 {
-			problems = append(problems, fmt.Sprintf("%s with %d arguments, want a method at %d and a path after it", where, len(call.Args), at+1))
+			problems = append(problems, fmt.Sprintf("%s with %d arguments, want its method as argument %d and its path after it", where, len(call.Args), at+1))
 			return true
 		}
 		method, ok := methodName(call.Args[at])
