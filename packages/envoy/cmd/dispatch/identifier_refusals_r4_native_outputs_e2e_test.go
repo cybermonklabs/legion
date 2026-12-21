@@ -2971,6 +2971,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			"summary": "Edited D11",
 			"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 		})
+		keep := r4OutputsKeepIdleDuties(t, wEph.Stack)
 		wEph.stop(t)
 
 		eph = r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
@@ -2980,6 +2981,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			DatabaseURL:     upgradeDB,
 			SkipSeedProject: true,
 		})
+		keep()
 		defer eph.stop(t)
 		// Verification places the committed legacy-filename edit on the target build, so its
 		// stored path is the decoded name this build's keyed layer wrote, not W's.
@@ -3554,6 +3556,36 @@ func r4OutputsAskScope(t *testing.T, s *identifierRoleStack, ask string) string 
 		t.Fatalf("%s read the scope of ask %s: scope=%v err=%v", s.Role, ask, scope, err)
 	}
 	return *scope
+}
+
+// r4OutputsKeepIdleDuties keeps the idle duty leases of s's database (holdIdleDuties) held past s's
+// stop until the release it returns, so the next stack started on that database shares them from
+// its launch. Without it the next process's block index ticks at start in a race with that stack's
+// take of the lease (docs' RunBlockIndexReconciliation), and drains the owed work s's writes left
+// before one side's next window but not the other's.
+func r4OutputsKeepIdleDuties(t *testing.T, s *identifierRoleStack) func() {
+	t.Helper()
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	if holder == nil {
+		t.Fatalf("%s holds no idle duty leases to keep", s.Role)
+	}
+	holder.users++
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.Rig.dutyMu.Lock()
+			defer s.Rig.dutyMu.Unlock()
+			holder.users--
+			if holder.users == 0 {
+				_ = holder.conn.Close(context.Background())
+				delete(s.Rig.dutyHolders, s.DatabaseURL)
+			}
+		})
+	}
+	t.Cleanup(release)
+	return release
 }
 
 // TestIdentifierR4OutputsSetupOfAnotherStatusFailsByName holds a case's setup step to the status
