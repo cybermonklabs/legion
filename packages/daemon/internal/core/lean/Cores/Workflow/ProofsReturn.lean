@@ -1201,7 +1201,8 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
         (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
           (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) q →
-      (q.s.tasks.getD (taskIndex st.s.tasks id0).1 default).«at» =
+      ((markedReturns q (st.s.tasks.getD ti default)
+        (returnableOf st.s (failedFor st ti))).s.tasks.getD (taskIndex st.s.tasks id0).1 default).«at» =
         lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id0).1 default) := by
     intro q hq
     have := (hq.2.1 hid0).1
@@ -1314,7 +1315,9 @@ theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     rw [failedTells, htids, wids]
   have key : ∀ q, ReturnShape (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
         (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks (failedFor st ti) q →
-      ∃ moots' inputTells rest, q.effects = st.effects ++ moots' ++ inputTells ++ rest ∧
+      ∃ moots' inputTells rest,
+        (markedReturns q (st.s.tasks.getD ti default) (returnableOf st.s (failedFor st ti))).effects =
+          st.effects ++ moots' ++ inputTells ++ rest ∧
         (∀ f ∈ moots', f.kind = EffectMoot) ∧
         inputTells = (failedTellSegments (waitAttestation st ti) (st.s.tasks.getD ti default)
           (toldFor st ti)).flatMap Prod.snd ∧
