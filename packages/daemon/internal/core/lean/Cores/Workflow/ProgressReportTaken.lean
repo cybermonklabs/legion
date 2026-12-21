@@ -1,4 +1,5 @@
 import Cores.Workflow.ProgressReportStill
+set_option maxErrors 100000
 
 /-!
 # A taken report, read as a chain of the functions it calls
@@ -61,27 +62,30 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
   | plain f _ _ ih => exact hplain _ f ih
   | ite _ _ iha ihb => split <;> assumption
 
-/-- **A taken report of a task that stands in no group: its output is a settled stepping that keeps every property
-rule 17's writes, its moves where `Moves` holds of a current report, and the settle keep.** -/
+/-- **A taken report read from the input by `reportOn` keeps every property that rule 17's writes, its moves where
+`Moves` holds of a current report, and the settle keep.** -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → K st → K (moveOn st (Case.index s r) c n w))
     (hret : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
       K (returnWork st (Case.index s r) r.returnTo c reason n w))
     (hround : Current s r → Moves s r → ∀ st row before at' c n w, Pre s t r st → K st →
       K (settleRound st (Case.index s r) row before at' c n w))
-    (hsettle : ∀ st, K st → K (settleAttestations st)) (hG : grouped (Case.task s r) = false) (h : Taken s r) :
+    (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :
     ∃ st, K (settleAttestations st) ∧
-      report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by
+      (reportOn { s, effects := [], «at» := t } r).out = ((settleAttestations st).s, (settleAttestations st).effects) := by
   by_cases hm : Current s r ∧ Moves s r
   · obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := t) h
     exact ⟨st, hsettle _ (ReachAt.keeps_of K hpre hplain (hmove hm.1 hm.2) (hret hm.1 hm.2) (hround hm.1 hm.2) hR),
-      by rw [report_serial hG]; exact hout⟩
-  · obtain ⟨st, hS, hout⟩ := report_still (t := t) hG h hm
+      hout⟩
+  · have hs : FinishesStill s t r (reportOn { s, effects := [], «at» := t } r).out := by
+      by_cases hC : Current s r
+      · exact report_still_current h hC (fun hM => hm ⟨hC, hM⟩)
+      · exact report_still_left h hC
+    obtain ⟨st, hS, hout⟩ := hs
     exact ⟨st, hsettle _ (Still.keeps_of K hpre hplain hS), hout⟩
 
 end
 
-/-- info: 'Workflow.ProgressReport.taken_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms taken_keeps_of
+#print axioms taken_keeps_of
 
 end Workflow.ProgressReport

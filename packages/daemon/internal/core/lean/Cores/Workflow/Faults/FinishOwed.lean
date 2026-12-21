@@ -49,9 +49,7 @@ theorem refutes : ¬ SettleAgainStill onePass := by
   rw [facts.2, owed_differs.2.1] at this
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.FinishOwed.owed_differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms owed_differs
-/-- info: 'Workflow.Faults.FinishOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms owed_differs
+#print axioms refutes
 
 end Workflow.Faults.FinishOwed

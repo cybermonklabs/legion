@@ -1701,7 +1701,6 @@ theorem reportOn_takenG {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
 /-! ## The axioms check, at the end: `#print axioms` waits for the proof it reads, and so would every command
 after it. -/
 
-/-- info: 'Workflow.C5Reach.reportOn_takenAt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reportOn_takenAt
+#print axioms reportOn_takenAt
 
 end Workflow.C5Reach

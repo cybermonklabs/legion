@@ -1,5 +1,6 @@
 import Cores.Workflow.LegacyWaits
 import Cores.Workflow.StartAgentRelease
+set_option maxErrors 100000
 
 /-!
 # A fact's close leaves no held start whose agent is free (INFRA-6532's held release)
@@ -42,10 +43,10 @@ afresh, so the hand-on reads a loaded state. `WaitersRunNothing`: the running ag
 for nothing (`load.go:101-109`, `pods.go:377-390`), so no task that waits for its agent occupies one.
 `HeldStartsOwned`: every held start the state keeps is the core's own (`episode ≠ 0`), so it records the agents its
 step gives (`WantsWait`); the loader reads the core's own start obligations, each with the episode that opened it
-(`settle_inputs.go:105-160`). Two of one task, neither stale, therefore record one agent, so the later never starts
-while the earlier stands (`waitAgentOf_twin`, `not_ready_of_twin`): the hand-on needs no contract that the tasks
-differ (INFRA-6532, Review10082Lean's ruling of 2026-12-19; `Progress.HeldBridge.loadContract_of_inv` discharges both
-contracts from guarantee 1's invariant, which admits two held starts of one task).
+(`settle_inputs.go:105-160`). `Progress.HeldBridge.loadContract_of_inv` derives `WaitersRunNothing` and
+`HeldStartsOwned` from the progress invariant; it takes the member's agent and owed-start checks from the loader.
+Two holds at the same place of an ungrouped task are still allowed: the later one waits behind the earlier one
+(`waitAgentOf_twin`, `not_ready_of_twin`).
 -/
 
 namespace Workflow.HeldRelease
@@ -100,8 +101,40 @@ def WaitersRunNothing (s : State) : Prop :=
 
 instance (s : State) : Decidable (WaitersRunNothing s) := by unfold WaitersRunNothing; infer_instance
 
+/-- At a joined member's place, the loader reads the logical agent of the same plan step for both the occupant and
+the task's line. The running steps read the member's own row (`pods/pods.go:460-475`, `record_running.go:168-176`);
+the line reads that generation's plan (`record/plan.go:1157-1171`, `workflowcore/line.go:193-200`). The loader maps
+the occupant by its own place (`workflowcore/load.go`, `occupantPlace`), not by the group's head. -/
+def MemberAgentsMatch (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList,
+    memberStanding t o.place = true → o.agent = (stepAt t o.place).1.agent
+
+instance (s : State) : Decidable (MemberAgentsMatch s) := by unfold MemberAgentsMatch; infer_instance
+
+/-- Opening a member wait withdraws its exact owed start; starting a member ends its wait before owing the step.
+`group.go:208-215,228-242,261-270` makes these changes, while `group.go:288-294,353-361` skips held or owed members
+on a hand-off. Direct entry withdraws the wait (`step.go:464-470,483,501`); re-owing a late report cannot coexist
+with a valid held start (`step.go:165-173,1084-1095`). The engine carries these transitions (`carry.go:135-139,446-462`),
+and the loader reads only open obligations (`owed.go:44-56`, `settle_inputs.go:158-173,228-240`); `record.CarryPlan`
+does not carry the member wait into the next generation. `TestALoadRefusesAMemberWhoseStartIsOwedAndHeld` checks this
+at the load. -/
+def MemberWaitsUnowed (s : State) : Prop :=
+  ∀ w ∈ s.agentWaiters, invalidAgentWait s w = "" →
+    ∀ t ∈ (taskWithId s w.task).toList, memberStanding t w.place = true →
+      ∀ o ∈ s.owed, o.task = w.task → o.place = w.place → o.role ≠ w.role
+
+instance (s : State) : Decidable (MemberWaitsUnowed s) := by unfold MemberWaitsUnowed; infer_instance
+
+/-- One row per task and place: the running-step query sorts task ids by byte order and places by number
+(`pods.go:460-477`), and `plan_steps` has a primary key with task and position. `put` needs that order to
+replace the same occupant `startIdentity` reads. -/
+def OrderedOccupants (s : State) : Prop := s.runningAgents.Pairwise OccBefore
+
+instance (s : State) : Decidable (OrderedOccupants s) := by unfold OrderedOccupants; infer_instance
+
 /-- The loader's contracts the hand-on reads. -/
-def LoadContract (s : State) : Prop := WaitersRunNothing s ∧ HeldStartsOwned s
+def LoadContract (s : State) : Prop :=
+  WaitersRunNothing s ∧ HeldStartsOwned s ∧ MemberAgentsMatch s ∧ MemberWaitsUnowed s ∧ OrderedOccupants s
 
 instance (s : State) : Decidable (LoadContract s) := by unfold LoadContract; infer_instance
 
@@ -198,8 +231,56 @@ theorem waitAgentOf_congr {s s' : State} {x : String} {w : AgentWaiter}
     have hid : t.id = w.task := taskWithId_id hw
     simp only
     unfold startIdentity
-    rw [hk, hR.find? (p := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "") (fun y hy => by
-      simp [hy, hid, Ne.symm hne])]
+    rw [hk, hR.find? (p := fun o => o.task == t.id && o.place == (waitView t w.place).«at» &&
+      o.claimAgent != "") (fun y hy => by simp [hy, hid, Ne.symm hne])]
+
+/-- Replacing the member's own sorted slot keeps both the logical agent and any claim agent it named. An empty
+claim name was not a blocker. -/
+private theorem startedAgents_keepMatch (s : State) (t : Task) (step : LineStep) (claim : String)
+    (hord : OrderedOccupants s)
+    (hal : ∀ o ∈ s.runningAgents, o.task = t.id → o.place = t.«at» → o.agent = step.agent)
+    {o : AgentOccupant} (ho : o ∈ s.runningAgents) (hc : o.childrenHeld = false) {a : AgentIdentity}
+    (hm : SameAgent a ⟨o.agent, o.claimAgent⟩) :
+    ∃ v ∈ startedAgents s t step claim, v.task = o.task ∧ v.childrenHeld = false ∧ SameAgent a ⟨v.agent, v.claimAgent⟩ := by
+  unfold startedAgents
+  split
+  · rename_i hstart
+    let id := startIdentity s t step claim
+    let v : AgentOccupant := { task := t.id, place := t.«at», agent := id.planned, claimAgent := id.claim,
+      childrenHeld := false }
+    by_cases he : o.task = t.id ∧ o.place = t.«at»
+    · refine ⟨v, mem_put_self _ _ _, he.1.symm, rfl, ?_⟩
+      rcases hm with ⟨hName, hEq⟩ | ⟨hName, hEq⟩
+      · exact Or.inl ⟨hName, hEq.trans ((hal o ho he.1 he.2).trans (startIdentity_planned s t step claim).symm)⟩
+      · have hclaim : o.claimAgent ≠ "" := hEq ▸ hName
+        have hFound := find?_unique hord ho
+          (p := fun x => x.task == t.id && x.place == t.«at» && x.claimAgent != "")
+          (by simp [he.1, he.2, hclaim])
+          (fun x hx => by
+            simp only [Bool.and_eq_true, beq_iff_eq] at hx
+            exact ⟨hx.1.1.trans he.1.symm, hx.1.2.trans he.2.symm⟩)
+        have heq : id.claim = o.claimAgent := by
+          unfold id startIdentity
+          simp [hstart.1, hFound]
+        exact Or.inr ⟨hName, hEq.trans heq.symm⟩
+    · exact ⟨o, mem_put_of_ne (v := v) ho he, rfl, hc, hm⟩
+  · exact ⟨o, ho, rfl, hc, hm⟩
+
+private theorem runsUnder_member_mono {s s' : State} {t : Task} {step : LineStep} {claim except : String}
+    {a : AgentIdentity} (hk : s'.runningAgentsKnown = s.runningAgentsKnown)
+    (ht : s'.tasks = s.tasks) (ha : s'.ownArchitect = s.ownArchitect)
+    (hR : s'.runningAgents = startedAgents s t step claim) (hord : OrderedOccupants s)
+    (hal : ∀ o ∈ s.runningAgents, o.task = t.id → o.place = t.«at» → o.agent = step.agent)
+    (h : RunsUnder s except a) : RunsUnder s' except a := by
+  unfold RunsUnder at h ⊢
+  rw [hk]
+  by_cases hkn : s.runningAgentsKnown = true
+  · rw [if_pos hkn] at h ⊢
+    obtain ⟨o, ho, hne, hc, hm⟩ := h
+    obtain ⟨v, hv, hvt, hvc, hvm⟩ := startedAgents_keepMatch s t step claim hord hal ho hc hm
+    exact ⟨v, by rw [hR]; exact hv, hvt ▸ hne, hvc, hvm⟩
+  · rw [if_neg hkn] at h ⊢
+    simpa only [ht, claimOf_frame ha] using h
 
 /-- A start adds a running step and frees none: every task another task runs under before it still runs under it. -/
 theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {ti : Nat} {X : Task}
@@ -547,7 +628,7 @@ holds while no earlier held start of the generation waits for it. -/
 theorem agent_available_none_ready (s : State) («at» : Core.Time) (hl : s.lingers = false) (hC : LoadContract s) :
     ∀ j, ¬ StartReady (step s (NewAgentAvailable «at» s.generation)).1 j := by
   have hp := (agent_available s (NewAgentAvailable «at» s.generation) rfl rfl).2 hl
-  obtain ⟨hW, hO⟩ := hC
+  obtain ⟨hW, hO, _⟩ := hC
   refine pass_none_ready _ 0 _ _ hp (by omega) (fun k hk => absurd hk (Nat.not_lt_zero k)) ?_ hW
   exact fun w hw => hO w (List.filter_sublist.subset hw)
 
@@ -642,27 +723,129 @@ theorem fixed_starts_a :
 theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uStart]).1 j :=
   close_releases_held before 300 startU [uStart] (by decide +kernel) (by decide +kernel)
 
+namespace GroupOccupantReplaced
+
+def earlier : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place := 1, role := Implementer, claim := "ia", agent := "x", claimAgent := "ia",
+    episode := 1, start := startOf "a" "ia" }
+
+def later : AgentWaiter :=
+  { C5Witness.checkerWait "y" with task := "b", start := { (C5Witness.checkerWait "y").start with task := "b" } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 5, runningAgentsKnown := true,
+    tasks := [{ xTask "a" "ia" TaskRunning 1 with wait := WaitAgent },
+      { (default : Task) with id := "b", line := C5Witness.turnLineY, «at» := 2, state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 3, agent := "x", claimAgent := "c", childrenHeld := false }],
+    agentWaiters := [earlier, later] }
+
+theorem witness :
+    before.lingers = false ∧ WaitersRunNothing before ∧ HeldStartsOwned before ∧ ¬ LoadContract before ∧
+    ¬ StartReady before 0 ∧ StartReady before 1 ∧
+    ((step before (NewAgentAvailable 200 3)).1.agentWaiters.map (·.episode)) = [1] ∧
+    StartReady (step before (NewAgentAvailable 200 3)).1 0 := by
+  decide +kernel
+
+def solo : State :=
+  { before with
+    tasks := [before.tasks.getD 0 default,
+      { (default : Task) with id := "b", line := [(C5Witness.turnLineY.getD 2 default)], «at» := 1,
+        state := TaskRunning, wait := WaitAgent }],
+    runningAgents := [],
+    agentWaiters := [earlier, { later with place := 1, start := { later.start with place := 1 } }] }
+
+theorem control :
+    LoadContract solo ∧ grouped (solo.tasks.getD 1 default) = false ∧
+    (step solo (NewAgentAvailable 200 3)).1.agentWaiters.length = 0 := by
+  decide +kernel
+
+end GroupOccupantReplaced
+
+#print axioms GroupOccupantReplaced.witness
+#print axioms GroupOccupantReplaced.control
+
+namespace UnsortedMemberOccupants
+
+open GroupOccupantReplaced
+
+def front : AgentOccupant :=
+  { task := "b", place := 3, agent := "y", claimAgent := "c", childrenHeld := false }
+
+def steady : State :=
+  { before with
+    tasks := [{ xTask "a" "x" TaskRunning 1 with wait := WaitAgent }, before.tasks.getD 1 default],
+    agentWaiters := [{ earlier with claim := "x", claimAgent := "x", start := startOf "a" "x" }, later],
+    runningAgents := [front] }
+
+def unsorted : State :=
+  { steady with runningAgents := [front,
+    { task := "ab", place := 1, agent := "other", claimAgent := "other", childrenHeld := false },
+    { front with claimAgent := "x" }] }
+
+theorem witness :
+    LoadContract unsorted ∧ unsorted.lingers = false ∧ ¬ StartReady unsorted 0 ∧ StartReady unsorted 1 ∧
+    (step unsorted (NewAgentAvailable 200 3)).1.agentWaiters.map (·.episode) = [1] ∧
+    StartReady (step unsorted (NewAgentAvailable 200 3)).1 0 := by
+  decide +kernel
+
+theorem control :
+    LoadContract steady ∧ (step steady (NewAgentAvailable 200 3)).1.agentWaiters.isEmpty = true := by
+  decide +kernel
+
+end UnsortedMemberOccupants
+
+#print axioms UnsortedMemberOccupants.witness
+#print axioms UnsortedMemberOccupants.control
+
+namespace MemberOwedAndWaiting
+
+def member (role claim : String) (together : Bool) : LineStep :=
+  { (default : LineStep) with phase := StepPhase, role, claim, together }
+
+def wait (role claim : String) (place episode : Int64) : AgentWaiter :=
+  { (default : AgentWaiter) with
+    generation := 3, task := "a", place, role, claim, claimAgent := claim, episode,
+    start := { (default : Owe) with task := "a", place, role, claim, phase := StepPhase } }
+
+def before : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 3, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with
+      id := "a", «at» := 1, state := TaskRunning, line := [member "first" "x" false, member "second" "y" true] }],
+    agentWaiters := [wait "first" "x" 1 1, wait "second" "y" 2 2],
+    owed := [{ (default : Owed) with task := "a", place := 2, role := "second", claim := "x", effect := 3, entry := 1 }] }
+
+theorem witness :
+    WaitersRunNothing before ∧ HeldStartsOwned before ∧ MemberAgentsMatch before ∧ ¬ LoadContract before ∧
+    before.lingers = false ∧ ¬ StartReady before 0 ∧ StartReady before 1 ∧
+    (step before (NewAgentAvailable 200 3)).1.agentWaiters.map (·.episode) = [1] ∧
+    StartReady (step before (NewAgentAvailable 200 3)).1 0 := by
+  decide +kernel
+
+def startAlone : State := { before with owed := [] }
+
+theorem control :
+    LoadContract startAlone ∧ (step startAlone (NewAgentAvailable 200 3)).1.agentWaiters.isEmpty = true := by
+  decide +kernel
+
+end MemberOwedAndWaiting
+
+#print axioms MemberOwedAndWaiting.witness
+#print axioms MemberOwedAndWaiting.control
+
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.HeldRelease.agent_available_none_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms agent_available_none_ready
-/-- info: 'Workflow.HeldRelease.close_releases_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_releases_held
-/-- info: 'Workflow.HeldRelease.close_starts_earliest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_starts_earliest
-/-- info: 'Workflow.HeldRelease.fixed_starts_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixed_starts_a
-/-- info: 'Workflow.HeldRelease.fixed_releases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fixed_releases
-/-- info: 'Workflow.HeldRelease.waitAgentOf_twin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAgentOf_twin
-/-- info: 'Workflow.HeldRelease.not_ready_of_twin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms not_ready_of_twin
-/-- info: 'Workflow.HeldRelease.notReady_before' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms notReady_before
-/-- info: 'Workflow.HeldRelease.contract_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms contract_after
-/-- info: 'Workflow.HeldRelease.pass_none_ready' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms pass_none_ready
+#print axioms agent_available_none_ready
+#print axioms close_releases_held
+#print axioms close_starts_earliest
+#print axioms fixed_starts_a
+#print axioms fixed_releases
+#print axioms waitAgentOf_twin
+#print axioms not_ready_of_twin
+#print axioms notReady_before
+#print axioms contract_after
+#print axioms pass_none_ready
 
 end Workflow.HeldRelease

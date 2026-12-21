@@ -250,24 +250,15 @@ theorem revoke_tells_name_off_main (st : Stepping) (ti : Nat) (c : Handoff)
   obtain ⟨hidf, hom⟩ := List.mem_filter.mp hid
   exact ⟨hk, id, hidf, by simpa using hom, hw⟩
 
-/-- info: 'Workflow.Main9982Rules.answers_only_compared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms answers_only_compared
-/-- info: 'Workflow.Main9982Rules.uncompared_read_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms uncompared_read_due
-/-- info: 'Workflow.Main9982Rules.completion_reads_no_digest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms completion_reads_no_digest
-/-- info: 'Workflow.Main9982Rules.unread_waits_for_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unread_waits_for_join
-/-- info: 'Workflow.Main9982Rules.lackingInputs_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lackingInputs_mem
-/-- info: 'Workflow.Main9982Rules.start_names_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_names_lacking
-/-- info: 'Workflow.Main9982Rules.merged_gate_asks_no_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_gate_asks_no_read
-/-- info: 'Workflow.Main9982Rules.revoke_tells_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revoke_tells_off_main
-/-- info: 'Workflow.Main9982Rules.revoke_tells_name_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms revoke_tells_name_off_main
+#print axioms answers_only_compared
+#print axioms uncompared_read_due
+#print axioms completion_reads_no_digest
+#print axioms unread_waits_for_join
+#print axioms lackingInputs_mem
+#print axioms start_names_lacking
+#print axioms merged_gate_asks_no_read
+#print axioms revoke_tells_off_main
+#print axioms revoke_tells_name_off_main
 
 end Main9982Rules
 

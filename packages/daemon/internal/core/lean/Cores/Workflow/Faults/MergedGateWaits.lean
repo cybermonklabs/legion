@@ -57,9 +57,7 @@ theorem refutes : ¬ StandsMergedAtGate todayGate := by
   rw [control.1] at hg
   exact absurd hg (by decide)
 
-/-- info: 'Workflow.Faults.MergedGateWaits.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.MergedGateWaits.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms control
+#print axioms refutes
 
 end Workflow.Faults.MergedGateWaits

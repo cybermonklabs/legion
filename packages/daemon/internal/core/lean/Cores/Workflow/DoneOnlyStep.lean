@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneOnlyWalk
+set_option maxErrors 100000
 
 /-!
 # Over every step: a task is made done only through the settle of the attestations
@@ -119,6 +120,218 @@ theorem NoNew.reached {s : State} {x : Stepping} (h : NoNew s x) : Reached s x :
 
 end DoneOnly
 
+namespace DoneOnly
+
+private theorem reachG_attests {s : State} {t : Core.Time} {r : Report} {g : GroupTake} {x : Stepping}
+    (h : C5Reach.ReachG s t r (some g) x) : x.s.attests = s.attests := by
+  induction h with
+  | pre hp => exact hp.pre.kept.2.1
+  | moveOn c n w hp =>
+    rw [moveOn_group _ _ _ _ _ hp.group]
+    exact hp.pre.kept.2.1
+  | returnWork c reason n w hp =>
+    rw [returnWork_group _ _ _ _ _ _ _ hp.group]
+    exact hp.pre.kept.2.1
+  | @settleRound z row before at_ c n w hp =>
+    let T := z.s.tasks.getD (Case.index s r) default
+    have hR := (rejectedAttestation_shape z T row).1.2
+    have hA := (approveAttestation_shape z T row).1.2
+    have hrg := C5Reach.rejectedAttestation_group z T row
+    have hag := C5Reach.approveAttestation_group z T row
+    unfold settleRound stuckRound
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first
+      | (rw [returnWork_group _ _ _ _ _ _ _ (hrg.trans hp.group), hR]; exact hp.pre.kept.2.1)
+      | (rw [moveOn_group _ _ _ _ _ (hag.trans hp.group), hA]; exact hp.pre.kept.2.1)
+      | (simp only [openRound, tellRejection, tellReviewerOnce, tellStuckMergeState, hR, hA, emit, Id.run,
+          pure, bind]; repeat' split; all_goals exact hp.pre.kept.2.1)
+  | plain f _ _ ih => exact ih
+  | ite _ _ iha ihb => split <;> assumption
+
+/-- A member's report changes neither its plan nor its tasks, except for the join fields of the task it reads. -/
+theorem reportOn_member_frame (s : State) (t : Core.Time) (r : Report) (g : GroupTake) :
+    let out := reportOn { s, effects := [], «at» := t, group := some g } r
+    C5Reach.JoinFrame s.tasks out.s.tasks ∧ out.s.attests = s.attests := by
+  dsimp only
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  · rw [reportOn_invalidReturnTo_fin h]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨code, w, hw⟩ := servesNoRun_shape_on (s := s) (t := t) (g := some g)
+      (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [reportOn_noRun_fin h, hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨w, hw⟩ := reportOn_stale_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨w, hw⟩ := reportOn_author_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨w, hw⟩ := reportOn_superseded_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨w, hw⟩ := reportOn_behind_fin (t := t) (g := some g) h
+    rw [hw]
+    split
+    · split <;> exact ⟨rfl, rfl⟩
+    · exact ⟨rfl, rfl⟩
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace_fin (t := t) (g := some g) h
+    rw [hw]
+    exact ⟨rfl, rfl⟩
+  · rcases reportOn_later_fin (t := t) (g := some g) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩ <;>
+      rw [hw] <;> exact ⟨rfl, rfl⟩
+  · obtain ⟨x, hR, hx⟩ := C5Reach.reportOn_takenG (t := t) g h
+    rw [hx]
+    exact ⟨hR.tasks ⟨g, rfl, Or.inl rfl⟩, reachG_attests hR⟩
+
+/-- The task with its join and group records erased. -/
+def withoutMemberWrite (t : Task) : Task :=
+  { C5Reach.strip t with groupTaken := [], groupReturnTo := 0 }
+
+private theorem withoutMemberWrite_after (t : Task) (g : GroupTake) (first : Int64) :
+    withoutMemberWrite (memberTaskAfter t g first) = { withoutMemberWrite t with «at» := first } := by
+  unfold memberTaskAfter
+  dsimp only
+  split
+  · split
+    · split <;> rfl
+    · rfl
+  · rfl
+
+/-- Restoring the place in a member's view leaves every task unchanged except for its join and group records. -/
+theorem memberReport_afterTake (s : State) (t : Core.Time) (r : Report) (ti : Nat) (m : Int64) :
+    let out := reportOn (memberStart s t ti m) r
+    let back := afterTake out ti (s.tasks.getD ti default).«at»
+    back.s.tasks.map withoutMemberWrite = s.tasks.map withoutMemberWrite ∧ back.s.attests = s.attests := by
+  let X := reportOn (memberStart s t ti m) r
+  have hf : C5Reach.JoinFrame (memberStart s t ti m).s.tasks X.s.tasks ∧ X.s.attests = s.attests :=
+    reportOn_member_frame (memberStart s t ti m).s t r { place := m }
+  refine ⟨?_, hf.2⟩
+  change (afterTake X ti (s.tasks.getD ti default).«at»).s.tasks.map withoutMemberWrite = _
+  have hmap : X.s.tasks.map withoutMemberWrite =
+      (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)).map withoutMemberWrite := by
+    have h := congrArg (List.map fun u : Task => { u with groupTaken := [], groupReturnTo := 0 }) hf.1
+    simpa only [List.map_map, Function.comp_def, withoutMemberWrite] using h
+  rw [afterTake_tasks]
+  simp only [putTask, List.map_set, hmap, List.set_set]
+  by_cases hti : ti < s.tasks.length
+  · have hget : (putTask s.tasks ti (memberView (s.tasks.getD ti default) m)).getD ti default =
+        memberView (s.tasks.getD ti default) m := by
+      rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self hti, Option.getD_some]
+    have hval : withoutMemberWrite (X.s.tasks.getD ti default) =
+        withoutMemberWrite (memberView (s.tasks.getD ti default) m) := by
+      have h := congrArg (fun u : Task => { u with groupTaken := [], groupReturnTo := 0 }) (hf.1.getD ti)
+      rw [show (memberStart s t ti m).s.tasks = putTask s.tasks ti (memberView (s.tasks.getD ti default) m)
+        from rfl, hget] at h
+      exact h
+    rw [withoutMemberWrite_after, hval]
+    change (s.tasks.map withoutMemberWrite).set ti (withoutMemberWrite (s.tasks.getD ti default)) =
+      s.tasks.map withoutMemberWrite
+    rw [← List.map_set, C5Frames.set_getD_self]
+  · exact List.set_eq_of_length_le (by simpa only [List.length_map] using Nat.le_of_not_gt hti)
+
+theorem withoutMemberWrite_getD {a b : List Task} (h : a.map withoutMemberWrite = b.map withoutMemberWrite)
+    (i : Nat) : withoutMemberWrite (a.getD i default) = withoutMemberWrite (b.getD i default) := by
+  have h' := congrArg (fun l => l[i]?) h
+  simp only [List.getElem?_map] at h'
+  rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD]
+  cases ha : a[i]? <;> cases hb : b[i]? <;> simp_all
+
+theorem startWaitingMembers_same (x : Stepping) (ti : Nat)
+    (hg : grouped (x.s.tasks.getD ti default) = true) :
+    (startWaitingMembers x ti).s.tasks = x.s.tasks ∧ (startWaitingMembers x ti).s.attests = x.s.attests := by
+  refine startWaitingMembers_inv (fun y => y.s.tasks = x.s.tasks ∧ y.s.attests = x.s.attests)
+    ⟨rfl, rfl⟩ fun y i hy _ _ hp _ => ?_
+  have hm : (stepAt (y.s.tasks.getD ti default) (y.s.agentWaiters.getD i default).place).1.phase ≠ Merging := by
+    rw [hy.1]
+    exact (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold startMemberWait
+  dsimp only
+  rw [Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_attests]
+  exact hy
+
+theorem endGroupRuns_attests (x : Stepping) (T : Task) (reports : List MemberReport) (carried : MemberReport)
+    (target : Int64) : (endGroupRuns x T reports carried target).1.s.attests = x.s.attests := by
+  have h : ∀ (l : List MemberReport) (acc : Stepping × Notice × StepRecord),
+      (endGroupRunsLoop T carried target l acc).1.s.attests = acc.1.s.attests := by
+    intro l
+    induction l with
+    | nil => exact fun _ => rfl
+    | cons m ms ih =>
+      rintro ⟨y, n, w⟩
+      simp only [endGroupRunsLoop]
+      split <;> rw [ih] <;> simp only [emit_attests] <;> split <;>
+        first | rfl | exact tellEnded_attests _ _
+  exact h reports (x, default, default)
+
+theorem rerunMembers_same (x : Stepping) (ti : Nat) (stale : List MemberReport) (head : String)
+    (hg : grouped (x.s.tasks.getD ti default) = true) :
+    let T := x.s.tasks.getD ti default
+    let out := rerunMembers x ti ((groupOf T).map (readMember x T)) stale head
+    out.s.tasks.map withoutMemberWrite = x.s.tasks.map withoutMemberWrite ∧ out.s.attests = x.s.attests := by
+  let T := x.s.tasks.getD ti default
+  have hent : ∀ (rs : List (MemberReport × String)) (y : Stepping), (y.s.tasks.getD ti default).line = T.line →
+      (∀ z ∈ rs, z.1.place ∈ groupOf T) →
+      (rerunEach y ti rs).s.tasks = y.s.tasks ∧ (rerunEach y ti rs).s.attests = y.s.attests := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ _ _ => ⟨rfl, rfl⟩
+    | cons z rs ih =>
+      obtain ⟨m, reason⟩ := z
+      intro y hl hm
+      have hsp : isStepPlace (y.s.tasks.getD ti default) m.place = true := by
+        rw [isStepPlace, Rows.stepAt_congr hl]
+        exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) (hm _ List.mem_cons_self)
+      have ht := Rows.enterMember_tasks y (y.s.tasks.getD ti default) m.place false default reason default false
+        default hsp
+      obtain ⟨hts, hta⟩ := ih _ (by rw [ht]; exact hl) (fun z hz => hm z (List.mem_cons_of_mem _ hz))
+      exact ⟨hts.trans ht, hta.trans (enterMember_attests _ _ _ _ _ _ _ _ _)⟩
+  have hend : ∀ (rs : List OpenRun) (y : Stepping), (rs.foldl endRunStopped y).s.attests = y.s.attests := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ => rfl
+    | cons r rs ih =>
+      intro y
+      rw [List.foldl_cons, ih]
+      unfold endRunStopped
+      rw [emit_attests]
+      split
+      · exact mootOwed_attests _ _ _
+      · rfl
+  have key : ∀ (rs : List (MemberReport × String)) (clears : Bool),
+      (∀ z ∈ rs, z.1.place ∈ groupOf T) →
+      let y := endRerunRuns { x with s.tasks := putTask x.s.tasks ti (rerunTask T rs clears) } T.id rs
+      (rerunEach y ti rs).s.tasks.map withoutMemberWrite = x.s.tasks.map withoutMemberWrite ∧
+        (rerunEach y ti rs).s.attests = x.s.attests := by
+    intro rs clears hr y
+    have hy := endRerunRuns_tasks { x with s.tasks := putTask x.s.tasks ti (rerunTask T rs clears) } T.id rs
+    have hl : (y.s.tasks.getD ti default).line = T.line := by
+      rw [show y.s.tasks = putTask x.s.tasks ti (rerunTask T rs clears) from hy]
+      by_cases hi : ti < x.s.tasks.length
+      · rw [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+        rfl
+      · rw [putTask, List.set_eq_of_length_le (Nat.le_of_not_gt hi)]
+    obtain ⟨ht, ha⟩ := hent rs y hl hr
+    refine ⟨?_, ha.trans ?_⟩
+    · rw [ht, show y.s.tasks = putTask x.s.tasks ti (rerunTask T rs clears) from hy]
+      simp only [putTask, List.map_set, show withoutMemberWrite (rerunTask T rs clears) = withoutMemberWrite T from rfl]
+      rw [← List.map_set, C5Frames.set_getD_self]
+    · exact hend _ _
+  unfold rerunMembers
+  dsimp only
+  refine key _ _ fun z hz => ?_
+  obtain ⟨p, hp, he⟩ := List.mem_map.1 (rerunsOf_mem hz)
+  rw [← he, readMember_place]
+  exact hp
+
+end DoneOnly
+
 /-- A group's hand-off to its members (`handMembers`), each at a step place of the task at `ti`: each member's entry
 keeps the walk (`KeepsDone.enterMember`, no member is a merge) and writes no task (`Rows.enterMember_tasks`). -/
 theorem KeepsDone.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
@@ -146,6 +359,196 @@ theorem KeepsDone.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : Keeps
   unfold Workflow.handGroup
   dsimp only
   exact KeepsDone.mk (key _ _) rfl rfl rfl
+
+theorem KeepsDone.startMemberWait {a x : Stepping} {ti i : Nat} (h : KeepsDone a x)
+    (hm : memberStanding (x.s.tasks.getD ti default) (x.s.agentWaiters.getD i default).place = true) :
+    KeepsDone a (startMemberWait x ti i) := by
+  obtain ⟨-, -, hg, hp⟩ := memberStanding_parts hm
+  have hph := (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold Workflow.startMemberWait
+  exact KeepsDone.enterReady_step (KeepsDone.mk (KeepsDone.removeAgentWait (KeepsDone.emit h)) rfl rfl rfl) hph
+
+private theorem KeepsDone.startWaitingMembers {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
+    (hg : grouped (x.s.tasks.getD ti default) = true) : KeepsDone a (startWaitingMembers x ti) := by
+  refine (startWaitingMembers_inv (fun y => KeepsDone a y ∧ y.s.tasks = x.s.tasks) ⟨h, rfl⟩ ?_).1
+  intro y i hy _ _ hp _
+  have hph : (stepAt (y.s.tasks.getD ti default) (y.s.agentWaiters.getD i default).place).1.phase ≠ Merging := by
+    rw [hy.2]
+    exact (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold Workflow.startMemberWait
+  refine ⟨KeepsDone.enterReady_step (KeepsDone.mk (KeepsDone.removeAgentWait (KeepsDone.emit hy.1)) rfl rfl rfl) hph, ?_⟩
+  dsimp only
+  rw [Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hph]
+  exact hy.2
+
+private theorem KeepsDone.enterGroupAgain {a x : Stepping} {ti : Nat} {p : Int64} (h : KeepsDone a x)
+    (hti : ti < x.s.tasks.length) : KeepsDone a (enterGroupAgain x ti p) := by
+  unfold Workflow.enterGroupAgain
+  exact KeepsDone.enter
+    (KeepsDone.put (KeepsDone.mootOwed h) rfl rfl rfl (TaskOK.congr (h.task ti) rfl rfl rfl)) (h.fresh_at hti)
+
+private theorem KeepsDone.enterRerun {a x : Stepping} {ti : Nat} {p : Int64} {reason : String}
+    (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
+    KeepsDone a (enterMember x (x.s.tasks.getD ti default) p false default reason default false default) := by
+  by_cases hm : (stepAt (x.s.tasks.getD ti default) p).1.phase = Merging
+  · rw [Rows.EnterExact.enterMember_cases]
+    split
+    · exact KeepsDone.tellEnded (KeepsDone.mk h rfl rfl rfl)
+    · split
+      · unfold Rows.EnterExact.memberBusyBlock
+        dsimp only
+        exact KeepsDone.tellEnded (KeepsDone.waitMember (KeepsDone.mootOwed
+          (by
+            obtain ⟨rs, e⟩ := Rows.EnterExact.rowsIf_eq x (memberView (x.s.tasks.getD ti default) p)
+              (stepAt (x.s.tasks.getD ti default) p).1
+            rw [e]
+            exact KeepsDone.mk h rfl rfl rfl)))
+      · exact KeepsDone.enterReady h (h.fresh_at hti)
+  · exact KeepsDone.enterMember h hm
+
+private theorem KeepsDone.rerunMembers {a x : Stepping} {ti : Nat} {reports stale : List MemberReport} {head : String}
+    (h : KeepsDone a x) (hti : ti < x.s.tasks.length) : KeepsDone a (rerunMembers x ti reports stale head) := by
+  have hstop : ∀ (rs : List OpenRun) (z : Stepping), KeepsDone a z → KeepsDone a (rs.foldl endRunStopped z) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons r rs ih =>
+      intro z hz
+      apply ih
+      unfold endRunStopped
+      exact KeepsDone.emit (kd_ite (KeepsDone.mootOwed hz) hz)
+  have hrerun : ∀ (ms : List (MemberReport × String)) (z : Stepping),
+      KeepsDone a z → KeepsDone a (rerunEach z ti ms) := by
+    intro ms
+    induction ms with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih =>
+      obtain ⟨m, reason⟩ := m
+      intro z hz
+      exact ih _ (KeepsDone.enterRerun hz (by rw [hz.2.2.2.1, ← h.2.2.2.1]; exact hti))
+  unfold Workflow.rerunMembers endRerunRuns
+  exact hrerun _ _ (KeepsDone.mk
+    (hstop _ _ (KeepsDone.put h rfl rfl rfl (h.task ti))) rfl rfl rfl)
+
+private theorem KeepsDone.endGroupRuns {a x : Stepping} {T : Task} {reports : List MemberReport}
+    {carried : MemberReport} {target : Int64} (h : KeepsDone a x) :
+    KeepsDone a (endGroupRuns x T reports carried target).1 := by
+  have hk : ∀ (rs : List MemberReport) (acc : Stepping × Notice × StepRecord), KeepsDone a acc.1 →
+      KeepsDone a (endGroupRunsLoop T carried target rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons m ms ih =>
+      rintro ⟨x, n, w⟩ hx
+      simp only [endGroupRunsLoop]
+      have ht : ∀ ended, KeepsDone a (if ms.isEmpty then x else tellEnded x ended) :=
+        fun _ => kd_ite hx (KeepsDone.tellEnded hx)
+      split
+      · exact ih _ (ht _)
+      · exact ih _ (KeepsDone.emit (ht _))
+  exact hk _ _ h
+
+private theorem KeepsDone.returnGroupAttested {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsDone a x) : KeepsDone a (returnGroupAttested x ti reports).2 := by
+  have hhold : ∀ (rs : List MemberReport) (acc : Stepping × Bool × List GroupFailure), KeepsDone a acc.1 →
+      KeepsDone a (holdMembersAttested ti rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih =>
+      rintro ⟨z, held, fs⟩ hz
+      simp only [holdMembersAttested]
+      split
+      · apply ih
+        unfold holdAttestedAt
+        simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind]
+        split
+        · exact hz
+        · split
+          · exact hz
+          · exact kd_forIn (KeepsDone.waitAttestation hz) fun _ _ _ hk => KeepsDone.tellInputHead hk
+      · exact ih _ hz
+  have hret : ∀ (task : String) (c : Handoff) (fs : List GroupFailure) (z : Stepping), KeepsDone a z →
+      KeepsDone a (fs.foldl (fun y f => returnFailedInput y task f c) z) := by
+    intro task c fs
+    induction fs with
+    | nil => exact fun _ hz => hz
+    | cons f fs ih =>
+      intro z hz
+      apply ih
+      rw [returnFailedInput_eq]
+      exact KeepsDone.returnInputStep hz
+  have hend : ∀ (T : Task) (rs : List MemberReport) (z : Stepping), KeepsDone a z → KeepsDone a (endMembersHeld T rs z) := by
+    intro T rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih => exact fun z hz => ih _ (KeepsDone.emit hz)
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · let R := holdMembersAttested ti reports (x, false, [])
+      let task := (x.s.tasks.getD ti default).id
+      let c := carriedReport (carriedOf reports true)
+      have hh : KeepsDone a R.1 := hhold reports (x, false, []) h
+      have hq := hret task c R.2.2 { R.1 with carry := groupReportsOf reports } (KeepsDone.mk hh rfl rfl rfl)
+      exact hend _ _ _ (KeepsDone.put (KeepsDone.mk hq rfl rfl rfl) rfl rfl rfl (hq.task ti))
+
+private theorem KeepsDone.returnGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport} (h : KeepsDone a x)
+    (hti : ti < x.s.tasks.length) : KeepsDone a (returnGroup x ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · exact KeepsDone.returnGroupAttested h
+  · let T := x.s.tasks.getD ti default
+    let carried := failedOwn reports (carriedOf reports true)
+    let target := groupReturnTarget T (returnPlace (memberView T T.«at») 0) reports
+    have he := KeepsDone.endGroupRuns (T := T) (reports := reports) (carried := carried) (target := target) h
+    have hf := endGroupRuns_tasks x T reports carried target
+    apply KeepsDone.mk (KeepsDone.returnWork (KeepsDone.put he rfl rfl rfl (h.task ti)) ?_) rfl rfl rfl
+    simp only [putTask, List.length_set, hf]
+    exact hti
+
+private theorem KeepsDone.passGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport} (h : KeepsDone a x)
+    (hti : ti < x.s.tasks.length) (hrun : (x.s.tasks.getD ti default).state = TaskRunning) :
+    KeepsDone a (passGroup x ti reports) := by
+  unfold Workflow.passGroup
+  dsimp only
+  have he := KeepsDone.endGroupRuns (T := x.s.tasks.getD ti default) (reports := reports)
+    (carried := carriedOf reports false) (target := 0) h
+  have hf := endGroupRuns_tasks x (x.s.tasks.getD ti default) reports (carriedOf reports false) 0
+  apply KeepsDone.mk (KeepsDone.moveOn (KeepsDone.put he rfl rfl rfl (h.task ti)) ?_) rfl rfl rfl
+  intro hd
+  simp only [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self (by rw [hf]; exact hti), Option.getD_some,
+    hrun] at hd
+  exact absurd hd (by decide)
+
+theorem KeepsDone.settleGroup {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDone a (settleGroup x ti) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_run, id_bind, id_pure]
+  split
+  · exact h
+  · rename_i hguard
+    have hr : (x.s.tasks.getD ti default).state = TaskRunning :=
+      Classical.byContradiction fun hn => hguard (by simp [hn])
+    have hg : grouped (x.s.tasks.getD ti default) = true :=
+      Classical.byContradiction fun hn => hguard (by simp [Bool.eq_false_iff.mpr hn])
+    have hti : ti < x.s.tasks.length := by
+      by_cases hi : ti < x.s.tasks.length
+      · exact hi
+      · rw [getD_default_of_le (Nat.le_of_not_gt hi)] at hg
+        exact absurd hg (by decide)
+    repeat' first
+      | exact h
+      | exact KeepsDone.startWaitingMembers h hg
+      | exact KeepsDone.rerunMembers h hti
+      | exact KeepsDone.enterGroupAgain h hti
+      | exact KeepsDone.returnGroup h hti
+      | exact KeepsDone.passGroup h hti hr
+      | split
 
 /-! ## What a step writes before it makes a task done -/
 
@@ -293,50 +696,78 @@ theorem doneOut_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : 
     (h : KeepsDone a X) : DoneOut s (refuseSpent X r code w) :=
   doneOut_refuse ha (KeepsDone.spend h)
 
-theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
-    DoneOut s (report s t r) := by
+private theorem doneOut_reportOn (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
+    DoneOut s (reportOn { s, effects := [], «at» := t } r).out := by
   have ha : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
   have hk : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := ha.toKeeps
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]
+  · rw [reportOn_invalidReturnTo h]
     exact doneOut_refuse ha hk
-  · rw [report_noRun h]
+  · rw [reportOn_noRun h]
     obtain ⟨code, w, h1⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [h1]
     exact doneOut_refuse ha hk
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuseSpent ha hk
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuseSpent ha hk
-  · obtain ⟨w, hw⟩ := report_author (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuse ha hk
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuse ha hk
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuse ha hk
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuse ha (kd_ite (kd_ite (KeepsDone.emit hk) (KeepsDone.owe hk)) hk)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) h
     rw [hw]
     exact doneOut_refuse ha hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases reportOn_later (t := t) (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact doneOut_refuseSpent ha hk
     · rw [hw]
       exact doneOut_refuse ha hk
-  · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
+  · obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := t) h
     have hti : Case.index s r < s.tasks.length :=
       (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1
     rw [hout]
     obtain ⟨a, ha, hk⟩ := reachAt_reached hN hti hR
     exact doneOut_of (ha.keeps (KeepsDone.settleAttestations hk))
+
+theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
+    DoneOut s (report s t r) := by
+  refine report_by_member (DoneOut s) (fun _ => doneOut_reportOn s t r hN) ?_ ?_
+  · intro ti m _ _ _
+    unfold lateMember
+    split
+    · exact doneOut_reportOn s t r hN
+    · exact doneOut_refuse (NoNew.refl hN [] t) (KeepsDone.refl _ hN)
+  · intro ti m _ _ _
+    let X := reportOn (memberStart s t ti m) r
+    let A := afterTake X ti (s.tasks.getD ti default).«at»
+    obtain ⟨hf, hat⟩ := memberReport_afterTake s t r ti m
+    have hsh : A.s.tasks.map shape = s.tasks.map shape := by
+      have h := congrArg (List.map shape) hf
+      simpa only [List.map_map, Function.comp_def, withoutMemberWrite, C5Reach.strip, shape] using h
+    have ha : NoNew s A := ⟨hN, hat, hsh, fun j hd => Or.inl ((congrArg (·.state)
+      (withoutMemberWrite_getD hf j)).symm.trans hd)⟩
+    have hs : ∀ id p, KeepsDone A (settleGroup (forgetMember A id p) ti) := by
+      intro id p
+      have ht : (forgetMember A id p).s.tasks = A.s.tasks := forgetMember_tasks A id p
+      exact KeepsDone.settleGroup (KeepsDone.mk ha.toKeeps ht (by unfold forgetMember; split <;> rfl)
+        (by unfold forgetMember; split <;> rfl))
+    change DoneOut s (afterMemberReport X ti (s.tasks.getD ti default).«at»).out
+    rw [afterMemberReport_eq]
+    split
+    · exact doneOut_keeps ha (KeepsDone.settleAttestations (kd_ite (hs _ _) ha.toKeeps))
+    · exact doneOut_keeps ha (kd_ite (hs _ _) ha.toKeeps)
 
 /-- An own pull request's event moves at most the task it names, from the walk's reference itself (its tasks are the
 input's), so the move is of a task no gate of the walk made done (`DoneBefore`). -/
@@ -352,6 +783,7 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact doneOut_same hN []
     | exact ⟨_, rfl, ha.doneSince⟩
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
+       first | exact KeepsDone.settleGroup ha.toKeeps | skip
        repeat' kd_step
        all_goals first
          | exact fun hd => Or.inl hd
@@ -367,7 +799,8 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact doneOut_same hN []
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
-         repeat' kd_step)
+         repeat' kd_step
+         all_goals assumption)
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), holds it in a wait (`waitAgent`), or, at a
 task in a group, hands it to the members the group has not started (`handGroup`): S2's four answers

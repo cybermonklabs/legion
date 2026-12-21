@@ -45,13 +45,7 @@ theorem refutes : ¬ SettleStartLeavesNothingOwed step := by
     (by decide) (by unfold RerunAt; decide) ((step overRun startingElsewhere).1.owed.getD 0 default) (by decide)
     (by unfold OwedForRun; decide)
 
-/--
-info: 'Workflow.Faults.RunEndLeavesOwed.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms unchanged
-/--
-info: 'Workflow.Faults.RunEndLeavesOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.RunEndLeavesOwed

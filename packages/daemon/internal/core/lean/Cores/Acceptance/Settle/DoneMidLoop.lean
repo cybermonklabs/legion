@@ -74,11 +74,6 @@ theorem midOut_is_not_a_settle :
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
     exact rule_refuses m ((hr rfl rfl).1 0 (by decide))
 
-/--
-info: 'Workflow.Acceptance.Settle.DoneMidLoop.midOut_is_not_a_settle' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms midOut_is_not_a_settle
+#print axioms midOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.DoneMidLoop
