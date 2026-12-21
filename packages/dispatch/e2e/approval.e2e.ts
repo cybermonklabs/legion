@@ -1554,7 +1554,8 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         compactKey ??
         [...element.querySelectorAll("a > span")].find((span) => span.textContent?.trim() === key);
       const mark = element.querySelector(selectors.mark);
-      if (keyElement == null || keyElement.textContent?.trim() !== key || mark === null) return null;
+      if (keyElement == null || keyElement.textContent?.trim() !== key || mark === null)
+        return null;
       // Read the text, not the bigger link hit box that extends beyond its line.
       const keyText = document.createRange();
       keyText.selectNodeContents(keyElement);

@@ -61,7 +61,10 @@ export function inboxRow(page: Page, askId: string): Locator {
 /** Reveals the exact checkbox a reader is about to press, without moving keyboard focus.
  * Compact wide rows hide it from the pointer until hover, focus or an existing selection. */
 export async function revealInboxCheckbox(checkbox: Locator): Promise<Locator> {
-  const hidden = await checkbox.evaluate((input) => getComputedStyle(input).pointerEvents === "none");
+  // Read whether the mounted checkbox can receive the next pointer action without hover.
+  const hidden = await checkbox.evaluate(
+    (input) => getComputedStyle(input).pointerEvents === "none"
+  );
   if (hidden) await checkbox.locator("xpath=ancestor::*[@data-inbox-row][1]").hover();
   return checkbox;
 }
