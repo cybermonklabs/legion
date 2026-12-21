@@ -53,20 +53,18 @@ func TestAnApprovalReplacingARejectionTurnsNoGitHubEvidenceIntoADefect(t *testin
 	}
 }
 
-// C reviews A alone and implements nothing; D needs C and merges, so C's pass moves C to done, not
-// into its merge gate's attestation wait (the core's settle rejoins a waiting attester whose row
-// holds a request beside this attempt's fail evidence by its own rule, a request that failed an
-// input before it reached main, core/workflow/attest.go:1225-1227). C's reviewer completed with its
+// C reviews A alone and implements nothing; D needs C and merges. C's reviewer completed with its
 // verdict pass, while a person's request for changes stood on the row, so the core wrote fail
 // evidence of A at the run's entry and join attempt; the report named no failed task, and the
-// rejection is still kept. The base holds A's passed head: the report alone decides C's step. A
-// maintainer's comment settles the round.
+// rejection is still kept. The base holds A's passed head, and A never went back for that failure.
+// The report alone decides C's step. A maintainer's comment settles the round.
 //
 //   - The row keeps the report's empty list: the evidence is GitHub's, the report a pass, so C
-//     passes on it, joining no new attempt, with no defect.
-//   - The control is a row the release before 20261221115904 wrote: it reads as that release read
-//     it, evidence beside a kept request that may be GitHub's alone, so the engine puts C in its
-//     attestation wait and the core's settle joins it again for a fresh review on main.
+//     passes on it at once, joining no new attempt, with no defect.
+//   - The control is a row the release before 20261221115904 wrote: the engine cannot tell the
+//     evidence's writer, so it records no defect and hands the step to the core, which joins the
+//     task again only where a failed input went back (returnedFailure, LEGION 2026-12-21). A never
+//     went back, so nothing re-attests: its place and attempt stand.
 //
 // The fault it catches is an explicit pass beside a kept rejection retried by the engine as if its
 // report might have failed A.
@@ -86,9 +84,10 @@ func TestAnExplicitPassBesideAKeptRejectionIsNotRetried(t *testing.T) {
 			c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
 			rejoined := c.StepWait == record.StepWaitJoin && c.JoinAttempt == before.JoinAttempt+1
 			if !keeps {
-				if !rejoined {
-					t.Fatalf("with a row the release before wrote, C after the comment = place %+v, wait %q, attempt %d (was %d); want it joined again",
-						c.Place, c.StepWait, c.JoinAttempt, before.JoinAttempt)
+				if rejoined || c.Place != before.Place || len(defectTexts(t, f)) != 0 {
+					t.Fatalf("with a row the release before wrote, C after the comment = place %+v (was %+v), wait %q, attempt %d (was %d), defects %q; "+
+						"want its place and attempt to stand with no defect: no input went back to re-attest",
+						c.Place, before.Place, c.StepWait, c.JoinAttempt, before.JoinAttempt, defectTexts(t, f))
 				}
 				return
 			}

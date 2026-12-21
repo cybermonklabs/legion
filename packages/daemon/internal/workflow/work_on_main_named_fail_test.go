@@ -131,11 +131,12 @@ func aNoteOn(pr record.PullRequest) intake.PullRequestReview {
 //     core/workflow/attest.go:278-280), and the fail of work on main stands, recording one defect of
 //     the issue for A in the core's words, and C goes on.
 //   - Beside a request for changes, the evidence may be GitHub's alone (the core writes it where the
-//     request made the report fail, attest.go:757-794), and the core's settle reads that state as a
-//     rejection that joins C again (attest.go:1225-1227): no defect, and C waits for a new join, its
-//     attempt raised, whose fresh review on main decides. Two arms: the report beside a request at
-//     its own head, and the control of the finding, a report at headOne beside GitHub's request at
-//     headTwo, whose evidence is GitHub's alone.
+//     request made the report fail, attest.go:757-794), so the engine takes it as no fail of the
+//     report: it records no defect and hands the step to the core, which joins the task again only
+//     where a failed input went back for the failure (returnedFailure, LEGION 2026-12-21). A never
+//     went back here, so nothing is re-attested and C's place and attempt stand. Two arms: the report
+//     beside a request at its own head, and the control of the finding, a report at headOne beside
+//     GitHub's request at headTwo, whose evidence is GitHub's alone.
 //   - An explicit fail of the report (its verdict fail) is the report's own fail whatever GitHub
 //     holds: beside a request at another head it records the defect and C goes on, with no fresh
 //     review.
@@ -183,9 +184,10 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 			}
 			if tc.decision != nil && tc.verdict != "fail" {
 				wantDefects(t, f.pool, f.issue.Key)
-				if c.StepWait != record.StepWaitJoin || c.JoinAttempt != before.JoinAttempt+1 {
-					t.Fatalf("beside a request for changes, after the comment C = place %+v, wait %q, attempt %d (was %d); want it joined again "+
-						"for a fresh review on main, as the core's settle reads it", c.Place, c.StepWait, c.JoinAttempt, before.JoinAttempt)
+				if c.Place != before.Place || c.JoinAttempt != before.JoinAttempt {
+					t.Fatalf("beside a request for changes, after the comment C = place %+v (was %+v), attempt %d (was %d); want its place and attempt "+
+						"to stand with no defect: the evidence is GitHub's, and no input went back to re-attest",
+						c.Place, before.Place, c.JoinAttempt, before.JoinAttempt)
 				}
 				return
 			}
