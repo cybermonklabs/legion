@@ -238,6 +238,52 @@ func TestDecideReportsAMalformedBody(t *testing.T) {
 	}
 }
 
+func TestDecideNoulProbability(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		noul  string
+		fault Fault
+		want  float64
+	}{
+		{name: "missing", fault: FaultMalformed},
+		{name: "null", noul: `,"noul":null`, fault: FaultMalformed},
+		{name: "below_zero", noul: `,"noul":-0.01`, fault: FaultMalformed},
+		{name: "above_one", noul: `,"noul":1.01`, fault: FaultMalformed},
+		{name: "string", noul: `,"noul":"0"`, fault: FaultMalformed},
+		{name: "zero", noul: `,"noul":0`, want: 0},
+		{name: "one", noul: `,"noul":1`, want: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			body := `{"model":"systemone-standin","answers":{"answered":{"type":"noul"` + c.noul +
+				`}},"usage":{"input_tokens":400,"output_tokens":60}}`
+			s := newStandIn(t, reply{body: []byte(body)})
+			req := newDecideFixture(t, s)
+			req.Questions = map[string]Question{"answered": req.Questions["answered"]}
+			result, err := Decide(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.fault != "" {
+				if result.Fault != c.fault || len(result.Answers) != 0 {
+					t.Errorf("result %+v, want %q and no answers", result, c.fault)
+				}
+				return
+			}
+			answer, ok := result.Answers["answered"]
+			if result.Fault != "" || !ok || answer.Type != "noul" {
+				t.Fatalf("result %+v, want a noul answer and no fault", result)
+			}
+			var encoded map[string]any
+			asJSON(t, answer, &encoded)
+			if value, ok := encoded["noul"].(float64); !ok || value != c.want {
+				t.Errorf("encoded answer %#v, want the JSON number %g under noul", encoded, c.want)
+			}
+		})
+	}
+}
+
 // A decision reads a bounded answer: an endpoint that answers with more than the cap is
 // malformed, the detail names the cap, and the caller is not made to hold the body. The same
 // answer within the cap is read as the answer it is, so it is the length and nothing else that
