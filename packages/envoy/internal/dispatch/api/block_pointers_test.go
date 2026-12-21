@@ -333,13 +333,16 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		}
 	}
 
-	insertNeed := func(issue model.Issue, need string) *httptest.ResponseRecorder {
+	insertNeedAs := func(issue model.Issue, need, login string) *httptest.ResponseRecorder {
 		t.Helper()
 		return dispatchRequest(t, handler, http.MethodPost, planPath(issue)+"/edits", map[string]any{
 			"summary": "Add a task",
 			"ops": []map[string]any{{"op": "insert", "after": "end",
 				"markdown": ":::plan_task{#after-build needs=\"" + need + "\"}\nUse the build.\n:::\n"}},
-		}, "bob")
+		}, login)
+	}
+	insertNeed := func(issue model.Issue, need string) *httptest.ResponseRecorder {
+		return insertNeedAs(issue, need, "bob")
 	}
 	readNeeds := func(issue model.Issue, version int, needs string) {
 		t.Helper()
@@ -387,13 +390,23 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	expectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
 	expectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)
 	seedExec(t, database, "make one child project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
-	for _, block := range []string{"build", "rule", "absent"} {
+	var missing string
+	for _, block := range []string{"absent", "build", "rule"} {
 		ref := taskRef(hidden, block)
 		refused := insertNeed(sibling, ref)
 		expectRefusal(t, "a need into a private issue", refused, http.StatusBadRequest, "INVALID_OP", ref, "no document holds")
+		message := strings.ReplaceAll(decodeBody[apiErrorBody](t, refused).Error, ref, "<target>")
+		if block == "absent" {
+			missing = message
+		} else if message != missing {
+			t.Fatalf("refusal for unreadable %s = %q, want the missing-target refusal %q", block, message, missing)
+		}
 	}
 	if read := dispatchRequest(t, handler, http.MethodGet, planPath(sibling)+"/versions/2", nil, "bob"); read.Code != http.StatusNotFound {
 		t.Fatalf("refused writes left a version: status=%d body=%s", read.Code, read.Body.String())
+	}
+	if visible := insertNeedAs(sibling, taskRef(hidden, "build"), "alice"); visible.Code != http.StatusOK {
+		t.Fatalf("private target visible to its owner: status=%d body=%s", visible.Code, visible.Body.String())
 	}
 
 	restore()

@@ -870,7 +870,9 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 }
 
 func (s *server) withDocumentWriter(r *http.Request) *http.Request {
-	r = s.withResolvedCaller(r)
+	if _, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !ok {
+		r = s.withResolvedCaller(r)
+	}
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		return r

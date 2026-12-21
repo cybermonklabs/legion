@@ -19,19 +19,26 @@ var ErrBlockPointer = errors.New("block pointer refused")
 // targets (none: any block) and the scope its declaration limits it to (none: any block of the
 // writing document's own issue or of one above it).
 type BlockPointer struct {
-	Block           string
-	BlockType       string
-	Attribute       string
-	Ref             string
-	Target          text.Ref
-	Targets         []string
-	Scope           BlockAttributeScope
-	issueTree       bool
-	writesIssueTree bool
+	Block     string
+	BlockType string
+	Attribute string
+	Ref       string
+	Target    text.Ref
+	Targets   []string
+	Scope     BlockAttributeScope
+	issueTree issueTreePolicy
 }
 
+type issueTreePolicy uint8
+
+const (
+	issueTreeDisabled issueTreePolicy = iota
+	issueTreeStaged
+	issueTreeWritable
+)
+
 func (p BlockPointer) ChecksIssueTree(issue string) bool {
-	return p.issueTree && p.Target.IssueKey != issue
+	return p.issueTree != issueTreeDisabled && p.Target.IssueKey != issue
 }
 
 // BlockPointers lists, in document order, each reference each typed block's `block[]` attributes
@@ -70,17 +77,26 @@ func BlockPointers(tree *Node) []BlockPointer {
 		}
 		for _, name := range manifest.pointerAttributes[node.Type] {
 			refs, _ := node.Attrs.Block[name].([]string)
+			if len(refs) == 0 {
+				continue
+			}
+			declared := typ.Attributes.Get(name)
+			policy := issueTreeDisabled
+			if version := declared.IssueTreeCreatableSince; version > 0 {
+				policy = issueTreeStaged
+				if version <= manifest.schema.Version {
+					policy = issueTreeWritable
+				}
+			}
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
 				if !canonical {
 					continue
 				}
-				declared := typ.Attributes.Get(name)
 				pointers = append(pointers, BlockPointer{
 					Block: id, BlockType: node.Type, Attribute: name, Ref: ref, Target: target,
 					Targets: declared.Targets, Scope: declared.Scope,
-					issueTree:       declared.IssueTreeCreatableSince > 0,
-					writesIssueTree: declared.IssueTreeCreatableSince <= manifest.schema.Version,
+					issueTree: policy,
 				})
 			}
 		}
@@ -189,7 +205,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 			if !target.InIssueTree {
 				return fmt.Errorf("%w: %s; it points only at a block of this issue tree", ErrBlockPointer, at())
 			}
-			if !pointer.writesIssueTree {
+			if pointer.issueTree == issueTreeStaged {
 				return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce needs into other issues", ErrBlockPointer, at())
 			}
 			continue
