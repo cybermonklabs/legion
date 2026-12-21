@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -167,8 +168,8 @@ func requireRemovalIndexMigrations(t *testing.T) {
 	}
 }
 
-// Each foreign-key check of a document's removal probes an index, and the removal's transaction
-// sets a lock_timeout.
+// Each foreign-key check of a document's removal probes an index, and the removal stops if a
+// lock stays held past the transaction bound.
 //
 // On a migrated database, every foreign key that references artifacts (id) is read from the
 // catalogue (everyArtifactKey), the four of removalIndexedColumns among them. For each key the
@@ -180,18 +181,18 @@ func requireRemovalIndexMigrations(t *testing.T) {
 // count. Each of the four columns' indexes is built concurrently by a migration of its own that
 // runs outside a transaction (concurrentIndex, requireRemovalIndexMigrations).
 //
-// Then a document made by typing a title (POST /api/v1/issues/{key}/artifacts) is removed
-// (DELETE /api/v1/artifacts/{id}) while a second transaction holds user_document_reads in access
-// exclusive mode. The removal sets its five-second lock_timeout, fails with PostgreSQL's
-// lock_not_available (55P03), and rolls back while that lock remains held. Its HTTP refusal may
-// arrive later on a loaded machine. The document's row stands, and the removal sent again after
-// release answers 204 and the row is gone.
+// Then a document made by typing a title is removed while a second transaction holds a SHARE lock
+// on user_document_reads. This lets the removal's own reads through and blocks the cascade of its
+// DELETE FROM artifacts before the cascade can read rows. The test sees that exact removal queue
+// behind the holder. It answers 503 TRANSACTION_TIMEOUT while the lock stands, and rolls back;
+// the document's row stands. Once the lock is released, the removal sent again answers 204 and
+// the row is gone.
 func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	requireRemovalIndexMigrations(t)
 	trace := &statementTrace{}
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 
 	keys := everyArtifactKey(t, database)
 	t.Logf("%d foreign keys reference artifacts (id)", len(keys))
@@ -230,12 +231,13 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	createTestProject(t, handler, "TEST")
 	issue := titleIssue(t, handler, "A document removed behind a held lock")
 	document := emptyDocument(t, handler, issue.Key, "Removal notes")
+	remove, pid := oneConnectionHandler(t, deps)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds user_document_reads: %v", err)
 	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `lock table user_document_reads in access exclusive mode`); err != nil {
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table user_document_reads in share mode`); err != nil {
 		t.Fatalf("lock user_document_reads: %v", err)
 	}
 	type answer struct {
@@ -248,15 +250,30 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		remove.ServeHTTP(response, request)
 		answered <- answer{response: response, after: time.Since(sent)}
 	}()
-	refused := testwait.Receive(t, "the removal to answer at its lock_timeout while user_document_reads stands locked", answered)
-	if refused.response.Code != http.StatusInternalServerError {
-		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL from its lock_timeout: %s",
+	if early, answeredBeforeWait := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredBeforeWait {
+		t.Fatalf("the removal answered %d before it queued behind the holder: %s", early.response.Code, early.response.Body.String())
+	}
+	refused := testwait.Receive(t, "the removal to answer at its transaction bound while user_document_reads stands locked", answered)
+	code, _ := refusalOf(t, refused.response)
+	if refused.response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 503 TRANSACTION_TIMEOUT: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
-	requireRemovalLockTimeoutRefusal(t, trace.recorded())
+	requireRemovalLockTimeoutRefusal(t, trace.recorded(), pid)
+	testwait.Until(t, "the timed-out removal to release its write lock on artifacts", func() (bool, bool) {
+		var holdsWriteLock bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks
+				where pid = $1 and locktype = 'relation' and relation = 'artifacts'::regclass
+				  and mode = 'RowExclusiveLock' and granted)
+		`, pid).Scan(&holdsWriteLock); err != nil {
+			t.Fatalf("read the timed-out removal's write lock: %v", err)
+		}
+		return holdsWriteLock, !holdsWriteLock
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
 	}
@@ -280,52 +297,33 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 	return stands
 }
 
-// requireRemovalLockTimeoutRefusal reads every statement of a traced pool
-// (statementTrace.recorded) and fails unless exactly one of them ended with lock_not_available
-// (55P03), the transaction of that statement set a five-second lock_timeout after its begin and
-// before the failure, and its backend's first rollback after the failure succeeded. A removal
-// that tries again after its refusal waits a lock_timeout of its own each time, so a second
-// 55P03 fails here.
-func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent) {
+// requireRemovalLockTimeoutRefusal checks that the queued statement was the artifact DELETE, not
+// a preflight read. Its transaction must have set the bound before attempting the DELETE. Either
+// Postgres or the request's own deadline can end the wait.
+func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent, pid uint32) {
 	t.Helper()
-	var refusals []int
-	for at, event := range events {
-		var failure *pgconn.PgError
-		if event.ended && errors.As(event.err, &failure) && failure.Code == "55P03" {
-			refusals = append(refusals, at)
-		}
-	}
-	if len(refusals) == 0 {
-		t.Fatalf("the test pool's statements ended with %v, want the removal's lock_not_available (55P03) at its lock_timeout", events)
-	}
-	if len(refusals) != 1 {
-		t.Fatalf("%d of the test pool's statements ended with lock_not_available (55P03), want the removal's one refusal at its lock_timeout; statements: %v",
-			len(refusals), events)
-	}
-	failed := refusals[0]
-	pid := events[failed].pid
-	bounded := false
-	for at := failed - 1; at >= 0; at-- {
-		event := events[at]
-		if event.pid != pid {
+	const bound = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`
+	const deleteArtifact = `delete from artifacts where id = $1`
+	bounded, refusals := false, 0
+	for _, event := range events {
+		if event.pid != pid || !event.ended {
 			continue
 		}
-		if searchTransactionBegins(event.sql) {
-			break
-		}
-		if event.ended && event.err == nil && strings.EqualFold(strings.TrimSpace(event.sql), "set local lock_timeout = '5s'") {
-			bounded = true
+		switch {
+		case searchTransactionBegins(event.sql):
+			bounded = false
+		case event.sql == bound:
+			bounded = event.err == nil
+		case event.sql == deleteArtifact:
+			var failure *pgconn.PgError
+			if !bounded || !(errors.Is(event.err, context.DeadlineExceeded) ||
+				errors.As(event.err, &failure) && (failure.Code == "25P04" || failure.Code == "57014" || failure.Code == "55P03")) {
+				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.err)
+			}
+			refusals++
 		}
 	}
-	rolledBack := false
-	for _, event := range events[failed+1:] {
-		if event.pid == pid && event.ended && strings.EqualFold(strings.TrimSpace(event.sql), "rollback") {
-			rolledBack = event.err == nil
-			break
-		}
-	}
-	if !bounded || !rolledBack {
-		t.Fatalf("the removal's backend %d set its five-second lock_timeout in its transaction: %t, rolled it back: %t; statements: %v",
-			pid, bounded, rolledBack, events)
+	if refusals != 1 {
+		t.Fatalf("the removal's backend %d ran %d artifact DELETEs that stopped at the bound, want 1; statements: %v", pid, refusals, events)
 	}
 }
