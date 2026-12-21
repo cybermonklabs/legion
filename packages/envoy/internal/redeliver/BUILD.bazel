@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "redeliver",
     srcs = [
+        "answers.go",
         "doc.go",
         "hold.go",
         "index.go",
@@ -36,6 +37,7 @@ go_test(
         "hook_test.go",
         "index_test.go",
         "lateness_test.go",
+        "listing_answers_test.go",
         "listing_judged_test.go",
         "listing_resume_test.go",
         "listing_window_test.go",
