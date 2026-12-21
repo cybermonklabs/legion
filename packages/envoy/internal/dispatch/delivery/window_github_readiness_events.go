@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,14 +20,13 @@ type windowReadinessStatus struct {
 	At      time.Time `json:"created_at"`
 }
 
-// An invalidation is not a replacement read. Keep the old rules and review outcome as
-// fences even after masking them in the observation exposed to the reader.
+// An invalidation is not a replacement read. A fence outlives the corresponding mask.
 type windowReadinessFence struct {
-	Head     string                            `json:"head,omitempty"`
-	Base     string                            `json:"base,omitempty"`
-	Review   bool                              `json:"review,omitempty"`
-	Rules    *mergewindow.GitHubReadinessRules `json:"rules,omitempty"`
-	Statuses []windowReadinessStatus           `json:"statuses,omitempty"`
+	Head     string                  `json:"head,omitempty"`
+	Base     string                  `json:"base,omitempty"`
+	Review   bool                    `json:"review,omitempty"`
+	PolicyAt time.Time               `json:"policy_at,omitzero"`
+	Statuses []windowReadinessStatus `json:"statuses,omitempty"`
 }
 
 func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
@@ -39,8 +37,7 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 		if f.Base == o.Base {
 			f.Base = ""
 		} else {
-			o.Conflict = "UNKNOWN"
-			o.Review, o.HeadChecks, o.MergeChecks = "", nil, nil
+			o.Conflict, o.MergeChecks = "UNKNOWN", nil
 		}
 	}
 	if f.Review {
@@ -49,17 +46,6 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness) {
 			f.Review = false
 		default:
 			o.Review = ""
-		}
-	}
-	if f.Rules != nil && o.Rules != nil {
-		if old := f.Rules; old.Ref == o.Rules.Ref && old.Reviews == o.Rules.Reviews &&
-			old.Checks.MergeQueue == o.Rules.Checks.MergeQueue && slices.Equal(old.Required, o.Rules.Required) &&
-			maps.EqualFunc(old.Checks.CheckApps, o.Rules.Checks.CheckApps, slices.Equal[[]int64]) {
-			o.Rules = nil
-		} else {
-			// A changed rule observation alone does not prove that the PR's aggregate review
-			// decision was recomputed under it. Require it to show a new decision as well.
-			f.Rules = nil
 		}
 	}
 	remaining := f.Statuses[:0]
@@ -159,10 +145,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		switch kind {
 		case "review":
-			h.f.Review, h.o.Review = true, ""
+			h.f.Review = p["action"] == "dismissed" || strings.EqualFold(p["state"], "changes_requested")
+			h.o.Review = ""
 		case "policy":
-			if h.o.Rules != nil {
-				h.f.Rules = h.o.Rules
+			if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&h.f.PolicyAt); err != nil {
+				return err
 			}
 			h.o.Rules = nil
 		case "checks":
@@ -185,13 +172,13 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			}
 		case "push":
 			h.f.Base = expectedBase
-			h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
+			h.o.Conflict, h.o.MergeChecks = "UNKNOWN", nil
 		default:
 			h.o.Conflict, h.o.Review, h.o.HeadChecks, h.o.MergeChecks = "UNKNOWN", "", nil, nil
 		}
-		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3,
-			github_readiness_fence = $4, github_readiness_invalidated_at = clock_timestamp()
-			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f); err != nil {
+		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
+			github_readiness_invalidated_at = case when $5 then github_readiness_invalidated_at else clock_timestamp() end
+			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, kind == "push"); err != nil {
 			return err
 		}
 	}
@@ -215,6 +202,13 @@ func fenceGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number in
 	}
 	if f != nil {
 		f.apply(o)
+		if !f.PolicyAt.IsZero() && o.Rules != nil {
+			if !o.Rules.ReadAt.After(f.PolicyAt) {
+				o.Rules = nil
+			} else {
+				f.PolicyAt = time.Time{}
+			}
+		}
 		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness_fence = $3
 			where repo = $1 and number = $2`, repo, number, f); err != nil {
 			return false, err

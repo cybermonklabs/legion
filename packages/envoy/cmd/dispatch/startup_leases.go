@@ -69,6 +69,7 @@ func (startup *startupState) reserveLeases() {
 	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
 	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")
+	leases.windowReadinessSweep = reserve("merge window GitHub readiness sweep")
 	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
 	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
 	leases.mergeWindow = reserve("merge window")

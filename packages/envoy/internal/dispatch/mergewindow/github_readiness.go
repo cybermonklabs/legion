@@ -25,6 +25,7 @@ type GitHubReadinessRules struct {
 	Required []string    `json:"required"`
 	Checks   BranchRules `json:"checks"`
 	Reviews  ReviewRules `json:"reviews"`
+	ReadAt   time.Time   `json:"read_at,omitzero"`
 }
 
 // GitHubReadinessChecks keeps the commit and every observed producer of a required context.

@@ -1154,9 +1154,11 @@ func windowPullRequestsQuery(linkedFrom string) string {
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
 			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
-			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
-				and (w.default_branch is distinct from h.base_ref or f.github_readiness->>'base' = w.base_sha)
-				then f.github_readiness end
+			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then
+				case when w.default_branch = h.base_ref and f.github_readiness->>'base' is distinct from w.base_sha
+					then f.github_readiness || jsonb_build_object('conflict', $5::text, 'merge_checks', null)
+					else f.github_readiness end
+			end
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

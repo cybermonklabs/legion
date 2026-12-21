@@ -1,12 +1,33 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func newReadinessTestReconcile(t *testing.T, repos ...string) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repos...)
+	r.WithGitHubReadiness([]string{"acme/widgets"})
+	fake.readinessRepos = map[string]bool{"acme/widgets": true}
+	return r, fake
+}
+
+func primeReadiness(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func readinessTestPull(mergeable, parent string) map[string]any {
 	p := windowTestPull(7, "main")
@@ -45,11 +66,13 @@ func TestGitHubReadinessRepair(t *testing.T) {
 		{"stale_base", "MERGEABLE", "previous-base", "UNKNOWN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			r.WithGitHubReadiness([]string{"acme/widgets"})
+			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull(tc.mergeable, tc.parent)}
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if err := r.sweepGitHubReadiness(t.Context()); (err != nil) != (tc.name == "stale_base") {
+				t.Fatalf("%s: unexpected sweep result %v", tc.name, err)
 			}
 			got := readGitHubReadinessTest(t, r)
 			if got["head"] != "head-7" || got["base_ref"] != "main" || got["base"] != "base" ||
@@ -69,12 +92,9 @@ func testGitHubReadinessEvents(t *testing.T) {
 	for _, kind := range []string{"status", "policy", "review_change", "label_only", "post_event_old_positive", "delayed_old_answer"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			r.WithGitHubReadiness([]string{"acme/widgets"})
+			r, fake := newReadinessTestReconcile(t)
 			fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatal(err)
-			}
+			primeReadiness(t, r)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
 				windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			var e *contracts.Envelope
@@ -99,38 +119,43 @@ func testGitHubReadinessEvents(t *testing.T) {
 				e = windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
 					windowReviewBody(7, 701, "bob", "changes_requested", "head-7", "head-7", "2026-09-03T12:03:00Z"))
 			}
+			if kind == "status" || kind == "policy" || kind == "review_change" {
+				testReadinessRepairWhileCensusWaits(t, r, fake, in, e, kind, unread)
+				return
+			}
 			if kind == "delayed_old_answer" {
-				fresh := readinessTestPull("MERGEABLE", "base")
-				fresh["reviewDecision"] = "CHANGES_REQUESTED"
-				fake.direct[7] = fresh
-				entered, release := make(chan struct{}), make(chan struct{})
-				defer close(release)
-				fake.beforeList = func() {
-					close(entered)
-					<-release
+				repo, err := settingRepo("acme/widgets")
+				if err != nil {
+					t.Fatal(err)
 				}
-				finished := make(chan error, 1)
-				go func() { finished <- r.Pass(ctx) }()
-				select {
-				case <-entered:
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+				started, err := r.windowClock(ctx)
+				if err != nil {
+					t.Fatal(err)
 				}
+				e = windowBodyEnvelope(t, "approval", "pr.7.review", "pull_request_review",
+					windowReviewBody(7, 701, "bob", "approved", "head-7", "head-7", "2026-09-03T12:03:00Z"))
 				if _, err := in.route(ctx, nil, e); err != nil {
 					t.Fatal(err)
+				}
+				raw, err := json.Marshal(readinessTestPull("MERGEABLE", "base"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var old windowGitHubPull
+				if err := json.Unmarshal(raw, &old); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.storeReadinessSubjects(ctx, repo, []windowReadinessSubject{{pull: old, started: started}}, &windowPassCost{}); err == nil {
+					t.Fatal("an answer started before invalidation counted as coverage")
+				}
+				if got := readGitHubReadinessTest(t, r)["review"]; got != "" {
+					t.Fatalf("late read restored the old review: %v", got)
 				}
 				if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
-					t.Fatalf("targeted repair while the census is held gave %v", got)
-				}
-				release <- struct{}{}
-				if err := <-finished; err != nil {
-					t.Fatal(err)
-				}
-				if got := readGitHubReadinessTest(t, r)["review"]; got != "CHANGES_REQUESTED" {
-					t.Fatalf("late census restored an old decision: %v", got)
+				if got := readGitHubReadinessTest(t, r)["review"]; got != "APPROVED" {
+					t.Fatalf("fresh repair did not restore the review: %v", got)
 				}
 				return
 			}
@@ -138,8 +163,8 @@ func testGitHubReadinessEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 			if kind == "post_event_old_positive" {
-				if err := r.Pass(ctx); err != nil {
-					t.Fatal(err)
+				if err := r.sweepGitHubReadiness(ctx); err == nil {
+					t.Fatal("the stale review response made the sweep complete")
 				}
 			}
 			got := readGitHubReadinessTest(t, r)
@@ -152,6 +177,86 @@ func testGitHubReadinessEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake *windowTestGitHub,
+	in *Intake, event *contracts.Envelope, kind, unread string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Force the ordinary loop to start a cold read, then keep its first list response on the
+	// wire. The independent completeness sweep is not due before the end of this test.
+	r.WithEventFeed(CaughtUpWindowEventFeed())
+	if err := recordWindowGap(ctx, r.pool, "acme/widgets", "test census gap"); err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	fake.beforeList = func() {
+		close(entered)
+		<-release
+	}
+	fresh := readinessTestPull("MERGEABLE", "base")
+	switch kind {
+	case "review_change":
+		fresh["reviewDecision"] = "CHANGES_REQUESTED"
+	case "status":
+		fresh["readinessHead"] = map[string]any{
+			"commit": map[string]any{"oid": "head-7"},
+			"contexts": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
+				"nodes": []any{map[string]any{"__typename": "StatusContext", "id": "status-31",
+					"context": "ci-ok", "state": "PENDING", "createdAt": "2026-09-03T12:03:00Z"}}},
+		}
+	}
+	fake.direct[7] = fresh
+	idle := make(chan struct{}, 1)
+	r.waitingReadiness = func() {
+		select {
+		case idle <- struct{}{}:
+		default:
+		}
+	}
+	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
+	notifications := hub.Wake(MergeWindowRefreshChannel)
+	hubDone := make(chan struct{})
+	go func() { defer close(hubDone); hub.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "readiness hub shutdown", hubDone)
+	})
+	testwait.Receive(t, "readiness hub LISTEN", notifications)
+	wake := make(chan struct{}, 1)
+	run := startWindowRun(t, r, wake)
+	testwait.Receive(t, "the held census page", entered)
+	testwait.Receive(t, "the fast repair lane idle before the delivery", idle)
+	run.clock.Advance(2 * windowWakeGap)
+	if _, err := in.route(ctx, nil, event); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the real wake from the committed delivery", notifications)
+	// The control holds that wake. With neither the census nor the fast lane able to read,
+	// the old value must still be masked.
+	if got := readGitHubReadinessTest(t, r)[unread]; got != nil && got != "" {
+		t.Fatalf("%s became readable while its wake was held: %v", unread, got)
+	}
+	wake <- struct{}{}
+	testwait.Until(t, "the "+kind+" observation repaired before the census is released", func() (any, bool) {
+		value := readGitHubReadinessTest(t, r)[unread]
+		switch kind {
+		case "review_change":
+			return value, value == "CHANGES_REQUESTED"
+		case "status":
+			checks, _ := value.(map[string]any)
+			contexts, _ := checks["contexts"].([]any)
+			if len(contexts) != 1 {
+				return value, false
+			}
+			one, _ := contexts[0].(map[string]any)
+			return value, one["name"] == "ci-ok" && one["state"] == "PENDING"
+		default:
+			return value, value != nil
+		}
+	})
 }
 
 func readinessDelivery(t *testing.T, event string, body map[string]any) *contracts.Envelope {
@@ -171,13 +276,10 @@ func testGitHubReadinessCoverage(t *testing.T) {
 	for _, kind := range []string{"incomplete_page", "stale_head", "lost_event"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			r.WithGitHubReadiness([]string{"acme/widgets"})
+			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
 			fake.pulls = []map[string]any{p}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatal(err)
-			}
+			primeReadiness(t, r)
 			readAt := func() time.Time {
 				t.Helper()
 				var at time.Time
@@ -205,8 +307,8 @@ func testGitHubReadinessCoverage(t *testing.T) {
 				p["reviewDecision"] = "CHANGES_REQUESTED"
 				p["mergeable"] = "UNKNOWN"
 			}
-			if err := r.Pass(ctx); err != nil {
-				t.Fatal(err)
+			if err := r.sweepGitHubReadiness(ctx); (err != nil) != (kind == "incomplete_page") {
+				t.Fatalf("%s: unexpected sweep result %v", kind, err)
 			}
 			now, got := readAt(), readGitHubReadinessTest(t, r)
 			if kind == "incomplete_page" && (!now.Equal(first) || got["head_checks"] != nil) {
@@ -221,12 +323,9 @@ func testGitHubReadinessCoverage(t *testing.T) {
 
 func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 	ctx := t.Context()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	r.WithGitHubReadiness([]string{"acme/widgets"})
+	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
+	primeReadiness(t, r)
 	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMergeable); err != nil {
 		t.Fatal(err)
 	}
@@ -272,14 +371,11 @@ func TestGitHubReadinessDoesNotReplaceMergeabilityRepair(t *testing.T) {
 
 func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	ctx := t.Context()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	r.WithGitHubReadiness([]string{"acme/widgets"})
+	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
 	p["reviewDecision"] = "REVIEW_REQUIRED"
 	fake.pulls = []map[string]any{p}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
+	primeReadiness(t, r)
 	if got := readGitHubReadinessTest(t, r)["review"]; got != "REVIEW_REQUIRED" {
 		t.Fatalf("test must start at REVIEW_REQUIRED; got %v", got)
 	}
@@ -301,12 +397,9 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	ctx := t.Context()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	r.WithGitHubReadiness([]string{"acme/widgets"})
+	r, fake := newReadinessTestReconcile(t)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
-	if err := r.Pass(ctx); err != nil {
-		t.Fatal(err)
-	}
+	primeReadiness(t, r)
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
 	push := windowBodyEnvelope(t, "base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))

@@ -149,7 +149,7 @@ func (startup *startupState) startGitHubLoops() {
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
 		// Woken loop with recurring reconciliation passes.
-		go window.Run(ctx, windowReconcileLeases, leases.windowReadinessRepair, windowRefreshWake)
+		go window.Run(ctx, windowReconcileLeases, leases.windowReadinessRepair, leases.windowReadinessSweep, windowRefreshWake)
 		// The window's evaluator posts the merge-window check run to each head whose verdict
 		// changed, through the App, asking the conflict worker for the answers it lacks. The merge
 		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only

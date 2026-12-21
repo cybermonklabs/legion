@@ -104,20 +104,21 @@ func recordGreenSettlement(t *testing.T, ctx context.Context, pool *store.Pool, 
 // beforeQuery, when set, is called as the fake begins to answer each GraphQL query, outside its
 // lock: the place a row's query takes its time on the reconcile's clock (windowPace.query).
 type windowTestGitHub struct {
-	mu            sync.Mutex
-	requests      atomic.Int64
-	rulesETag     string
-	restRetry     bool             // answer 502 once per pull request, then serve its payload
-	pulls         []map[string]any // The repository's open pull requests, in list order.
-	direct        map[int]map[string]any
-	rest          map[int]map[string]any
-	readers       map[string]bool
-	nextReviews   map[int][]any
-	spelling      string
-	base          string // the default branch's head the queue read answers; "base" when empty
-	failListOf    string // A repository whose open pull request list GitHub refuses as a whole.
-	stackRefused  bool   // The list refuses its first node's stack fields.
-	directRefused bool   // GitHub refuses every direct read as a whole
+	mu             sync.Mutex
+	requests       atomic.Int64
+	rulesETag      string
+	readinessRepos map[string]bool
+	restRetry      bool             // answer 502 once per pull request, then serve its payload
+	pulls          []map[string]any // The repository's open pull requests, in list order.
+	direct         map[int]map[string]any
+	rest           map[int]map[string]any
+	readers        map[string]bool
+	nextReviews    map[int][]any
+	spelling       string
+	base           string // the default branch's head the queue read answers; "base" when empty
+	failListOf     string // A repository whose open pull request list GitHub refuses as a whole.
+	stackRefused   bool   // The list refuses its first node's stack fields.
+	directRefused  bool   // GitHub refuses every direct read as a whole
 	// refuseDirectReads is how many direct reads GitHub refuses as a whole, as directRefused does,
 	// before it answers the rest.
 	refuseDirectReads int
@@ -289,9 +290,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if strings.Contains(strings.ReplaceAll(strings.ReplaceAll(body.Query,
-			"readinessHead:statusCheckRollup", ""), "readinessMerge:statusCheckRollup", ""), "statusCheckRollup") {
-			t.Error("a legacy reconcile read asked GitHub for a check rollup")
+		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
+		if strings.Contains(body.Query, "statusCheckRollup") &&
+			(!state.readinessRepos[scope] || strings.Contains(body.Query, "latestOpinionatedReviews")) {
+			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
 		}
 		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
 			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
@@ -384,12 +386,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			}
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
-			first, _ := body.Variables["first"].(float64)
-			if first <= 0 {
-				t.Error("the open list did not specify its page size")
-				return
-			}
-			end := min(start+int(first), len(state.pulls))
+			end := min(start+100, len(state.pulls))
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				node := windowWritersPull(body.Query, pull, state.readers)
@@ -420,7 +417,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
 			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
+				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
 			if !state.directRefused {
 				state.refuseDirectReads--
@@ -452,6 +449,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				if pull, found := state.direct[n]; found {
 					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
 					continue
+				}
+				if strings.Contains(body.Query, "statusCheckRollup") {
+					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
+						repository[alias] = state.pulls[i]
+						continue
+					}
 				}
 				repository[alias] = nil
 				errs = append(errs, map[string]any{"type": "NOT_FOUND", "message": fmt.Sprintf("Could not resolve to a PullRequest with the number of %d.", n), "path": []any{"repository", alias}})

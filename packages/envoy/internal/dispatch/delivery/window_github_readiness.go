@@ -39,17 +39,18 @@ type windowReadinessMerge struct {
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
-	rules windowRulesRead
-	err   error
+	rules   windowRulesRead
+	err     error
+	started time.Time
 }
 
-// A pass reads effective rules once per target, not once per pull request. The default target
-// has already been read beside the queue. A native stack takes the rules of its trunk.
-func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error) windowReadinessRuleResult {
+// A pass reads effective rules once per target. An older read cannot settle a policy
+// invalidation just because a later subject reused it.
+func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
 	}
-	result := windowReadinessRuleResult{rules, err}
+	result := windowReadinessRuleResult{rules: rules, err: err, started: started}
 	c.readinessRules[windowReadinessRuleKey{repo.full, rules.branch}] = result
 	return result
 }
@@ -201,16 +202,21 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowRepo, 
 	}
 	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
 	if !ok {
+		rulesStarted, err := r.windowClock(ctx)
+		if err != nil {
+			cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_rules")
+			return out
+		}
 		rules, err := r.readRules(ctx, repo, ref)
 		rules.branch = ref
-		result = cost.rememberReadinessRules(repo, rules, err)
+		result = cost.rememberReadinessRules(repo, rules, err, rulesStarted)
 	}
 	if result.err != nil {
 		cost.leftUnread(repo.full, p.Number, result.err.Error(), "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
-	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews,
+	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started,
 		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
 	out.HeadChecks = r.windowReadinessChecks(ctx, repo, cost, p.ReadinessHead, p.Head, rules.required)
 	if mergeMatches {
@@ -247,16 +253,16 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	return true
 }
 
-func writeGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, observation *mergewindow.GitHubReadiness) error {
+func writeGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number int, observation *mergewindow.GitHubReadiness) (bool, error) {
 	if observation != nil {
 		ok, err := fenceGitHubReadiness(ctx, tx, repo, number, observation)
 		if !ok || err != nil {
-			return err
+			return false, err
 		}
 		var settlement []byte
 		if err := tx.QueryRow(ctx, `select (select c.settlement from pull_request_window_checks c
 			where c.repo = $1 and c.number = $2 and c.head_sha = $3 and not c.unread)`, repo, number, observation.Head).Scan(&settlement); err != nil {
-			return err
+			return false, err
 		}
 		if !readinessChecksNotBehind(observation.HeadChecks, observation.Rules, settlement) {
 			observation.HeadChecks = nil
@@ -264,5 +270,5 @@ func writeGitHubReadiness(ctx context.Context, tx pgx.Tx, repo string, number in
 	}
 	_, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3
 		where repo = $1 and number = $2 and github_readiness is distinct from $3`, repo, number, observation)
-	return err
+	return err == nil, err
 }

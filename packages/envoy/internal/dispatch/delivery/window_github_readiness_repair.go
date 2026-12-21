@@ -15,8 +15,6 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
-type windowReadinessSharesKey struct{}
-
 // Split the wake, not the census. Both loops get a coalesced notification, and the bounded
 // event read does not need the census's lease, even while a census page is still on the wire.
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
@@ -41,7 +39,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			}
 		}
 	}()
-	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock,
+	go duty.RunWoken(ctx, duty.WokenLoop{Wake: readiness, MinGap: windowWakeGap, Clock: r.clock, Idle: r.waitingReadiness,
 		Pass: func(ctx context.Context) time.Time {
 			var more bool
 			served := duty.Exclusive(ctx, r.logger, leases, windowReadinessRepairLease, time.Time{}, 0, func(ctx context.Context) {
@@ -66,6 +64,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
 	var cost windowPassCost
+	cost.queryShare = windowReadinessEventShare
 	var errs []error
 	more := false
 	for _, full := range r.readiness {
@@ -91,9 +90,12 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, err
 			continue
 		}
 		n := min(len(numbers), windowRepairReads)
-		if err := r.readDirect(cost.requests.Observe(ctx, repo.full), repo, numbers[:n], &cost); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", full, err))
-			continue
+		for start := 0; start < n; start += windowReadinessCheckBatch {
+			batch := numbers[start:min(n, start+windowReadinessCheckBatch)]
+			if err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), repo, batch, &cost); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", full, err))
+				break
+			}
 		}
 		more = more || len(numbers) > n
 	}
