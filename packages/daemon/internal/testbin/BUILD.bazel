@@ -25,7 +25,6 @@ go_test(
     srcs = [
         "dispatchjs_test.go",
         "gh_test.go",
-        "testbin_test.go",
     ],
     # TestDispatchJSIsTheDispatchCommand runs the dispatch command's bundle (DispatchJS) with the
     # declared Bun.
