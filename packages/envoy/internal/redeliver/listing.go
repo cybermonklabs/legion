@@ -161,13 +161,14 @@ const defaultDecisions = 10_000
 
 // defaultListingPages is how many pages of GitHub's listing one sweep reads, at most, before it
 // leaves the rest to the next sweep (Sweeper.MaxListingPages). A sweep lists the failed attempts
-// since the sweep before, nearly always one page, and the OK attempts since a request awaiting its
-// answer, nearly always one sweep's worth; what the cap bounds is the first listing after a gap in
-// which every delivery failed -- the listener down for hours -- which is as long as the gap, and at
-// 100 attempts a page and 4,500 deliveries a minute six hours of it is 16,200 requests in one
-// sweep, sent under the App's own key beside its token mints. 600 pages is about 13 minutes of
-// attempts at that rate, and a sweep that stops here keeps its progress, so the next sweep takes
-// up where it stopped and the head's newest attempts are still read first.
+// since the sweep before, nearly always one page, and the OK attempts since the last read for an
+// answer, nearly always one sweep's worth, or back to a request whose next one is due, up to 54
+// minutes of them; what the cap bounds is the first listing after a gap in which every delivery
+// failed -- the listener down for hours -- which is as long as the gap, and at 100 attempts a page
+// and 4,500 deliveries a minute six hours of it is 16,200 requests in one sweep, sent under the
+// App's own key beside its token mints. 600 pages is about 13 minutes of attempts at that rate, and
+// a sweep that stops here keeps its progress, so the next sweep takes up where it stopped and the
+// head's newest attempts are still read first.
 const defaultListingPages = 600
 
 // appBudgetReserve sets the part of the App's budget a sweep leaves to the App's other calls
@@ -211,13 +212,13 @@ type sweepRun struct {
 	// progress.
 	judged *judgedAttempt
 	// answers is what this sweep's listing of OK attempts read for the answers to its requests, and
-	// awaiting the deliveries whose answers it read for, with the time of each one's request.
+	// awaiting the requests whose answers it read for, by GUID (awaited).
 	// answersRead is the last stretch of OK attempts this sweep read ending clear, every page of it
 	// finished; answersStop is the link of the first page of it the sweep did not finish when it
 	// did not end clear, empty when that is the newest page. answersHeld is the bucket holding
-	// stretches of OK attempts still owed (answersProgress).
+	// a progress of OK attempts (answersProgress).
 	answers     answerWindow
-	awaiting    map[string]time.Time
+	awaiting    map[string]awaitedRequest
 	answersRead bool
 	answersStop string
 	answersHeld bool

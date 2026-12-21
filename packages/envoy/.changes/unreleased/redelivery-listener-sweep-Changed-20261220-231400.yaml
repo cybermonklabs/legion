@@ -24,27 +24,36 @@ body: |-
   A redelivery's OK answer is not in that listing, so each request GitHub accepted, or whose
   answer was lost or was a server error, marks its record `awaiting` (the request's time); a
   request GitHub refused with a client error (4xx) sent nothing and awaits nothing. The next sweep
-  reads the OK attempts (`status=success`) back to the oldest request awaiting its answer, less 30
-  seconds, and closes the record on its OK answer; a failed answer is in the listing of failed
-  attempts. A read settles that no OK answer came only for a request claimed 30 seconds or more
-  before the read began, so another listener's request made while a sweep reads is left to the
-  sweep after. A read that finds no answer before the next request is due leaves `awaiting` at the
-  request's time, so every read until a sweep settles the delivery goes back to the request, and an
-  OK answer GitHub lists late, below newer attempts, is read before the delivery is asked for
-  again. A record is not asked for again while its answer is unread, however long ago its request
-  was: what the 600-page cap leaves unread is kept under the bucket key `answers` (`top`, `owed`),
-  and each sweep reads every owed stretch, then its newest OK attempts down to the last read's
-  start less 30 seconds. A sweep with no request awaiting its answer reads no OK attempt, so it
-  nearly always sends one listing request. The read costs a page for each 100 OK attempts since the
-  oldest request awaiting its answer: at 700 to 4,500 deliveries a minute, 18 to 113 pages in the
-  sweep after a request. A request whose answer neither listing returns awaits until its next
-  request is due, up to 54 minutes at the longest backoff, by when each read is 382 to 2,453 pages,
-  under the cap of 600 a sweep; from such a request to its next the sweeps send about 4,300 listing
-  requests at 700 deliveries a minute and 7,500 at 4,500, where reads that ended at each last
-  sweep's start would send about 500 and 3,100. The summary line counts the pages of OK attempts in
-  `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents no status
-  code, is in neither listing and is not redelivered; every failed attempt Dispatch's sweep
-  redelivered in the seven days before 2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
+  reads the OK attempts (`status=success`) logged since the last read began, less 30 seconds (the
+  bucket key `answers` keeps that start as `top`), and closes the record on its OK answer; a failed
+  answer is in the listing of failed attempts. A read settles that no OK answer came only for a
+  request claimed 30 seconds or more before the read began, so another listener's request made
+  while a sweep reads is left to the sweep after. A read that finds no answer before the next
+  request is due marks the record `unanswered` (the read's start) and moves its index entry to the
+  next request's time; no sweep reads for it until then. Once that request is due, a sweep reads
+  the OK attempts back to the request less 30 seconds, and asks again only if that read-back finds
+  no answer, so an OK answer GitHub lists late, below newer attempts, is read before the delivery
+  is asked for again. A record is not asked for again while its read-back is unfinished, however
+  long it takes: what the 600-page cap leaves unread is kept under `answers` (`top`, `low`,
+  `owed`), and each sweep reads every owed stretch, then its newest OK attempts down to the last
+  read's start less 30 seconds; `low`, the oldest bound the read-back reached, keeps a stretch left
+  of the newest attempts from being sent back down to the request again. A sweep with no request
+  awaiting a read reads no OK attempt and deletes `answers`, so it nearly always sends one listing
+  request. The read after a request costs a page for each 100 OK attempts since the last read: at
+  700 to 4,500 deliveries a minute, 18 to 113 pages two minutes after the last sweep. A request
+  whose answer neither listing returns costs a read-back when its next request is due, up to 54
+  minutes on at the longest backoff: 382 to 2,453 pages, 392 to 3,484 with the OK attempts logged
+  while the cap spreads it over 1 to 6 sweeps. From such a request to its next the sweeps send
+  about 420 listing requests for OK attempts at 700 deliveries a minute and 3,660 at 4,500, where
+  reads back to the request at every sweep sent about 4,300 and 7,500; one such request at a time
+  costs about 490 listing requests an hour at 700 and 2,930 at 4,500. Several at once each cost a
+  read-back while those do not overlap, and one due while another is unfinished joins it: 10 with
+  their next requests spread over the hour cost about 4,550 an hour at 700 deliveries a minute and
+  8,600 at 4,500, and the cap and the pace hold one sweeper to about 9,000 an hour however many
+  await. The summary line counts the pages of OK attempts in `answer_requests=`. An attempt that
+  got no HTTP answer, for which GitHub documents no status code, is in neither listing and is not
+  redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
+  2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
 
   Listing requests are paced 200 ms apart, at most 300 a minute. A hold write that meets another
   sweep's reads the hold again and keeps the later `until`, and a sweep that stops short keeps the
@@ -86,9 +95,10 @@ body: |-
   merge-state record keeps the GUIDs of the last 64 deliveries that owed it a read (`triggers`), and
   a delivery whose GUID it holds owes none.
 
-  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `hold` and
-  `answers`. An older Dispatch's merge-state reader drops a record's `triggers` when it writes the
-  record, so until Dispatch takes this release a repeat after a read owes one read, as before.
+  An older build ignores `judged`, `seen`, `measured`, `widened_until`, `awaiting`, `unanswered`,
+  `hold` and `answers`. An older Dispatch's merge-state reader drops a record's `triggers` when it
+  writes the record, so until Dispatch takes this release a repeat after a read owes one read, as
+  before.
 time: 2026-12-20T23:14:00Z
 custom:
   Issue: INFRA-3663

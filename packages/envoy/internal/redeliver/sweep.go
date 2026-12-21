@@ -156,7 +156,7 @@ type Report struct {
 	// was reading (segment.ends): the newest attempt the sweep before judged less listingLookback,
 	// the cursor less cursorOverlap when the cursor names no judged attempt or the look-back is
 	// widened, the 72 hours GitHub keeps with no cursor, the end an earlier sweep set for a stretch
-	// this one took up, and the oldest request whose answer the sweep read for.
+	// this one took up, and the bound its read of OK attempts went down to (readAnswers).
 	DeliveriesInWindow int
 	// Resumed is a sweep that took up a listing an earlier sweep left unfinished.
 	Resumed bool
@@ -483,9 +483,10 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 	}
 	// The answers to the requests earlier sweeps made: a failed one is in the head, which has
 	// decided its delivery, and an OK one only in GitHub's listing of OK attempts, which the sweep
-	// reads back to the oldest request still awaiting its answer, less listingLookback, over as many
-	// sweeps as that takes (readAnswers). With no request awaiting and none of that listing left
-	// unfinished, the sweep lists no OK attempt.
+	// reads since the last read began, less listingLookback, and back to the request itself, less
+	// listingLookback, for a request whose next one is due, over as many sweeps as that takes
+	// (readAnswers). With no request awaiting a read, the sweep lists no OK attempt and deletes the
+	// progress, the last read's start among it.
 	awaiting := run.awaited(unlisted)
 	if len(awaiting) > 0 || heldAnswers.held() {
 		if limited, err := run.readAnswers(awaiting, heldAnswers); limited || err != nil {
@@ -554,14 +555,17 @@ func (s *Sweeper) stoppedAtLimit(ctx context.Context, report *Report, err error)
 //
 // A record awaiting the answer to its last request (record.awaitingSince) is not asked for again
 // until a sweep has read that answer: a failed attempt newer than the one the request named, which
-// is the answer itself; or every OK attempt GitHub logged since the request (answers) with none of
-// the delivery's among them, since an OK one closes the record before this (delivered), read by a
-// sweep that began its read listingLookback or more after the request's claim
-// (answerWindow.covers). Until then the decision is held (Decision.held), however long ago the
-// request was: the sweep reads back to it over as many sweeps as that takes (readAnswers). A read
-// that finds no answer while the next request is not due leaves the record awaiting from the
-// request itself, so every later read goes back to it again: GitHub can list an answer late, below
-// newer attempts, where a read that ended above the request would never reach it.
+// is the answer itself; or GitHub's OK attempts (answers) with none of the delivery's among them,
+// since an OK one closes the record before this (delivered), read by a sweep that began its read
+// listingLookback or more after the request's claim (answerWindow.covers). The first such read,
+// of the OK attempts since the last read, settles nothing while the next request is not due: it
+// marks the record unanswered (record.Unanswered), whose index entry then moves to its next
+// request's time (attention), and the record waits, read for no more, however many sweeps run.
+// Once the next request is due the record is read back to the request itself, less
+// listingLookback (answerWindow.reachedBack), and asked for only if that read-back finds no answer:
+// GitHub can list an answer late, below newer attempts, where the first read never reached it.
+// Until a read has done what the record is owed the decision is held (Decision.held): the sweep
+// reads over as many sweeps as that takes, keeping its progress (readAnswers).
 //
 // A request is made under a claim: one compare-and-set write that marks the record in flight and
 // changes nothing else, then the request, then one write over the claim's revision that records
@@ -648,24 +652,28 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		}
 		return decision, false, nil
 	}
-	if !since.IsZero() {
+	// A record marked unanswered whose next request is still ahead waits for that request's time,
+	// read for no more (awaited), unless GitHub listed a failed answer since.
+	answeredFailed := decision.unseen && newest.ID > current.Delivery.ID
+	if !since.IsZero() && (answeredFailed || !now.Before(current.NextAttemptAt) || !current.unanswered()) {
 		switch {
-		case decision.unseen && newest.ID > current.Delivery.ID:
+		case answeredFailed:
 			// GitHub logged a failed attempt after the one the last request named: the answer.
-			current.Awaiting = time.Time{}
-		case !answers.covers(current.LastAttemptAt):
+			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
+		case !answers.covers(current.LastAttemptAt), !now.Before(current.NextAttemptAt) && !answers.reachedBack(since):
 			decision.held = true
 			return decision, false, nil
 		case now.Before(current.NextAttemptAt):
 			// The sweep read every OK attempt GitHub had logged since the request, and none of them
 			// was the delivery's; the answer can still come before the next request is due, listed
-			// below attempts this read saw, so the record awaits it from the request itself and the
-			// next sweep reads back to that again.
-			current.Awaiting = since
+			// below attempts this read saw, so the record awaits it from the request itself, and
+			// its index entry moves to its next request's time, when a sweep reads back to the
+			// request once more.
+			current.Awaiting, current.Unanswered = since, answers.at
 		default:
-			// No OK attempt of the delivery up to this sweep's read, and its next request is due:
-			// this sweep asks, as a listing of every status would have.
-			current.Awaiting = time.Time{}
+			// No OK attempt of the delivery in a read back to the request, begun once its next
+			// request was due: this sweep asks, as a listing of every status would have.
+			current.Awaiting, current.Unanswered = time.Time{}, time.Time{}
 		}
 		current.Seen = max(current.Seen, current.Delivery.ID)
 		seenStored = false
