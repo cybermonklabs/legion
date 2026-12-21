@@ -14,7 +14,7 @@ import (
 // phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
 const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads,
 	handoff_key, coalesce((select d.id from defects d where d.id = phases.main_failure_defect_id and d.issue = phases.issue
-		and d.kind = 'defect' and d.role = phases.role and d.head = phases.handoff_commit), 0),
+		and d.kind = 'defect' and d.role = phases.role and (d.head = phases.handoff_commit or phases.handoff_commit = '')), 0),
 	main_failure_generation, main_failure_entry, main_failure_attempt, main_failure_task, main_failure_place, main_failure_no_run`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
@@ -267,7 +267,11 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 }
 
 // LinkMainFailureDefect only marks the report still held at the source row, and only with a
-// defect actually recorded for that issue. It runs in the transaction that records the defect.
+// defect actually recorded for that issue. It runs in the transaction that records the defect. The
+// defect holds the head the row's report names, or, where the report named none (the contract lets
+// a tester's and a reviewer's completion name no commit), the head of the work on main the record
+// holds (the workflow core's defectHead), so a row of no commit links a defect of any head; its
+// role, step, place and report key still bind it to that report.
 func (s *Postgres) LinkMainFailureDefect(ctx context.Context, tx pgx.Tx, issue Issue, role claim.Role, source MainFailureSource, defectID int64) error {
 	if issue.Generation > maxInt64 || source.ReportKey == "" || source.Place < 0 || source.StepPlace < 0 || source.Entry < 0 || source.Attempt < 0 || defectID <= 0 {
 		return fmt.Errorf("link main failure of %s: invalid source or defect", issue.Key)
@@ -277,7 +281,7 @@ func (s *Postgres) LinkMainFailureDefect(ctx context.Context, tx pgx.Tx, issue I
 		where p.issue = $1 and p.role = $2 and p.step_task = $3 and p.step_place = $4 and p.handoff_key = $5
 		and exists (select 1 from issues i where i.key = p.issue and i.generation = $7)
 		and exists (select 1 from defects d where d.id = $6 and d.issue = p.issue and d.kind = 'defect'
-			and d.role = p.role and d.head = p.handoff_commit)`,
+			and d.role = p.role and (d.head = p.handoff_commit or p.handoff_commit = ''))`,
 		issue.Key, string(role), source.StepTask, source.StepPlace, source.ReportKey, defectID,
 		int64(issue.Generation), source.Entry, source.Attempt, source.Task, source.Place, source.NoRun)
 	if err != nil {
