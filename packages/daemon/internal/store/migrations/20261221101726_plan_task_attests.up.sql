@@ -20,10 +20,25 @@
 -- do $$ begin
 --   if exists (select 1 from information_schema.columns where table_schema = current_schema()
 --       and table_name = 'plan_tasks' and column_name = 'attests') then
---     if exists (select 1 from plan_tasks selected where selected.attests is not null and exists (
---         select 1 from plan_tasks unfinished
---         where unfinished.issue = selected.issue and unfinished.generation = selected.generation
---           and unfinished.state not in ('done', 'left'))) then
+--     if exists (
+--       select 1 from plan_tasks selected
+--       where selected.attests is not null
+--         and (
+--           exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
+--           or (selected.generation = 0 and not exists (
+--             select 1 from issue_plans registered
+--             join issue_plans carried on carried.issue = registered.issue and carried.generation > 0
+--               and carried.version = registered.version and carried.artifact_id = registered.artifact_id
+--               and carried.given_at = registered.given_at
+--             where registered.issue = selected.issue and registered.generation = 0
+--           ))
+--         )
+--         and exists (
+--           select 1 from plan_tasks unfinished
+--           where unfinished.issue = selected.issue and unfinished.generation = selected.generation
+--             and unfinished.state not in ('done', 'left')
+--         )
+--     ) then
 --       raise exception 'finish or cancel plans with explicit attests and stop new attests registrations before rollback';
 --     end if;
 --   end if;

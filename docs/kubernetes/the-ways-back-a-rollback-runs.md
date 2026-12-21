@@ -89,7 +89,6 @@ It refuses with `<tag> holds no store migration` where `<tag>` names no release,
    Rerun an ungrouped way back before the next one.
    Where a way back refuses work that only the release the rollback leaves can resolve, as those of `20261213172834_claim_pod_replacement_hold` and `20261209072212_children_wait_owner` refuse an open preparation or a wait beside another task, start that release again: its `Migrate` applies again each migration whose way back deleted its version row (each of the 26 from `legion-v30.0.2` does), though what those ways back deleted stays deleted.
    Resolve what the refusal names with it running, then start again from step 1.
-   If the [explicit task attestation check](../rollbacks/20261221101726_plan_task_attests.md) refuses a rollback, keep new `attests` registrations disabled while you drain the plans.
 
 6. Take the steps that come after the ways back: those that each printed migration's header, and its file `docs/rollbacks/<migration>.md` where one exists, ask for after its way back, such as issues of a saved list to set back to `todo`, and those of each such release that no migration holds, which its section gives, such as a key to take out of `legion.yaml`.
 
