@@ -648,7 +648,7 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
 // (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A task the
-// plan does not hold and a place no plan has are refused.
+// plan does not hold, a place no plan has and the former state of a stopped task are refused.
 func TestMoveTaskWritesWhereATaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -692,6 +692,9 @@ func TestMoveTaskWritesWhereATaskStands(t *testing.T) {
 		}},
 		{"a retro at a place", func(tx pgx.Tx) error {
 			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceRetro, Position: 1}, TaskRunning)
+		}},
+		{"the former state of a stopped task", func(tx pgx.Tx) error {
+			return records.MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskState("stopped"))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
