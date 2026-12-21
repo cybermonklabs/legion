@@ -68,36 +68,42 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	}
 }
 
-func TestSessionAnswersAtCutUseProjectOfIssueWithoutStateEvents(t *testing.T) {
+func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
 	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
-	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
-	at := f.now.Add(-time.Hour)
 	topic := agentTopic(answersReader)
-	ask := f.ask(issueOwner("AN-1"), alice, "What did the import find?", at)
-	f.answer(ask, alice, "A private report.", at.Add(time.Second), topic)
+	at := f.now.Add(-time.Hour)
+	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
+	issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
+	// The import keeps older post history; the document row itself has the import time.
+	document := f.document(nil, "imported", "Imported notes", answersReader)
+	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
+	f.answer(issue, alice, "A private issue report.", at.Add(time.Second), topic)
+	f.answer(doc, alice, "A private document report.", at.Add(time.Second), topic)
 	f.send()
 
-	cut := asof.CutAt(f.now.Add(time.Minute))
+	cut := asof.CutAt(at.Add(2 * time.Second))
 	for _, tc := range []struct {
 		name   string
 		viewer model.Viewer
-		want   int
+		want   map[string]string
 	}{
-		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}, 1},
-		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true}, 0},
+		{"member", model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}},
+			map[string]string{issue.ID: "A private issue report.", doc.ID: "A private document report."}},
+		{"nonmember", model.Viewer{Person: "bob", Open: true, AnyPrivate: true}, map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			items, err := List(asof.WithCut(t.Context(), cut), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(items) != tc.want {
-				t.Fatalf("got %d answers, want %d: %+v", len(items), tc.want, items)
+			got := make(map[string]string, len(items))
+			for _, item := range items {
+				got[item.ID] = item.Text
 			}
-			if tc.want != 0 && (items[0].ID != ask.ID || items[0].Text != "A private report.") {
-				t.Fatalf("got %+v, want the delivered answer", items[0])
+			if len(items) != len(tc.want) || !maps.Equal(got, tc.want) {
+				t.Fatalf("got answers %v, want %v", got, tc.want)
 			}
 		})
 	}

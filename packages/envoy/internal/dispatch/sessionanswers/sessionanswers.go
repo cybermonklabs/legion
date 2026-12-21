@@ -319,13 +319,21 @@ func issueOwnerJoin(post string, atCut bool) string {
 }
 
 func postOwnerJoins(post string, atCut bool) string {
-	return issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + post + ".artifact_id"
+	id := post + ".artifact_id"
+	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
+	if atCut {
+		join += `
+	left join lateral (
+		select project_key from public.artifacts where ar.id is null and id = ` + id + ` offset 0
+	) current_artifact on true`
+	}
+	return join
 }
 
 func readablePost(viewer string, atCut bool) string {
 	project := "coalesce(i.project_key, ar.project_key)"
 	if atCut {
-		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key)"
+		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
 	}
 	return `(case when ` + project + ` is null then ar.session_id is not null
 		else ` + access.ProjectClause(project, viewer) + ` end)`
