@@ -53,6 +53,11 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	fence := before[len(before)-1].Seq
 	baseline := len(writes.writesOf())
 	merged := r.mergeOf(parent, doneByChecksPull, doneByChecksMergeCommit)
+	ownerRig := &ownerStepsRig{stepRecordsRig: r.stepRecordsRig}
+	plan := ownerRig.storedPlan(parent, r.issueRow(parent).Generation)
+	if plan == nil || len(plan.Tasks) != 1 || plan.Tasks[0].State != record.TaskDone {
+		t.Fatalf("the waiting parent's one task is not done: %+v", plan)
+	}
 	read := r.awaitCloseRead(parent, "the merge while its grandchild is backlogged", merged, parentSubtree(middle, 1, 2))
 	waited := r.storedWait(parent).ChildWaitSince
 	if waited == nil {
@@ -61,6 +66,7 @@ func TestParentWithoutOwnOpenTasksWritesNoStatusUntilLastChildAndChecksPass(t *t
 	assertNoParentStatusWrite(r, fence)
 	r.restart()
 	read = r.awaitCloseRead(parent, "the restart", read.readAt, parentSubtree(middle, 1, 2))
+	r.stopParentWaitOwner()
 	r.assertParentWaitTicks(ticks, clock, *waited, fence, workingTester.token)
 	testwait.Eventually(t, "the existing recovery read to finish before the child event", func() bool {
 		return outboxRowsOfKind(t, r.st.Pool(), parent, record.OutboxKindCloseRead) == 0
@@ -254,6 +260,38 @@ func parentSubtree(child string, done, total int) func(doneByChecksRead) error {
 	}
 }
 
+func (r *doneByChecksRig) stopParentWaitOwner() {
+	t := r.t
+	t.Helper()
+	owner := r.worker(claim.RoleArchitect)
+	before := r.d.claim(owner.token)
+	ready := terminalEventID(supervise.Claim{Token: owner.token, Generation: before.Generation}, supervise.StateReady)
+	testwait.Eventually(t, "the owner's ready event and existing notices to settle", func() bool {
+		var applied bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select
+			exists(select from processed_events where source = $1 and event_id = $2) and not exists(
+				select from outbox where issue = $3 and (kind = 'notice' or
+				(kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect')))`,
+			terminalSource, ready, r.key).Scan(&applied); err != nil {
+			t.Fatalf("read the owner's ready event and outbox: %v", err)
+		}
+		return applied
+	})
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
+		ClaimToken: owner.token, SessionID: owner.session, Secret: owner.secret, Generation: before.Generation,
+		Reason: "the parent waits for its child",
+	}, false)
+	if status != http.StatusNoContent {
+		t.Fatalf("owner exit = %d %s, want 204", status, body)
+	}
+	testwait.Eventually(t, "the owner's exit to stop its process", func() bool {
+		got := r.d.claim(owner.token)
+		return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByExit) && got.Locator == nil
+	})
+	owner.closeConn()
+	r.notices.refuseUnheldRoles()
+}
+
 func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *replayClock, since time.Time, fence int64, workingTester claim.Token) {
 	t := r.t
 	t.Helper()
@@ -286,8 +324,14 @@ func (r *doneByChecksRig) assertParentWaitTicks(ticks chan<- time.Time, clock *r
 		if len(r.notices.acceptedOn(topic)) != notices || parentLaunches() != launches {
 			t.Fatalf("at %d hours, a tick sent a notice or started work while the parent waited", hours)
 		}
+		if got := r.d.claim(r.token(claim.RoleArchitect)); got.State != string(supervise.StateSuspended) || got.Locator != nil {
+			t.Fatalf("at %d hours, the waiting parent's owner is %s with locator %v", hours, got.State, got.Locator)
+		}
 		if got := r.d.claim(workingTester); got.State != string(supervise.StateWorking) {
 			t.Fatalf("at %d hours, the other parent's tester is %q, want it still working", hours, got.State)
+		}
+		if status, err := r.dispatchStatus(r.key); err != nil || status != "retro" {
+			t.Fatalf("at %d hours, Dispatch shows the waiting parent at %q, want retro: %v", hours, status, err)
 		}
 		var live bool
 		if err := r.st.Pool().QueryRow(t.Context(), "select exists(select from core_live_obligations where project=$1 and issue=$2)",
