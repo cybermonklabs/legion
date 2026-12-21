@@ -16,13 +16,12 @@ KINDS = {
     "mise_config": struct(directories = [".config/mise", ".mise"]),
     "native_source": struct(name_suffixes = [".c", ".h", ".s", ".S", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".proto"]),
 
-    # check_biome_tree and check_biome_sleeps walk from the checkout root.
+    # check_biome_tree walks from the checkout root.
     # The shipped Biome CLI enables JS/TS, JSON, CSS, GraphQL, HTML and Grit, not Markdown or
     # YAML (biome_service's `stable` feature and biome_languages' file sources in Biome 2.5.15).
     "biome": struct(
-        directories = [".github/biome"],
         # Bazel's suffix globs do not match a leading dot, e.g. in .mcp.json.
-        # The Biome targets filter these candidates by name and suffix.
+        # check_biome_tree_files filters these candidates by name and suffix.
         name_prefixes = ["."],
         names = [".editorconfig", ".gitignore", ".ignore", "mcmod.info"],
         name_suffixes = [

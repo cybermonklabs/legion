@@ -496,31 +496,28 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
-    # Both commands traverse the checkout even when only the sleep plugin is enabled. Keep
-    # Biome's source and configuration candidates, including nested configs, ignore files and
-    # the plugin directory, plus the Bun pin, lock and patch that supply the installed CLI.
+    # Biome checks supported sources with their nested configurations and ignore files. The Bun
+    # pin, lock and patch specify the installed CLI.
     # Biome lowercases extensions; the Bazel suffixes do not cover files with upper-case extensions.
     # A runfiles copy under .cache would hide nested Biome configurations.
     biome = KINDS["biome"]
-    biome_install = [
-        "//:.bun-version",
-        "//:bun.lock",
-        "//patches:@biomejs%2Fbiome@2.5.15.patch",
-    ]
-    biome_paths = [
-        ".bun-version",
-        "biome.json",
-        "bun.lock",
-        "package.json",
-        "patches/@biomejs%2Fbiome@2.5.15.patch",
-    ]
     tree_files(
         name = "check_biome_tree_files",
-        srcs = ["//:biome_tree"] + biome_install,
-        directories = biome.directories,
+        srcs = [
+            "//:.bun-version",
+            "//:biome_tree",
+            "//:bun.lock",
+            "//patches:@biomejs%2Fbiome@2.5.15.patch",
+        ],
         name_suffixes = biome.name_suffixes,
         names = biome.names,
-        paths = biome_paths,
+        paths = [
+            ".bun-version",
+            "biome.json",
+            "bun.lock",
+            "package.json",
+            "patches/@biomejs%2Fbiome@2.5.15.patch",
+        ],
     )
     harness_test(
         name = "check_biome_tree",
@@ -533,20 +530,15 @@ def tree_checks_targets():
         ],
     )
 
-    # The sleep policy also parses each tracked test in scope, parses every nested Biome config
-    # and compares the allowlist with its version at LEGION_BASE_SHA. Its canaries run in the
-    # checkout so they see the same configuration and ignore rules as the tracked tests.
-    tree_files(
-        name = "check_biome_sleeps_files",
-        srcs = ["//:biome_tree"] + biome_install,
-        directories = biome.directories,
-        name_suffixes = biome.name_suffixes,
-        names = biome.names,
-        paths = biome_paths + [
-            ".github/biome/bun-sleep-allowlist.json",
-            ".github/biome/no-test-sleep.grit",
-        ],
-    )
+    # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
+    # the GritQL plugin of .github/biome over every test file in its scope, with the tree's own
+    # configurations, then the Bun list's policy against the list at the change base,
+    # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
+    # that the checkout holds the commit; git fetches the base's list as it reads it
+    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
+    # writes a canary test file there for each configuration that runs the plugin, which it
+    # removes before it ends. cpu:4: its command spent 141 CPU-seconds over the 809 test files in
+    # scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's four.
     harness_test(
         name = "check_biome_sleeps",
         size = "medium",
@@ -559,7 +551,7 @@ def tree_checks_targets():
         data = [
             "check-biome-sleeps.sh",
             "check-biome-sleeps.ts",
-            ":check_biome_sleeps_files",
+            "//:tree",
         ],
         env_inherit = [
             "CI_COMPARISON_KIND",
