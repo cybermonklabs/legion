@@ -1287,6 +1287,7 @@ function statesOfList(
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
         roles: agent.roles,
         session_id: agent.session_id,
         state: unresponsive ? "unresponsive" : "live",

@@ -44,7 +44,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -69,6 +69,14 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import {
+  BESIDE_THE_PAGE,
+  COLUMN_WIDTHS,
+  type ColumnAsk,
+  columnProblems,
+  NAVIGATION_DRAWER,
+  PHONE_SIZE,
+} from "./page-column";
 import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
@@ -1289,6 +1297,96 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
       `${name}: the selection bar is not fixed over the list`
     ).toBe("fixed");
   }
+});
+
+// The selection bar stands centred on the column of the list it marks, never past it: on the
+// project List and the Inbox that is the page's column, beside the Navigation's column or its
+// collapsed rail from `xl`; below `xl` the Navigation is a drawer over the page, drawn over the
+// bar; in the Inbox drawer it is the drawer, at the window's side over the page.
+// SLOW(>=2s): six issues with asks seeded, and three surfaces read at five widths and a phone's,
+// with the sidebar shown and collapsed, and the navigation drawer opened at two widths.
+test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const scene = await seedSurfaces();
+  const bar = `[data-control="${CONTROL.selectionBar}"]`;
+  const desktop = (width: number) => ({ height: 900, width });
+  const problems: string[] = [];
+  const onPage: ColumnAsk = {
+    beside: BESIDE_THE_PAGE,
+    centred: true,
+    column: "#main-content",
+    float: bar,
+  };
+  for (const name of ["project List", "Inbox"] as const) {
+    await resizeTo(page, desktop(1440));
+    const surface = await openSurface(page, name, scene);
+    await surface.select?.();
+    for (const sidebar of ["shown", "collapsed"] as const) {
+      if (sidebar === "collapsed") {
+        await resizeTo(page, desktop(1440));
+        await page.getByRole("button", { name: "Hide sidebar" }).click();
+        await expect(page.getByTestId("sidebar-rail")).toBeVisible();
+      }
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, desktop(width));
+        const beside = sidebar === "shown" ? "Navigation" : "the Navigation's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${name} ${width}x900, sidebar ${sidebar}`,
+            onPage,
+            width >= 1280 ? [beside] : []
+          ))
+        );
+      }
+    }
+    await resizeTo(page, PHONE_SIZE);
+    problems.push(...(await columnProblems(page, `${name} 390x844`, onPage)));
+    // The sidebar's preference is the reader's, so the next surface opens with it shown again.
+    await resizeTo(page, desktop(1440));
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+  }
+  // The List's bar is fixed over the page at every width, the phone's included, where the drawer
+  // opens over it.
+  const list = await openSurface(page, "project List", scene);
+  await list.select?.();
+  for (const size of [desktop(1024), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await expect(page.locator(NAVIGATION_DRAWER)).toBeVisible();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        `project List ${size.width}x${size.height}, navigation drawer open`,
+        {
+          column: "#main-content",
+          float: bar,
+          under: { "the navigation drawer": NAVIGATION_DRAWER },
+        },
+        ["the navigation drawer"]
+      ))
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator(NAVIGATION_DRAWER)).toHaveCount(0);
+  }
+  await resizeTo(page, desktop(1440));
+  const inDrawer = await openSurface(page, "Inbox drawer", scene);
+  await inDrawer.select?.();
+  const drawerBar: ColumnAsk = {
+    centred: true,
+    column: '[data-testid="inbox-drawer"]',
+    float: `[data-testid="inbox-drawer"] ${bar}`,
+  };
+  for (const size of [...COLUMN_WIDTHS.map(desktop), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    problems.push(
+      ...(await columnProblems(page, `Inbox drawer ${size.width}x${size.height}`, drawerBar))
+    );
+  }
+  expect(problems).toEqual([]);
 });
 
 test("the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer", async ({
