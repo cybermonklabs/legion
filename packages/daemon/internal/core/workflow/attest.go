@@ -386,7 +386,7 @@ func (st *stepping) tellFailStands(t Task, role, head, claim string, failed []st
 func (st *stepping) recordDefect(t, failed Task, role, head, summary, record, key string, allOnMain bool) {
 	entry, ok := entryRun(st.s.Runs, t.ID, t.At, role)
 	st.emit(Effect{Kind: EffectRecordDefect, Defect: Defect{Task: failed.ID, Role: role, Head: head,
-		Why: mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed.ID, summary, record, !ok),
+		Why:        mergedDefectWords(st.s.Issue, t.ID, t.At, role, failed.ID, summary, record, !ok),
 		SourceTask: t.ID, SourcePlace: t.At, SourceEntry: entry.Entry, SourceAttempt: t.JoinAttempt,
 		ReportKey: key, AllOnMain: allOnMain, NoRun: !ok, FailureKey: failureKey(st.s, failed)}})
 }
