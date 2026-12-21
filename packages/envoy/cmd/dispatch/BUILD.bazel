@@ -691,6 +691,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
+    timeout = "long",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -718,7 +719,6 @@ go_test_part(
         "cpu:2",
         "resources:memory:2900",
     ],
-    timeout = "long",
     tools = [
         "bun",
         "bun_checkout",
