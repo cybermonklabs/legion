@@ -23,7 +23,7 @@ const runtime = `<script id="dispatch-rum-config" type="application/json">${JSON
 
 interface GivenResponse {
   readonly bytes?: Buffer;
-  readonly expected?: string | null;
+  readonly expected?: null;
   readonly document?: boolean;
   readonly runtimeRum?: boolean;
   readonly upstream?: DispatchProcess;
@@ -52,10 +52,7 @@ async function measured(given: GivenResponse = {}) {
     },
     {
       component: given.document ? "web/index.html" : `web${entry}`,
-      sha256:
-        given.expected === null
-          ? undefined
-          : (given.expected ?? digest(given.document ? html : script)),
+      sha256: given.expected === null ? undefined : digest(given.document ? html : script),
       process: "b",
       runtimeRum: given.runtimeRum ?? false,
     },

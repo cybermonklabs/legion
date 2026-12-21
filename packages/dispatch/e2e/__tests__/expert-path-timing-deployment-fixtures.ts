@@ -14,7 +14,7 @@ import {
 } from "./expert-path-timing-fixtures";
 
 export const merge = "1".repeat(40);
-export const origin = "https://dispatch.example.test";
+const origin = "https://dispatch.example.test";
 export const switchAt = window.from + 102_500;
 export const twoDeployments = {
   deployments: [
