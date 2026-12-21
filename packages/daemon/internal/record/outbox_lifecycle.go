@@ -260,10 +260,6 @@ func (BacklogStop) OutboxKind() OutboxKind { return OutboxKindBacklogStop }
 // checkIssueWorkspace and checkLeftPodWorkspace), and the teardown and the suspension that a clean
 // read or a person's confirmation lets through take that pod or nothing (IssueRelease.PodUID,
 // IssueSuspend.PodUID).
-//
-// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
-// each working copy's unsaved work (internal/daemon's saveIssueWorkspace); it declines nothing, and
-// a failed save runs again.
 type IssueWorkspaceCheck struct {
 	Tree           string     `json:"tree"`
 	Generation     uint64     `json:"generation"`
@@ -280,7 +276,6 @@ type IssueWorkspaceCheck struct {
 	Launcher   bool         `json:"launcher,omitempty"`
 	Close      bool         `json:"close,omitempty"`
 	PodUID     string       `json:"podUid,omitempty"`
-	// Save asks a live role's shim to push each working copy's unsaved work before backlog.
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
