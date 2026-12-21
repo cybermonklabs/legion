@@ -1,0 +1,16 @@
+Control pass-without-identity of fanout-v-engine: a pass record names no identity of either store.
+It must fail the ENVOY_CONTROL restore row, TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy, and the order row:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy)$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -83,7 +83,9 @@
+ 	if err := a.takeControlIdentity(ctx, control.ID); err != nil {
+ 		return passNames{}, err
+ 	}
+-	return passNames{control: control.ID, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
++	// Control pass-without-identity: the pass names no identity of either store.
++	_ = notifications
++	return passNames{coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
+ }
+ 
+ // takeControlIdentity takes identity, ENVOY_CONTROL's as read now, as the one the writer's copies

@@ -2,8 +2,10 @@ Control lead-no-repair of fanout-v-engine: the takeover of partition 0 skips the
 one, so the new term's validation record expects R and ENVOY_NOTIFICATIONS never stores pass k+1.
 It must fail the cut row, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst, the
 race row, TestTwoOwnersRacingTheRepairWriteLandItOnce, the refusal row,
-TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired, and the full row:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst|TestTwoOwnersRacingTheRepairWriteLandItOnce|TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired)$' ./internal/fanout/store/
+TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired, and the full row,
+TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst|TestTwoOwnersRacingTheRepairWriteLandItOnce|TestALeadAfterARefusalOrAnEmptyControlStoreIsRepaired|TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass)$' ./internal/fanout/store/
+
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
 @@ -385,21 +385,7 @@

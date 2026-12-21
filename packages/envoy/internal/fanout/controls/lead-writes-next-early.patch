@@ -1,0 +1,20 @@
+Control lead-writes-next-early of fanout-v-engine: a pass's write to ENVOY_NOTIFICATIONS goes on beside the
+writer's next pass, so pass k+1's copy can land in ENVOY_CONTROL before pass k is stored there.
+It must fail the order row, TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream, and the full row,
+TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestEachPassIsStoredInTheControlStoreBeforeTheNotificationsStream|TestATakeoverWhileNotificationsIsFullDecidesNothingAgainstAMissingPass)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -111,7 +111,10 @@
+ 	if err := a.writeCopy(ctx, rec); err != nil {
+ 		return 0, fmt.Errorf("its copy in %s: %w", topology.ControlStream, err)
+ 	}
+-	return a.writePass(ctx, rec)
++	// Control lead-writes-next-early: the pass's write to ENVOY_NOTIFICATIONS goes on beside the
++	// writer's next pass, whose copy can land before this pass is stored.
++	go a.writePass(ctx, rec)
++	return a.tips[native.AuthorityPassSubject], nil
+ }
+ 
+ // writeCopy stores rec's copy on ControlPassSubject, naming the writer's tip there as its

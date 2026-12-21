@@ -1,0 +1,17 @@
+Control control-tip-kept-across-restore of fanout-v-engine: the writer keeps its ENVOY_CONTROL tip across a
+change of ENVOY_CONTROL's identity taken in place, so its next copy names a message the restored stream lacks.
+It must fail the ENVOY_CONTROL restore row's second schedule, TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy$/^a_writer's_tip_above_the_restored_stream$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -99,7 +99,8 @@
+ 		if err := a.owner.checkOwnerKey(ctx); err != nil {
+ 			return err
+ 		}
+-		a.controlTipped = false
++		// Control control-tip-kept-across-restore: the writer keeps its ENVOY_CONTROL tip across a
++		// change of ENVOY_CONTROL's identity taken in place.
+ 	}
+ 	a.controlIdentity = identity
+ 	return nil

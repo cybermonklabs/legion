@@ -1,0 +1,17 @@
+Control lead-go-on-when-ahead of fanout-v-engine: the owner goes on where ENVOY_CONTROL leads by more than one
+pass.
+It must fail the ahead row, TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestAControlStoreMoreThanOnePassAheadStopsTheOwnerWithTheDamageAlert)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -383,7 +383,8 @@
+ 		}
+ 		switch s.classify() {
+ 		case leadBroken:
+-			return a.damagedLead(s)
++			// Control lead-go-on-when-ahead: the owner goes on where ENVOY_CONTROL leads by more than
++			// one pass.
+ 		case leadOne:
+ 			repaired, err := a.repair(ctx, s)
+ 			switch {

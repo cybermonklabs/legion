@@ -1,0 +1,22 @@
+Control lead-control-room-stops of fanout-v-engine: a pass copy ENVOY_CONTROL refuses for room stops the owner.
+It must fail the full-control row, TestAFullControlStoreHoldsThePassUntilRoomReturns:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestAFullControlStoreHoldsThePassUntilRoomReturns)$' ./internal/fanout/store/
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -145,13 +145,9 @@
+ 		case errors.Is(err, ErrWriteUnavailable):
+ 			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
+ 		case refusedForRoom(err):
+-			if !waited {
+-				a.owner.log.Warn("ENVOY_CONTROL refused partition 0's pass copy for room; the owner stores it again each retry interval and keeps its term",
+-					"term", a.owner.term, "fence", fence.Seq, "error", err)
+-			}
+-			if err := a.owner.sleep(ctx); err != nil {
+-				return err
+-			}
++			// Control lead-control-room-stops: a copy refused for room stops the owner.
++			_ = waited
++			return a.owner.stop(ErrPassRefused, fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err))
+ 		case errors.As(err, &refusal):
+ 			return fmt.Errorf("the copy under the control fence at %d was refused: %w", fence.Seq, err)
+ 		default:

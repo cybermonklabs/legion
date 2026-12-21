@@ -1,0 +1,17 @@
+Control lead-stop-when-behind of fanout-v-engine: the takeover stops the owner at damage where ENVOY_CONTROL
+is behind ENVOY_NOTIFICATIONS.
+It must fail the ENVOY_CONTROL restore row, TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -382,7 +382,8 @@
+ 			tip = &tipRead{msg: *s.r, found: true}
+ 		}
+ 		switch s.classify() {
+-		case leadBroken:
++		// Control lead-stop-when-behind: the owner stops at damage where ENVOY_CONTROL is behind.
++		case leadBroken, leadBehind:
+ 			return a.damagedLead(s)
+ 		case leadOne:
+ 			repaired, err := a.repair(ctx, s)

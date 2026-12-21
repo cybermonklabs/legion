@@ -1,0 +1,25 @@
+Control control-restore-unread of fanout-v-engine: ENVOY_CONTROL's identity is left out of every identity
+read, so after a restore of ENVOY_CONTROL taken in place the writer's passes name the identity it first held.
+It must fail the ENVOY_CONTROL restore row's second schedule, TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy$/^a_writer's_tip_above_the_restored_stream$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -80,10 +80,14 @@
+ 	if err := errors.Join(errs...); err != nil {
+ 		return passNames{}, fmt.Errorf("read the pass's names: %w", err)
+ 	}
+-	if err := a.takeControlIdentity(ctx, control.ID); err != nil {
+-		return passNames{}, err
++	// Control control-restore-unread: ENVOY_CONTROL's identity is left out of every identity read;
++	// the pass names the identity the writer first held.
++	identity := a.controlIdentity
++	if identity == "" {
++		identity = control.ID
++		a.controlIdentity = identity
+ 	}
+-	return passNames{control: control.ID, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
++	return passNames{control: identity, notifications: notifications.ID, coveredSeq: newest.Sequence, coveredAt: newest.Time}, nil
+ }
+ 
+ // takeControlIdentity takes identity, ENVOY_CONTROL's as read now, as the one the writer's copies

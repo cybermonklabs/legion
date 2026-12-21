@@ -1,11 +1,29 @@
-Control no-control-validation-record of fanout-v-engine: the takeover stores no validation record in
-ENVOY_CONTROL and classifies from its first read of the pass subject's last message there.
+Control no-control-validation-record of fanout-v-engine: neither the takeover nor the writer after a change of
+ENVOY_CONTROL's identity taken in place stores a validation record in ENVOY_CONTROL; each takes its first read of
+the pass subject's last message there as its tip.
 It must fail the cut row's third schedule, TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst,
-the ahead row's second schedule and the ENVOY_CONTROL restore row's second:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst)$' ./internal/fanout/store/
+the ahead row's second schedule and the ENVOY_CONTROL restore row's second,
+TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestATakeoverBetweenTheControlWriteAndTheStreamWriteRepairsTheLeadFirst|TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy)$' ./internal/fanout/store/
+
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -353,25 +353,13 @@
+@@ -123,9 +123,13 @@
+ // definite refusal stores nothing and discards the pass.
+ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
+ 	if !a.controlTipped {
+-		if _, err := a.validateControl(ctx); err != nil {
++		// Control no-control-validation-record: after a change of ENVOY_CONTROL's identity taken in
++		// place, the writer takes the subject's last message as its tip, with no validation record.
++		tip, err := a.readControlTip(ctx)
++		if err != nil {
+ 			return err
+ 		}
++		a.controlTip, a.controlTipped = tip.msg.Sequence, true
+ 	}
+ 	rec.PredecessorSeq = a.controlTip
+ 	body, err := listenerwire.EncodeCatchup(rec)
+@@ -353,25 +357,13 @@
  // repairs only where ENVOY_CONTROL still leads by one, never resending.
  func (a *AuthorityWriter) takeOverLocked(ctx context.Context) error {
  	var s leadState
