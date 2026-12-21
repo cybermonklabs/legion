@@ -764,6 +764,9 @@ MODULES = {
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
     ],
+    "Cores.Workflow.ChildWaitMove": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Codec": [
         "Cores.Codec",
         "Cores.Workflow.Types",
@@ -950,6 +953,12 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HeldWithoutWait": [
         "Cores.Workflow.LackingRules",
+    ],
+    "Cores.Workflow.Faults.HoldCutover": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Faults.HoldLinger": [
+        "Cores.Workflow.StagedLinger",
     ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
@@ -1372,6 +1381,12 @@ MODULES = {
     "Cores.Workflow.Merger": [
         "Cores.Workflow.Stepping",
     ],
+    "Cores.Workflow.MigratedTerminal": [
+        "Cores.Workflow.Fact",
+    ],
+    "Cores.Workflow.NoObsoleteHold": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.OnMainRejoin": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -1380,6 +1395,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
     "Cores.Workflow.Progress": [
+        "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.Fact",
         "Cores.Workflow.Rows.Inputs",
     ],
@@ -1815,6 +1831,9 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SignOffRest",
     ],
+    "Cores.Workflow.StagedLinger": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.Fact",
@@ -2225,6 +2244,13 @@ ENTRIES = {
 
 # Each model entry's lean.modules.
 MODELS = {
+    "child-wait-diagnostic": [
+        "Cores.Workflow.ChildWaitMove",
+        "Cores.Workflow.Faults.HoldCutover",
+        "Cores.Workflow.Faults.HoldLinger",
+        "Cores.Workflow.MigratedTerminal",
+        "Cores.Workflow.NoObsoleteHold",
+    ],
     "tree": [
         "Cores.Tree",
     ],
