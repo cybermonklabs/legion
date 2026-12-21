@@ -1,12 +1,11 @@
-// Package searchlabel holds the rule that nothing in the module's Go code moves an item that
-// search_items holds, or its owner, to another project, but the writers Allowed names.
+// Package searchlabel guards ownership columns, except at the writers Allowed names.
 //
-// A search scoped to a project tests an item's project label before its owner probes
-// (searchBM25Label, internal/dispatch/api): the label search_items holds is the project of the
-// item's owner when the item was written, and nothing moves an item, or its owner, to another
-// project afterwards (no route writes project_key or issue_key), so the label is the owner's
-// project for every row. A move that left the label behind would hide the item from its new
-// project's searches.
+// Project search first checks the project label in search_items, then the owner.
+// The label records the owner's project when the item was written. Moving the
+// item or owner without updating that label would hide it from searches in the
+// new project. Historical session answers also rely on an artifact's session ID
+// staying fixed: when the historical artifact row is missing, the read uses the
+// current row to identify a conversation file.
 //
 // The rule reads each statement of every non-test file of the module as package sqltext folds it,
 // for an update of a table of Columns whose set list writes one of that table's columns (Moves),
