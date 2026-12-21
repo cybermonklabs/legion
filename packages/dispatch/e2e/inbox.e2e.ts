@@ -1918,7 +1918,7 @@ test("an ask card's time stays with its author, never opening a line of its own 
     await expect(card).toBeVisible();
     const name = card.locator("[data-ask-asker-name]").first();
     const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
-    const time = card.locator("time").first();
+    const time = card.locator("[data-byline-time] time");
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
     // The name can draw several lines. The age shares its first text line, not the middle of
@@ -1933,6 +1933,16 @@ test("an ask card's time stays with its author, never opening a line of its own 
     const firstTop = Math.min(...lines.map(({ top }) => top));
     expect(Math.max(...lines.map(({ top }) => top))).toBeGreaterThan(firstTop + 1);
     const first = lines.filter(({ top }) => top <= firstTop + 1);
+    const ageLines = await time.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return new Set(
+        [...range.getClientRects()]
+          .filter(({ width, height }) => width > 0 && height > 0)
+          .map(({ top }) => Math.round(top))
+      ).size;
+    });
+    expect(ageLines, "the age itself stays on one line").toBe(1);
     const age = await time.boundingBox();
     if (age === null) throw new Error("the byline age has no box");
     const middle = age.y + age.height / 2;
