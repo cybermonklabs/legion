@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -346,6 +347,188 @@ func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	if res.Code != http.StatusOK || decodeBody[struct{ State string }](t, res).State != "done" {
 		t.Fatalf("finished run = %d %s", res.Code, res.Body)
 	}
+}
+
+func TestAgentDecisionPreservesExplicitZero(t *testing.T) {
+	t.Parallel()
+	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var input struct {
+			Model     string                        `json:"model"`
+			State     string                        `json:"state"`
+			Questions map[string]agentloop.Question `json:"questions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "jev-test" ||
+			r.Method != http.MethodPost || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer dispatch-test-key" {
+			t.Errorf("unexpected decision provider request: method=%s path=%s model=%q decode=%v", r.Method, r.URL.Path, input.Model, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var answers string
+		switch input.State {
+		case "present":
+			if len(input.Questions) != 3 || input.Questions["zero"].Type != "noul" ||
+				input.Questions["positive"].Type != "noul" || input.Questions["choice"].Type != "choice" {
+				t.Error("provider did not receive the three typed questions")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answers = `{"zero":{"type":"noul","noul":0},"positive":{"type":"noul","noul":0.9},` +
+				`"choice":{"type":"choice","choice":"first","confidence":0.8,"probabilities":{"first":0.8,"second":0.2}}}`
+		case "missing", "null":
+			if len(input.Questions) != 1 || input.Questions["answer"].Type != "noul" {
+				t.Error("provider did not receive the malformed case's Noul question")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			answers = `{"answer":{"type":"noul"}}`
+			if input.State == "null" {
+				answers = `{"answer":{"type":"noul","noul":null}}`
+			}
+		default:
+			t.Errorf("unexpected decision fixture %q", input.State)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"model":"jev-test","answers":%s,"usage":{"input_tokens":12,"output_tokens":3}}`, answers)
+	}))
+	t.Cleanup(provider.Close)
+	served.deps.Decider = &Decider{timeout: 5 * time.Second, model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
+		Kind: agentloop.SystemOne, BaseURL: provider.URL,
+		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
+	}}}
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	created := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, map[string]string{"words": "What changed?", "level": "fast"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create Fast run = %d %s", created.Code, created.Body)
+	}
+	id := decodeBody[struct{ ID string }](t, created).ID
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "j1-decision-wire"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id || claim.Run.LeaseToken == "" || !claim.Run.Decider {
+		t.Fatalf("claim = %+v, %v; want run %s with a decision lease", claim.Run, err, id)
+	}
+	req := agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindDecision,
+		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"present"`), Questions: map[string]agentloop.Question{
+			"zero":     {Type: "noul", Instructions: "Is the fixture empty?"},
+			"positive": {Type: "noul", Instructions: "Does the fixture match?"},
+			"choice":   {Type: "choice", Criteria: json.RawMessage(`{"first":"The first choice","second":"The second choice"}`)},
+		}}}
+
+	// Read the server's bytes directly, without relying on agentloop.Decision or Client.Call
+	// to distinguish an omitted probability from an explicit zero.
+	var raw struct {
+		Status   int `json:"status"`
+		Decision *struct {
+			CallsUsed int    `json:"calls_used"`
+			Fault     string `json:"fault"`
+			Answers   map[string]struct {
+				Type   string   `json:"type"`
+				Choice string   `json:"choice"`
+				Noul   *float64 `json:"noul"`
+			} `json:"answers"`
+		} `json:"decision"`
+	}
+	body := rawAgentDecision(t, ctx, client, req)
+	if err := json.Unmarshal(body, &raw); err != nil || raw.Status != http.StatusOK || raw.Decision == nil ||
+		raw.Decision.CallsUsed != 1 || raw.Decision.Fault != "" || len(raw.Decision.Answers) != 3 {
+		t.Fatalf("raw decision = %s; decode = %v", body, err)
+	}
+	probabilities := []struct {
+		name string
+		want float64
+	}{{"zero", 0}, {"positive", 0.9}}
+	for _, p := range probabilities {
+		t.Run("raw/"+p.name, func(t *testing.T) {
+			got := raw.Decision.Answers[p.name]
+			if got.Type != "noul" {
+				t.Fatalf("raw decision type for %s = %q, want noul", p.name, got.Type)
+			}
+			if got.Noul == nil {
+				t.Fatalf("raw decision omitted probability for %s", p.name)
+			}
+			if *got.Noul != p.want {
+				t.Fatalf("raw decision probability for %s = %g, want %g", p.name, *got.Noul, p.want)
+			}
+		})
+	}
+	t.Run("raw/choice", func(t *testing.T) {
+		if got := raw.Decision.Answers["choice"]; got.Type != "choice" || got.Choice != "first" || got.Noul != nil {
+			t.Fatalf("raw choice = %+v, want first with no Noul probability", got)
+		}
+	})
+	t.Run("client", func(t *testing.T) {
+		answer, err := client.Call(ctx, req)
+		if err != nil || answer.Status != http.StatusOK || answer.Decision == nil ||
+			answer.Decision.CallsUsed != 2 || answer.Decision.Fault != "" || len(answer.Decision.Answers) != 3 {
+			t.Fatalf("client decision = %+v, %v", answer, err)
+		}
+		if got := answer.Decision.Answers["choice"]; got.Type != "choice" || got.Choice != "first" {
+			t.Fatalf("client choice = %+v, want first", got)
+		}
+	})
+	for i, state := range []string{"missing", "null"} {
+		t.Run(state, func(t *testing.T) {
+			malformed := req
+			malformed.Decision = &agentwire.DecisionRequest{State: json.RawMessage(`"` + state + `"`),
+				Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}
+			answer, err := client.Call(ctx, malformed)
+			if err != nil || answer.Status != http.StatusOK || answer.Decision == nil || answer.Decision.CallsUsed != i+3 {
+				t.Fatalf("client decision = %+v, %v; want decision after call %d", answer, err, i+3)
+			}
+			if fault, count := answer.Decision.Fault, len(answer.Decision.Answers); fault != agentloop.FaultMalformed || count != 0 {
+				t.Fatalf("%s provider probability: fault=%q answers=%d; want malformed and no answers", state, fault, count)
+			}
+		})
+	}
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("provider calls = %d, want one for each of four batches", got)
+	}
+}
+
+func rawAgentDecision(t *testing.T, ctx context.Context, client agentwire.Client, req agentwire.CallRequest) json.RawMessage {
+	t.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call = agentwire.CallCall
+	frame, err := json.Marshal(agentwire.Request{Version: agentwire.Version, Secret: client.Secret, Call: call, Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", client.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := agentwire.WriteFrame(conn, frame, agentwire.RequestLimit(call)); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := agentwire.ReadFrame(conn, agentwire.AnswerLimit(call))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply agentwire.Answer
+	if err := json.Unmarshal(payload, &reply); err != nil || reply.Error != nil {
+		t.Fatalf("decision socket envelope = %s; decode = %v", payload, err)
+	}
+	return reply.Body
 }
 
 func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
