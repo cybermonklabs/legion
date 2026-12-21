@@ -1,12 +1,9 @@
-// Package githubevents is the broker's reader of GitHub's CI events: one core NATS connection of
-// the broker's own, kind cipher (natsgrant.Cipher), whose subscriptions read every workflow_run,
-// workflow_job and status the webhook listener publishes on the CI lane and on GitHub's lane
-// (natsgrant.CipherEvents). It keeps a generation for each run and commit those events name, the
-// last time an event of each kind reached it from each repository, completion marks for runs'
-// attempts and jobs, a connection epoch and the count of messages nats.go dropped. A store of
-// GitHub's answers reads them through View, which answers an answer fresh only while all of these
-// say nothing moved (Reader.Fresh). It reads no stream: a message published while it is away is
-// not read, and the epoch makes every answer stamped before the absence stale.
+// Package githubevents reads GitHub's CI events on the broker's own NATS connection. It reads
+// GitHub-lane copies by core subscription and the CI lane through a per-reader JetStream consumer.
+// It tracks object generations, repository coverage, completion marks, connection epochs and
+// dropped messages. A store asks View whether its stamp is still fresh. A disconnect or a gap in
+// the consumer's stream sequence invalidates earlier stamps, and catch-up ends before new stamps
+// can be fresh.
 package githubevents
 
 import (
@@ -55,12 +52,8 @@ type Settings struct {
 	Log *slog.Logger
 }
 
-// The bound of each subscription's list of messages nats.go holds for its callback: past either,
-// nats.go drops each new message, counts it (nats.Subscription.Dropped), and reports the slow
-// consumer once as the subscription enters that state. The callback takes a message in
-// microseconds, so the list grows only while it cannot run; 10,000 messages is minutes of the
-// busiest CI lane hour (about 97,000 workflow_job deliveries), and 16 MiB is five subscriptions'
-// worth within the broker's 1 GiB, where nats.go's own default is 64 MiB each.
+// Bound the messages nats.go keeps for each subscription. A slow core subscription can drop
+// messages even after its first slow-consumer callback, so Fresh also reads the dropped count.
 const (
 	pendingLimitMessages = 10_000
 	pendingLimitBytes    = 16 << 20
@@ -93,22 +86,21 @@ const settleFlushTimeout = 5 * time.Second
 type Reader struct {
 	nc    *nats.Conn
 	subs  []*nats.Subscription
+	ciSub atomic.Pointer[nats.Subscription]
 	clock clock.Clock
 	log   *slog.Logger
 	limit time.Duration
 	epoch atomic.Uint64
-	// connected is whether the reader may answer fresh: each connect and reconnect sets it once it
-	// has settled (settle), moving the epoch first, and each disconnect clears it, moving the epoch
-	// after. Fresh reads it rather than nats.Conn.IsConnected, which takes the connection's lock: a
-	// reconnect holds that lock through its dial and its wait for the server's INFO, up to the
-	// connect timeout (2 s), so a request on the store's path would wait that long.
+	// connected is the reader's own readiness flag, not nats.Conn.IsConnected: that method takes
+	// the connection lock, which a reconnect can hold for the dial timeout.
 	connected atomic.Bool
-	// state orders the two transitions that move the epoch and the connected flag together, a
-	// disconnect and a settle's commit, so no disconnect lands between a settle's check and its
-	// commit. links counts the connects, reconnects and disconnects, so a settle that a later one
-	// overtook commits nothing.
-	state sync.Mutex
-	links uint64
+	// state orders disconnects, core settles and CI catch-up. A link identifies one connection
+	// generation, so work from an earlier connection cannot make a later one ready.
+	state     sync.Mutex
+	links     uint64
+	coreLink  uint64
+	ciLink    uint64
+	linkEvent string
 	// subscribed is closed once Start has sent every subscription: nats.go may report the first
 	// connect before Start subscribes, and a settle's flush must follow the subscriptions. done is
 	// closed when Start's context ends, or before a Start that fails returns, and ends every settle
@@ -134,12 +126,9 @@ type Reader struct {
 
 var _ View = (*Reader)(nil)
 
-// Start connects to the hub as s.Credential names, subscribes natsgrant.CipherEvents, and keeps
-// what they say until ctx ends, which closes the connection. The hub need not answer yet: the
-// connection is retried in the background, forever, a second apart, and the subscriptions are
-// sent once it connects. No stamp is fresh until the connection has settled (settle). Its inbox
-// prefix is natsgrant.CipherInbox, under the reply root, so a request made on the connection is
-// answered there. It refuses no URLs, no credential, and a negative limit.
+// Start connects to the hub, subscribes to GitHub copies and starts the CI stream consumer.
+// It returns while the hub is unavailable and retries in the background. No stamp is fresh until
+// the core subscriptions have settled and the CI consumer has caught up.
 func Start(ctx context.Context, s Settings) (*Reader, error) {
 	if len(s.URLs) == 0 {
 		return nil, errors.New("githubevents: no hub URL")
@@ -222,7 +211,12 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 				subject = sub.Subject
 			}
 			if errors.Is(err, nats.ErrSlowConsumer) {
-				epoch := r.epoch.Add(1)
+				var epoch uint64
+				if sub != nil && sub == r.ciSub.Load() {
+					epoch = r.invalidateCI()
+				} else {
+					epoch = r.epoch.Add(1)
+				}
 				dropped := 0
 				if sub != nil {
 					dropped, _ = sub.Dropped()
@@ -252,6 +246,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 	}
 	close(r.subscribed)
 	r.nc = nc
+	go r.consumeCI(ctx, nc)
 	registry.NewGaugeFunc(epochMetric, epochHelp, func() int64 { return int64(r.epoch.Load()) })
 	registry.NewCounterFunc(droppedMetric, droppedHelp, func() int64 { return int64(r.dropped()) })
 	registry.NewGaugeFunc(pendingMetric, pendingHelp, r.pendingBytes)
@@ -279,6 +274,7 @@ func (r *Reader) settle(nc *nats.Conn, event string) {
 	r.state.Lock()
 	r.links++
 	link := r.links
+	r.linkEvent = event
 	r.state.Unlock()
 	go func() {
 		select {
@@ -305,9 +301,7 @@ func (r *Reader) settle(nc *nats.Conn, event string) {
 	}()
 }
 
-// settled moves the epoch and then sets the reader connected for the connect or reconnect link
-// counts, under the lock a disconnect takes, unless a later connect, reconnect or disconnect came
-// first. A committed settle is logged at INFO with its epoch, an overtaken one at DEBUG.
+// settled records a core settle only for the connection that started it.
 func (r *Reader) settled(event string, link uint64) {
 	r.state.Lock()
 	defer r.state.Unlock()
@@ -315,9 +309,52 @@ func (r *Reader) settled(event string, link uint64) {
 		r.log.Debug(connectionMessage, "event", "overtaken", "settling", event)
 		return
 	}
+	r.coreLink = link
+	r.activateLocked()
+}
+
+// activateLocked waits for both the core subscriptions and the CI consumer's catch-up.
+func (r *Reader) activateLocked() {
+	if r.links == 0 || r.coreLink != r.links || r.ciLink != r.links || r.connected.Load() {
+		return
+	}
 	epoch := r.epoch.Add(1)
 	r.connected.Store(true)
-	r.log.Info(connectionMessage, "event", event, "epoch", epoch)
+	r.log.Info(connectionMessage, "event", r.linkEvent, "epoch", epoch)
+}
+
+// invalidateCI makes a gap invalidate stamps immediately; no new stamp is fresh before catch-up.
+func (r *Reader) invalidateCI() uint64 {
+	r.state.Lock()
+	defer r.state.Unlock()
+	r.ciLink = 0
+	if !r.connected.Swap(false) {
+		return r.epoch.Load()
+	}
+	r.linkEvent = "caught_up"
+	return r.epoch.Add(1)
+}
+
+func (r *Reader) currentLink() uint64 {
+	r.state.Lock()
+	defer r.state.Unlock()
+	return r.links
+}
+
+func (r *Reader) ciCaughtUp(link uint64) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	if link != r.links {
+		return
+	}
+	r.ciLink = link
+	r.activateLocked()
+}
+
+func (r *Reader) ciNeedsCatchUp(link uint64) bool {
+	r.state.Lock()
+	defer r.state.Unlock()
+	return r.links == link && r.ciLink != link
 }
 
 // handle is each subscription's callback, which nats.go runs on that subscription's one delivery
@@ -351,6 +388,11 @@ func (r *Reader) dropped() uint64 {
 			total += uint64(n)
 		}
 	}
+	if sub := r.ciSub.Load(); sub != nil {
+		if n, err := sub.Dropped(); err == nil && n > 0 {
+			total += uint64(n)
+		}
+	}
 	return total
 }
 
@@ -358,6 +400,11 @@ func (r *Reader) dropped() uint64 {
 func (r *Reader) pendingBytes() int64 {
 	var total int64
 	for _, sub := range r.subs {
+		if _, bytes, err := sub.Pending(); err == nil {
+			total += int64(bytes)
+		}
+	}
+	if sub := r.ciSub.Load(); sub != nil {
 		if _, bytes, err := sub.Pending(); err == nil {
 			total += int64(bytes)
 		}

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "githubevents",
     srcs = [
+        "ci_stream.go",
         "decode.go",
         "metrics.go",
         "objects.go",
@@ -18,6 +19,7 @@ go_library(
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -25,6 +27,7 @@ go_library(
 go_test(
     name = "githubevents_test",
     srcs = [
+        "ci_stream_test.go",
         "reader_test.go",
         "rig_test.go",
         "settle_test.go",
@@ -43,6 +46,7 @@ go_test(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/testnatscallout",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],

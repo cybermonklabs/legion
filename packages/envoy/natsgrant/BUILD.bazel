@@ -25,6 +25,7 @@ go_test(
     name = "natsgrant_test",
     srcs = [
         "ci_lane_grant_test.go",
+        "cipher_ci_lane_test.go",
         "cipher_test.go",
         "clickhouse_test.go",
         "edge_selection_test.go",

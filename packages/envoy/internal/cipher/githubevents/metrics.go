@@ -9,7 +9,7 @@ const (
 	eventsHelp   = "GitHub CI events the broker's reader received, by kind (workflow_run, workflow_job, status) and form (lane, copy, marker, undecodable)"
 
 	epochMetric = "broker_github_reader_epoch"
-	epochHelp   = "The broker's GitHub event reader's connection epoch, which each disconnect and slow consumer move by one, and its first connect and each reconnect by one once settled, a second after the server answered a flush behind its subscriptions; an answer stamped in an earlier epoch is not fresh"
+	epochHelp   = "The broker's GitHub event reader's epoch: disconnects, slow consumers and CI stream gaps invalidate earlier stamps, and readiness advances it after core subscriptions settle and the CI consumer catches up"
 
 	droppedMetric = "broker_github_reader_dropped_total"
 	droppedHelp   = "Messages nats.go dropped for the broker's GitHub event reader's subscriptions, past their pending limits"

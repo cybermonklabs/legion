@@ -271,8 +271,8 @@ func TestEpochMovesOnDisconnectReconnectAndSlowConsumer(t *testing.T) {
 	require.False(t, r.reader.Fresh(run7, before, before.At.Add(time.Minute)), "an answer stamped before the restart")
 	require.Equal(t, float64(before.Epoch+2), r.samples(t, "broker_github_reader_epoch")[""])
 
-	r.stall(t, stalledRun)
-	r.flood(t, pendingLimitMessages, floodRun)
+	r.stall(t, stalledRunCopy)
+	r.flood(t, pendingLimitMessages, floodRunCopy)
 	r.awaitEpoch(t, "the slow consumer's epoch step", before.Epoch+3)
 	require.Positive(t, r.samples(t, "broker_github_reader_dropped_total")[""])
 }
@@ -321,8 +321,8 @@ func TestFreshIsNotFreshWhileAwayAndAnswersWithoutWaitingOnTheReconnect(t *testi
 
 // A message dropped after nats.go's one slow-consumer callback moves no epoch, and it still leaves
 // no answer stamped before it fresh: the drop count moved. Each subscription keeps its own count,
-// so the reader reads every one: the CI lane's workflow_runs, its first, and GitHub's lane's
-// status copies, its last, each stalled and flooded in a row of its own. The stamp is a run's in
+// so the reader reads every one: GitHub's lane's workflow-run and status copies, each stalled and
+// flooded in a row of its own. The stamp is a run's in
 // both, since a drop on any subscription may have been an event of any object. The control is the
 // same stamp checked after the first drop and before the second, which is fresh.
 func TestDropAfterTheSlowConsumerCallbackIsNotFresh(t *testing.T) {
@@ -333,7 +333,7 @@ func TestDropAfterTheSlowConsumerCallbackIsNotFresh(t *testing.T) {
 		stalled       func(*testing.T) (event, Object)
 		nth           func(*testing.T, int64) event
 	}{
-		{"the CI lane's workflow_runs", events[0], stalledRun, floodRun},
+		{"GitHub's lane's workflow runs", events[0], stalledRunCopy, floodRunCopy},
 		{"GitHub's lane's status copies", events[len(events)-1], stalledStatus, floodStatus},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -452,16 +452,17 @@ func TestLagObservedFromBodyTime(t *testing.T) {
 	require.Equal(t, map[string]float64{`kind="workflow_run"`: 3, `kind="workflow_job"`: 30, `kind="status"`: 1}, r.samples(t, "broker_github_event_lag_seconds_sum"))
 }
 
-// The hub admits the reader through the auth service as cipher/<account>, holding exactly the
-// subscriptions its grant names (natsgrant.CipherEvents), none refused: so a message on GitHub's
-// lane that is no CI event, a pull request's, is not received, while a workflow_run published after
-// it is.
+// The reader subscribes only its allowed GitHub copies and its JetStream reply inbox. A pull
+// request's message is not received, while a workflow_run from the CI stream is.
 func TestReaderGetsOnlyItsGrantedSubjects(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, 0)
 	user, subscriptions := r.connection(t)
 	require.Equal(t, "cipher/"+cipherAccount, user)
-	require.ElementsMatch(t, natsgrant.CipherEvents(), subscriptions)
+	core := slices.DeleteFunc(slices.Clone(subscriptions), func(subject string) bool {
+		return strings.HasPrefix(subject, natsgrant.CipherInbox+".")
+	})
+	require.ElementsMatch(t, natsgrant.CipherEvents(), core)
 
 	pr := contracts.Envelope{EventID: "event-id", Source: "github", SourceEventID: nextDelivery(), Topic: "notifications.github.acme.a.pr.1",
 		DedupeKey: "github.pr", IssuedAt: contracts.NowMillis(), PayloadSummary: "pr", Payload: `{"action":"opened"}`, TraceID: "trace-id"}
@@ -472,12 +473,8 @@ func TestReaderGetsOnlyItsGrantedSubjects(t *testing.T) {
 	require.NotContains(t, strings.ToLower(r.log.String()), "permissions violation", "the hub refused a subscription of the reader's")
 }
 
-// The reader's connection names natsgrant.CipherInbox as its inbox prefix, so a request made on it
-// carries a reply subject under that prefix, the only one its grant may publish under the reply
-// root: a request the reader sends to a subject of its own inbox, which the admin subscribes,
-// reaches the admin with such a reply subject. The grant subscribes no inbox, so the hub
-// refuses the request's reply subscription, and the reader logs that refusal: the log line
-// TestReaderGetsOnlyItsGrantedSubjects reads the absence of.
+// JetStream requests receive their replies under CipherInbox, which the reader is allowed to
+// subscribe to. An ordinary request through the same connection proves the reply reaches it.
 func TestARequestOnTheReaderRepliesUnderTheCipherInbox(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, 0)
@@ -485,14 +482,19 @@ func TestARequestOnTheReaderRepliesUnderTheCipherInbox(t *testing.T) {
 	asked, err := r.admin.SubscribeSync(probe)
 	require.NoError(t, err)
 	require.NoError(t, r.admin.Flush())
-	go func() { _, _ = r.reader.nc.RequestWithContext(t.Context(), probe, nil) }()
+	received := make(chan error, 1)
+	go func() {
+		reply, err := r.reader.nc.RequestWithContext(t.Context(), probe, nil)
+		if err == nil && string(reply.Data) != "answer" {
+			err = fmt.Errorf("reply = %q, want answer", reply.Data)
+		}
+		received <- err
+	}()
 	msg, err := asked.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(msg.Reply, natsgrant.CipherInbox+"."), "the request's reply subject is %q, want one under %s", msg.Reply, natsgrant.CipherInbox)
-	testwait.Until(t, "the reader's log of the refused reply subscription", func() (string, bool) {
-		text := r.log.String()
-		return text, strings.Contains(strings.ToLower(text), "permissions violation")
-	})
+	require.NoError(t, msg.Respond([]byte("answer")))
+	require.NoError(t, testwait.Receive(t, "the reader's reply", received))
 }
 
 // A failed reconnect attempt is logged at WARN, event reconnect_failed, with its error's class: the

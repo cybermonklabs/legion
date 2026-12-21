@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // A hub of several members learns the reader's subscriptions over its routes after the member the
@@ -42,6 +43,11 @@ func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	admin, err := testnats.ConnectSeed(t, cluster.Servers[1].URL(), adminSeed, nats.IgnoreDiscoveredServers())
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
+	testnats.CreateStreamOn(t, admin, nats.StreamConfig{
+		Name: topology.CIEventsStream, Subjects: []string{topology.CIEventsSubjects},
+		Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+	})
+	cluster.AwaitStreamApplied(t, "$G", topology.CIEventsStream)
 	publish := func(e event) {
 		t.Helper()
 		data, err := json.Marshal(e.item)
@@ -67,7 +73,7 @@ func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	require.NoError(t, err)
 	reader.OnChange(func(o Object) { changes <- o })
 
-	subject := contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun)
+	subject := copyOf(t, contracts.GithubWorkflowRun, "requested", runBody("acme/a", 8, 1, "requested", base)).subject
 	testwait.Until(t, "the reader's settle to wait on its clock, with n1 holding its subscriptions", func() (string, bool) {
 		settling := len(clock.Armed()) > 0
 		held := !slices.Contains(cluster.WithoutInterest(subject), cluster.Name(0))
@@ -75,7 +81,7 @@ func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	})
 	s := reader.Begin(run7)
 	require.Contains(t, cluster.WithoutInterest(subject), cluster.Name(1), "control: n2 heard the reader's subscriptions through frozen routes")
-	publish(lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 7, 1, "completed", base)))
+	publish(copyOf(t, contracts.GithubWorkflowRun, "completed", runBody("acme/a", 7, 1, "completed", base)))
 
 	thaw()
 	testwait.Until(t, "every member to hold the reader's interest", func() ([]string, bool) {
@@ -86,7 +92,7 @@ func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	testwait.Until(t, "the settle to commit", func() (uint64, bool) {
 		return reader.epoch.Load(), reader.connected.Load()
 	})
-	publish(lane(t, contracts.GithubWorkflowRun, runBody("acme/a", 8, 1, "requested", base)))
+	publish(copyOf(t, contracts.GithubWorkflowRun, "requested", runBody("acme/a", 8, 1, "requested", base)))
 	var seen []Object
 	testwait.Until(t, "the control: run 8's event reaches the reader", func() ([]Object, bool) {
 		for {

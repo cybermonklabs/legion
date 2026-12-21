@@ -115,9 +115,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // subscribe of every grant built on the listener grant but Edge's and Dispatch's, neither of whose
 // subscribe allows reaches the lane (Dispatch's may not gain a deny before its pins pass this
 // release: the pin mover holds the broker at a release whose Dispatch grant does not contain every
-// serving Dispatch build's, natsgrant.Dispatch), the three lanes denied in the publish of the
-// broker's own client (Cipher), which publishes none of them, and no deny in a session's, the
-// daemon's, the measurement job's, the JetStream reader's, the leader step-down service's, the OSS
+// serving Dispatch build's, natsgrant.Dispatch), the three lanes denied in the publish and the CI
+// lane denied in the subscribe of the broker's own client (Cipher), and no deny in a session's,
+// daemon's, measurement job's, JetStream reader's, leader step-down service's, the OSS
 // Verify find-index runner's or the grant of the Job that makes its durable. The webhook listener's
 // grants differ from the listener's in that deny and in the CI events stream's calls after the
 // listener's publish list
@@ -138,7 +138,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
-			"Cipher":              {natsgrant.Cipher(), listenerDeny, nil},
+			"Cipher":              {natsgrant.Cipher(), listenerDeny, ci},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
 			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)

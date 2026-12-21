@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // cipherAccount is the account the rig's reader presents a platform token for, which the rig's
@@ -49,7 +50,8 @@ type rig struct {
 	reader   *Reader
 	// hold is the handshake hold the reader dials the hub through, which the test can hold and
 	// release, or nil where the reader dials the hub itself (startRigOn).
-	hold *testnats.HandshakeHold
+	hold    *testnats.HandshakeHold
+	network *testnats.Proxy
 	// changes receives each object the reader's change hook names, in order. Its room is past
 	// every event a test publishes, a flood's included (flood), so the hook never waits on it.
 	changes chan Object
@@ -66,6 +68,12 @@ func startRig(t *testing.T, limit time.Duration) *rig {
 // (testnats.StartHandshakeHold) where held, and the hub itself otherwise.
 func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	t.Helper()
+	return startRigWithNetwork(t, limit, held, false)
+}
+
+// startRigWithNetwork can route only the reader through a controllable network proxy.
+func startRigWithNetwork(t *testing.T, limit time.Duration, held, proxied bool) *rig {
+	t.Helper()
 	hub := testnatscallout.Start(t, "cipher/-/*="+cipherAccount, testnatscallout.ReadUnsignedToken)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	now := time.Now()
@@ -75,14 +83,24 @@ func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	// leaves it at base.
 	r := &rig{hub: hub, admin: hub.Admin(t), clock: clocktest.New(base.Add(-interestSettle)), registry: metrics.New(), log: &logtest.Buffer{},
 		changes: make(chan Object, 1<<15)}
+	js, err := r.admin.JetStream(nats.MaxWait(5 * time.Second))
+	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name: topology.CIEventsStream, Subjects: []string{topology.CIEventsSubjects},
+		Storage: nats.FileStorage,
+	})
+	require.NoError(t, err)
 	dial := hub.URL()
+	if proxied {
+		r.network = testnats.StartProxy(t, hub.URL())
+		dial = r.network.URL()
+	}
 	if held {
 		r.hold = testnats.StartHandshakeHold(t, hub.URL())
 		dial = r.hold.URL()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	var err error
 	r.reader, err = Start(ctx, Settings{
 		URLs: []string{dial}, Credential: credential, Keeper: keeper, Name: "cipher/test",
 		Limit: limit, Clock: r.clock, Metrics: r.registry,
@@ -94,6 +112,9 @@ func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 		// before the reader closes (cleanups run last registered, first run).
 		t.Cleanup(r.hold.Restore)
 		t.Cleanup(r.hold.Release)
+	}
+	if r.network != nil {
+		t.Cleanup(r.network.Restore)
 	}
 	r.reader.OnChange(func(o Object) { r.changes <- o })
 	r.awaitConnected(t)
@@ -317,6 +338,11 @@ func stalledRun(t *testing.T) (event, Object) {
 	return lane(t, contracts.GithubWorkflowRun, runBody("acme/stall", 1, 1, "requested", base)), Object{Repo: "acme/stall", Kind: KindRun, ID: "1"}
 }
 
+func stalledRunCopy(t *testing.T) (event, Object) {
+	t.Helper()
+	return copyOf(t, contracts.GithubWorkflowRun, "requested", runBody("acme/stall", 1, 1, "requested", base)), Object{Repo: "acme/stall", Kind: KindRun, ID: "1"}
+}
+
 // stalledStatus is a status copy on GitHub's lane, the event a stall of that subscription holds,
 // and the commit it moves.
 func stalledStatus(t *testing.T) (event, Object) {
@@ -336,10 +362,10 @@ func (r *rig) flood(t *testing.T, n int, nth func(*testing.T, int64) event) {
 	require.NoError(t, r.admin.Flush())
 }
 
-// floodRun is a workflow_run of run i of acme/flood on the CI lane, and floodStatus a status copy
-// of acme/flood's i-th commit on GitHub's lane.
-func floodRun(t *testing.T, i int64) event {
-	return lane(t, contracts.GithubWorkflowRun, runBody("acme/flood", i, 1, "requested", base))
+// floodRunCopy is a workflow-run copy, and floodStatus a status copy.
+
+func floodRunCopy(t *testing.T, i int64) event {
+	return copyOf(t, contracts.GithubWorkflowRun, "requested", runBody("acme/flood", i, 1, "requested", base))
 }
 
 func floodStatus(t *testing.T, i int64) event {

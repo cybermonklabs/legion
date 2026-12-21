@@ -6294,7 +6294,8 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' and the merge-state purge is the base `HostPermissions` and
+`DispatchPermissions` are built from.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -6315,10 +6316,10 @@ It publishes to:
   from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
   `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
-  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
-  `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
-  the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
-  watchers' consumer create and delete and their flow-control replies.
+  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state`,
+  `envoy_merge_state` and `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info,
+  create and update of the bucket's stream `KV_<bucket>`, its direct and stream message gets,
+  `$KV.<bucket>.>`, and its watchers' consumer create and delete and their flow-control replies.
   The update is the raise a
   start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
@@ -6423,10 +6424,30 @@ It publishes to:
   removes that marker too.
   Its one difference is that a purge of a live record leaves no marker a watcher is delivered, so
   a running listener keeps serving that record until it reads the bucket again.
+- the listener-only `$JS.API.STREAM.PURGE.KV_envoy_merge_state`, with which the listener retires a
+  merge-state record's earlier generations: that bucket has no expiry, so a key delete would leave
+  its marker there for good. `HostPermissions`, `DispatchPermissions` and `EdgePermissions` do not
+  hold it. As with the purges above, the grant reaches the whole bucket; the listener's own request
+  limits each purge to one key, up to the revision it read, so a newer generation stays.
+  The listener with the GitHub webhook route creates `envoy_merge_state` when it first opens it,
+  as it creates `legion_agents`: no listener keeps a watcher-fed copy of it, so `envoy-infra buckets`
+  does not create it. Apply the bucket's nine calls above to every listener's and Dispatch's user,
+  and this purge to the listener users, before a listener or an `envoy-dispatch` that reads merge
+  states deploys: a `DispatchPermissions` update gives no listener user the purge, and the
+  webhook listener takes it through its listener set. A listener whose grant lacks the bucket's
+  calls keeps every webhook route open and accepts each delivery, retries the merge-state open in
+  the background (1 s doubling to 1 min, with the WARN
+  `merge-state store unavailable; existing webhooks remain open`), and once the store opens owes a
+  fresh read of every retained record with a live subscriber, which covers the deliveries it
+  accepted meanwhile, then logs `listener merge state ready`. A listener that lacks only the purge
+  keeps each record it cannot retire and tries again at its next scan; no sent identity is lost.
+  Merge-state delivery needs that listener and the reader in `envoy-dispatch` both. A rollback
+  keeps the bucket and these grants while any upgraded listener remains, so a later upgrade
+  finds every identity already sent.
 
 Each bucket in the entries above is granted to every user built on this set: the listener's own,
 the host user a host's sessions share (`HostPermissions`) and Dispatch's.
-So every session on a host can write another session's record in any of the seven key-value
+So every session on a host can write another session's record in any of the eight key-value
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
@@ -6690,7 +6711,8 @@ every set built on the listener grant does, since an edge listener publishes non
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
 It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds.
+bucket `envoy_last_seen`, which `ListenerPermissions` holds, and not the merge-state bucket's
+purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
 machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
@@ -6821,10 +6843,11 @@ What the lists do not hold back:
   filter, and that entry covers one token past the prefix, not `>`.
 - Today's agent, relay and resume subjects name no project, so an edge listener can publish on
   any session's.
-- Its key-value calls write every record of the seven listener buckets: interests, roles,
-  sessions, known sessions, Legion agents, CI state and DPoP proofs. They include a consumer on
-  each bucket's stream, which does not carry the notification subjects, so such a consumer can
-  deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept, resume and
+- Its key-value calls write every record of the eight listener buckets: interests, roles,
+  sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a
+  consumer on each bucket's stream, which does not carry the notification subjects, so such a
+  consumer can deliver a bucket's message onto the Dispatch, GitHub, Slack, Legion, team, kept,
+  resume and
   takeover subjects wherever a client subscribes them: the cycle refusal above holds only for the
   notification stream's own consumers. No row creates such a consumer: this one is read from the
   server's rule above.
@@ -6969,11 +6992,11 @@ holds no other entry for the user `service`, so the Job runs under an account of
 ClickHouse's durables have not acknowledged (`natsgrant.ConsumerAge`: those durables' infos and the
 two streams' stored messages, under the inbox prefix `_INBOX_envoy._consumer_age`). List
 `cipher/-/*=<account>` for each broker identity whose own NATS client reads GitHub's CI events
-(`natsgrant.Cipher`: subscribe `notifications.ci.*.*.workflow_run`,
-`notifications.ci.*.*.workflow_job`, `notifications.github.*.*.ci.workflow_run.>`,
-`notifications.github.*.*.ci.workflow_job.completed` and `notifications.github.*.*.ci.status.>`;
-publish only `_INBOX_envoy._cipher.>`, which no client subscribes; no JetStream call; the three
-lanes denied). The broker starts that client with `BROKER_CIPHER_NATS_TOKEN_FILE`. List at
+(`natsgrant.Cipher`: subscribe to GitHub's CI copies and its own reply inbox; read the CI lane
+through an ephemeral pull consumer on `ENVOY_CI_EVENTS`, never by subscribing to that lane;
+publish only the stream read, consumer and acknowledgement calls it needs and its reply inbox;
+deny publishing on all three lanes). The broker starts that client with
+`BROKER_CIPHER_NATS_TOKEN_FILE`. List at
 most one `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is

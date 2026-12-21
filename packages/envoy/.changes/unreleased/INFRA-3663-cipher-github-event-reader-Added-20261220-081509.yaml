@@ -2,11 +2,10 @@ kind: Added
 body: |-
   `BROKER_NATS_SERVICES` takes the kind `cipher`, the secrets broker's own NATS client, written
   `cipher/-/*=<account>`, one entry for each broker identity: no machine id, and `-` refuses the
-  start. The auth service answers it with `natsgrant.Cipher`, which subscribes GitHub's CI events
-  alone (`notifications.ci.*.*.workflow_run`, `notifications.ci.*.*.workflow_job`,
-  `notifications.github.*.*.ci.workflow_run.>`, `notifications.github.*.*.ci.workflow_job.completed`
-  and `notifications.github.*.*.ci.status.>`), publishes only `_INBOX_envoy._cipher.>`, which no
-  client subscribes, holds no JetStream call, and denies the three lanes.
+  start. The auth service answers it with `natsgrant.Cipher`, which reads GitHub's CI copies by
+  subscription and the CI lane through an ephemeral pull consumer on `ENVOY_CI_EVENTS`. Its
+  JetStream calls are limited to the stream's info and consumer operations, and its replies use
+  `_INBOX_envoy._cipher.>`. It cannot subscribe directly to the CI lane or publish on the lanes.
   With `BROKER_CIPHER_NATS_TOKEN_FILE`, the broker's projected token for that entry, the broker
   starts its GitHub event reader on the hub `BROKER_NATS_URLS` names (the file without the URLs
   refuses the start). The reader keeps a generation for each run and commit the events name, the
@@ -16,10 +15,10 @@ body: |-
   `broker_github_reader_epoch`, `broker_github_reader_dropped_total` and
   `broker_github_reader_pending_bytes`. `BROKER_GITHUB_FRESH_LIMIT`, a duration from 0 to 10
   minutes, unset 0, is how long an answer the events keep fresh may be served; nothing serves one
-  yet, so the reader only measures. After each connect and reconnect the reader lets no answer be
-  fresh until a second after the hub answers a flush sent behind its subscriptions, so every member
-  of a clustered hub has heard of them: a message a member takes before it hears is dropped. The
-  boot logs `broker: the GitHub event reader` with its state and limit, and each event of the
+  yet, so the reader only measures. After each connect and reconnect no answer is fresh until the
+  core subscriptions have settled and the CI consumer has caught up. A gap in that consumer's
+  stream sequence invalidates earlier stamps and holds new ones until catch-up.
+  The boot logs `broker: the GitHub event reader` with its state and limit, and each event of the
   connection is logged as `broker: the GitHub event reader's connection`, a failed reconnect attempt
   at most once a minute.
 time: 2026-12-20T08:15:09Z
