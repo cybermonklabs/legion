@@ -5829,9 +5829,14 @@
       "test": "TestLean_S6Cases_worker_lost_stops"
     },
     {
-      "name": "Workflow.S6Cases.worker_lost_reowes_past_hour",
+      "name": "Workflow.S6Cases.worker_lost_stops_hours_later",
       "module": "Cores.Workflow.S6Cases",
-      "test": "TestLean_S6Cases_worker_lost_reowes_past_hour"
+      "test": "TestLean_S6Cases_worker_lost_stops_hours_later"
+    },
+    {
+      "name": "Workflow.S6Cases.worker_lost_reowes_other_step",
+      "module": "Cores.Workflow.S6Cases",
+      "test": "TestLean_S6Cases_worker_lost_reowes_other_step"
     },
     {
       "name": "Workflow.S6Cases.retry_awaits_children",

@@ -164,8 +164,8 @@ const (
 	genChecks = "GitHub reported on head h2: unit success"
 )
 
-// genHour is the core's lostWorkerWindow: the hour within which the points the core keeps of a lost
-// worker count toward its limit.
+// genHour is an hour of core.Time, the window a one-hour count of a lost worker's points would read
+// (lostWindowKept): the generator's points fall on both sides of it.
 const genHour core.Time = 60 * 60 * 1000
 
 var (
@@ -387,10 +387,10 @@ func seedRuns(seed uint64) []seedRun {
 // entered at entry 0, the points the core keeps of the ends of its worker's sessions at the run its
 // step stands on, some within the hour before the events and some older, with by chance a point of
 // another run, each lost worker's limit, 0 to 3, most of them of the claim and role of task a's
-// step, so that a lost worker is owed again under its limit, owed again where only the points older
-// than the hour would reach it, and stopped at its limit; and an open child of the issue, with
-// moves back by task a's own worker to the phase of an earlier place, so that a retry and a move
-// back hold their start for the children.
+// step, so that a lost worker is owed again under its limit, stopped at its limit by its run's
+// earlier points, and stopped where only the points older than the hour reach it; and an open
+// child of the issue, with moves back by task a's own worker to the phase of an earlier place, so
+// that a retry and a move back hold their start for the children.
 func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6539))
 	lost := rand.New(rand.NewPCG(seed, 6546))
@@ -2369,8 +2369,8 @@ var stepRules = []string{
 	"refuse BACKWARD_REFUSED", "refuse BACKWARD_STALE_GENERATION", "refuse BACKWARD_STALE_ENTRY", "refuse PHASE_NOT_RESTARTED",
 	"refuse HELD_FOR_CHILDREN",
 	"retry enters a step no run entered", "fresh retry enters a step no run entered",
-	"lost worker owed again under its limit", "lost worker owed again, its points older than the hour not counted",
-	"lost worker stopped at its limit by its points within the hour",
+	"lost worker owed again under its limit", "lost worker stopped at its limit by its run's earlier points",
+	"lost worker stopped at its limit, its points older than the hour counted",
 	"retry holds its start for open children", "move back held for open children names its reason",
 	"move back held for open children posts no reason",
 	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
@@ -2557,18 +2557,18 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 			}
 		}
-		// workerLostJudge's bound: the point a re-owe or a stop keeps is the last, and the points of its run
-		// before it count where they fall within the hour before it.
+		// workerLostJudge's bound: the point a re-owe or a stop keeps is the last, and every point of its run
+		// before it counts, whenever it fell; within is those of the hour before it, all a one-hour window
+		// would count.
 		if e.Kind == workflow.EventWorkerLost && len(after.LostWorkers) > len(before.LostWorkers) {
 			p := after.LostWorkers[len(after.LostWorkers)-1]
-			var within, older int64
+			var counted, within int64
 			for _, q := range before.LostWorkers {
-				switch {
-				case q.Claim != p.Claim || q.Task != p.Task || q.Place != p.Place || q.Entry != p.Entry || q.At > p.At:
-				case q.At > p.At-genHour:
-					within++
-				default:
-					older++
+				if q.Claim == p.Claim && q.Task == p.Task && q.Place == p.Place && q.Entry == p.Entry {
+					counted++
+					if q.At <= p.At && q.At > p.At-genHour {
+						within++
+					}
 				}
 			}
 			limit := e.WorkerLost.Limit
@@ -2576,11 +2576,12 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			case slices.ContainsFunc(effects, func(f workflow.Effect) bool {
 				return f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRestartsStopped
 			}):
-				if within > 0 {
-					seen["lost worker stopped at its limit by its points within the hour"] = true
+				if counted > 0 {
+					seen["lost worker stopped at its limit by its run's earlier points"] = true
 				}
-			case limit > 0 && within+1 < limit && within+older+1 >= limit:
-				seen["lost worker owed again, its points older than the hour not counted"] = true
+				if within+1 < limit {
+					seen["lost worker stopped at its limit, its points older than the hour counted"] = true
+				}
 			case limit > 0:
 				seen["lost worker owed again under its limit"] = true
 			}
@@ -4361,35 +4362,22 @@ func stepCases() []stepCase {
 				}
 			},
 		},
+		// step_s6_test.go's TestStepWorkerLostStopsAtItsLimit: its two stops (the copy's S6Cases.worker_lost_stops
+		// and worker_lost_stops_hours_later) and its control (S6Cases.worker_lost_reowes_other_step).
+		lostTesterStops("worker_lost_stops_at_its_limit", 2000, 1000),
+		lostTesterStops("worker_lost_stops_hours_later", 3*genHour, genHour+1000),
 		{
-			// step_s6_test.go's TestStepWorkerLostStopsAtItsLimit (the copy's S6Cases.worker_lost_stops): the third end
-			// of the tester's session within the hour, under the limit 3, owes the entry no more: it tells the issue's
-			// architect that the restarts stopped, and keeps the third point.
-			name:   "worker_lost_stops_at_its_limit",
-			start:  lostTesterAt(2000, 1000),
+			// The control: the same end with the earlier points kept of the claim's run of another step, place 2,
+			// owes the entry again, with its open, since each run of a step counts from none, and keeps the end as
+			// the first point of its own run.
+			name:   "worker_lost_reowes_other_step",
+			start:  lostTesterAt(2, 2000, 1000),
 			events: []workflow.Event{lostTesterThird()},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the third end within the hour", effects[0], workflow.EffectNotice)
-				if n := effects[0][0].Notice; n.Kind != workflow.NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" ||
-					n.Place != 3 {
-					t.Fatalf("the third end within the hour told %+v, want the architect's worker-restarts-stopped notice of task a at 3", n)
-				}
-				if want := append(lostTesterAt(2000, 1000).LostWorkers, lostTesterPoint(3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
-					t.Errorf("the third end within the hour kept %+v, want %+v", states[0].LostWorkers, want)
-				}
-			},
-		},
-		{
-			// The control (S6Cases.worker_lost_reowes_past_hour): the same end with the earlier points older than the
-			// hour owes the entry again, with its open, and keeps the third point.
-			name:   "worker_lost_reowes_past_the_hour",
-			start:  lostTesterAt(genHour+2000, genHour+1000),
-			events: []workflow.Event{lostTesterThird()},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the end whose earlier points are older than the hour", effects[0], workflow.EffectOweEntry,
+				wantKinds(t, "the end whose earlier points are of another step's run", effects[0], workflow.EffectOweEntry,
 					workflow.EffectOpen)
-				if want := append(lostTesterAt(genHour+2000, genHour+1000).LostWorkers, lostTesterPoint(3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
-					t.Errorf("the end whose earlier points are older than the hour kept %+v, want %+v", states[0].LostWorkers, want)
+				if want := append(lostTesterAt(2, 2000, 1000).LostWorkers, lostTesterPoint(1, 3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+					t.Errorf("the end whose earlier points are of another step's run kept %+v, want %+v", states[0].LostWorkers, want)
 				}
 			},
 		},
@@ -4473,22 +4461,43 @@ func s6Witness(place int64) workflow.State {
 }
 
 // lostTesterPoint is the nth point the core keeps of the tester's lost sessions at entry 1 of task a's
-// step at place 3, ago before 5 hours, the time of lostTesterThird.
-func lostTesterPoint(n int64, ago core.Time) workflow.LostWorker {
-	return workflow.LostWorker{Claim: "t", Task: "a", Place: 3, Entry: 1, At: 5*genHour - ago, N: n}
+// step at place, ago before 5 hours, the time of lostTesterThird.
+func lostTesterPoint(n, place int64, ago core.Time) workflow.LostWorker {
+	return workflow.LostWorker{Claim: "t", Task: "a", Place: place, Entry: 1, At: 5*genHour - ago, N: n}
 }
 
-// lostTesterAt is task a at its tester's step keeping two points of the tester's lost sessions there,
-// firstAgo and secondAgo before the third.
-func lostTesterAt(firstAgo, secondAgo core.Time) workflow.State {
+// lostTesterAt is task a at its tester's step keeping two points of the tester's lost sessions at
+// place, firstAgo and secondAgo before the third.
+func lostTesterAt(place int64, firstAgo, secondAgo core.Time) workflow.State {
 	s := s6Witness(3)
-	s.LostWorkers = []workflow.LostWorker{lostTesterPoint(1, firstAgo), lostTesterPoint(2, secondAgo)}
+	s.LostWorkers = []workflow.LostWorker{lostTesterPoint(1, place, firstAgo), lostTesterPoint(2, place, secondAgo)}
 	return s
 }
 
 // lostTesterThird is the third end of the tester's session, at 5 hours, under the limit 3.
 func lostTesterThird() workflow.Event {
 	return workflow.NewWorkerLost(5*genHour, workflow.WorkerLost{Claim: "t", Role: workflow.Tester, Limit: 3})
+}
+
+// lostTesterStops is the third end of the tester's session at its step's run, the other two firstAgo
+// and secondAgo before it: under the limit 3 it owes the entry no more, whenever the others fell; it tells
+// the issue's architect that the restarts stopped, and keeps the third point.
+func lostTesterStops(name string, firstAgo, secondAgo core.Time) stepCase {
+	return stepCase{
+		name:   name,
+		start:  lostTesterAt(3, firstAgo, secondAgo),
+		events: []workflow.Event{lostTesterThird()},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			wantKinds(t, "the third end", effects[0], workflow.EffectNotice)
+			if n := effects[0][0].Notice; n.Kind != workflow.NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" ||
+				n.Place != 3 {
+				t.Fatalf("the third end told %+v, want the architect's worker-restarts-stopped notice of task a at 3", n)
+			}
+			if want := append(lostTesterAt(3, firstAgo, secondAgo).LostWorkers, lostTesterPoint(3, 3, 0)); !reflect.DeepEqual(states[0].LostWorkers, want) {
+				t.Errorf("the third end kept %+v, want %+v", states[0].LostWorkers, want)
+			}
+		},
+	}
 }
 
 // retryEntersUnentered is step_s6_test.go's TestStepRetryOfAStepNoRunEnteredOwesItsStart at fresh (the
@@ -5417,8 +5426,8 @@ func runEndSkipsSecond(s workflow.State, e workflow.Event) (workflow.State, []wo
 }
 
 // lostPointsDropped is the Go step judging a lost worker as though the core kept no point of it, as the
-// copy would judge one whose state reached it without its points: where the points within the hour
-// reach the limit, it owes the entry again where Go tells the architect that the restarts stopped.
+// copy would judge one whose state reached it without its points: where the run's earlier points reach
+// the limit, it owes the entry again where Go tells the architect that the restarts stopped.
 func lostPointsDropped(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 	if e.Kind == workflow.EventWorkerLost {
 		s.LostWorkers = nil
@@ -5426,24 +5435,20 @@ func lostPointsDropped(s workflow.State, e workflow.Event) (workflow.State, []wo
 	return workflow.Step(s, e)
 }
 
-// lostWindowIgnored is the Go step counting every earlier point of a lost worker's run toward its limit,
-// those older than the hour too, and keeping the points as Go keeps them: where only the older ones
-// reach the limit, it stops where Go owes the entry again.
-func lostWindowIgnored(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+// lostWindowKept is the Go step counting only the points of a lost worker's run that fell within the
+// hour before its end, and keeping the points as Go keeps them: where the points older than the hour
+// reach the limit, it owes the entry again where Go stops.
+func lostWindowKept(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 	if e.Kind != workflow.EventWorkerLost {
 		return workflow.Step(s, e)
 	}
-	kept := s.LostWorkers
-	s.LostWorkers = slices.Clone(kept)
-	for i, q := range s.LostWorkers {
-		if q.At <= e.At {
-			s.LostWorkers[i].At = e.At
-		}
-	}
-	next, effects := workflow.Step(s, e)
-	if len(next.LostWorkers) > len(kept) {
-		next.LostWorkers = append(slices.Clone(kept), next.LostWorkers[len(kept):]...)
-	}
+	kept, _ := workflow.Step(s, e)
+	windowed := s
+	windowed.LostWorkers = slices.DeleteFunc(slices.Clone(s.LostWorkers), func(q workflow.LostWorker) bool {
+		return q.At > e.At || q.At <= e.At-genHour
+	})
+	next, effects := workflow.Step(windowed, e)
+	next.LostWorkers = kept.LostWorkers
 	return next, effects
 }
 
@@ -5632,7 +5637,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	mergeCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "merged_pull_taken" })]
 	busyCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "busy_agent_holds_start" })]
 	stopCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_at_its_limit" })]
-	pastHourCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_reowes_past_the_hour" })]
+	hoursCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "worker_lost_stops_hours_later" })]
 	heldCase := cases[slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "move_back_held_names_its_reason" })]
 	available := []workflow.Event{workflow.NewAgentAvailable(300, 3)}
 	for _, c := range []struct {
@@ -5658,7 +5663,7 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 		{"go_started_waiter_kept", leancopy.Copy, startedWaiterKept, agentWaitStart(), available, 0, "State.AgentWaiters[0]"},
 		{"go_run_end_skips_second", leancopy.Copy, runEndSkipsSecond, gen0Start(), settleStart, 0, "State.LastEffect"},
 		{"go_lost_points_dropped", leancopy.Copy, lostPointsDropped, stopCase.start, stopCase.events, 0, "State.Owed[0]"},
-		{"go_lost_window_ignored", leancopy.Copy, lostWindowIgnored, pastHourCase.start, pastHourCase.events, 0, "State.Owed[0]"},
+		{"go_lost_window_kept", leancopy.Copy, lostWindowKept, hoursCase.start, hoursCase.events, 0, "State.Owed[0]"},
 		{"go_held_reason_as_cause", leancopy.Copy, heldReasonAsCause, heldCase.start, heldCase.events, 0, "effects[0].Owe.Reason"},
 		{"go_held_move_posts", leancopy.Copy, heldMovePosts, heldCase.start, heldCase.events, 0, "State.LastEffect"},
 	} {

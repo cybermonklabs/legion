@@ -251,24 +251,30 @@ theorem worker_lost_owes :
 
 /-! ## The lost worker's bound -/
 
+/-- An hour, in the milliseconds of `Core.Time`. -/
+def hour : Core.Time := 3600000
+
 /-- The time of the tester's third lost session: 5 hours. -/
-def lostAt : Core.Time := 5 * lostWorkerWindow
+def lostAt : Core.Time := 5 * hour
 
-/-- The `n`th point the core keeps of the tester's lost sessions at entry 1 of task `a`'s step at place 3, `ago` before
+/-- The `n`th point the core keeps of the tester's lost sessions at entry 1 of task `a`'s step at `place`, `ago` before
 `lostAt`. -/
-def testerPoint (n : Int64) (ago : Core.Time) : LostWorker :=
-  { claim := "t", task := "a", place := 3, entry := 1, «at» := lostAt - ago, n }
+def testerPoint (n place : Int64) (ago : Core.Time) : LostWorker :=
+  { claim := "t", task := "a", place, entry := 1, «at» := lostAt - ago, n }
 
-/-- Task `a` at its tester's step keeping two points of the tester's lost sessions there, `first` and `second` before
-the third. -/
-def lostTwice (first second : Core.Time) : State :=
-  { at_ 3 with lostWorkers := [testerPoint 1 first, testerPoint 2 second] }
+/-- Task `a` at its tester's step keeping two points of the tester's lost sessions at `place`, `first` and `second`
+before the third. -/
+def lostTwice (place : Int64) (first second : Core.Time) : State :=
+  { at_ 3 with lostWorkers := [testerPoint 1 place first, testerPoint 2 place second] }
 
-/-- The two earlier ends within the hour before the third. -/
-def lostRecently : State := lostTwice 2000 1000
+/-- The two earlier ends at the tester's step, a second or two before the third. -/
+def lostRecently : State := lostTwice 3 2000 1000
 
-/-- The two earlier ends older than the hour before the third. -/
-def lostLongAgo : State := lostTwice (lostWorkerWindow + 2000) (lostWorkerWindow + 1000)
+/-- The two earlier ends at the tester's step, hours before the third. -/
+def lostHoursAgo : State := lostTwice 3 (3 * hour) (hour + 1000)
+
+/-- The two earlier ends of the tester's claim at the run of another step, place 2. -/
+def lostAtOtherStep : State := lostTwice 2 2000 1000
 
 /-- The third end of the tester's session, at `lostAt`, under the limit 3 (the deployment's `launch_failure_limit`). -/
 def lostThird (s : State) : State × List Effect := step s (NewWorkerLost lostAt { lostTester with limit := 3 })
@@ -277,21 +283,29 @@ def lostThird (s : State) : State × List Effect := step s (NewWorkerLost lostAt
 def testerOwe : Owe :=
   { (default : Owe) with claim := "t", role := Tester, task := "a", place := 3, phase := Testing, entry := 1 }
 
-/-- `step_s6_test.go` `TestStepWorkerLostStopsAtItsLimit`: the third end of the tester's session within the hour, under
-the limit 3, owes the entry no more: it emits the architect's worker-restarts-stopped notice of task `a` at place 3
-alone, in the words that name the limit, and keeps the third point. -/
+/-- `step_s6_test.go` `TestStepWorkerLostStopsAtItsLimit`: the third end of the tester's session at its step's run, a
+second after the others, under the limit 3, owes the entry no more: it emits the architect's worker-restarts-stopped
+notice of task `a` at place 3 alone, in the words that name the limit, and keeps the third point. -/
 theorem worker_lost_stops :
     (lostThird lostRecently).2.map (fun f => (f.kind, f.notice.kind, f.notice.to, f.notice.task, f.notice.place)) =
       [(EffectNotice, NoticeRestartsStopped, "L-1/architect", "a", 3)] ∧
     (lostThird lostRecently).2.map (·.notice.why) = [restartsStoppedWords "L-7" testerOwe 3] ∧
-    (lostThird lostRecently).1.lostWorkers = lostRecently.lostWorkers ++ [testerPoint 3 0] := by
+    (lostThird lostRecently).1.lostWorkers = lostRecently.lostWorkers ++ [testerPoint 3 3 0] := by
   decide +kernel
 
-/-- The control of `worker_lost_stops`: the same end with the earlier points older than the hour owes the entry again,
-with its open, and keeps the third point. -/
-theorem worker_lost_reowes_past_hour :
-    (lostThird lostLongAgo).2.map (fun f => (f.kind, f.owe.entry)) = [(EffectOweEntry, 1), (EffectOpen, 0)] ∧
-    (lostThird lostLongAgo).1.lostWorkers = lostLongAgo.lostWorkers ++ [testerPoint 3 0] := by
+/-- The same end hours after the others stops the same way: the count of a run's points has no time window. -/
+theorem worker_lost_stops_hours_later :
+    (lostThird lostHoursAgo).2.map (fun f => (f.kind, f.notice.kind, f.notice.to, f.notice.task, f.notice.place)) =
+      [(EffectNotice, NoticeRestartsStopped, "L-1/architect", "a", 3)] ∧
+    (lostThird lostHoursAgo).1.lostWorkers = lostHoursAgo.lostWorkers ++ [testerPoint 3 3 0] := by
+  decide +kernel
+
+/-- The control of `worker_lost_stops`: the same end with the earlier points of the claim's run of another step owes
+the entry again, with its open, since each run of a step counts from none, and keeps the end as the first point of its
+own run. -/
+theorem worker_lost_reowes_other_step :
+    (lostThird lostAtOtherStep).2.map (fun f => (f.kind, f.owe.entry)) = [(EffectOweEntry, 1), (EffectOpen, 0)] ∧
+    (lostThird lostAtOtherStep).1.lostWorkers = lostAtOtherStep.lostWorkers ++ [testerPoint 1 3 0] := by
   decide +kernel
 
 /-! ## A start held for the issue's open children -/
@@ -503,8 +517,10 @@ theorem moved_back_hold_told :
 #guard_msgs in #print axioms retry_enters_unentered
 /-- info: 'Workflow.S6Cases.worker_lost_stops' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms worker_lost_stops
-/-- info: 'Workflow.S6Cases.worker_lost_reowes_past_hour' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms worker_lost_reowes_past_hour
+/-- info: 'Workflow.S6Cases.worker_lost_stops_hours_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms worker_lost_stops_hours_later
+/-- info: 'Workflow.S6Cases.worker_lost_reowes_other_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms worker_lost_reowes_other_step
 /-- info: 'Workflow.S6Cases.retry_awaits_children' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retry_awaits_children
 /-- info: 'Workflow.S6Cases.moved_back_held_names_reason' depends on axioms: [propext, Classical.choice, Quot.sound] -/
