@@ -4,6 +4,9 @@ package main
 
 //ci:reads packages/envoy/cmd/dispatch-seed/** the two cold-start tests build and run dispatch-seed
 //ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/head_coverage_query.sql the two-build tests compare the head route with the source
+//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql the upkeep rows read main's frozen coverage texts (readCoverageOracles)
+//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql the upkeep rows read main's frozen coverage texts (readCoverageOracles)
+//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql the upkeep rows read main's frozen coverage texts (readCoverageOracles)
 
 import (
 	"encoding/json"
