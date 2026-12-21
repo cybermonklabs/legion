@@ -68,9 +68,9 @@ func (g *childGuard) run(cmd *exec.Cmd) error {
 // endWithin bounds how long the end of a run waits for the processes it killed to exit.
 const endWithin = 30 * time.Second
 
-// endRun ends each process of a run but the warm Bazel servers and their descendants, and reaps
-// each exited child of this process that no wait of the runner's holds: the processes it killed,
-// and those the run left that had exited already.
+// endRun ends each process of a run but the warm Bazel servers the runner recorded, keep, and
+// their descendants, and reaps each exited child of this process that no wait of the runner's
+// holds: the processes it killed, and those the run left that had exited already.
 //
 // A process of the run is one that carries tracking, the run's RUNNER_TRACKING_ID entry, in its
 // environment, and, where the staging user is another user than the server's, each process of
@@ -79,16 +79,11 @@ const endWithin = 30 * time.Second
 // staging's code can start a process with no environment, which the tracking id alone misses.
 // uid is -1 where the staging user is the server's own, whose other processes are no run's.
 //
-// servers names the pid file of each client's server by the client's output base. The staging
-// user writes those files, so a process one names is kept only as Bazel's server: it runs a file
-// of the server's under the install directory of outputUserRoot, where Bazel extracts the JDK its
-// server runs on, with that output base on its command line.
-//
 // It returns only once each process it killed has exited and, where that process is a child of
 // this one, is reaped. It reaps once, at the run's end, and never between, since a reaper that
 // took any exited child would take the exits of children the runner's process starts and waits
 // for outside its runs.
-func endRun(tracking, other string, servers map[string]string, outputUserRoot string, uid int) error {
+func endRun(tracking, other string, keep []server, uid int) error {
 	self := os.Getpid()
 	// The guard stays held from the read of the processes to the kills: a command the runner
 	// started between them would be read as none it waits for.
@@ -98,7 +93,13 @@ func endRun(tracking, other string, servers map[string]string, outputUserRoot st
 		children.mu.Unlock()
 		return err
 	}
-	kept := descendants(procs, warmServers(servers, outputUserRoot))
+	var running []int
+	for _, s := range keep {
+		if s.alive() {
+			running = append(running, s.pid)
+		}
+	}
+	kept := descendants(procs, running)
 	beside := descendants(procs, slices.Collect(maps.Keys(children.pids)))
 	var ended []int
 	var refused error
@@ -161,36 +162,109 @@ func descendants(procs map[int]process, roots []int) map[int]bool {
 	return in
 }
 
-// warmServers is the pid of each client's Bazel server, by the pid files servers names by output
-// base: the process a pid file names, where it runs a file of the server's under the install
-// directory of outputUserRoot, with that output base on its command line.
-func warmServers(servers map[string]string, outputUserRoot string) []int {
+// server is a Bazel server the runner recorded: its pid and its start time, in clock ticks since
+// the boot (/proc/<pid>/stat), so a later process given the same pid is never taken for it.
+type server struct {
+	pid   int
+	start uint64
+}
+
+// alive says the process s recorded still runs: its pid, started at its recorded time, and no
+// zombie.
+func (s server) alive() bool {
+	start, state, ok := startOf(s.pid)
+	return ok && start == s.start && state != 'Z'
+}
+
+// serverOf is the Bazel server the pid file at pidFile names, where it is one: a running process
+// of a file of the server's under the install directory of outputUserRoot, where Bazel extracts
+// the JDK its server runs on, with outputBase on its command line.
+func serverOf(pidFile, outputBase, outputUserRoot string) (server, bool) {
+	pid, ok := pidIn(pidFile)
+	if !ok {
+		return server{}, false
+	}
 	installs := filepath.Join(outputUserRoot, "install")
 	if resolved, err := filepath.EvalSymlinks(installs); err == nil {
 		installs = resolved
 	}
-	var out []int
-	for outputBase, pidFile := range servers {
-		pid, ok := pidIn(pidFile)
-		if !ok {
-			continue
-		}
-		exe := filepath.Join("/proc", strconv.Itoa(pid), "exe")
-		target, err := os.Readlink(exe)
-		if err != nil || !strings.HasPrefix(target, installs+string(filepath.Separator)) {
-			continue
-		}
-		// The staging user can write a file under the install directory too, such as a lock file
-		// Bazel's server opens there; only the server's extraction is the server's own file.
-		info, err := os.Stat(exe)
-		if err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
-			continue
-		}
-		if runsOn(pid, outputBase) {
-			out = append(out, pid)
-		}
+	exe := filepath.Join("/proc", strconv.Itoa(pid), "exe")
+	target, err := os.Readlink(exe)
+	if err != nil || !strings.HasPrefix(target, installs+string(filepath.Separator)) {
+		return server{}, false
 	}
-	return out
+	// The staging user can write a file under the install directory too, such as a lock file
+	// Bazel's server opens there; only the server's extraction is the server's own file.
+	if info, err := os.Stat(exe); err != nil || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) || !runsOn(pid, outputBase) {
+		return server{}, false
+	}
+	start, state, ok := startOf(pid)
+	if !ok || state == 'Z' {
+		return server{}, false
+	}
+	return server{pid: pid, start: start}, true
+}
+
+// endServer ends process pid, which a client's pid file or the runner's record names, and waits
+// for it to exit. The staging user writes the pid file, so the process is ended only where it is
+// that user's (uid), or, where the staging user is the server's own (uid -1), where it runs on the
+// client's output base: a pid file that names the runner or another of the host's processes ends
+// none of them. A Bazel server leaves its client and is this process's child, the subreaper's:
+// it is reaped here, by its pid alone, so no process of the next command takes its pid file's
+// zombie for a running server, and no other child's exit is taken.
+func endServer(pid int, outputBase string, uid int) error {
+	if pid <= 1 || pid == os.Getpid() {
+		return nil
+	}
+	if uid >= 0 && uidOf(pid) != uid || uid < 0 && !runsOn(pid, outputBase) {
+		return nil
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("end process %d: %w", pid, err)
+	}
+	deadline := time.Now().Add(endWithin)
+	for {
+		if _, state, ok := startOf(pid); !ok {
+			return nil
+		} else if state == 'Z' {
+			children.mu.Lock()
+			held := children.pids[pid] > 0
+			children.mu.Unlock()
+			if held {
+				return nil
+			}
+			if _, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil); errors.Is(err, syscall.ECHILD) {
+				return nil
+			} else if err != nil {
+				return fmt.Errorf("reap process %d: %w", pid, err)
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("process %d had not exited %s after a kill", pid, endWithin)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// startOf is the start time and the state of process pid, from /proc/<pid>/stat, and false where
+// it runs no more.
+func startOf(pid int) (start uint64, state byte, ok bool) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, 0, false
+	}
+	// The fields after the command name, which can hold spaces and parentheses, start after its
+	// last ')': the state is the third field of the line, and the start time the twenty-second.
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return 0, 0, false
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 20 || len(fields[0]) != 1 {
+		return 0, 0, false
+	}
+	start, err = strconv.ParseUint(fields[19], 10, 64)
+	return start, fields[0][0], err == nil
 }
 
 // pidIn is the pid a server's pid file holds. The staging user writes that file, so it is read

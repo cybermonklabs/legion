@@ -40,6 +40,15 @@ const (
 
 var clients = []client{clientStaging, clientRecord, clientTools, clientGraph}
 
+// clients are the clients p's run uses: a record run its own, a staging the other three, so a
+// run never touches the server of the run beside it.
+func (p *pass) clients() []client {
+	if p.recordRun {
+		return []client{clientRecord}
+	}
+	return []client{clientStaging, clientTools, clientGraph}
+}
+
 // startup are c's startup options: an output base of its own and the architecture's one output
 // user root, under which Bazel keeps an install base of each release, the operator's file but for
 // the graph checks, the runner's own file with the fixed repository cache, and no idle limit, so
@@ -112,11 +121,67 @@ func (r *Runner) writeWrapper(path string, c client) error {
 // serverPID is the process id of c's Bazel server, "" where none runs or its pid file, in the
 // staging user's output base, is no regular file.
 func (r *Runner) serverPID(c client) string {
-	data, err := readRegular(filepath.Join(r.archDir("ob", string(c)), "server", "server.pid.txt"), 64)
+	data, err := readRegular(r.serverPIDFile(c), 64)
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// serverPIDFile is the pid file of c's Bazel server, in the staging user's output base.
+func (r *Runner) serverPIDFile(c client) string {
+	return filepath.Join(r.archDir("ob", string(c)), "server", "server.pid.txt")
+}
+
+// takeServer readies c for a Bazel command of the runner's own. Where c's pid file names the
+// server the runner recorded for c, still running since its recorded start, the command runs on
+// it. Anything else, a pid file that names another process or a recorded server gone or replaced,
+// ends both processes and the record, so the command starts c cold: Bazel's client takes the
+// process its output base's files name, and the staging's code writes those files and can start
+// a process of its own there, which the runner never adopts.
+func (r *Runner) takeServer(c client) error {
+	named, ok := pidIn(r.serverPIDFile(c))
+	r.mu.Lock()
+	recorded, held := r.servers[c]
+	r.mu.Unlock()
+	if held && ok && named == recorded.pid && recorded.alive() {
+		return nil
+	}
+	uid := -1
+	if r.user.other() {
+		uid = r.user.uid
+	}
+	ob := r.archDir("ob", string(c))
+	var err error
+	if ok {
+		err = endServer(named, ob, uid)
+	}
+	if held && recorded.alive() {
+		err = errors.Join(err, endServer(recorded.pid, ob, uid))
+	}
+	r.mu.Lock()
+	delete(r.servers, c)
+	r.mu.Unlock()
+	return err
+}
+
+// recordServer records the server of c after a Bazel command of the runner's own, where it
+// records none: takeServer left none running before the command, so the server c's pid file
+// names now is the one the command started.
+func (r *Runner) recordServer(c client) {
+	r.mu.Lock()
+	_, held := r.servers[c]
+	r.mu.Unlock()
+	if held {
+		return
+	}
+	s, ok := serverOf(r.serverPIDFile(c), r.archDir("ob", string(c)), r.outputUserRoot())
+	if !ok {
+		return
+	}
+	r.mu.Lock()
+	r.servers[c] = s
+	r.mu.Unlock()
 }
 
 // readRegular reads at most limit bytes of path, a file the staging user may have replaced, only as

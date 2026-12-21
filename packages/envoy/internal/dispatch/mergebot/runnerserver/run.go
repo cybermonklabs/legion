@@ -84,6 +84,11 @@ type Runner struct {
 	activeRecord  *record
 	// closed refuses every start once Close has begun.
 	closed bool
+	// servers is the Bazel server of each client that a Bazel command of the runner's own started,
+	// the only process of the staging user that outlives a run. The staging user writes each
+	// output base's pid file, and its code can start a process of its own there, so a server is
+	// kept only by this record, which that user cannot write.
+	servers map[client]server
 }
 
 // record is a run as the volume holds it; its read access never reaches the volume.
@@ -141,7 +146,7 @@ func Open(s Settings) (*Runner, error) {
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
 	}
-	r := &Runner{s: s, user: user, id: hex.EncodeToString(id), now: time.Now, detectBound: clockBound, runs: map[string]runner.Request{}}
+	r := &Runner{s: s, user: user, id: hex.EncodeToString(id), now: time.Now, detectBound: clockBound, runs: map[string]runner.Request{}, servers: map[client]server{}}
 	r.execute = r.run
 	if line, err := RemoteExecutorIn(r.checkoutDir()); err != nil {
 		return nil, err
@@ -535,7 +540,18 @@ func (r *Runner) run(ctx context.Context, rec *record) {
 	p := r.newPass(rec)
 	p.stopRun = stopRun
 	before := r.serverPID(p.testClient())
-	p.execute(watched)
+	// The run starts each of its clients on the server the runner recorded or cold, whether or not
+	// it runs a Bazel command on that client: a process the files of a client name that no command
+	// of the runner's started ends now, not at the next command that reaches it. A process that
+	// cannot be ended leaves the run no step to run.
+	for _, c := range p.clients() {
+		if err := r.takeServer(c); err != nil {
+			p.unavailable(runner.ReasonRunnerSetup, "the "+string(c)+" client's server: "+err.Error())
+		}
+	}
+	if p.reason == "" {
+		p.execute(watched)
+	}
 	// The steps' end ends the watch: a stall it finds later judges no work of the run.
 	stopRun(nil)
 	if err := p.end(); err != nil {
@@ -711,28 +727,26 @@ func (p *pass) tmp() string { return filepath.Join(p.temp, "tmp") }
 // GitHub runner marks the processes of a job, so the run's end finds each one it left.
 func (p *pass) tracking() string { return "merge-bot-runner_" + p.r.id + "_" + p.req.Run }
 
-// end ends every process the run started but the warm Bazel servers, and the run's home and
-// temporary directory.
+// end ends every process the run started but the warm Bazel servers the runner recorded, and the
+// run's home and temporary directory.
 func (p *pass) end() error {
-	servers := map[string]string{}
-	for _, c := range clients {
-		ob := p.r.archDir("ob", string(c))
-		servers[ob] = filepath.Join(ob, "server", "server.pid.txt")
-	}
 	uid := -1
 	if p.r.user.other() {
 		uid = p.r.user.uid
 	}
 	var other string
+	var keep []server
 	p.r.mu.Lock()
 	for _, active := range []*record{p.r.activeStaging, p.r.activeRecord} {
 		if active != nil && active.Request.Run != p.req.Run {
 			other = "RUNNER_TRACKING_ID=" + (&pass{r: p.r, req: active.Request}).tracking()
 		}
 	}
+	for _, s := range p.r.servers {
+		keep = append(keep, s)
+	}
 	p.r.mu.Unlock()
-	return errors.Join(endRun("RUNNER_TRACKING_ID="+p.tracking(), other, servers, p.r.archDir("bazel", "output_user_root"), uid),
-		os.RemoveAll(p.home()), os.RemoveAll(p.tmp()))
+	return errors.Join(endRun("RUNNER_TRACKING_ID="+p.tracking(), other, keep, uid), os.RemoveAll(p.home()), os.RemoveAll(p.tmp()))
 }
 
 // record keeps a check's outcome where the run records it as a script or a step of its own; the
@@ -931,6 +945,8 @@ type bazelRun struct {
 // bazel runs one Bazel command of step on client c, with a build event file of its own at bep,
 // and keeps the command by "<arch>/<step>": its exit status as the run's exit code of that step,
 // and what the verdict reads of it. It tells the run's start signal that a Bazel command starts.
+// The command runs on the server the runner recorded for c, or starts c cold (takeServer), and a
+// server it starts is recorded.
 func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...string) (int, []byte, string) {
 	key := p.r.s.Arch + "/" + step
 	if err := p.runDir(filepath.Dir(bep)); err != nil {
@@ -939,8 +955,15 @@ func (p *pass) bazel(ctx context.Context, c client, step, bep string, args ...st
 	}
 	argv := append([]string{p.r.s.Bazel}, p.r.startup(c)...)
 	argv = append(append(argv, args[0], "--build_event_json_file="+bep, "--nobuild_event_json_file_path_conversion"), args[1:]...)
+	if err := p.r.takeServer(c); err != nil {
+		detail := "the " + string(c) + " client's server: " + err.Error()
+		p.unavailable(runner.ReasonRunnerSetup+":"+step, detail)
+		p.exits[key], p.commands[key] = -1, bazelRun{Exit: -1, BEP: bep, Stderr: detail}
+		return -1, nil, detail
+	}
 	p.signal.bazelStarts()
 	exit, stdout, detail := p.command(ctx, step, p.checkout.dir, nil, argv...)
+	p.r.recordServer(c)
 	p.exits[key], p.commands[key] = exit, bazelRun{Exit: exit, BEP: bep, Stderr: detail}
 	return exit, stdout, detail
 }
@@ -1363,12 +1386,22 @@ func (p *pass) failedTargets(ctx context.Context) {
 	p.record("failed-targets", runner.Passed, "")
 }
 
-// graphChecks runs the graph checks where a GitHub group run runs them: test-arm64's leg 1.
+// graphChecks runs the graph checks where a GitHub group run runs them: test-arm64's leg 1. Only
+// the script's own Bazel commands use the graph client, so a command of the runner's starts that
+// client's server first, `bazel info release`, and the runner records it: the server the script
+// reaches is then one the runner keeps warm, never one the staging's code started. That
+// command's own failure is left to the script, whose Bazel meets it as a GitHub leg's does.
 func (p *pass) graphChecks(ctx context.Context) {
 	if p.r.s.Arch != runner.ArchOf("test-arm64") {
 		p.record("graph-checks", runner.NotOwed, "")
 		return
 	}
+	if err := p.r.takeServer(clientGraph); err != nil {
+		p.unavailable(runner.ReasonRunnerSetup+":graph-checks", "the graph client's server: "+err.Error())
+		return
+	}
+	p.command(ctx, "graph-server", p.checkout.dir, nil, append(append([]string{p.r.s.Bazel}, p.r.startup(clientGraph)...), "info", "release")...)
+	p.r.recordServer(clientGraph)
 	exit, _, detail := p.command(ctx, "graph-checks", p.checkout.dir, nil, ".github/scripts/graph-checks.sh", "--execution", filepath.Join(p.temp, "ci-targets", "ci-executed.json"))
 	if exit != 0 {
 		p.record("graph-checks", runner.Failed, fmt.Sprintf("graph-checks.sh exited %d: %s", exit, detail))

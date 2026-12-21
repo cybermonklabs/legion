@@ -1572,6 +1572,78 @@ func TestACachedResultCarriesTheKeyOfTheRunThatLoggedIt(t *testing.T) {
 	}
 }
 
+// The staging client's server stays warm from one clean staging to the next, and only a server
+// that a Bazel command of the runner's own started does. A staging whose code starts the server's
+// own executable on the staging client's output base and names it in that client's pid file gets
+// no warm server after it: the next run ends the planted process and the recorded server both,
+// and starts the client cold, never on the planted process. The process leaves the run's
+// tracking id out (env -i), so the run's end here, where the staging user is the server's own,
+// does not find it, and only the record keeps the next run off it.
+func TestOnlyTheServerTheRunnerStartedStaysWarm(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	ob, pidFile := r.archDir("ob", string(clientStaging)), r.serverPIDFile(clientStaging)
+	run := func(name, staging string, push int, files map[string]string) runner.Result {
+		t.Helper()
+		staged := f.origin.commit(t, "automation/merge-bot-run/"+staging+"/"+strconv.Itoa(push), main, files)
+		result := start(t, r, testRequest(name, "automation/merge-bot-run", staging, push, staged, main))
+		if result.Verdict != runner.Green {
+			t.Fatalf("the run %s is %s %q (%s)", name, result.Verdict, result.Reason, runnerDetail(result))
+		}
+		return result
+	}
+	serverNow := func() int {
+		t.Helper()
+		pid, ok := pidIn(pidFile)
+		if !ok {
+			t.Fatalf("the staging client's pid file %s names no process", pidFile)
+		}
+		return pid
+	}
+	starts := func() int {
+		n := 0
+		for _, started := range f.read(t, "arm64.server-starts") {
+			if started == ob {
+				n++
+			}
+		}
+		return n
+	}
+	run("first", stagingA, 1, map[string]string{"a.txt": "a\n"})
+	warm := serverNow()
+	if result := run("second", stagingB, 1, map[string]string{"b.txt": "b\n"}); result.ServerRestarted["arm64"] || serverNow() != warm || starts() != 1 {
+		t.Fatalf("a clean staging after the first restarted the staging client's server (%v), now %d, the first %d, started %d times", result.ServerRestarted, serverNow(), warm, starts())
+	}
+	java, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(warm), "exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plant := "env -i bash -c 'exec -a \"--output_base=" + ob + "\" \"$0\" 600' '" + java + "' </dev/null >/dev/null 2>&1 &\n" +
+		"echo $! >> \"$rec/planted\"\necho $! > '" + pidFile + "'\n"
+	run("planting", stagingC, 1, map[string]string{"c.txt": "c\n", ".github/scripts/leg-evidence.sh": evidenceThatLeaves(f, plant)})
+	// The script runs once for each of its steps, and the pid file names the last process it left.
+	planted := f.read(t, "planted")
+	defer func() {
+		for _, pid := range planted {
+			_ = syscall.Kill(atoi(t, pid), syscall.SIGKILL)
+		}
+	}()
+	if len(planted) == 0 || serverNow() != atoi(t, planted[len(planted)-1]) {
+		t.Fatalf("the planting staging left %q, and the pid file names %d", planted, serverNow())
+	}
+	named := atoi(t, planted[len(planted)-1])
+	run("after", stagingA, 2, map[string]string{"a.txt": "a2\n"})
+	if now := serverNow(); now == named || now == warm || starts() != 2 {
+		t.Errorf("the run after the planting ran on the staging client's server %d (the planted process %d, the recorded server %d), started %d times, want a server it started cold, the second", now, named, warm, starts())
+	}
+	for _, pid := range []int{named, warm} {
+		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
+			t.Errorf("process %d, the planted one the pid file names or the server recorded before it, is still there after the next run (%v)", pid, err)
+		}
+	}
+}
+
 // evidenceThatLeaves is the fixture's leg-evidence.sh, as a staging commit's own, with lines after
 // it, which the staging's bash runs at each of the script's runs.
 func evidenceThatLeaves(f runFixture, lines ...string) string {
