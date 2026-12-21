@@ -749,11 +749,8 @@ the attester stays at its step with its report owed. -/
 theorem report_refused_records_nothing (s : State) (t : Core.Time) (r : Report) (h : ¬ Taken s r) :
     (report s t r).1.tasks = s.tasks ∧ (report s t r).1.evidence = s.evidence := by
   have h0 : SameTE s { s, effects := [], «at» := t } := ⟨rfl, rfl⟩
-  rcases report_cases s r with h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | ⟨hJ, hRL⟩ | h1
+  rcases report_cases s r with h1 | h1 | h1 | h1 | h1 | h1 | h1 | h1 | ⟨hJ, hRL⟩ | h1
   · rw [report_invalidReturnTo h1]; exact sameTE_refuse h0
-  · rw [report_appliedSame h1]; exact ⟨rfl, rfl⟩
-  · rw [report_changedRetry h1]; exact sameTE_refuse h0
-  · rw [report_writeFailed h1]; exact sameTE_refuse h0
   · rw [report_noRun h1]
     rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
       with h2 | ⟨code, w, h2⟩
@@ -765,6 +762,14 @@ theorem report_refused_records_nothing (s : State) (t : Core.Time) (r : Report) 
     rw [hw]; exact sameTE_refuse h0
   · obtain ⟨w, hw⟩ := report_author (t := t) h1
     rw [hw]; exact sameTE_refuse h0
+  · obtain ⟨hW, hs⟩ := h1
+    have hT := hW.1
+    have f0 := (Fresh.bools hT.1.1).1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+    have fwk := OfTheWorker.bool hW
+    simp only [Case.worker] at fwk
+    navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
+    exact sameTE_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h1
     rw [hw]; exact sameTE_refuse h0
   · obtain ⟨w, hw⟩ := report_behind (t := t) h1
