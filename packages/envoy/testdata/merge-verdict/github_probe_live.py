@@ -217,8 +217,13 @@ class Live:
                       and deployment['provenance'].startswith('https://') and deployment['identities'] == self.c['actors'],
                       'disposable deployment does not match the main-built candidate and scoped identities')
 
-    def restore(self, restored):
-        self.need(self.raw_rules() == restored, 'restored scratch rules do not match the GitHub API readback')
+    def restore(self, evidence):
+        before = self.load(evidence['rules_before_capture'])
+        after = self.load(evidence['rules_restored_capture'])
+        self.need(before['repository'] == after['repository'] == self.repo
+                  and before['at'] < after['at'] and before['rulesets'] == evidence['rules_before']
+                  and after['rulesets'] == evidence['rules_restored'] == self.raw_rules(),
+                  'scratch rules do not match the original capture and current GitHub API readback')
 
     def github_body(self, receipt, method, path):
         self.need(receipt['method'] == method and receipt['path'] == path and receipt['status'] == 200

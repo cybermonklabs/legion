@@ -19,6 +19,7 @@ Do not include tokens in these files.
 Use separate scratch targets for squash, native queue and zero generic approvals.
 Make the ordinary and wrong-App negatives at a fixed head and base, with all other required checks—including `merge-bot`—passing.
 Use the same head and base before and after review changes and before and after adding an optional failure.
+For the conflict control, keep the head fixed and advance the target with a commit that creates the conflict.
 Capture the GitHub facts around each decision, including the live target ref and effective rules.
 In particular, a pull request's `baseRefOid` alone is not a read of the live target ref.
 Do not use `gh pr merge`: its local refusal is not a GitHub receipt.
@@ -54,6 +55,7 @@ For the live index, `deployments` records the repository ID, build commit, deplo
 Each phase names its raw `capture` label.
 Set its decision `source` to the candidate group ID or window event source ID; index the actual decision and not an assumed verdict.
 For zero-approval controls set `codeowner` in the candidate manifest to the actual owner's GitHub login.
+The rules snapshots have labels `rules_before_capture` and `rules_restored_capture` in the index.
 For the stale and refreshed observations and later landing units, retain `observation`, the label of the raw candidate observation from `pull_request_window_facts.github_readiness`.
 For a staged case, set `staging.capture` to the final journal capture, and use candidate request and GitHub response records for the bot's operations.
 Queue records use `before_capture` and `after_capture`; delivery records use `consumed.capture` for the GitHub delivery and `consumed.journal` for the serving route's events.

@@ -87,9 +87,9 @@ class Probe:
 
     def restore(self):
         a, b = self.evidence['rules_before'], self.evidence['rules_restored']
-        need(bool(a) and a == b, 'scratch rules were not restored exactly')
+        need(isinstance(a, list) and a == b, 'scratch rules were not restored exactly')
         if self.live:
-            self.live.restore(b)
+            self.live.restore(self.evidence)
 
     def phase(self, p, admitted, *, stale=False):
         need(ident(p['number']) and oid(p['head']) and oid(p['base']) and ident(p['at']), 'missing head/base observation')
@@ -220,7 +220,7 @@ class Probe:
             matched(good, p, 'reviewDecision')
             same_checks(good, p)
             need(p['reviewDecision'] == state, 'GitHub did not report the review control')
-            times.append(self.merge(p, r'approv(?:ing|al)|requested changes|review required')['at'])
+            times.append(self.merge(p, r'approv(?:ing|al)|requested changes|changes (?:have been )?requested|review required')['at'])
         approved = self.positive(a['approved'], own=True)
         matched(good, approved)
         same_checks(good, approved)
@@ -236,10 +236,15 @@ class Probe:
              'no new failed optional check')
         self.merge(after)
 
-    def disabled(self, a, key, value, reason):
+    def disabled(self, a, key, value, reason, *, advances_base=False):
         before = self.positive(a['before'], own=True)
         after = self.phase(a['blocked'], False)
-        matched(before, after, key)
+        if advances_base:
+            # With the same head and base commits the trees cannot acquire a new conflict.
+            matched(before, after, key, 'base')
+            need(before['base'] != after['base'], 'conflict control must advance the target base')
+        else:
+            matched(before, after, key)
         same_checks(before, after)
         need(after[key] == value, 'GitHub did not report the intended blocking fact')
         self.merge(after, reason)
@@ -363,7 +368,7 @@ class Probe:
             'review': self.review,
             'optional': self.optional,
             'draft': lambda a: self.disabled(a, 'draft', True, r'\bdraft\b'),
-            'conflict': lambda a: self.disabled(a, 'mergeable', 'CONFLICTING', r'conflict|not mergeable'),
+            'conflict': lambda a: self.disabled(a, 'mergeable', 'CONFLICTING', r'conflict|not mergeable', advances_base=True),
             'fresh_base': self.fresh_base,
             'codeowner': self.codeowner,
             'queue': self.queue,

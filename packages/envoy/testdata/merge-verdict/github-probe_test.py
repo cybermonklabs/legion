@@ -110,8 +110,8 @@ def good_record():
     absent = refusal(phase(1, seq=5), 'self-no', 'Required status check "merge-bot" is expected.')
     absent['operation']['at'] = 8
     return {'repository': REPO, 'commit': CANDIDATE['commit'], 'images': DIGESTS,
-            'actors': ACTORS, 'rules_before': {'id': 87, 'enforcement': 'active'},
-            'rules_restored': {'id': 87, 'enforcement': 'active'},
+            'actors': ACTORS, 'rules_before': [{'id': 87, 'enforcement': 'active'}],
+            'rules_restored': [{'id': 87, 'enforcement': 'active'}],
             'routes': {
                 route: {kind: {'github': {'id': i, 'guid': f'event-{i}', 'event': kind, 'status_code': 200,
                                           'request': {'payload': {'repository': {'id': 700, 'full_name': REPO},
@@ -141,7 +141,7 @@ def good_record():
                           'blocked': refusal(phase(6, draft=True, own='success', admitted=False), 'draft-no',
                                              'Pull Request is still a draft.')},
                 'conflict': {'before': phase(7, own='success', seq=5),
-                             'blocked': refusal(phase(7, conflict='CONFLICTING', own='success', admitted=False),
+                             'blocked': refusal(phase(7, base=FIRST, conflict='CONFLICTING', own='success', admitted=False),
                                                 'conflict-no', 'Pull Request is not mergeable')},
                 'fresh_base': {'before': phase(8, seq=5),
                                'stale': phase(8, base=FIRST, candidate_base=BASE, admitted=False),
