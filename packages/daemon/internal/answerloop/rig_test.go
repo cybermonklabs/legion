@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/answer"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -398,7 +399,7 @@ func newRig(t *testing.T) *rig {
 		Answers: config.Answers{Bounds: config.AnswerBounds{
 			Answer: 180 * time.Second, ModelCalls: 8, OutputTokens: 4000, GHCall: 30 * time.Second, GHOutputChars: 60000, GHCalls: 20, Concurrent: 4, DailyUSD: 50,
 		}},
-		Store: st, Dispatch: dispatch.New(r.dispatch.URL, dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
+		Store: st, Dispatch: dispatch.New(r.dispatch.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil)), Envoy: notify.New(r.listener.URL, "envoy-token"),
 		Gate: r.gate, Tools: toolsFunc(func(ghtool.Agent) Tool { return r.tool }),
 		Issues: issuesFunc(func(issue string) IssueFacts {
 			return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets"),

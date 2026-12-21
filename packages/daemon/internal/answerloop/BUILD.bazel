@@ -54,6 +54,7 @@ go_test(
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/answer",
+        "//packages/daemon/internal/api",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",

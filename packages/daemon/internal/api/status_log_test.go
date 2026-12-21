@@ -267,7 +267,7 @@ func refusingStatusWrites(t *testing.T) func(*statusRecorder) dispatch.Client {
 	t.Helper()
 	address := testport.Refused(t)
 	return func(fake *statusRecorder) dispatch.Client {
-		return refusedStatusWrites{statusRecorder: fake, client: dispatch.New("http://"+address, nil)}
+		return refusedStatusWrites{statusRecorder: fake, client: dispatch.New("http://"+address, DaemonAPIVersion(), nil)}
 	}
 }
 

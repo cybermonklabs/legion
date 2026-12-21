@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -123,7 +124,7 @@ func newSeedDispatch(t *testing.T) *seedDispatch {
 		}
 	}))
 	t.Cleanup(server.Close)
-	d.HTTPClient = dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))
+	d.HTTPClient = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
 	return d
 }
 

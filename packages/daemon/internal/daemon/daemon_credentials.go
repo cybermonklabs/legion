@@ -169,18 +169,17 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 // refuses a write whose actor names another session (403 ACTOR_SESSION_MISMATCH), and the daemon
 // writes the issues of other projects too, when it runs a claim on one (legion claims spawn). With
 // the setting off the bearer proves no session, and each write names the session of the daemon of
-// the issue's project (dispatch.DaemonSession), as it did before the setting. release is the build
-// the daemon runs, which every request names in its User-Agent; every request states this
-// daemon's API contract too (dispatch.DaemonContract), which Dispatch reads to tell whether the
-// daemon reads a typed block that holds a list. log is the daemon's logger, which the client logs
-// to (dispatch.Logs): the line of each read of an issue's detail that a Dispatch not serving the
+// the issue's project (dispatch.DaemonSession), as it did before the setting. Every request states
+// this daemon's API contract (dispatch.New). release is the build the daemon runs, which every
+// request names in its User-Agent, and log is the daemon's logger, which the client logs to
+// (dispatch.Logs): the line of each read of an issue's detail that a Dispatch not serving the
 // issue's row read makes it read.
 func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, log *slog.Logger) *dispatch.HTTPClient {
-	options := []dispatch.Option{dispatch.Release(release), dispatch.DaemonContract(api.DaemonAPIVersion()), dispatch.Logs(log)}
+	options := []dispatch.Option{dispatch.Release(release), dispatch.Logs(log)}
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
-	return dispatch.New(cfg.DispatchURL, transport, options...)
+	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
 }
 
 // listenerCredentialLine is the boot's one line naming the daemon's broker token as the credential

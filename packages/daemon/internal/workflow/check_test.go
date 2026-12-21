@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1603,7 +1604,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	// connections of http.DefaultTransport under this read (docs/testing.md).
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	results, err := dispatch.New(server.URL, dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
+	results, err := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
 	if err != nil {
 		t.Fatalf("read the results of %s from Dispatch's answer: %v", issue, err)
 	}

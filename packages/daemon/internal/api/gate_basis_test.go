@@ -948,7 +948,7 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 		_, _ = w.Write(answer.body)
 	}))
 	defer server.Close()
-	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)).VersionBlocks(t.Context(), artifactID, version)
+	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).VersionBlocks(t.Context(), artifactID, version)
 }
 
 // The gate basis is read from Dispatch's block read of each version (dispatch.Client.VersionBlocks),

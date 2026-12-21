@@ -588,7 +588,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 			pending, mnwRoot, asks)
 	}
 	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	client := dispatch.New(server.base, dispatch.BearerTransport(server.token, nil))
+	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
 	shown, err := client.IssueRow(context.Background(), mnwRoot)
 	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
 		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)

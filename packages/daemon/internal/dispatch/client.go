@@ -44,29 +44,16 @@ type HTTPClient struct {
 	// log takes the Warn line IssueRow and IssueChildren log before each read of an issue's
 	// detail (Logs).
 	log *slog.Logger
-	// contract is the daemon contract every request states (DaemonContract), "" for none.
+	// contract is the daemon API contract every request states in DaemonContractHeader (New).
 	contract string
 }
 
 type Option func(*HTTPClient)
 
 // DaemonContractHeader is the header in which a party states the daemon API contract it speaks: the
-// daemon on each answer of its own API and on each request of its Dispatch client
-// (DaemonContract), and a plugin on each request to the daemon.
+// daemon on each answer of its own API and on each request of its Dispatch client (New), and a
+// plugin on each request to the daemon.
 const DaemonContractHeader = "Legion-Daemon-Contract"
-
-// DaemonContract makes every request of the client state contract, the daemon API contract of the
-// daemon that sends it (api.DaemonAPIVersion), in DaemonContractHeader. Dispatch records the
-// number of each project's daemon from its authenticated requests, and serves a typed block that
-// holds a list only once every daemon that reads its documents states a contract that reads such a
-// block whole. A contract below 1 states none, as a client made without this option does.
-func DaemonContract(contract int) Option {
-	return func(c *HTTPClient) {
-		if contract > 0 {
-			c.contract = strconv.Itoa(contract)
-		}
-	}
-}
 
 // WritesAs makes every write of the client name session as its actor, on an issue of any project.
 // Under dispatch_token_broker the daemon passes the session its broker token proves, because
@@ -98,7 +85,12 @@ func Logs(log *slog.Logger) Option {
 	}
 }
 
-func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
+// New is a client of the Dispatch at baseURL whose every request states contract, the daemon API
+// contract of the build that sends it (api.DaemonAPIVersion), in DaemonContractHeader. Dispatch
+// reads an authenticated daemon request that states no contract as one from a daemon below the
+// contract that reads a typed block holding a list whole, and stops serving such blocks, so the
+// contract is an argument every client is made with rather than an option it can lack.
+func New(baseURL string, contract int, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
@@ -107,7 +99,8 @@ func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPCl
 		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		log: slog.Default(),
+		log:      slog.Default(),
+		contract: strconv.Itoa(contract),
 	}
 	for _, option := range options {
 		option(c)
@@ -1523,9 +1516,7 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
-	if c.contract != "" {
-		request.Header.Set(DaemonContractHeader, c.contract)
-	}
+	request.Header.Set(DaemonContractHeader, c.contract)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

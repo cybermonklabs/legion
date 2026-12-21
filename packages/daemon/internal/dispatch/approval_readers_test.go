@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
@@ -154,18 +155,18 @@ type approvalRead struct {
 
 // The baseline daemon's approval read (D1 of the approval reader inventory) is the read the
 // deployed daemon makes: HTTPClient.Approval sends GET /api/v1/artifacts/{id} with no query, no
-// body and exactly the headers Accept, Accept-Encoding, Authorization and User-Agent, so no new
-// parameter or capability header asks Dispatch for another shape. It replays every answer
-// Dispatch's route gave in the capture (v1-artifact.json): a person's own approval, an approval
-// Dispatch carried to a later version, a plan review's, a stale approval, a request for changes,
-// an open request and a draft. None of them carries current_sha256 or digest_owed, so each
-// approval stands by today's rule, approved at its latest version, and the carried one stands as
-// a person's own does, told apart by its carries_version (Approval.CarriesVersion), never by its
-// reason. Each answer with carried_from_version (a version on the carried approval, null on every
-// other) and with members no release names, on the approval and on the document, decodes to the
-// same Approval: json.Unmarshal ignores what the client does not declare.
-// daemon-approval-reads.json holds each request and decode, which -update writes and which a
-// later Dispatch must still give this client.
+// body and exactly the headers Accept, Accept-Encoding, Authorization, Legion-Daemon-Contract and
+// User-Agent, so no new parameter or capability header asks Dispatch for another shape: the
+// contract states which daemon sends the read. It replays every answer Dispatch's route gave in
+// the capture (v1-artifact.json): a person's own approval, an approval Dispatch carried to a later
+// version, a plan review's, a stale approval, a request for changes, an open request and a draft.
+// None of them carries current_sha256 or digest_owed, so each approval stands by today's rule,
+// approved at its latest version, and the carried one stands as a person's own does, told apart by
+// its carries_version (Approval.CarriesVersion), never by its reason. Each answer with
+// carried_from_version (a version on the carried approval, null on every other) and with members
+// no release names, on the approval and on the document, decodes to the same Approval:
+// json.Unmarshal ignores what the client does not declare. daemon-approval-reads.json holds each
+// request and decode, which -update writes and which a later Dispatch must still give this client.
 func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	answers := approvalReaderAnswers(t, "v1-artifact.json")
@@ -174,7 +175,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		t.Fatalf("the captured artifact reads are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	read := func(t *testing.T, id string, body []byte) (Approval, sentRequest) {
 		t.Helper()
 		server.serve(body)
@@ -205,7 +206,7 @@ func TestBaselineApprovalReadReplaysTheCapturedAnswers(t *testing.T) {
 		"awaiting":          {state: "awaiting", latest: 1, askID: "00000000-0000-4000-8000-000000000010", waits: "human"},
 		"draft":             {state: "draft", latest: 1},
 	}
-	allowed := []string{"Accept", "Accept-Encoding", "Authorization", "User-Agent"}
+	allowed := []string{"Accept", "Accept-Encoding", "Authorization", DaemonContractHeader, "User-Agent"}
 	reads := map[string]approvalRead{}
 	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
@@ -307,7 +308,7 @@ func TestBaselineReviewsAcceptCarryProvenance(t *testing.T) {
 		t.Fatalf("the captured review lists are %v, want %v", scenarios, want)
 	}
 	server := newReplayServer(t)
-	client := New(server.URL, BearerTransport(dispatchToken, server.Client().Transport))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, server.Client().Transport))
 	at := func(seconds int) time.Time {
 		return time.Date(2000, 1, 1, 0, 0, seconds, 0, time.UTC)
 	}

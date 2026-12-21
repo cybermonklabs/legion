@@ -566,21 +566,24 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-owner.json", read.Body.Bytes(), sameVersionRead)
 }
 
-// manifestHoldingAnyBlockIn is this build's manifest as the build one version above it declares
-// it where each of types holds any block (`block+`), a list among them, where this build's holds
-// paragraphs alone.
+// paragraphsOnlyManifest is the last manifest version whose requirement and check blocks hold
+// paragraphs alone, as this build reads it (pmdoc.ManifestAsOfForTest): its build refuses a version
+// whose requirement holds a list, whichever manifest this build embeds.
+const paragraphsOnlyManifest = 19
+
+// manifestHoldingAnyBlockIn is the manifest at paragraphsOnlyManifest as the build one version
+// above it declares it where each of types holds any block (`block+`), a list among them.
 func manifestHoldingAnyBlockIn(t *testing.T, types ...string) []byte {
 	t.Helper()
 	var manifest map[string]any
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &manifest); err != nil {
-		t.Fatalf("decode the embedded manifest: %v", err)
+	if err := json.Unmarshal(manifestAsOf(t, paragraphsOnlyManifest), &manifest); err != nil {
+		t.Fatalf("decode the manifest at version %d: %v", paragraphsOnlyManifest, err)
 	}
-	version, versioned := manifest["version"].(float64)
 	declared, typed := manifest["types"].([]any)
-	if !versioned || !typed {
-		t.Fatal("the embedded manifest declares no version or no types array")
+	if !typed {
+		t.Fatalf("the manifest at version %d declares no types array", paragraphsOnlyManifest)
 	}
-	manifest["version"] = int(version) + 1
+	manifest["version"] = paragraphsOnlyManifest + 1
 	held := 0
 	for _, entry := range declared {
 		typ, ok := entry.(map[string]any)
@@ -590,7 +593,7 @@ func manifestHoldingAnyBlockIn(t *testing.T, types ...string) []byte {
 		}
 	}
 	if held != len(types) {
-		t.Fatalf("the embedded manifest declares %d of the typed blocks %v", held, types)
+		t.Fatalf("the manifest at version %d declares %d of the typed blocks %v", paragraphsOnlyManifest, held, types)
 	}
 	encoded, err := json.Marshal(manifest)
 	if err != nil {
@@ -603,13 +606,14 @@ func manifestHoldingAnyBlockIn(t *testing.T, types ...string) []byte {
 // whose manifest lets them hold one (manifestHoldingAnyBlockIn): each under the id its opening line
 // writes, the check with the requirement it serves, and each block's byte range indexing its list.
 // ACME-1's primary document marks, at version 2, p2 and p:4, whose id a reference percent-encodes,
-// each holding a list; ACME-2's verification.md holds, at version 1, k1 serving p2 and k2 serving
-// p:4, each holding a list. This build's own manifest gives both blocks paragraphs alone, so these
-// answers are a later build's, and this build, on the same database after it, answers the read of
-// ACME-1's version 2 409 DOC_SCHEMA. The Legion daemon's tests read the answers through its own
-// Dispatch client (packages/daemon/internal/api/gate_basis_test.go and
+// each holding a list; the verification.md of ACME-2, under ACME-1, holds, at version 1, k1
+// serving p2 and k2 serving p:4, each holding a list. The build at paragraphsOnlyManifest, on the
+// same database after it, answers the read of ACME-1's version 2 409 DOC_SCHEMA. Both builds are
+// fixed versions of the manifest, so the answers hold whether this build embeds that manifest or a
+// later one. The Legion daemon's tests read the answers through its own Dispatch client
+// (packages/daemon/internal/api/gate_basis_test.go and
 // packages/daemon/internal/daemon/hash_gate_seed_test.go): a reader of the version's Markdown with a
-// reader of this build's drops each of the four blocks.
+// reader of the build at paragraphsOnlyManifest drops each of the four blocks.
 func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 	// Not parallel: it changes pmdoc's schema manifest, a package variable, for the whole process.
 	database := storetest.Open(t)
@@ -623,21 +627,25 @@ func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
 	}
-	issue := func(title, spec string) model.Issue {
+	// issue files an issue of ACME, holding spec, with the fields of extra; a check of ACME-2 serves a
+	// requirement of ACME-1 only where ACME-1 stands above it.
+	issue := func(title, spec string, extra map[string]any) model.Issue {
 		t.Helper()
-		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ACME", "title": title, "spec": spec}, "alice")
+		fields := map[string]any{"project": "ACME", "title": title, "spec": spec}
+		maps.Copy(fields, extra)
+		created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the issue %q: status=%d body=%s", title, created.Code, created.Body.String())
 		}
 		return decodeBody[model.Issue](t, created)
 	}
-	billing := issue("Invoices name their customer", "# Billing\n\n:::requirement{#p2}\n**P2.** Each invoice names its customer:\n\n- by the account's legal name;\n- by its billing address.\n:::\n")
+	billing := issue("Invoices name their customer", "# Billing\n\n:::requirement{#p2}\n**P2.** Each invoice names its customer:\n\n- by the account's legal name;\n- by its billing address.\n:::\n", nil)
 	if billing.Key != "ACME-1" || billing.PrimaryArtifactID == "" {
 		t.Fatalf("the issue is %s with primary document %q, want ACME-1, which the checks name, with one", billing.Key, billing.PrimaryArtifactID)
 	}
 	editToVersion(t, handler, billing.PrimaryArtifactID, 2, map[string]any{"op": "insert", "after": "end",
 		"markdown": ":::requirement{#p:4}\n**P4.** A refund names what it returns:\n\n- the invoice it refunds;\n- the amount.\n:::\n"})
-	view := issue("Read invoices back", "# Read invoices back\n")
+	view := issue("Read invoices back", "# Read invoices back\n", map[string]any{"parent": billing.Key, "force": true})
 	verification := createIssueDocument(t, handler, view.Key, "verification.md", "# Verification\n\n"+
 		":::check{#k1 serves=\"dispatch://ACME-1/spec#b-p2\" surface=\"api\"}\nRead an invoice back:\n\n- its customer's legal name;\n- its billing address.\n:::\n\n"+
 		":::check{#k2 serves=\"dispatch://ACME-1/spec#b-p%3A4\" surface=\"api\"}\nRead a refund back:\n\n- the invoice it refunds;\n- the amount.\n:::\n")
@@ -671,9 +679,14 @@ func TestAVersionReadListsRequirementsAndChecksThatHoldAList(t *testing.T) {
 	stop()
 	restore()
 
-	current, _ := versionBlocksProcess(t, database)
-	refused := dispatchRequest(t, current, http.MethodGet, "/api/v1/artifacts/"+billing.PrimaryArtifactID+"/versions/2?blocks=true", nil, "alice")
-	expectRefusal(t, "this build reading version 2 of ACME-1's primary document", refused, http.StatusConflict, "DOC_SCHEMA", "requirement")
+	restore, err = pmdoc.UseManifestForTest(manifestAsOf(t, paragraphsOnlyManifest))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", paragraphsOnlyManifest, err)
+	}
+	testcleanup.Add(t, restore)
+	older, _ := versionBlocksProcess(t, database)
+	refused := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+billing.PrimaryArtifactID+"/versions/2?blocks=true", nil, "alice")
+	expectRefusal(t, "the build at version 19 reading version 2 of ACME-1's primary document", refused, http.StatusConflict, "DOC_SCHEMA", "requirement")
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-list-refusal.json", refused.Body.Bytes(), func(fixture, answer []byte) bool {
 		var held, served any
 		return json.Unmarshal(fixture, &held) == nil && json.Unmarshal(answer, &served) == nil && reflect.DeepEqual(held, served)

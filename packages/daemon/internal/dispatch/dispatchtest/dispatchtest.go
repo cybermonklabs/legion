@@ -86,6 +86,10 @@ func (f *Feed) Read(_ context.Context, key string, id int64) (json.RawMessage, b
 	return event, ok, nil
 }
 
+// Contract is the daemon API contract a test's Dispatch client states (dispatch.New) in a package
+// that cannot import the daemon's own (api.DaemonAPIVersion), because package api imports it.
+const Contract = 1
+
 // VersionBlocksFixture is the answer name under packages/contracts/fixtures/dispatch-version-blocks:
 // a version read with its blocks that a real Dispatch served and envoy's api tests write, read from
 // a test of a package directly under packages/daemon/internal.
@@ -107,7 +111,7 @@ func WithoutBlocks(t testing.TB, body []byte) []byte {
 
 // LeavingOut is body, Dispatch's answer to a version read with its blocks, with the blocks of ids
 // left out of its blocks and its markdown as it was: a version whose markdown holds blocks the read
-// does not list, which no reader of the blocks counts.
+// does not list.
 func LeavingOut(t testing.TB, body []byte, ids ...string) []byte {
 	t.Helper()
 	return changedAnswer(t, body, func(answer map[string]any) {
