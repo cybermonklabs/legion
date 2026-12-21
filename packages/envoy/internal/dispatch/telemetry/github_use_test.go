@@ -804,6 +804,28 @@ func githubUseHistoryStatements(t *testing.T, file, t0 string, first, minutes in
 const githubUseWindow = "least(toStartOfHour(now('UTC')), (SELECT max(hour) FROM events.github_rate_hour_callers " +
 	"WHERE project = '' OR project IN (SELECT project_key FROM events.public_projects))) - INTERVAL 35 DAY"
 
+// githubUseClockReads are the clock reads of the views' statements: ClickHouse reads the clock of
+// each as it builds it, so two views of one query read two instants.
+var githubUseClockReads = []string{"now('UTC')", "now64(9, 'UTC')"}
+
+// githubUseAt is statement with each of its clock reads (githubUseClockReads) replaced by the
+// instant at, which ClickHouse gave as toString(now64(9, 'UTC')). A statement that still names
+// now(, now64( or current_timestamp, in any case, fails the test.
+func githubUseAt(t *testing.T, at, statement string) string {
+	t.Helper()
+	instant, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", at, time.UTC)
+	if err != nil {
+		t.Fatalf("parse ClickHouse time %q: %v", at, err)
+	}
+	fixed := strings.NewReplacer(githubUseClockReads[0], "toDateTime('"+instant.Format(time.DateTime)+"', 'UTC')",
+		githubUseClockReads[1], "toDateTime64('"+at+"', 9, 'UTC')").Replace(statement)
+	lower := strings.ToLower(fixed)
+	if strings.Contains(lower, "now(") || strings.Contains(lower, "now64(") || strings.Contains(lower, "current_timestamp") {
+		t.Fatalf("a statement reads the clock in a form other than %q:\n%s", githubUseClockReads, fixed)
+	}
+	return fixed
+}
+
 // githubUseCompare compares events.<view> with control.old_<view>, each read through where: the
 // rows both give, the rows the view of before gives, and the rows not given as often by both.
 func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where string) []string {
@@ -836,6 +858,14 @@ func githubUseCompare(t *testing.T, store *telemetrytest.Store, view, where stri
 //     the view of before, read from events.github_rate, fails with TOO_MANY_BYTES; the views read
 //     their tables under 200 MB and 5 s. As Grafana reads, 4 threads and 30 s, all answer; the
 //     test logs each one's bytes read and time from system.query_log.
+//
+// The test reads ClickHouse's clock once, before the fixture, whose hours come from that instant;
+// every compare and count reads the views and the views of before at that instant (githubUseAt),
+// and only the panel's reads read the clock. ClickHouse reads the clock of each view of a query as
+// it builds it, so the two sides of a compare that read the clock read two instants; and the
+// fixture's last messages, a minute before the hour the test began, reach the ten-minute timeout
+// of an unclosed process 9 minutes into that hour. A timeout between the two instants made that
+// process's last hour incomplete on one side and collected on the other.
 func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -853,10 +883,11 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	instant := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
 	if err := admin.Exec(ctx, "CREATE DATABASE IF NOT EXISTS control ENGINE = Atomic"); err != nil {
 		t.Fatal(err)
 	}
-	before := map[string]string{}
+	before, beforeViews := map[string]string{}, map[string]string{}
 	for _, statement := range statements {
 		for _, view := range githubUseViewNames {
 			head := "CREATE VIEW IF NOT EXISTS events." + view + "\n"
@@ -864,7 +895,8 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 			if at < 0 {
 				continue
 			}
-			if err := admin.Exec(ctx, "CREATE VIEW control.old_"+view+"\n"+statement[at+len(head):]); err != nil {
+			beforeViews[view] = statement[at+len(head):]
+			if err := admin.Exec(ctx, "CREATE VIEW control.old_"+view+"\n"+githubUseAt(t, instant, beforeViews[view])); err != nil {
 				t.Fatalf("make the view of before of events.%s: %v", view, err)
 			}
 			const as = "SQL SECURITY DEFINER AS\n"
@@ -874,7 +906,13 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if len(before) != len(githubUseViewNames) {
 		t.Fatalf("%s holds the statements of %d of the %d views", "views-before-the-aggregate.sql", len(before), len(githubUseViewNames))
 	}
-	t0 := store.Query(t, telemetrytest.Admin, "SELECT toString(toStartOfHour(now('UTC')) - INTERVAL "+strconv.Itoa(githubUseHistory.days)+" DAY)")
+	views := githubUseViews(t)
+	for _, view := range githubUseViewNames {
+		if err := admin.Exec(ctx, githubUseAt(t, instant, views[view])); err != nil {
+			t.Fatalf("make events.%s read the test's instant: %v", view, err)
+		}
+	}
+	t0 := store.Query(t, telemetrytest.Admin, githubUseAt(t, instant, "SELECT toString(toStartOfHour(now('UTC')) - INTERVAL "+strconv.Itoa(githubUseHistory.days)+" DAY)"))
 	began := time.Now()
 	for day := range githubUseHistory.days {
 		for _, statement := range githubUseHistoryStatements(t, "history.sql", t0, day*1440, 1440) {
@@ -909,7 +947,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	t.Logf("the fixture from %s: %s messages (in all, malformed) in %s, %d of them written twice", t0, strings.ReplaceAll(written, "\t", ", "),
 		time.Since(began).Round(time.Second), copies)
 
-	window := "WHERE hour >= " + githubUseWindow
+	window := "WHERE hour >= " + githubUseAt(t, instant, githubUseWindow)
 	for _, view := range githubUseViewNames {
 		where := ""
 		if strings.HasSuffix(view, "_hourly") {
@@ -946,7 +984,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	if edge == "0" {
 		t.Errorf("events.github_use_hourly gives old_caller in no hour not collected, want it among the callers the edge stream's program lists")
 	}
-	hourly := githubUseViews(t)["github_use_hourly"]
+	hourly := githubUseAt(t, instant, views["github_use_hourly"])
 	const gapRule = "(program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap"
 	if err := admin.Exec(ctx, strings.Replace(hourly, gapRule, "0 AS in_gap", 1)); err != nil {
 		t.Fatalf("control: events.github_use_hourly with its gaps taken out: %v", err)
@@ -956,8 +994,13 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 	} else {
 		t.Logf("control: with its gaps taken out, events.github_use_hourly and its view of before differ in %s rows", got[2])
 	}
-	if err := admin.Exec(ctx, hourly); err != nil {
-		t.Fatalf("put events.github_use_hourly back: %v", err)
+	for _, view := range githubUseViewNames {
+		if err := admin.Exec(ctx, views[view]); err != nil {
+			t.Fatalf("put events.%s back as the migrations hold it: %v", view, err)
+		}
+		if err := admin.Exec(ctx, "CREATE OR REPLACE VIEW control.old_"+view+"\n"+beforeViews[view]); err != nil {
+			t.Fatalf("put the view of before of events.%s back on the clock: %v", view, err)
+		}
 	}
 
 	const panel = " WHERE scope_kind = 'installation' AND scope_id = '171974193' AND hour >= toStartOfHour(now('UTC')) - INTERVAL 30 DAY FORMAT Null"
