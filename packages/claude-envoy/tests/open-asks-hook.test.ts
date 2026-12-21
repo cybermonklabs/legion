@@ -2440,34 +2440,34 @@ const REVIEWED_WAIT_SITES: readonly {
     text: "for await (const status of statuses)",
     count: 2,
     bound:
-      "two loops over a NATS connection's statuses: the one at :625 runs in a `void` task no " +
-      "caller awaits; the one at :711 is awaited (:735) only in a race with `late`, which " +
-      "AbortSignal.timeout(reconnectMs) (:707) rejects. The open-asks hook opens no NATS connection",
+      "two loops over a NATS connection's statuses: the one at :714 runs in a `void` task no " +
+      "caller awaits; the one at :801 is awaited (:825) only in a race with `late`, which " +
+      "AbortSignal.timeout(reconnectMs) (:797) rejects. The open-asks hook opens no NATS connection",
   },
   {
     file: "packages/cipher-client/src/broker-request.ts",
-    text: "proved.fetch(url, requestInit(options, signal, headers))",
+    text: "proved.fetch(url, requestInit(options, signal, headers, proved.progress?.sent))",
     count: 1,
     bound:
-      "requestInit merges openid-client's own signal and `signal` into the request's (:112); its " +
+      "requestInit merges openid-client's own signal and `signal` into the request's (:144); its " +
       "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:560), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:557)",
+      "AbortSignal.any([closed, attempt]) (token-client.ts:739), attempt being " +
+      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:734)",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
     text: "fetchImpl(url, requestInit(options, deadline, options.headers))",
     count: 1,
     bound:
-      "requestInit (broker-request.ts:112) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
+      "requestInit (broker-request.ts:144) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
   },
   {
     file: "packages/cipher-client/src/person-identity.ts",
     text: "send(url, requestInit(init, signal, init.headers))",
     count: 1,
     bound:
-      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :117), " +
-      "which requestInit merges with the caller's (broker-request.ts:112)",
+      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :122), " +
+      "which requestInit merges with the caller's (broker-request.ts:144)",
   },
   {
     file: "packages/claude-envoy/hooks/detached-reader.ts",
@@ -2556,8 +2556,8 @@ const REVIEWED_WAIT_SITES: readonly {
     kind: "fetch handed on as a value",
     count: 1,
     bound:
-      "the broker client's default fetch (:360), handed to each trade's request (:807) and called at " +
-      "broker-request.ts:149 under the trade's signal",
+      "the broker client's default fetch (:479), handed to each trade's request (:1195) and called at " +
+      "broker-request.ts:252 under the trade's signal",
   },
   {
     file: "packages/cipher-client/src/device-login.ts",
