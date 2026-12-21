@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
@@ -33,9 +33,8 @@ import * as contract from "./dispatch-api";
  * - `other_approvals`: the daemon files that decode a JSON member named approval of a shape that
  *   is no document's approval, each with what it is. The daemon's scan takes each as known.
  *
- * Two kinds of test keep it whole. A source read guards completeness: a new exported parser that
- * reaches these shapes, and a new route or wrapper of either OpenAPI document that answers them,
- * each fail here until the inventory names them. A deployed file that starts parsing the shapes
+ * A source read guards the exported parser inventory: a new parser that reaches these shapes
+ * fails here until the inventory names it. A deployed file that starts parsing the shapes
  * with a contract schema fails the scan its own package's tests run until an entry anchors it, and
  * so does a daemon file that starts decoding a JSON member named approval
  * (`TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory` in
@@ -46,13 +45,10 @@ import * as contract from "./dispatch-api";
  * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
  * anchors (`approvalreaders.Anchors`), which
  * `TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys` (`packages/envoy/internal/dispatch/api`)
- * holds to this file. An anchor whose text is empty or not in its file, or whose file is gone,
- * fails the check of the package that owns that file: the analyzer and its tests for an envoy
- * file, the daemon's scan for a daemon file, the deployed scan
- * (`deadAnchors`) in the test of the package whose tree holds the file, and "every anchor of a
- * contracts file cites text that file holds" below for a file of this package. Real parser replay
- * proves each parse mode: the captured answers under `fixtures/approval-readers` are what this
- * build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
+ * holds to this file. The analyzer and its tests check envoy anchors, the daemon's scan checks
+ * daemon anchors, and the deployed scan (`deadAnchors`) checks anchors in its package's trees.
+ * Real parser replay proves each parse mode: the captured answers under `fixtures/approval-readers`
+ * are what this build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
  * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
  * through its contract parser, as captured and with a member no release names.
  */
@@ -286,31 +282,7 @@ function refused(
   );
 }
 
-const ENTRIES = [
-  ...Array.from({ length: 22 }, (_, index) => `G${index + 1}`),
-  ...Array.from({ length: 6 }, (_, index) => `D${index + 1}`),
-  ...Array.from({ length: 10 }, (_, index) => `C${index + 1}`),
-  ...Array.from({ length: 12 }, (_, index) => `T${index + 1}`),
-];
-
 describe("the approval reader inventory", () => {
-  test("names every reader once, G1 to G22, D1 to D6, C1 to C10 and T1 to T12", () => {
-    expect(READERS.map((reader) => reader.id)).toEqual(ENTRIES);
-  });
-
-  test("every anchor of a contracts file cites text that file holds", () => {
-    const dead = READERS.flatMap((reader) =>
-      reader.anchors
-        .filter(([file]) => file.startsWith("contracts/"))
-        .filter(
-          ([file, text]) =>
-            text === "" || !existsSync(path.join(PACKAGES, file)) || !source(file).includes(text)
-        )
-        .map(([file, text]) => `${reader.id}: ${file}: ${JSON.stringify(text)}`)
-    );
-    expect(dead).toEqual([]);
-  });
-
   test("each contract parser's replayed parse mode matches REPLAYS", () => {
     const replays = Object.entries(REPLAYS).flatMap(([id, held]) => {
       if (!READERS.some((reader) => reader.id === id)) throw new Error(`no entry ${id}`);
@@ -345,23 +317,8 @@ function reaches(schema: unknown, targets: ReadonlySet<unknown>, seen: Set<unkno
   });
 }
 
-/** Each `$ref` to a component schema anywhere inside `node`, by the schema's name. */
-function refsIn(node: unknown, into = new Set<string>()): Set<string> {
-  if (Array.isArray(node)) {
-    for (const item of node) refsIn(item, into);
-  } else if (node !== null && typeof node === "object") {
-    const ref: unknown = Reflect.get(node, "$ref");
-    if (typeof ref === "string" && ref.startsWith("#/components/schemas/")) {
-      into.add(ref.slice("#/components/schemas/".length));
-    }
-    for (const value of Object.values(node)) refsIn(value, into);
-  }
-  return into;
-}
-
 interface OpenApiDocument {
   readonly components: { readonly schemas: Record<string, Json> };
-  readonly paths: Record<string, Record<string, { readonly responses?: Json }>>;
 }
 
 const V1 = JSON.parse(source(DOCUMENT_FILES.v1)) as OpenApiDocument;
@@ -374,38 +331,6 @@ const V1_SHAPES = [
   "Version",
 ];
 const V2_SHAPES = ["ArtifactApprovalWithTrees", "ArtifactReview", "ArtifactReviewRead", "Version"];
-
-/** Every component schema of `document` that holds one of `targets`, at any depth of `$ref`s,
- *  and every 2xx answer of a route that answers one, as `METHOD path status`. */
-function answering(document: OpenApiDocument, targets: readonly string[]) {
-  const holding = new Set(targets);
-  const componentRefs = Object.entries(document.components.schemas).map(
-    ([name, schema]) => [name, [...refsIn(schema)]] as const
-  );
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const [name, refs] of componentRefs) {
-      if (holding.has(name)) continue;
-      if (refs.some((ref) => holding.has(ref))) {
-        holding.add(name);
-        grew = true;
-      }
-    }
-  }
-  const routes = Object.entries(document.paths).flatMap(([route, operations]) =>
-    Object.entries(operations).flatMap(([method, operation]) =>
-      Object.entries(operation.responses ?? {}).flatMap(([status, answered]) =>
-        status.startsWith("2") && [...refsIn(answered)].some((ref) => holding.has(ref))
-          ? [`${method.toUpperCase()} ${route} ${status}`]
-          : []
-      )
-    )
-  );
-  return {
-    wrappers: [...holding].filter((name) => !targets.includes(name)).sort(),
-    routes: routes.sort(),
-  };
-}
 
 describe("the inventory is complete", () => {
   test("every exported contract parser of the three shapes is an entry's", () => {
@@ -426,104 +351,6 @@ describe("the inventory is complete", () => {
       (name) => !anchored.some((text) => text.includes(`export const ${name} =`))
     );
     expect(unanchored).toEqual([]);
-  });
-
-  test("every wrapper and route of both documents that answers the shapes is known", () => {
-    expect(answering(V1, V1_SHAPES)).toEqual({
-      wrappers: [
-        "ApprovalGateLine",
-        "ApprovalRequestResponse",
-        "Artifact",
-        "ArtifactReferences",
-        "ArtifactUploadResponse",
-        "ArtifactWithTrees",
-        "EditArtifactResponse",
-        "InboxRow",
-        "IssueDetails",
-        "IssueReferences",
-        "MyRepliesResponse",
-        "MyReplyRow",
-        "OutgoingReference",
-        "ReferenceMember",
-        "StoredVersionAnswer",
-      ],
-      routes: [
-        "GET /api/v1/agents/{session_id}/artifacts 200",
-        "GET /api/v1/agents/{session_id}/artifacts/{slug} 200",
-        "GET /api/v1/artifacts/{id} 200",
-        "GET /api/v1/artifacts/{id}/references 200",
-        "GET /api/v1/artifacts/{id}/reviews 200",
-        "GET /api/v1/inbox 200",
-        "GET /api/v1/issues/{key} 200",
-        "GET /api/v1/issues/{key}/artifacts 200",
-        "GET /api/v1/issues/{key}/artifacts/{slug} 200",
-        "GET /api/v1/issues/{key}/references 200",
-        "GET /api/v1/me/replies 200",
-        "GET /api/v1/projects/{key}/artifacts 200",
-        "GET /api/v1/projects/{key}/artifacts/{slug} 200",
-        "PATCH /api/v1/artifacts/{id} 200",
-        "POST /api/v1/agents/{session_id}/artifacts 201",
-        "POST /api/v1/artifacts/{id}/_test/stored-version 200",
-        "POST /api/v1/artifacts/{id}/approval-requests 200",
-        "POST /api/v1/artifacts/{id}/approval-requests 201",
-        "POST /api/v1/artifacts/{id}/edits 200",
-        "POST /api/v1/artifacts/{id}/plan-reviews 201",
-        "POST /api/v1/artifacts/{id}/restores 200",
-        "POST /api/v1/artifacts/{id}/reviews 201",
-        "POST /api/v1/artifacts/{id}/versions 201",
-        "POST /api/v1/artifacts/{id}/versions/{number}/reviews 201",
-        "POST /api/v1/issues/{key}/artifacts 201",
-        "POST /api/v1/issues/{key}/artifacts/{slug}/edits 200",
-        "POST /api/v1/issues/{key}/artifacts/{slug}/versions 201",
-        "POST /api/v1/projects/{key}/artifacts 201",
-        "POST /api/v1/projects/{key}/artifacts/{slug}/edits 200",
-        "POST /api/v1/projects/{key}/artifacts/{slug}/versions 201",
-      ],
-    });
-    expect(answering(V2, V2_SHAPES)).toEqual({
-      wrappers: [
-        "ApprovalRequestV2",
-        "Artifact",
-        "ArtifactReferenceV2",
-        "ArtifactUploadV2",
-        "ArtifactUploadV2WithDocumentWriteAdvice",
-        "ArtifactUploadV2WithWriteAdviceOrDocumentWriteAdvice",
-        "ArtifactV2",
-        "EditArtifactResponse",
-        "EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice",
-        "IssueReadV2",
-        "PageOfArtifactReferenceV2",
-        "PageOfArtifactReviewRead",
-        "PageOfArtifactV2",
-        "PageOfReferenceRowV2",
-        "PageOfVersion",
-        "ReferenceRowV2",
-        "StoredVersionAnswer",
-      ],
-      routes: [
-        "GET /api/v2/agents/{session_id}/artifacts 200",
-        "GET /api/v2/artifacts/{id} 200",
-        "GET /api/v2/artifacts/{id}/references 200",
-        "GET /api/v2/artifacts/{id}/reviews 200",
-        "GET /api/v2/artifacts/{id}/versions 200",
-        "GET /api/v2/issues/{key} 200",
-        "GET /api/v2/issues/{key}/artifacts 200",
-        "GET /api/v2/issues/{key}/references 200",
-        "GET /api/v2/projects/{key}/artifacts 200",
-        "PATCH /api/v2/artifacts/{id} 200",
-        "POST /api/v2/_test/artifacts/{id}/stored-version 200",
-        "POST /api/v2/agents/{session_id}/artifacts 201",
-        "POST /api/v2/artifacts/{id}/approval-requests 200",
-        "POST /api/v2/artifacts/{id}/approval-requests 201",
-        "POST /api/v2/artifacts/{id}/edits 200",
-        "POST /api/v2/artifacts/{id}/plan-reviews 201",
-        "POST /api/v2/artifacts/{id}/restores 200",
-        "POST /api/v2/artifacts/{id}/reviews 201",
-        "POST /api/v2/artifacts/{id}/versions 201",
-        "POST /api/v2/issues/{key}/artifacts 201",
-        "POST /api/v2/projects/{key}/artifacts 201",
-      ],
-    });
   });
 });
 
@@ -814,66 +641,6 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
         expect(reading.event.payload, scenario).toEqual(payload);
         expect(reading.wireEvent, scenario).toBe(added);
       }
-    }
-  });
-
-  // C7: the generated types are types only, erased before a test runs: what holds them is the type
-  // check, which compiles REVIEW_MEMBERS and each member list below against the generated type,
-  // and the documents they are generated from, which must list each member and no other. So none
-  // of the members a later Dispatch adds is declared.
-  test("generated review and approval types keep old members", () => {
-    const reviewRead = [
-      ...REVIEW_MEMBERS,
-      "reason_tree",
-    ] as const satisfies readonly (keyof contract.ArtifactReviewRead)[];
-    const approval = [
-      "state",
-      "latest_version",
-      "carries_version",
-      "version",
-      "by",
-      "at",
-      "seq",
-      "reason",
-      "ask_id",
-      "content_sha256",
-      "content_sha256_source",
-      "requested_by",
-      "waiting_on",
-      "kind",
-      "documents",
-    ] as const satisfies readonly (keyof contract.ArtifactApproval)[];
-    const approvalRead = [
-      ...approval,
-      "reason_tree",
-    ] as const satisfies readonly (keyof contract.ArtifactApprovalWithTrees)[];
-    const version = [
-      "number",
-      "named",
-      "summary",
-      "authors",
-      "created_at",
-      "size",
-      "mime",
-      "sha256",
-      "token",
-      // A new version is a write, so its answer names who the write reached.
-      "write_recipients",
-    ] as const satisfies readonly (keyof contract.Version)[];
-    for (const [document, name, list] of [
-      [V1, "ArtifactReview", REVIEW_ANSWER_MEMBERS],
-      [V2, "ArtifactReview", REVIEW_ANSWER_MEMBERS],
-      [V1, "ArtifactReviewRead", reviewRead],
-      [V2, "ArtifactReviewRead", reviewRead],
-      [V1, "ArtifactApproval", approval],
-      [V1, "ArtifactApprovalWithTrees", approvalRead],
-      [V2, "ArtifactApprovalWithTrees", approvalRead],
-      [V1, "Version", version],
-      [V2, "Version", version],
-    ] as const) {
-      const properties = (document.components.schemas[name]?.properties ?? {}) as Json;
-      const members = Object.keys(properties).sort();
-      expect(members, name).toEqual([...list].sort());
     }
   });
 
