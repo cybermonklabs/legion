@@ -658,8 +658,8 @@ func TestA14AnswerSpendIsIsolatedByProjectAndUTCDay(t *testing.T) {
 			at = day.Add(time.Second)
 			ask(first, testerToken, firstSession, "first-project-tomorrow", 1, control == "use_yesterdays_spend")
 			for _, read := range []struct {
-				key string
-				at time.Time
+				key  string
+				at   time.Time
 				want float64
 			}{
 				{project, day, 50},

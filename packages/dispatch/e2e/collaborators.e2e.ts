@@ -385,10 +385,12 @@ for (const kind of ["comments", "messages"] as const) {
           return wire.event?.payload?.body === body;
         });
         return [
-          records.filter((record) => record.body === body).map(({ author }) => ({
-            id: author.id,
-            kind: author.kind,
-          })),
+          records
+            .filter((record) => record.body === body)
+            .map(({ author }) => ({
+              id: author.id,
+              kind: author.kind,
+            })),
           deliveries.map((sent) => sent.target_session),
         ];
       };

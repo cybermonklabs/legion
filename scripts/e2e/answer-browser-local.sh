@@ -7,8 +7,8 @@ set -Eeuo pipefail
 umask 077
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
-note() { printf '%s\n' "$*" >&2; }
-fail() { note "A3 fixture: $*"; exit 1; }
+note() { printf '%s\n' "$1" >&2; }
+fail() { printf 'A3 fixture: %s\n' "$1" >&2; exit 1; }
 [ "$#" = 5 ] || fail 'usage: bash scripts/e2e/answer-browser-local.sh ABS_BIN_DIR ABS_POSTGRES_ROOT ABS_OMP_BIN ABS_DISPATCH_WEB_DIST ABS_NEW_EVIDENCE_DIR'
 bin=$1 pg=$2 omp=$3 web=$4 evidence=$5
 for path in "$@"; do [[ $path == /* ]] || fail "not an absolute path: $path"; done
@@ -77,6 +77,18 @@ mode=workflow
 run_tag=$(( $$ % 1000000 ))
 project=ALF$run_tag
 login=smoke
+
+# The daemon checks the installed plugin's API contract at boot. Use the same
+# checkout's real release packs, not a fixture manifest or a relaxed boot gate.
+for plugin in pi-envoy pi-legion; do
+  plugin_dir=$work/plugins/$plugin
+  archive=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$plugin" "$plugin_dir-pack") ||
+    fail "could not pack the checkout's $plugin"
+  mkdir -p "$plugin_dir"
+  tar -xzf "$archive" -C "$plugin_dir" --strip-components=1
+  env -i "PATH=$PATH" "HOME=$work/daemon-home" OMP_PROFILE=browser "$omp" plugin install "$plugin_dir" \
+    >>"$evidence/logs/plugins.log" 2>&1 || fail "could not install $plugin in the offline browser profile; see logs/plugins.log"
+done
 ln -s "$bin/dev-oidc-issuer" "$work/bin/dev-oidc-issuer"
 ln -s "$bin/cipherd" "$work/branch/envoy-broker"
 for name in gh tmux jj; do ln -s "$bin/$name" "$work/bin/$name"; done
@@ -197,7 +209,11 @@ startup:
   setupWizard: false
 defaultThinkingLevel: off
 enabledModels: [anthropic/claude-sonnet-5-5]
-modelRoles: {default: anthropic/claude-sonnet-5-5}
+modelRoles:
+  default: anthropic/claude-sonnet-5-5
+  deep: anthropic/claude-sonnet-5-5
+  oracle: anthropic/claude-sonnet-5-5
+  review: anthropic/claude-sonnet-5-5
 EOF
 
 keep_port daemon_keeper port_daemon

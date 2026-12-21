@@ -39,6 +39,11 @@ The daemon log alone does not satisfy that check.
 A22 saves the posted comment's ID, stored session actor, proven daemon delegation, exact tool mark and empty mention list in `a22/<store>/posted-comment.json`.
 It fails if the stored comment carries a mention or the mark names a different answer.
 The test fixture replays the stored text with a stopped-session mention on a separate issue, then checks that the daemon recognizes the mark and does not reply.
+
+The stopped-session browser proof also runs without the hosted workflow. In a non-root Linux network namespace with only loopback up, run `PLAYWRIGHT_BROWSERS_PATH=/abs/chromium bash scripts/e2e/answer-browser-local.sh /abs/bin /abs/postgres /abs/omp /abs/dispatch-web-dist /abs/new-evidence`.
+Use the checkout's compiled Legion and Envoy fixture binaries, a tagged `answer-kind.test` built with the existing tmux broker fixture overlay, and PostgreSQL with `pgvector` and `pg_textsearch`. Install the checkout's Bun dependencies and build the Dispatch web app before entering the namespace; the script packs and installs the checkout's Oh My Pi plugins without external access.
+The shell starts a real daemon, broker, listener and Dispatch with two stopped files-store sessions. Chromium submits a closed-issue mention and a conversation question through Collaborators. Each route must render the stopped tester's saved fact and reject the same expectation when the real alternate session answers. The run records the four answer child exits and requires no worker launch.
+
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
 A7 checks that the listener's delivery ID appears on exactly one card in the running architect's conversation.
 A passive observer checks that no other session receives that event and that the loop does not post an answer to it.

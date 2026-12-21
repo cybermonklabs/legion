@@ -1184,9 +1184,8 @@ GH_CONFIG_DIR="$work/implementer-write-config" GH_TOKEN= GITHUB_TOKEN= "$work/a1
       expect(JSON.parse(scoped.text)).toEqual({ count: 1, repositories: [claim] });
       expect(JSON.parse(wide.text)).toEqual({ count: 3, repositories: [claim, sibling] });
       const checked = (retained: string) =>
-        run(
-          `a17_retained_inventory_is ${claim} ${sibling} ${shq(scoped.text)} ${shq(retained)}`
-        ).code;
+        run(`a17_retained_inventory_is ${claim} ${sibling} ${shq(scoped.text)} ${shq(retained)}`)
+          .code;
       expect(checked(wide.text)).toBe(0);
       expect(checked(JSON.stringify({ count: 3, repositories: [claim, sibling, extra] }))).toBe(1);
     });
@@ -1501,9 +1500,9 @@ a17_review_probe a17-fixture`);
           expect(existsSync(join(probeEvidence, "stopped-tool-result-reply.txt"))).toBe(false);
           expect(existsSync(join(probeEvidence, "stopped-read-result.json"))).toBe(false);
           if (name === "wrong-write-reply") {
-            expect(readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()).toBe(
-              rows
-            );
+            expect(
+              readFileSync(join(probeEvidence, "stopped-tool-result.json"), "utf8").trim()
+            ).toBe(rows);
             expect(readFileSync(join(probeEvidence, "after-stopped.json"), "utf8")).toBe(
               readFileSync(join(probeEvidence, "before.json"), "utf8")
             );
@@ -4799,7 +4798,8 @@ host.describe("A18 observed restart and resume", () => {
   test("A18 restart rejects duplicate answers while the accepted comment is unchanged", () => {
     const check = (inbox: unknown[]) =>
       run(`${rig("a18_restart_read")}
-a18_restart_read fixture-marker ${event} ${shq(JSON.stringify(comments))} ${shq(JSON.stringify(inbox))} ${accepted}`).code;
+a18_restart_read fixture-marker ${event} ${shq(JSON.stringify(comments))} ${shq(JSON.stringify(inbox))} ${accepted}`)
+        .code;
     expect(check([posted])).toBe(0);
     expect(check([posted, posted])).toBe(1);
   });
@@ -6432,7 +6432,9 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
             messages: [
               {
                 role: "user",
-                content: coldWorkingPrefix ? "A new working prefix." : "The original working prefix.",
+                content: coldWorkingPrefix
+                  ? "A new working prefix."
+                  : "The original working prefix.",
               },
               {
                 role: "assistant",
@@ -6449,7 +6451,7 @@ a6_audit_decision_exchange comment-a6 ${shq(decision.text)} ${parked ? "controll
               type: "message_start",
               message: { usage: { cache_read_input_tokens: coldWorkingPrefix ? 0 : 1200 } },
             })}`,
-            "data: {\"type\":\"message_stop\"}",
+            'data: {"type":"message_stop"}',
           ].join("\n\n"),
         },
         call("agents", resumedModel, { type: "tool_use", name: "reply", input: { text: reply } }),
@@ -6486,14 +6488,18 @@ exit "$status"`);
     test("A10 Claude valid answer on a cold working prefix fails only the cache assertion", () => {
       const result = readLeg(sig, text, model, model, true);
       expect(result.code).toBe(1);
-      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain(
+        "all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes"
+      );
       expect(result.out).toContain("working cache no (0 tokens); signed-thinking replay yes");
     });
 
     test("A10 Claude removing only the signed-thinking item fails only replay preservation", () => {
       const result = readLeg("", text);
       expect(result.code).toBe(1);
-      expect(result.out).toContain("all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes");
+      expect(result.out).toContain(
+        "all on model 1, keyed reply yes, saved exchange count 1, resumed with exchange yes"
+      );
       expect(result.out).toContain("working cache yes (1200 tokens); signed-thinking replay no");
     });
   });
@@ -6636,7 +6642,12 @@ a20_nothing_posted comment-100 ${control} ${replies} && echo quiet || echo poste
   test("A20 root fallback requires the root writer's reply after a person's comment", () => {
     const earlier = [
       threadComment("person-one", null, "root", "Thanks for the update."),
-      threadComment("person-two", null, "person-one", "What local checkpoint label did you record?"),
+      threadComment(
+        "person-two",
+        null,
+        "person-one",
+        "What local checkpoint label did you record?"
+      ),
     ];
     const posted = threadComment("answered", "session-tester", "person-two", "SILVER-TERN-451.");
     const check = (replies: unknown[]) => {
@@ -6648,15 +6659,17 @@ a20_root_fallback_read root person-two ${shq(JSON.stringify(record))}`).code;
     };
     expect(check([...earlier, posted])).toBe(0);
     expect(check(earlier)).toBe(1);
-    expect(check([...earlier, { ...posted, author: { id: "session-other", kind: "session" } }])).toBe(
-      1
-    );
+    expect(
+      check([...earlier, { ...posted, author: { id: "session-other", kind: "session" } }])
+    ).toBe(1);
   });
 
   test("A20 changing only the stopped tester's conversation removes the fact provenance", () => {
     const saved = JSON.stringify({ message: { role: "user", content: "Record SILVER-TERN-451." } });
     const swapped = JSON.stringify({ message: { role: "user", content: "Record the rerun." } });
-    const thread = JSON.stringify({ comment: threadComment("root", "session-tester", null, "Notes") });
+    const thread = JSON.stringify({
+      comment: threadComment("root", "session-tester", null, "Notes"),
+    });
     const check = (content: string) =>
       run(`${rig("a20_conversation_source")}
 questions_file=${shq(liveQuestions)}
@@ -7060,12 +7073,23 @@ echo "$read_said"`).out;
 a9_original_exchange_read ${shq(rows.map((row) => JSON.stringify(row)).join("\n"))} ${originalSession} q1 q2 'Fact 1.' 'Fact 2.'`)
         .code;
 
-    for (const [offset, entry] of ["first question", "first answer", "second question", "second answer"].entries()) {
+    for (const [offset, entry] of [
+      "first question",
+      "first answer",
+      "second question",
+      "second answer",
+    ].entries()) {
       const index = offset + 1;
       test(`A9 exact saved exchanges reject an omitted or duplicated ${entry}`, () => {
         expect(saved(entries)).toBe(0);
         expect(saved(entries.filter((_, i) => index !== i))).toBe(1);
-        expect(saved([...entries.slice(0, index), entries[index]!, ...entries.slice(index)])).toBe(1);
+        expect(
+          saved([
+            ...entries.slice(0, index),
+            ...entries.slice(index, index + 1),
+            ...entries.slice(index),
+          ])
+        ).toBe(1);
       });
     }
 
@@ -7148,15 +7172,17 @@ a10_summary_fact_read ${fact} ${session} ${shq(log)} ${shq(JSON.stringify(a))} $
 model_prices=${shq(JSON.stringify(prices))}
 a14_recorded_usage_read ${shq(JSON.stringify(calls))} ${shq(JSON.stringify(cost))}`).code;
     expect(check(line)).toBe(0);
-    expect(check({
-      ...line,
-      calls: 1,
-      inputTokens: 3,
-      outputTokens: 15,
-      cacheWriteTokens: 0,
-      cacheReadTokens: 11,
-      costUSD: (3 * 5 + 15 * 25 + 11 * 0.5) / 1e6,
-    })).toBe(1);
+    expect(
+      check({
+        ...line,
+        calls: 1,
+        inputTokens: 3,
+        outputTokens: 15,
+        cacheWriteTokens: 0,
+        cacheReadTokens: 11,
+        costUSD: (3 * 5 + 15 * 25 + 11 * 0.5) / 1e6,
+      })
+    ).toBe(1);
     expect(check({ ...line, costUSD: line.costUSD - (80 * 6.25) / 1e6 })).toBe(1);
   });
 
@@ -7303,12 +7329,14 @@ a12_ordinary_route_read ${fault} ${row.id} event-a12 ${shq(JSON.stringify({ ques
         const delivered = (session: string) => {
           const event = { kind: "agent-question", reason: fault, question: row };
           const inbox = JSON.stringify([
-            { session, text: `Message:\n${JSON.stringify(event)}\n\nTopic: notifications.agent.${session}` },
+            {
+              session,
+              text: `Message:\n${JSON.stringify(event)}\n\nTopic: notifications.agent.${session}`,
+            },
           ]);
           return run(`${rig("a12_controller_delivery_read")}
 asker_session=asker-session
-a12_controller_delivery_read ${fault} ${row.id} event-a12 controller-session ${shq(inbox)}`)
-            .code;
+a12_controller_delivery_read ${fault} ${row.id} event-a12 controller-session ${shq(inbox)}`).code;
         };
         expect(delivered("controller-session")).toBe(0);
         expect(delivered("wrong-recipient")).toBe(1);

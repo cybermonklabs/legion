@@ -253,9 +253,9 @@ func TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee(t *te
 }
 
 type a14CostLine struct {
-	Msg, Question string
+	Msg, Question                                      string
 	Calls, InputTokens, OutputTokens, CacheWriteTokens int
-	CostUSD float64
+	CostUSD                                            float64
 }
 
 // A question the daemon stopped while a web search ran is answered again on restart with that

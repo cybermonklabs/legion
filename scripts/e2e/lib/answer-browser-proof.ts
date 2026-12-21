@@ -107,7 +107,7 @@ for (const route of ["mention", "collaborator"] as const) {
     ]);
     if (code !== 0)
       throw new Error(
-        `${route}/${name} did not complete its real browser journey; see ${proof}.stderr`
+        `${route}/${name} did not complete its real browser journey; see ${proof}.json and ${proof}.stderr`
       );
     const evidence = JSON.parse(text) as BrowserEvidence;
     const observed = mismatches(route, evidence, agent);

@@ -353,7 +353,7 @@ async function mention(): Promise<void> {
             await page.reload();
             const card = page.locator(`[data-turn="comment:${id}"]`);
             await card.getByRole("button", { exact: true, name: "Expand thread" }).click();
-            const rendered = card.locator(`[data-reply][data-turn="comment:${answer.id}"]`);
+            const rendered = card.locator(`[data-reply][data-issue-comment-result="${answer.id}"]`);
             await rendered.waitFor({ timeout: 30_000 });
             seen.answer = await rendered.innerText();
             await page.screenshot({ path: `${shots}-answer.png`, fullPage: true });

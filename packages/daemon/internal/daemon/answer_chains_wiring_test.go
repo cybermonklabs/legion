@@ -549,7 +549,7 @@ func TestA10NoUnconfiguredFallbackRequestAfterRefusalOrProviderFailure(t *testin
 func TestA12ListedLastModelRefusesOnPenultimateCallAndThirdModelReplies(t *testing.T) {
 	c := answerChainCase{
 		name: "saved_second_model_then_third", chains: `{"openai/gpt-5.2":["anthropic/claude-haiku-5-5"]}`,
-		roles: `{"default":"unused-default/model-a","plan":"openai/gpt-5.2","smol":"anthropic/claude-haiku-5-5"}`,
+		roles:     `{"default":"unused-default/model-a","plan":"openai/gpt-5.2","smol":"anthropic/claude-haiku-5-5"}`,
 		inherited: true, model: "claude-haiku-5-5",
 	}
 	mutant := c
