@@ -140,6 +140,13 @@ func coverOf(t *testing.T, sha string, epoch int64, seq uint64, complete bool, c
 	}, at)
 }
 
+// staleEpoch is msg published on the stream's next epoch: its read began on the epoch before, after
+// the lane's start, and the stream was made again before the answer was published.
+func staleEpoch(msg Message) Message {
+	msg.StreamEpoch = testEpoch + 1
+	return msg
+}
+
 // applyCover applies msg with the lane_start_cover handler in a transaction of its own and answers
 // its result and error; it commits only where the handler did not fail.
 func applyCover(t *testing.T, pool *store.Pool, msg Message) (Applied, error) {
@@ -183,7 +190,7 @@ func TestACoverClearsTheMarkOnlyWhenCompleteAfterTheStartAndEveryAnswerIsApplied
 		retry bool
 	}{
 		{name: "incomplete", msg: coverOf(t, sha, testEpoch, 50, false, []string{"answer-1"}, 60)},
-		{name: "a stale epoch", msg: coverOf(t, sha, testEpoch-1, 50, true, []string{"answer-1"}, 61)},
+		{name: "a stale epoch", msg: staleEpoch(coverOf(t, sha, testEpoch, 50, true, []string{"answer-1"}, 61))},
 		{name: "a read from before the start", msg: coverOf(t, sha, testEpoch, 39, true, []string{"answer-1"}, 62)},
 		{name: "a parked answer", msg: coverOf(t, sha, testEpoch, 50, true, []string{"answer-1", "answer-parked"}, 63)},
 		{name: "an answer not yet applied", msg: coverOf(t, sha, testEpoch, 50, true, []string{"answer-1", "answer-2"}, 64), retry: true},
