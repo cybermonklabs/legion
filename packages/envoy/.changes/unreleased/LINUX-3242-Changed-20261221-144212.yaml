@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's kept backlink count worker names an ask whose id holds a lone carriage return as
+  `a value that holds a lone carriage return` in the errors of a unit that failed on it, and so in
+  its `a kept backlink count unit failed` log line. Such an id is a link row's target, which a
+  build whose reference parser took control characters could store.
+time: 2026-12-21T14:42:12Z
+custom:
+    Issue: LINUX-3242
