@@ -17,8 +17,10 @@ import (
 // the joined head), the inputs whose passed head the base holds (on main), whether C's own pull
 // request merged, the head C's pull request stands at (headOne, its joined head, where empty), the
 // GitHub decision the reviewer's row holds (none where nil), C's steps, its reviewer's last
-// (["reviewer"] where empty), the commit the report names (headOne where empty), and whether a task
-// D that needs C merges in C's place (C the merging task where not).
+// (["reviewer"] where empty), the commit the report names (headOne where empty), whether a task D
+// that needs C merges in C's place (C the merging task where not), and the failed tasks the row
+// keeps with the report (record.PhaseRow.FailedTasks): nil, no record, as a row the release before
+// 20261220120907 wrote, unless keeps, when the row keeps named, the empty list where it is nil.
 type attesterReport struct {
 	verdict      string
 	failed, read []string
@@ -29,6 +31,8 @@ type attesterReport struct {
 	steps        []string
 	commit       string
 	downstream   bool
+	keeps        bool
+	named        []string
 }
 
 // attesterReported is a plan that attests: each of inputs (a, b, ...) implements and passed at
@@ -93,6 +97,9 @@ func attesterReported(t *testing.T, r attesterReport, inputs ...string) (*attest
 	reviewed := reviewerRowOf(t, f.pool, f.issue.Key, "c")
 	reviewed.HandoffCommit, reviewed.HandoffRecord, reviewed.HandoffVersion, reviewed.Verdict, reviewed.Summary = cmp.Or(r.commit, headOne), "c-review", 1, r.verdict, "a breaks"
 	reviewed.CompletedAt, reviewed.Decision = stepClock, r.decision
+	if r.keeps {
+		reviewed.FailedTasks = append([]string{}, r.named...)
+	}
 	seedPhase(t, f.pool, reviewed)
 	for _, id := range r.onMain {
 		seedPassedHeadOnBase(t, f, id, "head-"+id)

@@ -235,12 +235,19 @@ func (j joinedStep) passed() bool {
 	return j.row.Verdict == "pass"
 }
 
-// reportNamed is each input the report of step, a step at place of task, failed at its run's entry
-// (run) and task's join attempt: the failure evidence the report recorded (failedInputs), which the
-// workflow core reads as the report's named failed tasks (reportFails, namedFailed).
-func (e *Engine) reportNamed(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, place int, run record.Run) ([]string, error) {
+// reportNamed is each input the report on row, the report of the step at place of task, named
+// failed: the tasks the report itself named (row.FailedTasks), where the row keeps them, none for
+// a report that named none; and where the row keeps no record of them (nil: a row with no report,
+// or one a release before 20261220120907 wrote), the failure evidence of its run's entry (run) and
+// task's join attempt (failedInputs), as that release read it. Fail evidence a report that keeps its
+// list did not name is GitHub's: the workflow core writes it where a request for changes made the
+// report fail (core/workflow/attest.go:757-794), and it names no failure of the report.
+func (e *Engine) reportNamed(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, place int, run record.Run, row record.PhaseRow) ([]string, error) {
 	if len(s.plan.AttestedInputs(task.Task, place)) == 0 {
 		return nil, nil
+	}
+	if row.FailedTasks != nil {
+		return slices.Clone(row.FailedTasks), nil
 	}
 	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
 	if err != nil {
@@ -422,7 +429,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 				return nil
 			case !decides:
 				steps[i].byReport, steps[i].reported = true, reportedReviewHead(s, pulls.own, task, row, steps[i].told)
-				if steps[i].named, err = e.reportNamed(ctx, tx, s, task, at, run); err != nil {
+				if steps[i].named, err = e.reportNamed(ctx, tx, s, task, at, run, row); err != nil {
 					return err
 				}
 			default:
@@ -575,19 +582,17 @@ func (e *Engine) joinedFailures(ctx context.Context, tx pgx.Tx, s TaskScope, tas
 
 // namedFailures is each task the failed report of step, a step of the join task stands at, fails,
 // as the workflow core names them (namedFailed): at a step that attests no input, task itself; at one
-// that attests inputs, the inputs its run and task's join attempt recorded failed (failedInputs), else
-// the step's one input where it attests one; none otherwise.
+// that attests inputs, the inputs its report named (reportNamed: the report's own list where its row
+// keeps it, else the failure evidence of its run and task's join attempt), else the step's one input
+// where it attests one; none otherwise.
 func (e *Engine) namedFailures(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, step joinedStep) ([]string, error) {
 	inputs := s.plan.AttestedInputs(task.Task, step.place)
 	if len(inputs) == 0 {
 		return []string{task.Task}, nil
 	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return nil, err
-	}
-	if failed := failedInputs(s.plan, task, step.place, step.run.Entry.Entry, evidence); len(failed) > 0 {
-		return failed, nil
+	failed, err := e.reportNamed(ctx, tx, s, task, step.place, step.run, step.row)
+	if err != nil || len(failed) > 0 {
+		return failed, err
 	}
 	if len(inputs) == 1 {
 		return inputs, nil
