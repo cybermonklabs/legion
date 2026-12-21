@@ -629,7 +629,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	clock := &heldClock{now: time.Now()}
 	// The judging reads and the read after them wait until the test's shared give-up, not the
 	// registry's 10 s.
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)))
+	r := reapingRegistry(t, client, clock.Now)
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_back: %v", err)
 	}
