@@ -252,9 +252,10 @@ type PullRequest struct {
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
-	// mergeability. A read that finds the same head mergeable clears it; a read of
-	// MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue, neither writes
-	// nor clears it. "" means no head is held conflicting.
+	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
+	// the pull request's merge (workflow's recordMerge), since a merged pull request merges nothing
+	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
+	// neither writes nor clears it. "" means no head is held conflicting.
 	//
 	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
 	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
@@ -266,11 +267,12 @@ type PullRequest struct {
 	// acts on a conflict only once a second CONFLICTING read of the same head and the same base
 	// branch, made at least a minute after the first (ConflictRead.At), confirms it.
 	//
-	// Who writes and clears it: workflow's mergeability. A CONFLICTING read that finds no first
-	// read of its head and base branch writes one, queues the conflict_confirm read that asks
-	// GitHub again once the minute has passed, and acts on nothing: ConflictingHead above is
-	// written only at the confirmation. A MERGEABLE read, from any reader, clears it, and so does
-	// the confirmation, which hands the conflict to ConflictingHead and the act on it (R0). An
+	// Who writes and clears it: workflow's mergeability, and the record of the pull request's merge
+	// (workflow's recordMerge), which clears it as it clears ConflictingHead. A CONFLICTING read
+	// that finds no first read of its head and base branch writes one, queues the conflict_confirm
+	// read that asks GitHub again once the minute has passed, and acts on nothing: ConflictingHead
+	// above is written only at the confirmation. A MERGEABLE read, from any reader, clears it, and
+	// so does the confirmation, which hands the conflict to ConflictingHead and the act on it (R0). An
 	// UNKNOWN read leaves it as it is, as it leaves ConflictingHead; when the conflict_confirm
 	// row's last read still answers UNKNOWN, the fact that row applies
 	// (intake.ConflictConfirmDone) clears it, but only while it is that row's first read, of the

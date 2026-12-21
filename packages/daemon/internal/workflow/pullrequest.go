@@ -974,7 +974,8 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // head: the synchronize handler drops a merged record, and the daemon's reads follow only an open
 // pull request's head (daemon's followHead). It then drops the pushes the record holds, since the
 // head the merge names is final and no push from it is code on its way (classify.CodeOnItsWay). A
-// merge that names no head leaves the recorded head and its pushes.
+// merge that names no head leaves the recorded head and its pushes. The record keeps no conflict
+// of the head with its base, confirmed or waiting for its second read (recordMerge).
 //
 // It then tells the architect of each open pull request that the record holds on the merged pull
 // request's branch, whose issue is the daemon's own on that repository and project (tellBaseMerged,
@@ -1004,7 +1005,8 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // code (stuckApprovedOtherCode), and the architect is told once.
 //
 // The merge of a row its issue left on another repository is written to that row alone
-// (writeLeftRow): merged, with the merge commit and merged_at, and nothing more.
+// (writeLeftRow): merged, with the merge commit and merged_at and no conflict (recordMerge), and
+// nothing more.
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1015,7 +1017,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			if left.State == record.PullRequestMerged {
 				return false
 			}
-			left.State, left.MergeSHA, left.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+			recordMerge(left, fact)
 			return true
 		})
 		if err != nil || left {
@@ -1036,7 +1038,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		pr.Pushes = nil
 	}
-	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	recordMerge(pr, fact)
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
@@ -1186,6 +1188,16 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// recordMerge writes GitHub's merge fact onto pr, the one place a record becomes merged: merged,
+// with the merge commit and merged_at. A merged pull request merges nothing more, so a conflict of
+// its head with its base is nothing to act on or confirm: the confirmed one
+// (record.PullRequest.ConflictingHead) and a first read waiting for its second (ConflictRead) are
+// dropped, as a MERGEABLE read drops them, and a merged record carries neither.
+func recordMerge(pr *record.PullRequest, fact intake.PullRequestMerged) {
+	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.ConflictingHead, pr.ConflictRead = "", nil
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
