@@ -151,6 +151,11 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    [".github/workflows/image-publish.yaml"],
+    visibility = ["//packages/daemon/internal/core/goose:__pkg__"],
+)
+
 # Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
 # (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
 # vcs.useIgnoreFile reads.
@@ -671,6 +676,7 @@ filegroup(
         "//packages/daemon/internal/core:all_files",
         "//packages/daemon/internal/core/daemon:all_files",
         "//packages/daemon/internal/core/daemon/leancopy:all_files",
+        "//packages/daemon/internal/core/goose:all_files",
         "//packages/daemon/internal/core/lean:all_files",
         "//packages/daemon/internal/core/lean/leancores:all_files",
         "//packages/daemon/internal/core/leancodec:all_files",
@@ -1424,6 +1430,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/core/goose:__pkg__",
         "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],

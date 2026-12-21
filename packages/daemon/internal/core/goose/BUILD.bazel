@@ -1,0 +1,81 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/sh:defs.bzl", "deadline_test")
+
+all_files()
+
+exports_files(["archive.lock"])
+
+_ARCHIVE = "@legion_goose_archive//:goose.tar.zst"
+
+_GO = "//bazel/tools:go"
+
+_JQ = "//bazel/tools:jq"
+
+_TOOLS = [
+    _ARCHIVE,
+    _GO,
+    _JQ,
+]
+
+_TOOL_ARGS = ["$(rlocationpath %s)" % tool for tool in _TOOLS]
+
+_LINUX = ["@platforms//os:linux"]
+
+# These are the three Go packages the translator loads, not their tests or Go
+# wrappers. The Go source filegroups include new files even before Gazelle runs.
+_GO_INPUTS = [
+    "//packages/daemon:go.mod",
+    "//packages/daemon:go.sum",
+    "//packages/daemon/internal/core:go_files",
+    "//packages/daemon/internal/core/daemon:go_files",
+    "//packages/daemon/internal/core/workflow:go_files",
+]
+
+# The archive contains only external dependencies. The gate re-translates Go,
+# compares the committed output and builds the current proof project in one test.
+deadline_test(
+    name = "gate_test",
+    src = "gate.sh",
+    args = ["test"] + _TOOL_ARGS,
+    cacheable = True,
+    data = _TOOLS + _GO_INPUTS + glob([
+        "Legion/Code/**",
+        "Legion/GeneratedProof/**",
+        "Legion/Proof/**/*.lean",
+        "Legion/Statements/**/*.lean",
+    ]) + [
+        "GooseCheck.lean",
+        "archive.lock",
+        "archive-inputs.sh",
+        "archive-publish.sh",
+        "functions.tsv",
+        "lake-manifest.json",
+        "lakefile.toml",
+        "lean-toolchain",
+        "perennial.patch",
+        "update.sh",
+        "//:.github/workflows/image-publish.yaml",
+        "//.github/actions/setup-bazel:go-version.sh",
+        "//:go.work",
+        "//packages/daemon/internal/core/lean:goose_inputs",
+    ],
+    deadline = 300,
+    tags = [
+        "block-network",
+        "exclusive",
+    ],
+    target_compatible_with = _LINUX,
+)
+
+sh_binary(
+    name = "update",
+    srcs = ["gate.sh"],
+    args = ["update"] + _TOOL_ARGS,
+    data = _TOOLS + [
+        "archive.lock",
+        "archive-inputs.sh",
+        "update.sh",
+    ],
+    target_compatible_with = _LINUX,
+)

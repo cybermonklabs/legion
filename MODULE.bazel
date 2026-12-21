@@ -451,6 +451,14 @@ ci_tools_archive(
     strip_prefix = "lean-{version}-linux_aarch64",
 )
 
+# Goose holds its own Lean and Perennial pin; Cores and cipher retain their shared SDK above.
+goose_archive = use_repo_rule("//packages/daemon/internal/core/goose:archive.bzl", "goose_archive")
+
+goose_archive(
+    name = "legion_goose_archive",
+    lock = "//packages/daemon/internal/core/goose:archive.lock",
+)
+
 # PyYAML's yaml package, the source distribution's lib/ directory: pure Python, so one repository
 # serves both CPUs. Its root, the directory of ci_tools_row.txt, is what PYTHONPATH names
 # (bazel/tools/defs.bzl's pyyaml tool).

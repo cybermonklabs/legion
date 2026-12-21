@@ -289,6 +289,7 @@ def ci_run_targets():
         src = "ci-route.test.sh",
         data = [
             "ci-ok-judge.sh",
+            "ci-ok-goose.sh",
             "ci-route.sh",
             "ci-targets/cancel-runs.sh",
             "ci-targets/fake-gh.py",
@@ -300,6 +301,7 @@ def ci_run_targets():
             "workflow_expressions.py",
             "//.github/actions:tree",
             "//:github_workflows",
+            "//packages/daemon/internal/core/lean:entries/proofs/goose.json",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
         ],
         tools = ["pyyaml"],

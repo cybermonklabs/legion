@@ -1,0 +1,7 @@
+{
+  "id": "goose",
+  "protocol": "Go code in internal/core, internal/core/daemon and internal/core/workflow returns the result of its Lean copy for each proved function",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "target": "//packages/daemon/internal/core/goose:gate_test"
+}

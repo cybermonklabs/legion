@@ -975,15 +975,23 @@ class Shape(unittest.TestCase):
                     for step in value:
                         for step_key, step_value in step.items():
                             if "needs.targets.outputs" in json.dumps(step_value):
-                                self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
+                                if name == "ci-ok" and step.get("name") == "Require a passing verdict for the selected Goose gate":
+                                    self.assertEqual(step_key, "env")
+                                    self.assertEqual(
+                                        {key: value for key, value in step_value.items() if "needs.targets.outputs" in str(value)},
+                                        {"GOOSE_LEG": "${{ needs.targets.outputs.goose-leg }}"},
+                                    )
+                                else:
+                                    self.assertEqual(step_key, "timeout-minutes", f"job {name}'s step {step.get('name')}")
                                 readers["targets"].add((name, f"step {step.get('name')}"))
         self.assertEqual(readers["targets"], {(job, key) for job in TEST_JOBS for key in
                                               ("timeout-minutes", "strategy", "steps",
                                                "step Run this leg's ordinary bazel test",
-                                               "step Run the daily pair from nothing and compare it")})
+                                               "step Run the daily pair from nothing and compare it")} |
+                         {("ci-ok", "steps"), ("ci-ok", "step Require a passing verdict for the selected Goose gate")})
         self.assertEqual(readers["gate"], {(job, "if") for job in TEST_JOBS} | {("ci-ok", "name"), ("ci-ok", "steps")})
         self.assertEqual(set(document["jobs"]["targets"]["outputs"]),
-                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts"})
+                         {"legs", "timeouts", "ordinary-timeouts", "daily-timeouts", "goose-leg"})
 
     def test_each_test_step_reads_its_own_legs_limit(self):
         # The test step's timeout-minutes is the ordinary-timeouts value of its own job and leg, and
@@ -1870,6 +1878,58 @@ class Verdict(unittest.TestCase):
         self.assertEqual(attempt_steps(broken, group), ["pr-title: Refuse a re-run attempt of a merge-group run"])
 
 
+class GooseVerdict(unittest.TestCase):
+    LABEL = "//packages/daemon/internal/core/goose:gate_test"
+
+    def run_goose(self, *args, **env):
+        return subprocess.run(["bash", str(SCRIPTS / "ci-ok-goose.sh"), *map(str, args)],
+                              cwd=REPO, text=True, capture_output=True, env={**os.environ, **env})
+
+    def test_affected_goose_target_must_be_in_one_arm64_leg(self):
+        label = self.LABEL
+        with tempfile.TemporaryDirectory(prefix="ci-goose-select-") as scratch:
+            selection = Path(scratch) / "selection.json"
+            impacted = Path(scratch) / "impacted.txt"
+            selection.write_text(json.dumps({"legs": {"test-arm64": {"1": {"labels": []}}}}))
+            impacted.write_text(label + "\n")
+            refused = self.run_goose("select", scratch, "pull_request", "")
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn(f"reaches {label}", refused.stderr)
+            for route, job in (("group", ""), ("full", ""), ("named", "test-arm64")):
+                refused = self.run_goose("select", scratch, route, job)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(f"{label} is missing", refused.stderr)
+            impacted.write_text("//elsewhere:other_test\n")
+            skipped = self.run_goose("select", scratch, "pull_request", "")
+            self.assertEqual((skipped.returncode, skipped.stdout), (0, "goose-leg=none\n"))
+            impacted.write_text(label + "\n")
+            selection.write_text(json.dumps({"legs": {"test-arm64": {"4": {"labels": [label]}}}}))
+            selected = self.run_goose("select", scratch, "pull_request", "")
+            self.assertEqual((selected.returncode, selected.stdout), (0, "goose-leg=4\n"))
+
+    def test_a_missing_skipped_failed_or_incomplete_goose_result_is_refused(self):
+        passing = {"label": self.LABEL, "outcome": "PASS", "complete": True}
+        with tempfile.TemporaryDirectory(prefix="ci-goose-verdict-") as scratch:
+            verdict = Path(scratch) / "verdict.json"
+            self.assertEqual(self.run_goose("verify", verdict).returncode, 1)
+            for records in ([], [dict(passing, outcome="SKIPPED")], [dict(passing, outcome="FAIL")],
+                            [dict(passing, complete=False)], [dict(passing, label="//other:gate_test")]):
+                verdict.write_text(json.dumps({"targets": records}))
+                refused = self.run_goose("verify", verdict)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(f"no complete passing result for {self.LABEL}", refused.stderr)
+            verdict.write_text(json.dumps({"targets": [passing]}))
+            self.assertEqual(self.run_goose("verify", verdict).returncode, 0)
+
+    def test_a_selected_but_skipped_job_is_not_a_pass(self):
+        for status in ("skipped", "cancelled", ""):
+            refused = self.run_goose("verify-run", GOOSE_LEG="4", GOOSE_TEST_JOB_RESULT=status)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn(f"job ended {status or 'missing'}", refused.stderr)
+        skipped = self.run_goose("verify-run", GOOSE_LEG="none", GOOSE_TEST_JOB_RESULT="skipped")
+        self.assertEqual(skipped.returncode, 0)
+
+
 def step_conditions(document, case, overrides=None):
     """What the case's attempt 1 runs below the jobs: each job's key with whether it starts, and in
     each job it starts, each step of each matrix row, and each step of a local composite action such
@@ -2055,6 +2115,7 @@ class StagingSetupSteps(unittest.TestCase):
         # ci-ok. Its refusal of a merge group's re-run attempt never runs on attempt 1; its reading
         # of failed legs against the group's change is a judgement, as its verdict is.
         "Account for every browser target's rows", "Judge the failed test legs against the group's change",
+        "Require a passing verdict for the selected Goose gate",
         "Judge every job of this run",
     }
     BOT = ("merge bot staging push",)

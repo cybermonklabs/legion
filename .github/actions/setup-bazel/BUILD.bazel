@@ -112,6 +112,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["go-version.sh"],
+    visibility = ["//packages/daemon/internal/core/goose:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
