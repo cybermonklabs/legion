@@ -48,8 +48,8 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 // Each write of an issue's standing (PutStanding) records in issues.observed_step_role the role of
 // the step it stands at, read from its step-run rows as the write finds them (stepRoleSQL):
 // the issue at step and the one held from it, whose held task's run stays open, record checker, the
-// role of that open run; the one whose task is held at that step after its run there ended records
-// checker too, the role of that ended run; and the two issues on today's line record none.
+// role of that open run; and the two issues on today's line record none. An ended run names no
+// role: the one state whose ended run named it, a stopped task's, is gone (plan_tasks_state_check).
 // Dispatch publishes that column as the role of the step an issue runs or is held from.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	st := migratedStore(t)
@@ -61,9 +61,7 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 	held.Phase, held.Hold = phase.Held, &Hold{From: phase.Step, Reason: HoldEscalated}
 	bare := issueFixture("LEGION-210")
 	earlier := issueFixture("LEGION-211")
-	ended := issueFixture("LEGION-213")
-	ended.Phase, ended.Hold = phase.Held, &Hold{From: phase.Step}
-	issues := []Issue{running, held, bare, earlier, ended}
+	issues := []Issue{running, held, bare, earlier}
 	inTx(t, st, func(tx pgx.Tx) {
 		atStep := TaskPlace{Kind: PlaceStep, Position: 2}
 		v, tasks, steps := checkerPlan(running.Key, running.Generation, TaskRunning, atStep)
@@ -75,20 +73,13 @@ func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
 		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, held.Key, held.Generation, "a").ID, held.Hold.Reason))
 		v, tasks, steps = checkerPlan(earlier.Key, earlier.Generation-1, TaskRunning, atStep)
 		putPlan(t, tx, v, tasks, steps)
-		v, tasks, steps = checkerPlan(ended.Key, ended.Generation, TaskRunning, atStep)
-		putPlan(t, tx, v, tasks, steps)
-		run := stepRun(t, tx, ended.Key, ended.Generation, "a", atStep, "checker")
-		must(t, records.HoldTask(ctx, tx, taskOf(t, tx, ended.Key, ended.Generation, "a").ID, ""))
-		if ok, err := endTestRun(ctx, tx, run.Ref); err != nil || !ok {
-			t.Fatalf("end the run of the held task of %s = %t, %v", ended.Key, ok, err)
-		}
 		for i, issue := range issues {
 			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, Index: i, AdmittedAt: planGivenAt}))
 		}
 	})
 
-	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: "", ended.Key: "checker"}
+	recorded := map[string]string{running.Key: "checker", held.Key: "checker", bare.Key: "", earlier.Key: ""}
 	inTx(t, st, func(tx pgx.Tx) {
 		for key, wanted := range recorded {
 			var got string
