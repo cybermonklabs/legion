@@ -540,7 +540,9 @@ def tree_aggregates_complete():
     unheld = defaultdict(set)
     for path in tracked:
         owner = package_of(path.rpartition("/")[0])
-        if owner is not None and not is_ignored(path, patterns):
+        # A tracked link to a directory (packages/claude-envoy/skills/*) is a directory to a glob,
+        # which holds no directory.
+        if owner is not None and not is_ignored(path, patterns) and not os.path.isdir(path):
             unheld[owner].add(f"//{owner}:{path[len(owner) + 1:] if owner else path}")
     for package in sorted(unheld):
         name = f"//{package}:all_files"

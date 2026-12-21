@@ -123,6 +123,8 @@ SH
   for file in pkg/a.go pkg/testdata/fixture.go pkg/_old/old.go; do
     printf 'package a\n' > "$tree/$file"
   done
+  # A tracked link to a directory, which no glob holds.
+  ln -s testdata "$tree/pkg/linked"
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
