@@ -2379,7 +2379,7 @@ go_srcs(
         "//packages/envoy/internal/intake/importtest",
         "//packages/envoy/internal/intake/intaketest",
         "//packages/envoy/internal/intake/receiver",
-        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/intake/stores:stores_test_provision",
         "//packages/envoy/internal/kvchunk",
         "//packages/envoy/internal/kvchunk/kvchunktest",
         "//packages/envoy/internal/kvwatch",
