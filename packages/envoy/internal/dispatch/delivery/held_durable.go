@@ -588,7 +588,7 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		return left
 	}
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
+		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: false, // CONTROL ONLY: #10644's compare-and-set off Logger: d.tuning.log,
 		Clock: d.holdClock, TakeIdle: d.tuning.takeIdle,
 	})
 	if err != nil {
