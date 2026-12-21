@@ -76,8 +76,9 @@
 #
 # Copy go.work, go.work.sum, and each used module's go.mod and go.sum at the same relative paths
 # so local replacements still resolve, and link every other file of each used module into the
-# copy (cp -s): go work sync reads a module's packages to learn which modules provide them, and
-# with no source it would change nothing. Run go mod download all in the copy with GOSUMDB=off,
+# copy (cp -s), from the root or from the directory the first argument names: go work sync reads a
+# module's packages to learn which modules provide them, and with no source it would change
+# nothing. Run go mod download all in the copy with GOSUMDB=off,
 # so the module download asks the checksum database for nothing. Go writes any missing content
 # hashes and the go.mod hashes of versions it reads, even ones it does not select. Compare
 # go.work.sum in the checkout and the copy: it is the only checksum file a workspace download
@@ -95,6 +96,12 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+# Where the used modules' other files (their packages) are, at their paths: the repository's root,
+# or the directory the first argument names, relative to it. //.github/scripts:check_go_work_sum
+# names //bazel/go:workspace_import_skeleton, the modules' Go files cut after their imports and their
+# go.mod files, which is all go work sync and go mod tidy read of the packages.
+sources=$(cd "${1:-.}" && pwd)
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -127,7 +134,7 @@ copy_inputs() {
         continue 2
       fi
     done
-    mkdir -p -- "$copy/$dir" && cp -RsT -- "$PWD/$dir" "$copy/$dir" || return
+    mkdir -p -- "$copy/$dir" && cp -RsT -- "$sources/$dir" "$copy/$dir" || return
   done
   for dir in "${uses[@]}"; do
     cp --remove-destination -- "./$dir/go.mod" "$copy/$dir/go.mod" || return

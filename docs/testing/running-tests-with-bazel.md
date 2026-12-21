@@ -166,6 +166,10 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
 
+- `go_module_graph` is `go` with another tree as its one module source: `@go_module_proxy_graph//:proxy`, the same action run with `go mod download all` at the root and in each module, then `go mod tidy -diff` in each module and `go work sync` over `//bazel/go:workspace_import_skeleton` (the modules' Go files cut after their imports, and their go.mod files), so it holds every module and go.mod those commands read, also where no checked-in sum pins them.
+  `//.github/scripts:check_go_work_sum` runs it, over that skeleton in place of the sources: its verdict is whether `go mod download all`, `go work sync` or `go mod tidy` with no workspace would add a sum or change a go.mod, which depends on the module files and on which packages import which alone, so an edit that changes no import leaves the tree and the check's key as they were.
+  It and `go` both set the proxy's variable, so a target names one of them.
+
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.

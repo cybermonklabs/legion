@@ -565,6 +565,18 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# Every module of each build list of the root workspace and of each module alone, and every go.mod
+# go work sync and go mod tidy read over the workspace's import skeleton (go_module_proxy's graph
+# and skeleton): the tree of the go_module_graph tool, which //.github/scripts:check_go_work_sum
+# runs (go mod download all, go work sync, go mod tidy with no workspace), so that check reads no
+# proxy.golang.org and the shared tree every go-tool test holds carries none of these extra zips.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    srcs = ["@@//:go_work"],
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 

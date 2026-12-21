@@ -366,32 +366,33 @@ def images_targets():
     # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
     # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
     # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
-    # each of those modules that commits a go.sum. Not a harness: the check itself, over a copy of
-    # the root workspace's go.work, go.work.sum and the go.mod and go.sum of each module go.work
-    # uses (//:go_work), with the other files of those modules linked in, since go work sync and go
-    # mod tidy read their packages: each module's tree (//packages/envoy:tree holds
-    # packages/envoy/infra), so a new import reaches the check too. It runs in the checkout, so no
-    # runner copies those trees. The host go downloads every module, and the go.mod of each version
-    # a module's own graph names, from the proxy into the job's module cache: no-sandbox,
-    # requires-network.
+    # each of those modules that commits a go.sum. Not a harness: the check itself, run in a copy of
+    # its runfiles' main tree (bazel/sh/harness.sh), over a copy of the root workspace's go.work,
+    # go.work.sum and the go.mod and go.sum of each module go.work uses (//:go_work), with the other
+    # files of those modules linked in, since go work sync and go mod tidy read their packages: from
+    # //bazel/go:workspace_import_skeleton, the Go files of each module's tree (//packages/envoy:tree
+    # holds packages/envoy/infra) cut after their imports, with their go.mod files, which is all of
+    # a package those two commands read. So a new import reaches the check, and an edit that changes
+    # no import leaves its key as it was. In the sandbox, with no network: its go is the declared go
+    # of the go_module_graph tool, whose one module source is @go_module_proxy_graph (MODULE.bazel):
+    # every module of each build list and every go.mod those two commands read, fetched by a build
+    # action keyed on //:go_work and that skeleton, with go's caches under the test's own directory;
+    # its jq is the declared jq.
     tool_harness_test(
         name = "check_go_work_sum",
         src = "check-go-work-sum.sh",
-        checkout = True,
+        args = ["$(rootpath //bazel/go:workspace_import_skeleton)"],
         data = [
             "shell_commands.py",
             "workflow_paths.py",
             "//:go_work",
+            "//bazel/go:workspace_import_skeleton",
             "//packages/daemon:docker/worker.Dockerfile",
-            "//packages/daemon:tree",
-            "//packages/envoy:tree",
-            "//tools:tree",
         ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
+        tools = _PYYAML + [
+            "go_module_graph",
+            "jq",
         ],
-        tools = _PYYAML,
     )
 
     # Job test-arm64: every row of .github/ci-images.yaml, and every digest of the package a file of

@@ -62,6 +62,15 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    # The go tool with @go_module_proxy_graph//:proxy as its one module source in place of
+    # @go_module_proxy's: every module of each build list, and the go.mod of each version their
+    # graphs name (bazel/go/module_proxy.bzl's graph), for the check that downloads them all
+    # (.github/scripts/check-go-work-sum.sh). It and go both set LEGION_GO_PROXY: a target names one.
+    "go_module_graph": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
+        data = ["//:go_work"],
+    ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),

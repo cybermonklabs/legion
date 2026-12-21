@@ -1,4 +1,5 @@
 load("//bazel/sh:defs.bzl", "harness_test")
+load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -100,5 +101,18 @@ go_sdk_command(
 # `<name>_run` target of every package that has one.
 exports_files(
     ["service-test-run.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The Go files of the modules go.work uses, each cut after its imports (module_proxy.bzl): the
+# input @go_module_proxy_graph runs go mod tidy and go work sync on, so an edit that changes no
+# import leaves that tree, and //.github/scripts:check_go_work_sum's key, as they were.
+go_import_skeleton(
+    name = "workspace_import_skeleton",
+    srcs = [
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
+        "//tools:tree",
+    ],
     visibility = ["//visibility:public"],
 )
