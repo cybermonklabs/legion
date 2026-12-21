@@ -6,24 +6,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// What a failed CI settlement at the head of a task that implements nothing does: the engine's
-// settlement wake, wakeOnSettlement and settlementWakeRoles in wake.go, wakes the worker of each
-// running step of the task whose branch the pull request is on, with the failing checks, and no
-// other wake is built. The rig is booted as the daemon boots it (newWakeRigOn: the engine over the
-// project's
-// pod records, the issue's pull request sjawhar/legion#42 open at head1) and the settlement is a
-// real fact applied through the engine.
-//
-// The plan: f, `tester`, which needs nothing and implements nothing, runs its tester on the
-// issue's own branch, whose pull request is #42; d, `implementer`, the task that merges, needs f and
-// waits. f's tester session ended, and its claim remains queued. A settlement of head1
-// that fails build wakes the tester once with the CI settlement wake and the failing check.
-// The control seeds no tester claim: nothing wakes and the test fails.
-func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
+// A failed settlement on the issue's branch tells the architect and the tester of the task
+// that owns the branch. The downstream implementer is not told, and the settlement does not
+// start the tester's queued claim.
+func TestAFailedSettlementAtAnIntegrationTasksHeadTellsItsTester(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 		seedTasks(t, pool, "LEGION-208", wakeIssueGeneration,
@@ -36,6 +25,12 @@ func TestAFailedSettlementAtAnIntegrationTasksHeadWakesItsTester(t *testing.T) {
 
 	rig.apply("settled", settlement("head1", "build"))
 
-	start := oneWakeOf(t, rig.pool, "LEGION-208", claim.RoleTester, pods.WakeChecks, "head1", "build")
-	t.Logf("the woken tester's task: %q", start.Task)
+	body := toldBody(`CI settled at head1: "build" failed`)
+	assertRoleMessages(t, rig.pool, "LEGION-208", []record.RoleMessage{
+		{Role: roleToken(t, claim.RoleArchitect), Body: body},
+		{Role: roleToken(t, claim.RoleTester), Body: body},
+	})
+	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
+		t.Fatalf("supervise start rows = %+v, want none from the settlement", starts)
+	}
 }
