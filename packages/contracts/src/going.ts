@@ -128,6 +128,20 @@ export const GOING_MODEL_CALL_MAX = 4;
  *  Generated into Go as `contracts.GoingWordsMax`. */
 export const GOING_WORDS_MAX = 2000;
 
+export const GOING_SELECTION_RUNE_MAX = 4000;
+export const GOING_SELECTED_ISSUES_MAX = 50;
+
+/** The current page's hints. Dispatch reads the named records as the caller before using them. */
+export interface GoingPageContext {
+  readonly path: string;
+  readonly project?: string;
+  readonly issue?: string;
+  readonly document?: string;
+  readonly selection?: { readonly text: string; readonly block?: string };
+  readonly issues?: readonly string[];
+  readonly session?: string;
+}
+
 /** How long one run may take, measured from the POST that started it; past it the stream ends
  *  with `GOING_ERROR_ANSWER_DID_NOT_ARRIVE` where a model call waits on its reply, and with
  *  `GOING_ERROR_SERVER_BUSY` where none does. Generated into Go as `contracts.GoingRunWindow`. */

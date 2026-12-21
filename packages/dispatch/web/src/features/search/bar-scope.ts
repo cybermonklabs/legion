@@ -10,10 +10,17 @@
  * `Remove Project INFRA` control: that chip says which items are searched, this one says what the
  * bar acts on. They sit on either side of the box, and only the filter chip can be removed.
  */
+import {
+  GOING_SELECTED_ISSUES_MAX,
+  GOING_SELECTION_RUNE_MAX,
+  type GoingPageContext,
+} from "@legion/contracts/going";
 import { cutText } from "@legion/contracts/text-cut";
 
-import { BLOCK_ID_SELECTOR } from "../doc/block-id";
+import type { PageAddress } from "../../lib/page-address";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
+  parseAgentLivePath,
   parseIssuePath,
   parseProjectPath,
   routeProjectOf,
@@ -32,13 +39,104 @@ const NAMED_SELECTION_MAX = 3;
  * reader is looking at.
  */
 let selectedIssues: readonly string[] = [];
+let issueSelectionAddress: PageAddress | undefined;
 
-export function setSelectedIssues(keys: readonly string[]): void {
+export function setSelectedIssues(keys: readonly string[], address?: PageAddress): void {
   selectedIssues = keys;
+  issueSelectionAddress = address;
 }
 
 export function readSelectedIssues(): readonly string[] {
   return selectedIssues;
+}
+
+type PageSelection = NonNullable<GoingPageContext["selection"]>;
+interface CapturedSelection {
+  readonly address: PageAddress;
+  readonly selection: PageSelection;
+}
+
+export function samePage(a: PageAddress, b: PageAddress): boolean {
+  return a.pathname === b.pathname && a.search === b.search && a.hash === b.hash;
+}
+
+function selectedText(text: string): string {
+  const trimmed = text.trim();
+  let units = 0;
+  let runes = 0;
+  for (const rune of trimmed) {
+    if (runes === GOING_SELECTION_RUNE_MAX) return trimmed.slice(0, units);
+    units += rune.length;
+    runes++;
+  }
+  return trimmed;
+}
+
+export function capturePageSelection(address: PageAddress): CapturedSelection | undefined {
+  const focused = document.activeElement;
+  const range = window.getSelection();
+  if (
+    !(focused instanceof HTMLElement) ||
+    !focused.isContentEditable ||
+    !range?.anchorNode ||
+    !range.focusNode ||
+    !focused.contains(range.anchorNode) ||
+    !focused.contains(range.focusNode)
+  ) {
+    return undefined;
+  }
+  const blockOf = (node: Node) =>
+    (node instanceof Element ? node : node.parentElement)?.closest(BLOCK_ID_SELECTOR);
+  const anchor = blockOf(range.anchorNode);
+  const block =
+    anchor === blockOf(range.focusNode) ? anchor?.getAttribute(BLOCK_ID_ATTRIBUTE) : undefined;
+  const text = selectedText(range.toString());
+  return text === "" && !block
+    ? undefined
+    : { address, selection: { text, ...(block && { block }) } };
+}
+
+/** Read the page for this request, not the frozen offer chip. */
+export function pageContext(
+  address: PageAddress,
+  newPage: boolean,
+  captured?: CapturedSelection
+): GoingPageContext {
+  const { pathname: path, search } = address;
+  if (unknownToShell(path, newPage)) return { path };
+  const issue = parseIssuePath(path, search);
+  const projectPage = parseProjectPath(path, search);
+  const project = routeProjectOf(path);
+  const session = parseAgentLivePath(path, search)?.left;
+  const document =
+    projectPage?.kind === "document"
+      ? projectPage.slug
+      : issue?.kind === "artifact"
+        ? issue.slug
+        : issue?.kind === "spec"
+          ? "spec"
+          : undefined;
+  const currentDocument =
+    (projectPage?.kind !== "document" ||
+      (projectPage.item === undefined && projectPage.version === undefined)) &&
+    (issue?.kind !== "artifact" || issue.version === undefined);
+  const selection =
+    document !== undefined && currentDocument && captured && samePage(captured.address, address)
+      ? captured.selection
+      : undefined;
+  const issues =
+    issueSelectionAddress && samePage(issueSelectionAddress, address) && selectedIssues.length > 0
+      ? selectedIssues.slice(0, GOING_SELECTED_ISSUES_MAX)
+      : undefined;
+  return {
+    path,
+    ...(project && { project }),
+    ...(issue && { issue: issue.key }),
+    ...(document && { document }),
+    ...(selection && { selection }),
+    ...(issues && { issues }),
+    ...(session && { session }),
+  };
 }
 
 /** `a`, `a and b`, `a, b and c`, then `a, b, c and 2 more`: a chip naming every key of a long

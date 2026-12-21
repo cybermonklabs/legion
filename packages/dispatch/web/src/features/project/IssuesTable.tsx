@@ -512,9 +512,12 @@ export function IssuesTable({
     .map((row) => row.id)
     .join(" ");
   useEffect(() => {
-    setSelectedIssues(selectedSignature === "" ? [] : selectedSignature.split(" "));
+    setSelectedIssues(
+      selectedSignature === "" ? [] : selectedSignature.split(" "),
+      listedKeys === undefined ? undefined : address
+    );
     return () => setSelectedIssues([]);
-  }, [selectedSignature]);
+  }, [address, listedKeys, selectedSignature]);
 
   const {
     busy,

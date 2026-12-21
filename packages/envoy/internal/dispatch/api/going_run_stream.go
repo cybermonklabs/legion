@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -115,12 +114,7 @@ func (g *goingRunReaders) admit(run, login string) (func(), string) {
 	}, ""
 }
 
-type goingContextInput struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
-}
+type goingContextInput = goingrun.Context
 
 type goingRunInput struct {
 	Words     string             `json:"words" required:"true"`
@@ -132,27 +126,6 @@ type goingRunInput struct {
 	Line      string             `json:"line"`
 }
 
-func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
-	if input == nil {
-		return nil, nil
-	}
-	chip := goingrun.Context{Path: strings.TrimSpace(input.Path), Project: strings.TrimSpace(input.Project),
-		Issue: strings.TrimSpace(input.Issue), Block: strings.TrimSpace(input.Block)}
-	switch {
-	case chip == (goingrun.Context{}):
-		return nil, nil
-	case chip.Project != "" && !projectKeyPattern.MatchString(chip.Project):
-		return nil, errorf(apicode.InvalidProject, "%s", projectKeyProblem("context.project", chip.Project))
-	case chip.Issue != "" && !text.IsIssueKey(chip.Issue):
-		return nil, errorf(apicode.GoingInput, "context.issue must be an issue key or empty")
-	case itemblocks.Units16(chip.Path) > 2000:
-		return nil, errorf(apicode.GoingInput, "context.path is longer than 2000 characters")
-	case itemblocks.Units16(chip.Block) > 200:
-		return nil, errorf(apicode.GoingInput, "context.block is longer than 200 characters")
-	}
-	return &chip, nil
-}
-
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	grant, err := s.goingGrantOf(r)
 	if err != nil {
@@ -160,6 +133,11 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, ok := s.actingPerson(w, r); !ok {
+		return
+	}
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	var input goingRunInput
@@ -213,6 +191,11 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	case "", "ask", "do", "file":
 	default:
 		writeError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
+		return
+	}
+	chip, err = s.authorizedGoingScope(r.Context(), caller, chip)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	run := goingrun.NewRun{ID: uuid.NewString(), Login: grant.login, Words: words, Context: chip,

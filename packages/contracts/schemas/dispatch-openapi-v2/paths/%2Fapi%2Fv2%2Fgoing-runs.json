@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
+    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. Page context gives no read access. Dispatch leaves out records the caller cannot read and keeps at most 4,000 runes of selection text and the first 50 distinct issue keys.",
     "operationId": "postApiV2GoingRuns",
     "parameters": [
       {

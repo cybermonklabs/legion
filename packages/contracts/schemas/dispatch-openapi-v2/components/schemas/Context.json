@@ -1,24 +1,33 @@
 {
   "additionalProperties": false,
   "properties": {
-    "block": {
+    "document": {
       "type": "string"
     },
     "issue": {
       "type": "string"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "path": {
       "type": "string"
     },
     "project": {
       "type": "string"
+    },
+    "selection": {
+      "$ref": "#/components/schemas/Selection"
+    },
+    "session": {
+      "type": "string"
     }
   },
   "required": [
-    "path",
-    "project",
-    "issue",
-    "block"
+    "path"
   ],
   "type": "object"
 }

@@ -1,3 +1,4 @@
+import type { GoingPageContext } from "@legion/contracts/going";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";
@@ -14,8 +15,11 @@ import {
   type BarScopeLevel,
   type BarTargets,
   barTargets,
+  capturePageSelection,
   issueOfPage,
+  pageContext,
   readSelectedIssues,
+  samePage,
   scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
@@ -34,6 +38,19 @@ export interface BarScope {
   /** What each offer acts on at the level the chip is at now, so a row acts on what the chip
    *  above it names rather than on the page the bar was opened over. */
   readonly targets: BarTargets;
+  readonly requestContext: () => GoingPageContext;
+}
+
+/** Open palettes preserve the selection before the search box takes focus.
+ * Follow-up composers call this without a snapshot and read the current page on submit. */
+export function useBarRequestContext(preserveOpeningSelection = false): () => GoingPageContext {
+  const address = usePageAddress();
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const [opened, setOpened] = useState(() =>
+    preserveOpeningSelection ? capturePageSelection(address) : undefined
+  );
+  if (opened && !samePage(opened.address, address)) setOpened(undefined);
+  return () => pageContext(address, newPage, opened ?? capturePageSelection(address));
 }
 
 /**
@@ -53,6 +70,7 @@ export function useBarScope(
   query: string
 ): BarScope {
   const address = usePageAddress();
+  const requestContext = useBarRequestContext(true);
   // Where the reader draws today's page, an address of the new issue page alone is in no issue
   // or project, as on `main` (`unknownToShell`), and each value the page gives below says so.
   const newPage = useIssuePageChoice()[0] === "outline";
@@ -93,6 +111,7 @@ export function useBarScope(
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
   const canWiden = projectScope !== undefined && scopeLevel !== "project" && scope !== projectScope;
   return {
+    requestContext,
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && canNarrow) {
         setScopeLevel("block");

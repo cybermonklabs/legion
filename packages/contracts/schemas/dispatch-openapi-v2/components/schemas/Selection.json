@@ -1,17 +1,15 @@
 {
+  "additionalProperties": false,
   "properties": {
     "block": {
       "type": "string"
     },
-    "issue": {
-      "type": "string"
-    },
-    "path": {
-      "type": "string"
-    },
-    "project": {
+    "text": {
       "type": "string"
     }
   },
+  "required": [
+    "text"
+  ],
   "type": "object"
 }

@@ -210,6 +210,8 @@ import {
   GOING_RUN_MS,
   GOING_SEARCH_MAX,
   GOING_SEARCH_TOOL,
+  GOING_SELECTED_ISSUES_MAX,
+  GOING_SELECTION_RUNE_MAX,
   GOING_WORDS_MAX,
 } from "../src/going";
 import {
@@ -707,6 +709,9 @@ const GoingModelCallMax = ${GOING_MODEL_CALL_MAX}
 // GOING_WORDS_MAX in packages/contracts so the server's refusal and the page's own cannot drift
 // apart.
 const GoingWordsMax = ${GOING_WORDS_MAX}
+
+const GoingSelectionRuneMax = ${GOING_SELECTION_RUNE_MAX}
+const GoingSelectedIssuesMax = ${GOING_SELECTED_ISSUES_MAX}
 
 // GoingRunWindow is how long one run may take, measured from the POST that started it: its end
 // ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where

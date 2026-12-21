@@ -330,6 +330,9 @@ const GoingModelCallMax = 4
 // apart.
 const GoingWordsMax = 2000
 
+const GoingSelectionRuneMax = 4000
+const GoingSelectedIssuesMax = 50
+
 // GoingRunWindow is how long one run may take, measured from the POST that started it: its end
 // ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
 // none does: the run waits on the pacer, a read runs out of time, or the window is spent before

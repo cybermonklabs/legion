@@ -12,8 +12,9 @@ var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing,
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/going-runs", Auth: authAny, Versions: onlyV2,
-		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
-		Handler:     s.createGoingRun, Resource: "going-runs", Kind: kindCollection, Key: "{id}",
+		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. " +
+			"Page context gives no read access. Dispatch leaves out records the caller cannot read and keeps at most 4,000 runes of selection text and the first 50 distinct issue keys.",
+		Handler: s.createGoingRun, Resource: "going-runs", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: goingRunInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: goingrun.Run{}},
 		Scope: scopeDeployment,

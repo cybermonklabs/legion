@@ -38,12 +38,20 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
-// Context is the page and optional item named on the command bar when the person asked.
+// Context holds page hints, not authority to read any of the records it names.
 type Context struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
+	Path      string     `json:"path"`
+	Project   string     `json:"project,omitempty"`
+	Issue     string     `json:"issue,omitempty"`
+	Document  string     `json:"document,omitempty"`
+	Selection *Selection `json:"selection,omitempty"`
+	Issues    []string   `json:"issues,omitempty"`
+	Session   string     `json:"session,omitempty"`
+}
+
+type Selection struct {
+	Text  string `json:"text"`
+	Block string `json:"block,omitempty"`
 }
 
 // Used is the run's budget consumption and its queue, model, pacer and tool timings.

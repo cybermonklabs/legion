@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  The Dispatch v2 command-bar run context describes the current page, its primary records,
+  and up to 4,000 runes of selected text and 50 selected issues.
+time: 2026-12-21T15:22:09Z
