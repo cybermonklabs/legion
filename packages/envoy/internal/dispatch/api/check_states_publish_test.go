@@ -85,6 +85,42 @@ func TestAPushShowsAFollowerNoCheckThatHoldsNoResult(t *testing.T) {
 	}
 }
 
+// TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult: ACME-1's Verification document holds
+// k1 and k2, its pull requests #70 at H1, #71 at H3 and #72 at H4 are open, each head holds the
+// states of both, and the implementer has passed k1 at H1. One version of the document adds k3 and
+// moves k1's words. The settle publishes k3's state at each of the three heads, no for no_result,
+// and the log holds each of them, but each is quiet as the outbox puts it on the wire, so a
+// session that follows ACME-1's topic, its owner among them, is shown none of them as a card. The
+// same settle takes back the implementer's pass of k1 at H1, and that event is shown. Then the
+// tester's pass of k3 at H3 publishes one event, which is shown too. It fails at a settler that
+// shows the state of no result of a check added at a head that holds states, where one version
+// shows a follower one card for each open head.
+func TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", rig.issue)
+	writeHead(t, rig.database, ciJobRepository, 72, eachHeadH4, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, "k1", "implementer", "pass", eachHeadH1)
+	settleOwed(t, rig)
+
+	rig.upload(t, rig.issue, checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check, named by its block id.")+"\n"+
+		checkStatesBlock("k2", ciCheckOrdinary, "The server answers a read of the results.")+"\n"+
+		checkStatesBlock("k3", ciCheckOrdinary, "The server answers a read of one check."))
+	versioned := settleOwed(t, rig)
+	wantEventSet(t, "the version that adds k3 and moves k1's words", versioned,
+		stateWant{"k1", eachHeadH1, "no", "no_result"},
+		stateWant{"k3", eachHeadH1, "no", "no_result"}, stateWant{"k3", eachHeadH3, "no", "no_result"}, stateWant{"k3", eachHeadH4, "no", "no_result"})
+	added := slices.DeleteFunc(slices.Clone(versioned), func(event checkStatesEvent) bool { return event.check() != "k3" })
+	wantQuiet(t, "k3 added at the three heads", added, true, true, true)
+	wantQuiet(t, "the implementer's pass of k1 at H1 taken back", eventsOfCheck(versioned, "k1", eachHeadH1), false)
+
+	eachHeadResult(t, rig.handler, rig.issue, "k3", "tester", "pass", eachHeadH3)
+	tested := settleOwed(t, rig)
+	wantEvents(t, "the tester's pass of k3 at H3", tested, stateWant{"k3", eachHeadH3, "yes", ""})
+	wantQuiet(t, "the tester's pass of k3 at H3", tested, false)
+}
+
 // TestAHeadWithNoRepositoryConsumesNoCheckStateSerial: a settle whose computed heads include one
 // that names no repository is refused before that head takes a serial, and the transaction rolls
 // back the event and the set of the head before it, so the issue's log holds no new
