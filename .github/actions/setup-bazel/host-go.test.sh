@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise setup-bazel's host go (host-go.sh) with a stand-in bazel and a stand-in Go SDK under a
-# stand-in output base, and the Go version the jobs' cache keys read (go-version.sh). The
-# repository maps are the ones Bazel printed for this repository. The SDK that rules_go's
+# stand-in output base, and the Go version the jobs' cache keys read (go-version.sh). The SDK that
+# rules_go's
 # go_host_compatible_sdk_label names exists only once the stand-in fetched it, and becomes the host
 # go: GOTOOLCHAIN=local, GOROOT as its repository's path under the output base (also where that
 # path is a link into a repository contents cache), and its bin and the GOPATH bin on PATH. A map

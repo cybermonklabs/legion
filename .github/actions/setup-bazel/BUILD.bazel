@@ -32,8 +32,8 @@ harness_test(
     ],
 )
 
-# Job test-arm64: setup-bazel's host go, from a stand-in bazel that prints the repository maps Bazel
-# printed for this repository and a stand-in Go SDK that exists only once fetched, with no command
+# Job test-arm64: setup-bazel's host go, from a stand-in bazel and a stand-in Go SDK that exists
+# only once fetched, with no command
 # that analyses a target and no startup option of its own on any, GOROOT as the SDK repository's
 # path also where it links into a repository contents cache, a map printed with spaces and line
 # breaks read the same, and each broken copy (a repository map that fails or lacks a repository, a
