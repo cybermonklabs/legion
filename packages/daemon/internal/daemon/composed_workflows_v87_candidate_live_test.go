@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -463,6 +464,7 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 		r.test()
 		r.review("APPROVED", phase.Accepting)
 	}
+	resumeV87Owner(t, r, old.Issue)
 	r.accept()
 	r.retro()
 	r.merge()
@@ -470,6 +472,26 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
 		t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
 	}
+}
+
+// resumeV87Owner registers the owner of issue that an earlier release launched, which this release
+// resumes in that same session, as the resumed session's own process does; a respawn in another
+// session is refused (`Worker respawn must resume the same agent session`).
+func resumeV87Owner(t *testing.T, r *stepRecordsRig, issue string) {
+	t.Helper()
+	token := r.tokenOf(issue, claim.RoleArchitect)
+	if _, ok := r.claims[token]; ok {
+		return
+	}
+	var session string
+	err := r.st.Pool().QueryRow(t.Context(), `select coalesce(session, '') from claims where token = $1`, string(token)).Scan(&session)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && session == "" {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.workerForObsoleteHoldsClaim(obsoleteHoldsEntry{Claim: token, Role: claim.RoleArchitect, Session: session})
 }
 
 func assertV87Pause(t *testing.T, pool *store.Pool, rig *stepRecordsRig, db earlyV87Databases, boot string) {
