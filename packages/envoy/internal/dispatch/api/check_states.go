@@ -1313,7 +1313,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 		}
 		keptSets[set] = true
-		if setHeld && setRow.eventSeq != 0 && sameStringSet(setRow.checks, head.checks) {
+		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
+		if sameSet && setRow.eventSeq != 0 {
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
@@ -1324,8 +1325,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		// check (a check added carries the set in its own event), unless the loss made the head
 		// ready (readyByRemoval).
 		if setEventSeq == 0 {
-			backlog := setHeld && setRow.eventSeq == 0 && sameStringSet(setRow.checks, head.checks) && c.backlog.heldSet(issue, set, setRow.checks)
-			notReady := setHeld && !sameStringSet(setRow.checks, head.checks) && !readyByRemoval(head, setRow.checks, published)
+			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
+			notReady := setHeld && !sameSet && !readyByRemoval(head, setRow.checks, published)
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,

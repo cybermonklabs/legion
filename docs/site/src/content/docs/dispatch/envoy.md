@@ -334,12 +334,12 @@ it tells a session of no change it can act on. A state of no result that replace
 or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
 `cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
 check a version of the Verification document adds is, carries `quiet: true` too, since a check
-added makes no head ready; its fail and its `unknown` do not. A version that removes a check
-publishes the set form (`check: null`) at each open head, and it carries `quiet: true` unless the
-removal made that head ready: every state the head still holds is `yes`, and a check it lost was
-not `yes` there. No other state that changes after that start is quiet. The stream keeps every
-one, so a reader that follows each issue's check states, such as the Legion daemon, reads them
-there.
+added makes no head ready; its fail and its `unknown` do not. Where a version removes a check and
+no check's own event at a head carries the head's new set, Dispatch publishes the set form
+(`check: null`) there, and it carries `quiet: true` unless the removal made that head ready: every
+state the head still holds is `yes`, and a check it lost was not `yes` there. No other state that
+changes after that start is quiet. The stream keeps every one, so a reader that follows each
+issue's check states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
