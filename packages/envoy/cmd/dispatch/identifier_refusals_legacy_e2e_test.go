@@ -553,7 +553,21 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 				t.Fatalf("artifact name must preserve exact CR distinct from LF spelling")
 			}
 
-			lfPath := getJSON(t, "/api/v1/issues/"+st.docIssue+"/artifacts/"+fieldRowPathEscape(lfName))
+			// The access line writes this read's path, the by-name value's LF spelling, as it writes
+			// any path, so the stop scan sets that spelling aside on this one request's line alone.
+			lfReq := identifierBuiltRequest{
+				Method:     http.MethodGet,
+				Path:       "/api/v1/issues/" + st.docIssue + "/artifacts/" + fieldRowPathEscape(lfName),
+				Credential: credPersonalPerson,
+				UserAgent:  h.nextUserAgent("legacy-read"),
+			}
+			h.Rig.setAsideSeedLine(identifierSeedLine{
+				Role:      stack.Role,
+				UserAgent: lfReq.UserAgent,
+				Tokens:    []identifierSideTokenPair{{FieldID: "path:slug", Left: famLegacyIssueDocL, Right: famLegacyIssueDocR}},
+				Spelling:  fieldRowPathEscape(lfName),
+			})
+			lfPath, _, _ := stack.sendBuilt(t, lfReq)
 			if lfPath.status != http.StatusNotFound {
 				t.Fatalf("v1 filename lookup with LF spelling status=%d, want 404", lfPath.status)
 			}

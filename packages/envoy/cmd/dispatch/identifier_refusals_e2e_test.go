@@ -3420,6 +3420,36 @@ func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 	}
 }
 
+// TestIdentifierStopScanSetsAsideOneRequestsSpelling holds the stop scan's spelled set-aside
+// (identifierSeedLine.Spelling) to the one request whose id in the run is its User-Agent: that
+// request's access line passes where it writes the protected value's LF spelling, and fails where it
+// writes the CR spelling instead (the control), where the tokens stand beside the LF spelling, where
+// another request's line writes the LF spelling, and on a second line of the same request.
+func TestIdentifierStopScanSetsAsideOneRequestsSpelling(t *testing.T) {
+	tokens := []identifierSideTokenPair{{FieldID: "path:slug", Left: "SPLDOCL", Right: "SPLDOCR"}}
+	const lf, cr = "SPLDOCL%0ASPLDOCR.md", "SPLDOCL%0DSPLDOCR.md"
+	seed := identifierSeedLine{Role: "H", UserAgent: "l3242-legacy-read-7", Tokens: tokens, Spelling: lf}
+	access := func(ua, slug string) string {
+		return `time=2026-12-21T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key}/artifacts/{name} path=/api/v1/issues/K-1/artifacts/` + slug + ` status=404 user_agent=` + ua
+	}
+	for _, c := range []struct {
+		name  string
+		lines []string
+		fails bool
+	}{
+		{"the request's LF spelling", []string{access(seed.UserAgent, lf)}, false},
+		{"control: the request's CR spelling", []string{access(seed.UserAgent, cr)}, true},
+		{"the tokens beside the LF spelling", []string{access(seed.UserAgent, lf) + " note=SPLDOCR"}, true},
+		{"another request's LF spelling", []string{access("l3242-legacy-read-8", lf)}, true},
+		{"a second line of the request", []string{access(seed.UserAgent, lf), access(seed.UserAgent, lf)}, true},
+	} {
+		findings := identifierStderrLeaks("H", c.lines, tokens, []identifierSeedLine{seed})
+		if (len(findings) != 0) != c.fails {
+			t.Errorf("%s: %s, want failing=%t", c.name, formatLeakFindingsSummary(findings), c.fails)
+		}
+	}
+}
+
 // TestIdentifierEnforcementStopScansWholeStderr holds the stop scan to stacks it builds without a
 // process: an enforcement build's stop fails on a line logged after every request that holds a
 // token a lone-CR request recorded, in its current process or one a relaunch replaced; W's and
