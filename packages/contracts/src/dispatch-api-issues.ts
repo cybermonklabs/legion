@@ -2,7 +2,8 @@ import { z } from "zod";
 import type { IssueCollaboratorPerson } from "./dispatch-api.generated";
 import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
-import { ISSUE_COMPONENTS_MODES, type ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
+import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
 import { legionStepRole } from "./legion-claim-recovery";
 
 /**

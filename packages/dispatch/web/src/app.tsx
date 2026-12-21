@@ -45,7 +45,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
-import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { TextAskBlockCard } from "./features/doc/LazyAskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
