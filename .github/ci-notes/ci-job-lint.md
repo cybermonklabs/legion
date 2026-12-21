@@ -34,7 +34,7 @@ The quality report decides nothing ([the quality report](#the-quality-report)), 
 The whole-tree Biome check runs every other rule and skips the plugin (`--skip=plugin`), so neither target pays for the other's rules.
 The target is sized medium and tagged `cpu:4`, since the plugin over every test file in scope takes several CPU-minutes.
 
-The target declares the files the check reads, and no other: each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file, each `biome.json`, `biome.jsonc`, `.gitignore` and `.ignore`, and `.github/biome`, kept out of the whole tree by `tree_files` (`bazel/tree_files.bzl`), so an edit to any other file leaves its result cached.
+The target declares the files the check reads, and no other: each `*.test.ts`, `*.test.tsx` and `*.e2e.ts` file, each `biome.json`, `biome.jsonc`, `.gitignore` and `.ignore`, and `.github/biome`, picked out of the whole tree by `tree_files` (`bazel/tree_files.bzl`), so an edit to any other file leaves its result cached.
 It runs in the sandbox (`.github/scripts/check-biome-sleeps-ci.sh`): the `source_tree_git` tool makes those files a git repository of one commit, the `bun_checkout` tool publishes the declared Bun install into it, and the check runs in a copy of that tree under `/tmp`.
 Biome 2.5.15 ignores every path with a component named `.cache` (among others), above the project's root too, so below Bazel's output base (`~/.cache/bazel`) it would load no nested configuration and lint `packages/claude-envoy` and `packages/test-fixtures` with the root's.
 
@@ -71,7 +71,7 @@ Each of these exits 1, naming the file:
 - Biome does not read a test file in scope: a verbose lint run must list each one under `Files processed:`, so a `files.includes` force-ignore, a `.gitignore` line or a linter turned off fails by the file's name;
 - no plugin override of a test file's configuration includes it, or the linter is off for it;
 - a plugin override leaves out a directory, a glob or a force-ignore, other than the root's four scope paths, or the root's override does not leave out one of them;
-- a plugin override includes a pattern that does not end in one of the rule's suffixes, which would take files the target does not declare;
+- a plugin override includes a pattern that does not end in one of the rule's suffixes, or a configuration names the plugin in its top-level `plugins`, either of which would run the rule on files the target does not declare;
 - a `!` entry names a path the list does not hold, or sits in another configuration than the one that holds its file, or a listed file has other than one `!` entry;
 - a comment suppresses the rule: a `biome-ignore`, `biome-ignore-all` or `biome-ignore-start` that names `lint`, `lint/plugin` or `lint/plugin/no-test-sleep` among its categories, read with TypeScript's parser so that a string holds none;
 - a listed file in which the plugin, alone in a configuration of its own, reports no sleep any more;

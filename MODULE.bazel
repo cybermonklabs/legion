@@ -752,9 +752,10 @@ deb_package(
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
+# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's.
+# apply-order test pairs the head's, and the Bun sleep list, to which
+# //.github/scripts:check_biome_sleeps's policy holds the head's.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -767,8 +768,6 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
-# The Bun sleep list at the change base, which //.github/scripts:check_biome_sleeps's policy holds
-# the head's list to: a key the base's list lacks is refused.
 change_base(
     name = "biome_sleep_base",
     paths = [".github/biome/bun-sleep-allowlist.json"],

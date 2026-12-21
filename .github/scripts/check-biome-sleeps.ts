@@ -480,6 +480,14 @@ function checkConfigurations(
   // How many "!" entries of the plugin overrides of its own configuration leave out each list key.
   const leftOut = new Map<string, number>();
   for (const config of configs.values()) {
+    // A top-level plugins entry runs the rule on every file the configuration holds, which the
+    // test's data, the tree's files of SUFFIXES alone, does not hold.
+    if (strings(config.json.plugins).some((plugin) => resolved(config, plugin) === MATCHER)) {
+      problem(
+        config.path,
+        `its top-level plugins name ${MATCHER}, which runs the rule on every file it holds; a plugin override names it, for test files of the rule's suffixes (${SUFFIXES.join(", ")}) alone`
+      );
+    }
     for (const override of pluginOverrides(config)) {
       const seenScopeExclusions = new Set<string>();
       for (const entry of strings(override.includes)) {
