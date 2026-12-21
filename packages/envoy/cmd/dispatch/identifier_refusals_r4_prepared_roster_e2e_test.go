@@ -319,21 +319,12 @@ type r4PreparedRosterRun struct {
 }
 
 // r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
-// sent by method inside an R4 window, which ended at end, to obs as name with the rows that window
+// sent by method inside an R4 window, which ended at end, to obs whole as name
+// (r4PreparedObserveListenerAnswer), an admission and a refusal alike, with the rows that window
 // changed beside it (r4ObserveWindow).
 func r4PreparedRosterAdmission(t *testing.T, obs *r4Observation, name, method string, ans httpAnswer, end time.Time, delta *identifierRequestEffectDelta) {
+	r4PreparedObserveListenerAnswer(t, obs, name, method, ans, end)
 	r4ObserveWindow(obs, name, delta)
-	var refusal struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
-		Field string `json:"field"`
-	}
-	if ans.status != http.StatusOK {
-		_ = json.Unmarshal(ans.body, &refusal)
-	}
-	r4PreparedObserveRow(obs, "admission", name, map[string]any{
-		"status": json.Number(strconv.Itoa(ans.status)), "error": refusal.Error, "code": refusal.Code, "field": refusal.Field,
-	})
 }
 
 func (r *r4PreparedRosterRun) register(s *r4PreparedStack, label, id string, fields map[string]any) {
@@ -466,6 +457,7 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 	proc := newNativeListenerProcess(r.t, "r4-machine-"+r.obs.Role, input, s.harness.Rig, cmd, held.Port)
 	client := &http.Client{Timeout: 2 * time.Second}
 	state, exit := "", 0
+	var healthz httpAnswer
 	deadline := time.Now().Add(r4PreparedWait)
 	r4PreparedPoll(r.t, r.obs.Role+" lone-CR machine-id listener starting or exiting", r4PreparedWait, func() (string, bool) {
 		select {
@@ -489,16 +481,17 @@ func (r *r4PreparedRosterRun) machineListener(s *r4PreparedStack, input identifi
 		resp.Body.Close()
 		hz, err := parseNativeListenerHealthz(body)
 		if resp.StatusCode == http.StatusOK && err == nil && hz.Status == "healthy" && hz.SessionCacheReady {
-			state = "healthy"
+			state, healthz = "healthy", httpAnswer{status: resp.StatusCode, header: resp.Header, body: body}
 			return "", true
 		}
 		return fmt.Sprintf("healthz status=%d", resp.StatusCode), false
 	})
-	r4PreparedObserveRow(r.obs, "admission", "machine-id-listener", map[string]any{"state": state, "exit": json.Number(strconv.Itoa(exit))})
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native listener with lone-CR machine id state=%s exit=%d", r.obs.Role, state, exit))
 	if state != "healthy" {
+		r4PreparedObserveRow(r.obs, "admission", "machine-id-listener", map[string]any{"exit": json.Number(strconv.Itoa(exit))})
 		return
 	}
+	r4PreparedObserveListenerAnswer(r.t, r.obs, "machine-id-listener", http.MethodGet, healthz, time.Now())
 	r.t.Cleanup(func() {
 		if !proc.dumpSent.Load() {
 			proc.Terminate(r.t)
@@ -780,15 +773,18 @@ func (r *r4PreparedRosterRun) tagStates(s *r4PreparedStack) {
 
 // r4PreparedRosterPrepares reports whether a location is a copy P15 prepares: a roster the
 // program fetched from the listener itself. A row that B wrote and its copies (steps named
-// stored...), the native admissions and the transient subscriber list, which reads the listener
-// directly, stay exact. A row a window changed goes by the answer whose window it is, a row the
-// case read by its table.
+// stored...), the native listener's own answers (its admissions and refusals of registrations and
+// role claims, and the lone-CR machine listener's /healthz or exit) and the transient subscriber
+// list, which reads the listener directly, stay exact. A row a window changed goes by the answer
+// whose window it is, a row the case read by its table.
 func r4PreparedRosterPrepares(location r4Location) bool {
 	name := location.Answer
 	if name == "" {
 		name = location.Table
 	}
-	return name != "admission" && !strings.HasPrefix(name, "stored") && !strings.HasPrefix(name, "subscribers")
+	listener := location.Kind != r4LocTableColumn &&
+		(strings.HasPrefix(name, "register:") || strings.HasPrefix(name, "role:") || name == "machine-id-listener")
+	return !listener && name != "admission" && !strings.HasPrefix(name, "stored") && !strings.HasPrefix(name, "subscribers")
 }
 
 func r4PreparedRosterPreparedHoldsLoneCR(body []byte) bool {
