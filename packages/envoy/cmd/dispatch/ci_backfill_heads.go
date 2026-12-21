@@ -43,26 +43,27 @@ const backfillAllHeads = `select repo, head_sha from pull_request_heads where st
 const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' order by 1, 2`
 
 // listBackfillHeads lists, once, the heads the run reads (plan D15): of the heads someone can still
-// ask about, each whose record holds no row or is not whole (backfillOwed). With statusesOnly it
+// ask about, each whose record holds no row or is not whole (backfillOwed). It answers how many heads
+// it listed, those it judged included, each repository spelling of a head counted once. With statusesOnly it
 // lists the open pull requests' current heads whose record holds a row and is not whole, and no head
 // with no row: a gap may have lost every event of such a head, and its statuses alone would make it
 // read whole with its check runs, suites and workflow runs never read, so only the full run reads
 // it. A head two spellings of one repository name is listed once.
-func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) ([]backfillHead, error) {
+func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) ([]backfillHead, int, error) {
 	query, args := backfillAllHeads, []any{now.Add(-backfillMergedWithin)}
 	if statusesOnly {
 		query, args = backfillOpenHeads, nil
 	}
 	rows, err := pool.Query(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("list the heads: %w", err)
+		return nil, 0, fmt.Errorf("list the heads: %w", err)
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (backfillHead, error) {
 		var h backfillHead
 		return h, row.Scan(&h.repo, &h.sha)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("list the heads: %w", err)
+		return nil, 0, fmt.Errorf("list the heads: %w", err)
 	}
 	seen := map[string]bool{}
 	var heads []backfillHead
@@ -74,13 +75,13 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 		seen[key] = true
 		owed, err := backfillOwed(ctx, pool, h, statusesOnly)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if owed {
 			heads = append(heads, h)
 		}
 	}
-	return heads, nil
+	return heads, len(seen), nil
 }
 
 // backfillOwed reports whether the run reads h (D5): the full run where the record holds no row of

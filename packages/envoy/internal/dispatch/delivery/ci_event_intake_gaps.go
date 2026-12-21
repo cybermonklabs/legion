@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -192,6 +193,12 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
 	}
 	if err != nil {
+		return ciGapFinding{}, nil, err
+	}
+	// The lane's first start (INFRA-7179 spec v23) is the intake's first stored position, recorded
+	// once with the heads open then, in the transaction that stores it; where a build that kept no
+	// start stored the first position, the first watch of this build records it.
+	if _, err := cievents.RecordLaneStart(ctx, tx, durable, finding.position.epoch, finding.position.lastAppliedSeq); err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	return finding, counted, tx.Commit(ctx)

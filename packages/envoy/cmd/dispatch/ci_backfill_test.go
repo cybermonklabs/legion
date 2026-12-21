@@ -134,6 +134,8 @@ func (r *backfillRig) recordSnapshot() string {
 // sees them by its User-Agent, and a second run stores nothing new.
 func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
+	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
+	rig.startIntake()
 	acme := rig.github.installation("acme", 7, 15000)
 	b1, b2, b3, b4, b5 := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5)
 	rig.openPR(1, b1)
@@ -164,7 +166,6 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig.github.head(b5, &fakeHead{runs: []map[string]any{fakeCheckRun(501, 51, b5, "build", "completed", "success")}})
 	// The second guard: B1's suites answer, acme's third, says 60 % of the limit remains.
 	acme.low[3] = 20 * time.Minute
-	rig.startIntake()
 
 	code, out := rig.run("--steady-hour", "acme=5400")
 	if code != 0 {
@@ -254,6 +255,8 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 // Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
+	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
+	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	s1, s2, s3, former, unheld, group := backfillSHA(1), backfillSHA(2), backfillSHA(3), backfillSHA(4), backfillSHA(5), backfillSHA(6)
 	rig.openPR(1, s1)
@@ -295,7 +298,6 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 		workflowRuns: []map[string]any{fakeWorkflowRun(951, 51, unheld)},
 		statuses:     []map[string]any{fakeStatus(52, "ci/x", "success", 60, "legion-bot[bot]", 77)},
 	})
-	rig.startIntake()
 
 	for run := 1; run <= 2; run++ {
 		if run == 2 {
@@ -381,6 +383,8 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 // creator's newest published (six; fails).
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
+	// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
+	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
 	stopped, whole := backfillSHA(31), backfillSHA(32)
 	list := func() []map[string]any {
@@ -404,7 +408,6 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig.github.head(stopped, &fakeHead{statuses: list()})
 	rig.github.head(whole, &fakeHead{statuses: list()})
 	rig.recordGap()
-	rig.startIntake()
 	code, out := rig.run("--steady-hour", "acme=5400")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
@@ -469,6 +472,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("page 3 failing %v", failing), func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
+			// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
+			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			sha := backfillSHA(1)
 			rig.openPR(1, sha)
@@ -484,7 +489,6 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 				head.failPage = 3
 			}
 			rig.github.head(sha, head)
-			rig.startIntake()
 
 			_, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
 			if got := statusPages(rig.github.seen(), sha); fmt.Sprint(got) != "[1 2 3]" {
@@ -527,11 +531,12 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := newBackfillRig(t, backfillStart)
+			// The lane starts before the test's heads exist, so none is in its start set (cievents.GapLaneStart).
+			rig.startIntake()
 			rig.github.installation("acme", 7, 15000)
 			sha := backfillSHA(1)
 			rig.openPR(1, sha)
 			rig.github.head(sha, &fakeHead{statuses: statusContexts(c.total, func(n int) string { return fmt.Sprintf("ci/page%d", (n-1)/100+1) })})
-			rig.startIntake()
 
 			_, out := rig.run("--steady-hour", "acme=5400")
 			if got := statusPages(rig.github.seen(), sha); fmt.Sprint(got) != c.pages {

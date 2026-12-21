@@ -325,7 +325,7 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 }
 
 // startIntake runs the CI intake until the test ends, and waits for it to make its durable, so
-// what the backfill publishes reaches it.
+// what the backfill publishes reaches it, and to record the lane's start, with the heads open then.
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -341,6 +341,12 @@ func (r *backfillRig) startIntake() {
 	testwait.Until(r.t, "the CI intake to make its durable", func() (string, bool) {
 		_, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCIDurable)
 		return fmt.Sprint(err), err == nil
+	})
+	// The lane's first start (cievents.RecordLaneStart): the heads open now are its start set.
+	testwait.Until(r.t, "the CI intake to record the lane's start", func() (string, bool) {
+		var started bool
+		err := r.db.Pool.QueryRow(context.Background(), `select exists (select 1 from ci_lane_start)`).Scan(&started)
+		return fmt.Sprint(started, err), started
 	})
 }
 
@@ -416,13 +422,13 @@ func (r *backfillRig) run(args ...string) (int, string) {
 }
 
 // lastLinePattern reads the backfill's last line.
-var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads read, (\d+) heads whole before read, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
+var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads of the lane's start covered, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
 
 // backfillLastLine is the backfill's last line, read.
 type backfillLastLine struct {
-	started, lastCall                                                               string
-	read, wholeBefore, published, calls, notWhole, running, noCI, unreached, capped int
-	window, installations                                                           string
+	started, lastCall                                                                                string
+	listed, read, wholeBefore, covered, published, calls, notWhole, running, noCI, unreached, capped int
+	window, installations                                                                            string
 }
 
 // lastLine reads the last line of out, failing the test where there is none.
@@ -437,8 +443,8 @@ func lastLine(t *testing.T, out string) backfillLastLine {
 		return v
 	}
 	return backfillLastLine{
-		started: match[1], lastCall: match[2], read: n(3), wholeBefore: n(4), published: n(5), calls: n(6), notWhole: n(7),
-		running: n(8), noCI: n(9), unreached: n(10), capped: n(11), window: strings.TrimSpace(match[12]), installations: match[13],
+		started: match[1], lastCall: match[2], listed: n(3), read: n(4), wholeBefore: n(5), covered: n(6), published: n(7), calls: n(8),
+		notWhole: n(9), running: n(10), noCI: n(11), unreached: n(12), capped: n(13), window: strings.TrimSpace(match[14]), installations: match[15],
 	}
 }
 

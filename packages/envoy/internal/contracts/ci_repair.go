@@ -271,12 +271,16 @@ func rawObject(body json.RawMessage) json.RawMessage {
 // repair:status:<owner/repo>:<sha>:<first 16 hex digits of the SHA-256 of the context>:<read_at in
 // nanoseconds>, so a publish sent again keeps it and each read is new. The backfill's is
 // backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
-// start in nanoseconds>, its object the id, or for a status <sha>:<context digest>. A replay's is
+// start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
+// lane_start_cover the head's sha. A replay's is
 // replay:<kind>:<stream_epoch>:<stream_seq>, the parked message's own pair.
 func RepairMessageID(in RepairInput) string {
 	object := fmt.Sprint(in.ObjectID)
-	if in.Kind == GithubStatusKind {
+	switch in.Kind {
+	case GithubStatusKind:
 		object = in.HeadSHA + ":" + digest16([]byte(in.ObjectName))
+	case GithubLaneStartCoverKind:
+		object = in.HeadSHA
 	}
 	switch in.Reason {
 	case RepairReplay:

@@ -49,11 +49,14 @@ Every request it sends carries `User-Agent: envoy-dispatch-ci-backfill`, and Dis
 Once the CI intake has applied every answer the run published, the command reads each head again and prints its last line:
 
 ```
-ci-backfill: started <RFC 3339>, last call <RFC 3339>, <n> heads read, <s> heads whole before read, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
+ci-backfill: started <RFC 3339>, last call <RFC 3339>, <l> heads listed, <n> heads read, <s> heads whole before read, <v> heads of the lane's start covered, <m> objects published, <c> GitHub calls, <w> heads still not whole, <r> heads whose only gaps are suites running now, <k> heads GitHub holds no CI for, <u> status contexts the list did not reach, <p> heads whose status list stopped at 10 pages; window <window>; <owner>: reading <core_used>, limit <limit>, allowance <allowance>
 ```
 
+`<l>` counts the heads someone can still ask about (with `--statuses-only`, the open pull requests' current heads), and `<n>` those of them the run read: the others read whole when the run listed them, or by the time it reached them (`<s>`).
 `<c>` leaves out `GET /rate_limit`, which GitHub does not count.
 A head whose only gaps are suites running now counts in `<r>` and not in `<w>`: CI that started after the run read the head is still running.
 The status list is read until every context the record holds at the head has been seen, or to its end where it holds none, and at most 10 pages: `<u>` counts the held contexts it did not reach, and `<p>` the heads whose list it stopped at 10 pages.
+
+A head open when the CI lane first started (the CI intake's first stored position) reads not whole, with the gap `lane_start`, until a full run's read made after that start covers it: the run reads such a head's check runs, suites and workflow runs, and its status list to the list's end (no next page) within 10 pages, whatever contexts the record holds, and then publishes one `lane_start_cover` answer naming every answer it published for the head. The CI intake clears the gap once each of those answers is applied. A list cut at 10 pages, a failed page or a failed read publishes no cover and leaves the head not whole; `<v>` counts the heads covered. A live delivery and `--statuses-only` never clear it. The first full run after the lane starts must end with `<w>` at 0.
 Of each context the run publishes its newest status alone, the first status of it the list names, with that status's creator.
 An installation that was refused or stopped is marked so after its allowance, with the number of its heads the run did not read, and the command then exits 1.

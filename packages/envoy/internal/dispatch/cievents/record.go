@@ -53,6 +53,14 @@ const (
 	// context last stored before the greatest gap_to of the recorded lane gaps (ci_event_gaps): a
 	// newer status of it may have been lost in the gap.
 	GapStatusBeforeLaneGap = "status_before_lane_gap"
+	// GapLaneStart: the head is one the backfill may read when the lane first started
+	// (ci_lane_start_heads), and no backfill read made after that start has covered it (INFRA-7179
+	// spec v23). It touches every name of the head.
+	GapLaneStart = "lane_start"
+	// GapStatusBeforeLaneStart: at a merge-group head, a status context whose newest stored status
+	// GitHub created before the lane's first start (ci_lane_start): a newer status of it may have
+	// come before the lane started. A status GitHub created after the start clears it.
+	GapStatusBeforeLaneStart = "status_before_lane_start"
 )
 
 // Gap is one entry of Head.Missing: what keeps the names it touches from reading as passed.
@@ -219,7 +227,11 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
 //   - at an open pull request's current head or a merge-group head, a status context last stored
 //     before the greatest gap_to of the recorded lane gaps (GapStatusBeforeLaneGap);
-//   - an object whose repair gave up (GapRepairGaveUp, readGaveUp).
+//   - an object whose repair gave up (GapRepairGaveUp, readGaveUp);
+//   - at a merge-group head, a status context whose newest stored status GitHub created before the
+//     lane's first start (GapStatusBeforeLaneStart);
+//   - a head of the lane's start set that no backfill read has covered (GapLaneStart, readLaneStart),
+//     added after every other gap, so a name's own gap is the one Touched answers.
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
@@ -287,6 +299,9 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	}
 	if err := head.readGaveUp(ctx, q, repo, sha, held); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the given-up repairs of %s@%s: %w", repo, sha, err)
+	}
+	if err := head.readLaneStart(ctx, q, repo, sha); err != nil {
+		return Head{}, fmt.Errorf("cievents: read the lane start's mark of %s@%s: %w", repo, sha, err)
 	}
 	head.Generation = uint64(newest.seq)
 	return head, nil

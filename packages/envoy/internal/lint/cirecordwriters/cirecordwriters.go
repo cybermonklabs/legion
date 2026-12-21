@@ -40,7 +40,7 @@ var Analyzer = &analysis.Analyzer{
 }
 
 // Tables is each table of Dispatch's CI record and of its intake, sorted.
-var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_workflow_jobs", "ci_workflow_runs"}
+var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_event_gaps", "ci_event_held", "ci_event_parked", "ci_event_positions", "ci_event_projections", "ci_lane_start", "ci_lane_start_heads", "ci_workflow_jobs", "ci_workflow_runs"}
 
 // Writers is each non-test file of the module allowed to write a table of Tables, by its path
 // within packages/envoy, with the tables it writes, sorted. Package cievents applies each copy and
@@ -51,6 +51,7 @@ var Writers = map[string][]string{
 	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
 	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
 	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
+	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_start", "ci_lane_start_heads"},
 	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
 	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
 	"internal/dispatch/cievents/statuses.go":             {"ci_commit_statuses"},
