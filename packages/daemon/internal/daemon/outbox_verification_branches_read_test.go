@@ -134,6 +134,9 @@ func TestVerificationBranchesReadEndsOnlyOnPermanentDispatchRefusal(t *testing.T
 		wantKept bool
 	}{
 		{status: http.StatusNotFound, code: dispatch.IssueNotFound},
+		{status: http.StatusNotFound, code: dispatch.ArtifactNotFound},
+		{status: http.StatusNotFound, code: "NOT_FOUND", wantKept: true},
+		{status: http.StatusBadRequest, code: "INVALID_REQUEST", wantKept: true},
 		{status: http.StatusServiceUnavailable, code: "UNAVAILABLE", wantKept: true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

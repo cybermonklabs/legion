@@ -1295,7 +1295,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	}
 	switch row.Kind {
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease,
-		record.OutboxKindCoreOutage, record.OutboxKindVerificationBranchesRead:
+		record.OutboxKindCoreOutage:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case record.OutboxKindIssueBranch:
@@ -1303,6 +1303,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets again (ghbranch.PermanentRefusal).
 		_, permanent := ghbranch.PermanentRefusal(err)
 		return permanent
+	case record.OutboxKindVerificationBranchesRead:
+		// Permanent on an issue or a document Dispatch does not know alone, for the design-gates
+		// rule's reason: the router's own 404 NOT_FOUND, and every other coded refusal, retries.
+		var refusal *dispatch.Error
+		return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
+			(refusal.Code == dispatch.IssueNotFound || refusal.Code == dispatch.ArtifactNotFound)
 	case record.OutboxKindDesignGatesPublish:
 		// Permanent on the route's own 404 ISSUE_NOT_FOUND alone: an issue Dispatch does not know
 		// is one it will not know on the retry either, and nothing an operator does here would
