@@ -47,6 +47,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 
+- Work that runs on each model request or each card reads a field that Oh My Pi keeps behind an accessor, such as an older message's tag or content or a card's details, at most once per process for each entry or message object (`src/read-once.ts`), as `branchPosition`'s read of failed replies does.
+  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds.
+
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
 - The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.

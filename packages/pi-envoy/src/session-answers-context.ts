@@ -1113,7 +1113,8 @@ const ALONE: OlderCopies = { unsafeLegacy: false, alongOlder: false };
  *  `compacting`, else through the rule over the answers messages the branch `entries` record
  *  (`withAnswersSent`), the only path that calls `entries`. `withSessionAnswers` hands it the
  *  branch read again after the read, once every earlier request of the session has decided
- *  (`decidedInTurn`); `placedLegacy`, which awaits nothing, the branch as it is. The read, and
+ *  (`decidedInTurn`); `placedLegacy`, which joins no such turn, the branch as it is. Each caller
+ *  has read the record its takes come from ahead first (`request.readTakes`). The read, and
  *  each answers message sent before, goes on without the message items Stop withdrew, and
  *  without the people's targeted messages the list holds back (`takenOnly`, `takenSent`); an
  *  answers message sent before that shows neither keeps its bytes. A result is added to
@@ -1461,13 +1462,13 @@ async function withAnswersContext(
 /**
  * `messages` for a request that read, decided in its turn among the session's requests: it starts
  * `request.read` at once, and decides once both that read and `earlier`, the decision of the
- * session's request before it (`deciding`), have settled, whichever settles first
- * (`decidedAfterReadAhead`), with the branch read again then; with `entries`, the branch as the
- * request began, when the second read gives undefined because the host is on another session. A
- * read that throws still waits on `earlier` before this decision fails with its error, so the
- * request after it never decides ahead of the one before it. `previous` is the session's
- * conversion before this request (`conversions`): right after a remote compaction's cut, the
- * request goes through the compaction path.
+ * session's request before it (`deciding`), have settled, whichever settles first, and the record
+ * its takes come from has been read ahead (`request.readTakes`), with the branch read again then;
+ * with `entries`, the branch as the request began, when the second read gives undefined because
+ * the host is on another session. A read that throws still waits on `earlier` before this
+ * decision fails with its error, so the request after it never decides ahead of the one before it.
+ * `previous` is the session's conversion before this request (`conversions`): right after a remote
+ * compaction's cut, the request goes through the compaction path.
  */
 async function decidedInTurn(
   messages: readonly unknown[],
@@ -1479,29 +1480,10 @@ async function decidedInTurn(
 ): Promise<unknown[] | undefined> {
   const [read] = await Promise.allSettled([request.read(), earlier]);
   if (read.status === "rejected") throw read.reason;
-  return decidedAfterReadAhead(
-    messages,
-    () => request.branch() ?? entries,
-    read.value,
-    request,
-    () => previous === "cut" || request.compacting(),
-    older
-  );
-}
-
-/** `decide`, once the record its takes come from has been read ahead (`request.readTakes`), with
- *  `compacting` read after that read. Every decision goes through here, so none reads that record
- *  back in one block. */
-async function decidedAfterReadAhead(
-  messages: readonly unknown[],
-  branch: () => readonly unknown[],
-  carried: CarriedAnswers | undefined,
-  request: SessionAnswersRequest,
-  compacting: () => boolean,
-  older: OlderCopies
-): Promise<unknown[] | undefined> {
   await request.readTakes?.();
-  return decide(messages, branch, carried, request, compacting(), older);
+  const compacting = previous === "cut" || request.compacting();
+  const branch = () => request.branch() ?? entries;
+  return decide(messages, branch, read.value, request, compacting, older);
 }
 
 /**
@@ -1547,13 +1529,14 @@ async function placedLegacy(
       const unsafe = { unsafeLegacy: true, alongOlder: true };
       return (await withAnswersContext(clean, request, unsafe)) ?? clean;
     }
+    await request.readTakes?.();
   } else if (withdrawn.size > 0 || newInputMessages(clean, await preparedTakes(request)).size > 0) {
     return (await withAnswersContext(clean, request, { unsafeLegacy, alongOlder: true })) ?? clean;
   }
-  const compacting = () => {
-    const recorded = conversions.get(request.session);
-    return (typeof recorded === "object" && recorded.afterCut) || request.compacting();
-  };
+  // Each path here has read the record its takes come from ahead: a list's once its snapshot was
+  // found, a failure line's in `preparedTakes`.
+  const recorded = conversions.get(request.session);
+  const compacting = (typeof recorded === "object" && recorded.afterCut) || request.compacting();
   const carried: CarriedAnswers = {
     text,
     reason,
@@ -1563,14 +1546,7 @@ async function placedLegacy(
       : { snapshot, ...sessionAnswersWindow(snapshot.items, snapshot.options.now) }),
   };
   const along = { unsafeLegacy: false, alongOlder: true };
-  return decidedAfterReadAhead(
-    clean,
-    () => request.branch() ?? [],
-    carried,
-    request,
-    compacting,
-    along
-  );
+  return decide(clean, () => request.branch() ?? [], carried, request, compacting, along);
 }
 
 /** `request.takes()`, once its record has been read ahead (`SessionAnswersRequest.readTakes`). */

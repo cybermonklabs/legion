@@ -135,7 +135,7 @@ function cardEventID(text: string): string | undefined {
  * host wrote or the `custom_message` entry it wrote it as: the identity its `details` carry (the
  * frame's `ledgerIdentity`, which the extension puts there), else the event id its rendered
  * text names. Undefined for anything else, the extension's own notices included. Read once per
- * object: on a long session, each walk of the cards read every card's record again.
+ * object: each access of an older card's details parses its stored record again.
  */
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
   if (typeof message !== "object" || message === null) return undefined;

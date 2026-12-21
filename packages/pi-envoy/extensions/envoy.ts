@@ -7581,36 +7581,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   // Every entry of `session`'s file, the durable record its takes come from, read off the host's
-  // live session manager while the host is on that session; else why it cannot be read.
+  // live session manager; undefined once the host is on another session. A read that throws
+  // reaches the caller.
   const answersRecord = (
     session: string,
     own: SessionContext["sessionManager"]
-  ): { readonly entries: readonly unknown[] } | { readonly unread: string } => {
-    const moved = "the host moved to another session while the request waited on the read";
-    try {
-      if (own.getSessionId() !== session) return { unread: moved };
-      const entries: unknown = own.getEntries();
-      return Array.isArray(entries) ? { entries } : { unread: moved };
-    } catch (error) {
-      return { unread: messageFor(error) };
-    }
+  ): readonly unknown[] | undefined => {
+    if (own.getSessionId() !== session) return undefined;
+    const entries: unknown = own.getEntries();
+    return Array.isArray(entries) ? entries : undefined;
   };
 
   const takesUnread = new Set<string>();
   const answersTakes = (session: string, own: SessionContext["sessionManager"]): SessionTakes => {
     if (session === "") return NO_TAKES;
-    const record = answersRecord(session, own);
-    let unread: string;
-    if ("unread" in record) {
-      unread = record.unread;
-    } else {
-      try {
-        const takes = sessionTakes(record.entries, session);
+    let unread = "the host moved to another session while the request waited on the read";
+    try {
+      const entries = answersRecord(session, own);
+      if (entries !== undefined) {
+        const takes = sessionTakes(entries, session);
         takesUnread.delete(session);
         return takes;
-      } catch (error) {
-        unread = messageFor(error);
       }
+    } catch (error) {
+      unread = messageFor(error);
     }
     if (!takesUnread.has(session)) {
       takesUnread.add(session);
@@ -7628,10 +7622,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     own: SessionContext["sessionManager"]
   ): Promise<void> => {
     if (session === "") return;
-    const record = answersRecord(session, own);
-    if (!("entries" in record)) return;
     try {
-      await readWrittenMessages(record.entries);
+      const entries = answersRecord(session, own);
+      if (entries !== undefined) await readWrittenMessages(entries);
     } catch {}
   };
 

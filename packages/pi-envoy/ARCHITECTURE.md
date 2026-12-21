@@ -32,9 +32,8 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- Work that runs on each model request or each card reads a field that Oh My Pi keeps behind an accessor, such as an older entry's message tag, its content or a card's details, at most once per process for each entry object (`@legion/pi-shared/read-once`).
-  A model request reads the fields it has not read yet ahead of its decision, in slices that yield the event loop (`readWrittenMessages`).
-  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds.
+- Before a model request's answers list is decided, the entries its takes come from are read ahead in slices that yield the event loop (`readWrittenMessages`), each field once per process under pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`).
+  The first request after a resume would otherwise read every card's details and every typed turn's tag back from the session store in one block.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
