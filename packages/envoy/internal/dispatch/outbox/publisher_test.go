@@ -33,6 +33,48 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestPendingGoalEventsNeverPublishToOwnerTopics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	const project, issue = "TT", "TT-1"
+	seedIssue(t, db, issue, nil)
+	broker := events.NewBroker()
+	kinds := []string{"plan.updated", "goal.started", "goal.moved", "goal.ended", "goal.stopped", "goal.wake", "goal.future", "issue.updated"}
+	actor := model.Actor{Kind: "session", ID: "goal-session"}
+	eventsToWrite := make([]model.Event, 0, len(kinds))
+	for _, kind := range kinds {
+		eventsToWrite = append(eventsToWrite, model.Event{
+			IssueKey: new(issue), Type: kind, Actor: actor,
+			Payload: map[string]any{"pipeline": "compatibility"},
+		})
+	}
+	written := appendEvents(t, db, broker, eventsToWrite...)
+	var pending int
+	if err := db.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and published_at is null`, issue).Scan(&pending); err != nil || pending != len(written) {
+		t.Fatalf("pending input count %d, want %d: %v", pending, len(written), err)
+	}
+
+	sink := &recordingPublisher{}
+	holding(t, Deps{Store: db, Publisher: sink, Broker: broker}).scan(ctx, unfenced{})
+	var topics []string
+	for _, item := range sink.all() {
+		topics = append(topics, item.Topic)
+	}
+	want := []string{
+		contracts.LegacyDispatchIssueSubject(issue, "issue.updated"),
+		contracts.DispatchIssueSubject(project, issue, "issue.updated"),
+	}
+	slices.Sort(want)
+	slices.Sort(topics)
+	if !slices.Equal(topics, want) {
+		t.Fatalf("published %v, want only the ordinary issue event on %v", topics, want)
+	}
+	if err := db.Pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and published_at is not null`, issue).Scan(&pending); err != nil || pending != len(written) {
+		t.Fatalf("outbox settled %d events, want %d: %v", pending, len(written), err)
+	}
+}
+
 // answered is a channel already holding err, the outcome of a test publisher that answers each
 // publish before it returns: the outbox reads such an answer the moment it sends, as it reads one
 // a bus.Client.WindowUntil window's PublishAsync decides before anything is sent.

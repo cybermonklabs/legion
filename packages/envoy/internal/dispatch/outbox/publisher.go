@@ -1930,11 +1930,13 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, error) {
 	return envelope(event, slug)
 }
 
-// OwnerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
-// its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
-// names its project, the project's form of the issue's subject too. A row without a stored
-// project still reaches its legacy issue topic.
+// OwnerSubjects lists the topics for all subscribers to an event's owner, independently of its recipients.
+// A plan check-in has no recipients; goal events can address a holder, not followers.
+// An ordinary issue event without a recorded project still reaches its legacy issue topic.
 func OwnerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.Type == "plan.updated" || strings.HasPrefix(event.Type, "goal.") {
+		return nil
+	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
