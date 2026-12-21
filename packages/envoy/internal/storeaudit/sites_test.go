@@ -90,6 +90,25 @@ func unrecorded(requested map[storeVerb]bool, records []siteRecord) []string {
 	return missing
 }
 
+// recordsOn is each distinct call path of records on store, one a line: the record's call, then its
+// frames' functions outward, for a failure that names a site no record reached.
+func recordsOn(records []siteRecord, store string) string {
+	var paths []string
+	for _, r := range records {
+		if r.Store != store {
+			continue
+		}
+		path := []string{r.Package + "." + r.Type + "." + r.Method + r.Subject}
+		for _, frame := range r.Frames {
+			path = append(path, frame.Function)
+		}
+		if line := strings.Join(path, " <- "); !slices.Contains(paths, line) {
+			paths = append(paths, line)
+		}
+	}
+	return strings.Join(paths, "\n")
+}
+
 const modulePath = "github.com/sjawhar/envoy"
 
 // closureSuffix is what the compiler adds to the name of a function literal, a method value or a

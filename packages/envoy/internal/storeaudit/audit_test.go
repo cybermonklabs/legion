@@ -179,7 +179,7 @@ func noSwitchedProcessWritesOnTheFirstHub(t *testing.T, name string) {
 		if b == storeaudit {
 			for _, site := range opensOf(list, name, r.settings) {
 				if !res.reached[site] {
-					t.Errorf("%s on the first hub reached no open site %s", name, site)
+					t.Errorf("%s on the first hub reached no open site %s; the records on %s:\n%s", name, site, site.Store, recordsOn(res.records, site.Store))
 				}
 			}
 		}

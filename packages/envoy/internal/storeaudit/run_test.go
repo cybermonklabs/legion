@@ -471,7 +471,7 @@ func roleRoutedComment(t *testing.T, s *started) string {
 		t.Errorf("create the issue a role is mentioned on: %d %s", status, body)
 		return strings.Join(out, ", ")
 	}
-	status, body = send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"@role:`+auditRole+` please read this."}`)
+	status, body = send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`)
 	out = append(out, fmt.Sprintf("comment %d", status))
 	if status != http.StatusCreated && status != http.StatusOK {
 		t.Errorf("post the role-routed comment: %d %s", status, body)
