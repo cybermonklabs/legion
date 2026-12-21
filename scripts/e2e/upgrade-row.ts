@@ -38,9 +38,13 @@ import {
 import { basename, join } from "node:path";
 // By path: the root package does not depend on @legion/contracts, so bun resolves no value from it.
 import { MOVED_ACCEPTED_SEND_REPLY } from "../../packages/contracts/src/agent-stream";
-// Types only, so a move of the rules fails the typecheck; the module itself loads at run time.
-import type * as AttemptRules from "../../packages/dispatch/web/src/features/conversation/attempt-outcome";
-import { abortedCase, readAbort, readSettled, unstagedByAbort } from "./lib/upgrade-row-case";
+import {
+  abortedCase,
+  firstSight,
+  readAbort,
+  readSettled,
+  unstagedByAbort,
+} from "./lib/upgrade-row-case";
 import {
   ONCE_SENDS,
   ONE_RUN_SENDS,
@@ -59,7 +63,7 @@ import {
 
 const TOKEN = /UR[A-Z][A-Z0-9]*-[0-9a-f]{10}/g;
 const MODEL = "claude-sonnet-4-5";
-const ARGV_SESSION_BOUND_MS = 5_000;
+const ARGV_BOUND_MS = 5_000;
 function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
@@ -340,7 +344,7 @@ function summary(
   pid: number,
   exe: string,
   words: string[],
-  env: Map<string, string>,
+  env: ReadonlyMap<string, string>,
   legions: Set<string>,
   claude: string
 ) {
@@ -392,10 +396,26 @@ async function monitor(args: string[]) {
   const wrapper = flag(args, "--plugin-wrapper");
   const live = new Map<string, Proc & { lastSeen: number }>();
   const ignored = new Set<string>();
-  // A process caught between its fork and the end of its exec shows Claude Code's binary with an
-  // argv that is still empty, so a Claude Code process is recorded only once its argv names its
-  // session, or with the reason once ARGV_SESSION_BOUND_MS has passed without one.
-  const firstSeen = new Map<string, number>();
+  // A process is read again at the next pass, unrecorded, while it does not yet read as what it
+  // runs (firstSight): mid-exec its environment and its argv read empty, so the run's mark cannot
+  // be read yet, and between its fork and its exec it shows its parent's binary and argv (a bridge
+  // the worker-shim starts reads as the shim); Claude Code also until its argv names its session.
+  // Held ARGV_BOUND_MS without a break, it is judged as it reads: one whose environment still reads
+  // empty or cannot be read, such as a zombie or a kernel thread, holds no mark and is passed over,
+  // and Claude Code is recorded with the reason. Two clocks count those 5 s. A hold's (`held`)
+  // starts at the hold, and anew at a later hold once the process has read as what it runs or a
+  // hold has run its bound, since the plugin's wrapper runs unrecorded for up to 10 s before it
+  // execs bun, and a pass that meets that exec holds it.
+  // Claude Code's wait for a session in its argv (`unnamed`) starts at the first pass that reads it
+  // marked with no session, and no hold restarts it. The environment is read first, so a pass can
+  // find it empty and the argv, read after it, whole.
+  const held = new Map<string, number>();
+  const unnamed = new Map<string, number>();
+  const within = (since: Map<string, number>, key: string) => {
+    const from = since.get(key) ?? Date.now();
+    since.set(key, from);
+    return Date.now() - from < ARGV_BOUND_MS;
+  };
   for (;;) {
     const seen = new Set<string>();
     for (const pid of pids()) {
@@ -410,30 +430,33 @@ async function monitor(args: string[]) {
         continue;
       }
       const env = environ(pid);
-      if (!env || env.get("LEGION_E2E_RUN") !== mark) {
+      const words = argv(pid);
+      const exe = exeOf(pid);
+      const parent = { exe: exeOf(proc.ppid), argv: argv(proc.ppid) };
+      const own = { env, exe, argv: words };
+      const sight = firstSight(own, parent, mark, () => !within(held, key));
+      if (sight.verdict === "hold") continue;
+      held.delete(key);
+      if (sight.verdict === "ignore") {
         ignored.add(key);
         continue;
       }
-      const words = argv(pid);
       // The plugin's stderr wrapper carries the MCP server's argv until it execs bun, and so does
       // the tee it forks until that tee's own exec: such a process is read again at the next pass
       // and recorded as what it runs then, so the plugin's record names bun and its tee none.
       if (words.some((word) => basename(word) === wrapper)) continue;
-      const exe = exeOf(pid);
-      const facts = summary(pid, exe, words, env, legions, claude);
+      const facts = summary(pid, exe, words, sight.env, legions, claude);
       if (!facts) {
         ignored.add(key);
         continue;
       }
       if (facts.program === "claude" && "session" in facts && facts.session === undefined) {
-        const since = firstSeen.get(key) ?? Date.now();
-        firstSeen.set(key, since);
-        if (Date.now() - since < ARGV_SESSION_BOUND_MS) continue;
+        if (within(unnamed, key)) continue;
         Object.assign(facts, {
-          argvUnread: `no --session-id or --resume in its argv within ${ARGV_SESSION_BOUND_MS} ms`,
+          argvUnread: `no --session-id or --resume in its argv within ${ARGV_BOUND_MS} ms`,
         });
       }
-      firstSeen.delete(key);
+      unnamed.delete(key);
       live.set(key, { ...proc, lastSeen: Date.now() });
       write({ kind: "start", pid, start: proc.start, ppid: proc.ppid, exe, ...facts });
     }
@@ -442,6 +465,8 @@ async function monitor(args: string[]) {
       live.delete(key);
       write({ kind: "exit", pid: proc.pid, start: proc.start, lastSeen: proc.lastSeen });
     }
+    for (const since of [held, unnamed])
+      for (const key of since.keys()) if (!seen.has(key)) since.delete(key);
     await sleep(50);
   }
 }
@@ -1158,7 +1183,6 @@ function movedStaging(
 
 async function readTable(args: string[]) {
   const evidence = flag(args, "--evidence");
-  const repo = flag(args, "--repo");
   const dispatch = flag(args, "--dispatch");
   const user = flag(args, "--user");
   let outcome: ((delivery: unknown) => string) | undefined;
@@ -1166,8 +1190,8 @@ async function readTable(args: string[]) {
   // The dashboard's own rule names each attempt's outcome. It is imported at run time so a module
   // of the web app that cannot load outside its build leaves the table with the raw fields.
   try {
-    const rules: typeof AttemptRules = await import(
-      join(repo, "packages/dispatch/web/src/features/conversation/attempt-outcome.ts")
+    const rules = await import(
+      "../../packages/dispatch/web/src/features/conversation/attempt-outcome.ts"
     );
     outcome = (delivery) =>
       rules.attemptOutcome(

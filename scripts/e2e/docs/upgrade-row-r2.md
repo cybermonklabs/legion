@@ -39,6 +39,7 @@ R2's "still reaches it, once" governs a Send known not taken; S3 is known neithe
 
 B3 stages that upgrade by fact, not by a wait: the restart comes once the proxy holds S1's write-receipt post, so the plugin has saved S1's write and its receipt has not reached Dispatch.
 After the restart the plugin restores S1's record, written, beside a bridge that takes receipts, which posts its receipt with no take of that bridge's, as the plugin's own sync made the row durable (`take_confirmed`, `packages/claude-envoy/src/user-turn-state.ts`); that bridge never took S1, as the old one did.
+A bridge of this checkout's that does not come back live after the restart's `--resume` stops B3 short, and the case reads `UNSTAGED` as a stopped case does ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)); that is a defect of the upgrade, not a fault of the rig, so it is reported, not run again.
 B3's control, a patch kept with the matrix's legacy rig controls outside this repository, saves no `take_confirmed` beside a written record, so the receipt waits for a take that never comes and never posts.
 
 ## The fault and the restart

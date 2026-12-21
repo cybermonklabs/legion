@@ -130,6 +130,11 @@ cleanup() {
   trap - EXIT
   set +e
   if [ "$status" != 0 ] && [ -z "$judged" ]; then
+    # fail records its own stop; a step that set -e ended left none, and its case stopped short all
+    # the same.
+    if [ -n "${cev:-}" ] && [ -d "$cev" ] && [ ! -e "$cev/aborted.json" ]; then
+      printf '%s\nexit %s at: %s' "$check" "$status" "$BASH_COMMAND" | mark_abort "$cev"
+    fi
     if [ -n "${cev:-}" ] && [ -z "$token" ]; then
       r2_collect >/dev/null 2>&1
     elif [ -n "${cev:-}" ]; then
@@ -146,7 +151,7 @@ cleanup() {
   done
   if [ "$status" != 0 ] && [ -z "$judged" ] && [ -n "${dispatch_url:-}" ] && [ -s "$evidence/provider.jsonl" ]; then
     printf '== the per-Send table so far\n'
-    helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" 2>&1 | tail -n 40
+    helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" 2>&1 | tail -n 40
   fi
   stop_pid "${monitor_pid:-}"
   stop_pid "${provider_pid:-}"
@@ -654,8 +659,8 @@ relaunched_at_boot() {
   anchor A0
   gen1=$(generation)
   stop_daemon "${name}_daemon_old"
-  claude_pid=$(jq -R -s -r --arg i "$issue" '[split("\n")[] | fromjson? | select(.kind == "start" and .issue == $i and .session != null)] | last | .pid // empty' "$evidence/processes.jsonl")
-  note "the old daemon is down; the pane's Claude Code ${claude_pid:-?} runs on: $( [ -n "$claude_pid" ] && kill -0 "$claude_pid" 2>/dev/null && echo alive || echo NOT FOUND)"
+  claude_pid=$(pane_claude | jq -r '.pid // empty')
+  note "the old daemon is down; the pane's Claude Code runs on: ${claude_pid:-NOT FOUND}"
   s1=$(token_of "$name" S1)
   delay "$s1" 45000
   send_now "$(spec S1 "$s1" "Upgrade row case $name, Send S1, sent while no daemon runs so its turn is in flight when the head daemon boots: reply with $s1." "$session")" S1
@@ -1447,12 +1452,12 @@ for name in "${wanted[@]}"; do
   begin "case-$name"
   "run_case_$name"
   cev=''
-  helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || true
+  helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || true
 done
 
 begin table
 status=0 judged=1
-helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || status=$?
+helper read --evidence "$evidence" --dispatch "$dispatch_url" --user "$person" >"$evidence/table.txt" 2>&1 || status=$?
 cat "$evidence/table.txt"
 printf 'upgrade row: %s\n' "$(jq -r '[(.rows[] | "\(.case)/\(.label) \(.verdict)"), (.cases[] | "\(.case)/\(if .case == "O" then "refusal" elif (.case == "T" or .case == "B0" or .case == "B1" or .case == "B2" or .case == "B3") then "restart" else "session" end) \(.verdict)")] | join(", ")' "$evidence/table.json")"
 exit "$status"

@@ -126,6 +126,9 @@ Each case's daemons get a wrapper of the case's own as `LEGION_BUN_PATH`, which 
 The wrapper execs the real `bun` with the server's stderr still a pipe Claude Code reads, and `tee -p` copies that stream into the case's evidence, the lines written after Claude Code has exited among them.
 A `/proc` monitor (`monitor`) records each process of the run: each `legion` with its subcommand, Claude Code with its session, and the plugin with the manifest of the directory it runs from.
 It records the plugin once the wrapper has exec'd `bun`, so the record names `bun`, and it records nothing of the wrapper's `tee`.
+A process caught between its fork and its exec reads as its parent, binary and argv, and one caught mid-exec has an empty environment and an empty argv until the exec sets each up, so the monitor holds either unrecorded, before it looks for the run's mark in the environment, until it reads as what it runs (`firstSight`, [`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)).
+Once it has held the process 5 s without a break, the monitor judges it as it then reads: one whose environment still reads empty or cannot be read, such as a zombie or a kernel thread, holds no mark and is passed over, and a bridge the daemon's `worker-shim` starts is recorded as `claude-bridge` once it has exec'd, and as the shim only where it has not exec'd by then.
+The 5 s count from the hold, not from the monitor's first sight of the process, as case P's plugin wrapper runs unrecorded for up to 10 s before it execs `bun`, and a pass that meets that exec holds it.
 
 ## Inputs
 
@@ -160,6 +163,7 @@ Three cases with their builds ran in about 12 minutes in such a Job, and one cas
 `UPGRADE_ROW_EVIDENCE` holds `table.md`, `table.json` and `table.txt`; `provider.jsonl`, every model request with its newest user text and each block of it that carries a token; `processes.jsonl`; `build-sha256.txt` and `legacy-sha256.txt`; `logs/`, each daemon's log among them; and per case `case-<name>/`: `case.json`, `sends/`, `watch/`, `claim-*.json` at each generation, `claims.json`, `transcript.jsonl`, `dispatch-thread.json`, `bridge-journal/`, `plugin-data/`, `pane-*.log`, `plugin-stderr-gen<generation>-<pid>.log`, `legion.yaml.txt`, `settled.txt` (each quiet the case reached), for a case that stopped short `aborted.json`, for F and O `staging.json`, and for P `plugin-starts.jsonl` and `pod-plugin-data/`.
 Each `plugin-stderr-gen<generation>-<pid>.log` is the stderr of one claude-envoy server, its `envoy-channel:` lines, named by the pane's `LEGION_GENERATION` and the server's pid as `processes.jsonl` records it.
 
-Exit status: 0 when every gate passes, 1 when one fails or a step fails (`FAIL <step>: …`).
-A case that stopped short reads `UNSTAGED`, and so does each of its Sends that no quiet settled before the stop, never `LOST` or `PASS` ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)); a Send a quiet settled keeps its own verdict.
-The pane's Claude Code that a case kills is the live one its bridge started, never a child that named the same session ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)).
+Exit status: 0 when every gate passes, 1 when one fails or a step fails (`FAIL <step>: …`), and the command's own status where a command ended the run under `set -e`.
+A case that stopped short reads `UNSTAGED`, whether a step failed (`FAIL <step>: …`) or a command ended the run under `set -e`, and so does each of its Sends that no quiet settled before the stop, never `LOST` or `PASS` ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)); a Send a quiet settled keeps its own verdict.
+In F, M and N the pane's Claude Code that the case kills is the live one whose parent is the pane's `legion claude-bridge` in the monitor's record, never a process below it that named the same session ([`lib/upgrade-row-case.md`](./lib/upgrade-row-case.md)).
+T kills the process tmux names as its pane's (`#{pane_pid}`), which is Claude Code itself, and each B case kills the `claude-bridge` it started, with every process below it ([`upgrade-row-r2.md`](./upgrade-row-r2.md)).

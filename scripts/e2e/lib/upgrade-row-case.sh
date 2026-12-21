@@ -4,8 +4,9 @@
 
 # pane_claude_of PROCESSES ISSUE prints the start record, from the monitor's PROCESSES, of ISSUE's
 # pane's Claude Code, or null: the newest Claude Code of ISSUE whose argv names its session, whose
-# parent is no Claude Code, and whose pid is still the process the record started. Claude Code starts
-# children of its own that name the same session and can exit before the record is read.
+# parent is a `legion claude-bridge` of the record, and whose pid is still the process the record
+# started. A daemon's pane runs that bridge and the bridge runs Claude Code, which starts children of
+# its own that name the same session, some of them still running when the record is read.
 pane_claude_of() {
   local claude
   while IFS= read -r claude; do
@@ -18,7 +19,8 @@ pane_claude_of() {
     | [range(0; $r | length)
         | select($r[.].program == "claude" and $r[.].issue == $i and $r[.].session != null)
         | . as $at
-        | select(([$r[:$at][] | select(.pid == $r[$at].ppid)] | last | .program) != "claude")
+        | select(([$r[:$at][] | select(.pid == $r[$at].ppid)] | last) as $parent
+            | $parent.program == "legion" and ($parent.subcommand // "" | startswith("claude-bridge")))
         | $r[$at]]
     | reverse[]' "$1")
   echo null
