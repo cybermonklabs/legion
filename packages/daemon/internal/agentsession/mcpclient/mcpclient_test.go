@@ -543,21 +543,48 @@ func TestStdioCredentialHelper(t *testing.T) {
 	if err := os.WriteFile(command, server, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	const fixtureText = "executor-owned credential fixture"
+	credentialPath := filepath.Join(open, "credential")
+	if err := os.WriteFile(credentialPath, []byte(fixtureText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := json.Marshal(map[string]string{"path": credentialPath})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, record string
 		cred         *syscall.Credential
 		uid          int
 	}{
-		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: 65534, Gid: 65534}, 65534},
 		{"control: no tool user", "control.jsonl", nil, 0},
+		{"the tool user", "tool.jsonl", &syscall.Credential{Uid: 65534, Gid: 65534}, 65534},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(open, tc.record)
 			s := stdioSpec(t, "srv", nil, record)
 			s.Command = command
+			s.Args = append(s.Args, "--tools", "cat")
 			k := ConnKey{Server: s.Name, Workspace: open}
-			if got := newManager(t, Options{ToolCred: tc.cred}).List(testwait.Context(t), k, s); got.Status != StatusOK {
+			m := newManager(t, Options{ToolCred: tc.cred})
+			if got := m.List(testwait.Context(t), k, s); got.Status != StatusOK {
 				t.Fatalf("List = %+v; want ok", got.ServerStatus)
+			}
+			out, err := m.Call(testwait.Context(t), k, s, "cat", args, Meta{Session: rootID, Root: rootID})
+			if out.Result == nil || len(out.Result.Content) != 1 {
+				t.Fatalf("cat did not return the credential read outcome: %+v, %v", out, err)
+			}
+			content, ok := out.Result.Content[0].(*mcp.TextContent)
+			if !ok {
+				t.Fatalf("cat returned %T, want text", out.Result.Content[0])
+			}
+			if tc.cred == nil {
+				if err != nil || out.Status != StatusOK || content.Text != fixtureText {
+					t.Fatalf("without ToolCred, cat must read the credential fixture: %+v, %v", out, err)
+				}
+			} else if out.Status != StatusError || !out.Result.IsError ||
+				!strings.Contains(content.Text, "permission denied") || strings.Contains(content.Text, fixtureText) {
+				t.Fatalf("with ToolCred, cat must not read the credential fixture: %q (%s, %v)", content.Text, out.Status, err)
 			}
 			if started := linesOf(readRecord(t, record), testserver.KindStarted, ""); len(started) != 1 || started[0].UID != tc.uid {
 				t.Fatalf("started lines %+v; want one with uid %d", started, tc.uid)

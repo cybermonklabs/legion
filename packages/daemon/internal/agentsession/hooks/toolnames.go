@@ -2,8 +2,6 @@ package hooks
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 	"strings"
 )
 
@@ -39,11 +37,6 @@ var builtinTools = map[string]hookTool{
 	"task":        {name: "Agent", rename: map[string]string{"agent": "subagent_type", "task": "prompt"}, fields: []string{"description", "prompt", "subagent_type"}},
 	"notes":       {name: "legion_notes"},
 	"history":     {name: "legion_history"},
-}
-
-// BuiltinTools is the harness name of every built-in tool, sorted.
-func BuiltinTools() []string {
-	return slices.Sorted(maps.Keys(builtinTools))
 }
 
 // HookName is the tool_name hooks get for the harness tool named tool.

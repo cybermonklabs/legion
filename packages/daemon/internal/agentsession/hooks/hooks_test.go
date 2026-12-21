@@ -552,21 +552,12 @@ func TestInputShape(t *testing.T) {
 	}
 }
 
-// builtinToolSchemas is the input schema of each built-in tool of the harness's registry
-// (internal/agentsession/tools), by name: a test file that reads tools.NewRegistry sets it, and a
-// tree without that package leaves it nil.
-var builtinToolSchemas func() (map[string]json.RawMessage, error)
-
-// TestToolInputCoversSchemas holds every required argument of every built-in tool to a tool_input
-// field of the hooks' table, so a hook sees each such argument by Claude Code's name.
-func TestToolInputCoversSchemas(t *testing.T) {
-	t.Parallel()
-	if builtinToolSchemas == nil {
-		t.Skip("the built-in tool registry (internal/agentsession/tools) is not in this tree, so nothing sets builtinToolSchemas")
-	}
-	schemas, err := builtinToolSchemas()
-	if err != nil {
-		t.Fatal(err)
+func CheckToolInputCoversSchemas(t *testing.T, schemas map[string]json.RawMessage) {
+	t.Helper()
+	for name := range builtinTools {
+		if _, ok := schemas[name]; !ok {
+			t.Errorf("hook mapping for %q has no tool in the registry", name)
+		}
 	}
 	for name, schema := range schemas {
 		tool, ok := builtinTools[name]

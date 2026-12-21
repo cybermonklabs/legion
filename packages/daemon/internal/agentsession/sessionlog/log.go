@@ -89,6 +89,8 @@ type AppendOpts struct {
 	IfIdle        bool
 	IfBusy        bool
 	WakeWhenAllOf []string
+	// ParentTask is set only by the driver appending the immediate parent's task to a new child.
+	ParentTask bool
 }
 
 // SessionSpec is what a session is created with. Root is the session itself for a root session
@@ -103,10 +105,13 @@ type SessionSpec struct {
 	Detached    bool
 	Agent       string
 	AgentDigest string
-	Workspace   *event.WorkspaceRef
-	Depth       int
-	Tools       []string
-	Env         map[string]string
+	// A digest pins the bytes, not their trust: deployment children are pinned too.
+	ClientDefinition    bool
+	AgentDefinitionPath string
+	Workspace           *event.WorkspaceRef
+	Depth               int
+	Tools               []string
+	Env                 map[string]string
 }
 
 // Executor is an executor's record: where it serves, and the bearer token it accepts. Only the

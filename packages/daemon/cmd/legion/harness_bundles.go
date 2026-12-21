@@ -116,15 +116,23 @@ func (s harnessBundleSources) resolve(cfg harnessConfig, workspace string) (bund
 	}
 	var bundles []bundle.Bundle
 	if len(cfg.Extensions.Bundles) != 0 {
-		state := xdgstate.StateHome(os.Getenv)
-		if state == "" {
-			return bundle.Extensions{}, errors.New("set HOME or an absolute XDG_STATE_HOME for bundle data")
+		dataRoot, err := harnessBundleDataRoot()
+		if err != nil {
+			return bundle.Extensions{}, err
 		}
-		_, _, loaded, err := bundle.LoadConfig(cfg.Extensions, filepath.Join(state, "legion", "harness", "bundles"))
+		_, _, loaded, err := bundle.LoadConfig(cfg.Extensions, dataRoot)
 		if err != nil {
 			return bundle.Extensions{}, err
 		}
 		bundles = loaded
 	}
 	return bundle.Resolve(root, false, cfg.Extensions, bundles, workspace)
+}
+
+func harnessBundleDataRoot() (string, error) {
+	state := xdgstate.StateHome(os.Getenv)
+	if state == "" {
+		return "", errors.New("set HOME or an absolute XDG_STATE_HOME for bundle data")
+	}
+	return filepath.Join(state, "legion", "harness", "bundles"), nil
 }

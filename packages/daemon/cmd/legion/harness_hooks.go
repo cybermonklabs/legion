@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 )
 
 func init() {
@@ -114,12 +115,21 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 	if err != nil {
 		return fail("%v", err)
 	}
+	if err := configureHarnessInterceptor(cfg.Extensions.BashInterceptor); err != nil {
+		return fail("%v", err)
+	}
 	ext, err := f.sources.resolve(cfg, cwd)
 	if err != nil {
 		return fail("%v", err)
 	}
+	registry, err := tools.NewRegistry()
+	if err != nil {
+		return fail("%v", err)
+	}
+	names := registry.Allowed(nil)
+	slices.Sort(names)
 	session := uuid.New()
-	in := hooks.InputCtx{Session: session, Root: session, Agent: f.agent, Turn: 1, Tools: hooks.BuiltinTools(), Cwd: cwd, Source: f.source}
+	in := hooks.InputCtx{Session: session, Root: session, Agent: f.agent, Turn: 1, Tools: names, Cwd: cwd, Source: f.source}
 	subject := ""
 	switch ev {
 	case hooks.PreToolUse, hooks.PostToolUse:

@@ -155,12 +155,12 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 			}
 			return ex, nil
 		},
-		Agents: func(name string) ([]byte, error) {
+		Agents: func(name string) (agentdef.Definition, error) {
 			body, ok := r.agents[name]
 			if !ok {
-				return nil, fmt.Errorf("no agent %q", name)
+				return agentdef.Definition{}, fmt.Errorf("no agent %q", name)
 			}
-			return body, nil
+			return agentdef.Parse(body)
 		},
 		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{
 			"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent"},

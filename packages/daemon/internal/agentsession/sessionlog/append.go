@@ -372,12 +372,21 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 		return 0, false, forbidden(h.sid, actor, relation, action)
 	}
 	var b struct {
-		DeliveryID string              `json:"delivery_id"`
-		Wake       bool                `json:"wake"`
-		Workspace  *event.WorkspaceRef `json:"workspace"`
+		DeliveryID     string              `json:"delivery_id"`
+		Wake           bool                `json:"wake"`
+		Workspace      *event.WorkspaceRef `json:"workspace"`
+		Source         event.Source        `json:"source"`
+		InheritedHooks json.RawMessage     `json:"inherited_hooks"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	if len(b.InheritedHooks) != 0 {
+		if !opts.ParentTask || ev.Kind != event.KindInput || ev.Author != event.AuthorDriver ||
+			b.Source != event.SourceParent || actor.Via != "" || len(h.ancestors) == 0 ||
+			actor != event.SessionActor(h.ancestors[len(h.ancestors)-1]) {
+			return 0, false, fmt.Errorf("%w: inherited_hooks requires the driver's immediate parent task", ErrWriter)
+		}
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
 		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
@@ -396,6 +405,9 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 			return 0, false, fmt.Errorf("delivery id %q of session %s is held by another actor: %w", b.DeliveryID, h.sid, ErrDeliveryTaken)
 		}
 		return first, true, nil
+	}
+	if len(b.InheritedHooks) != 0 && h.seq != 0 {
+		return 0, false, fmt.Errorf("%w: inherited_hooks must be in the child's first event", ErrWriter)
 	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded

@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -66,4 +67,12 @@ go_test(
         "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_control_test(
+    name = "control_stdio_toolcred_ignored",
+    driver = "controls.sh",
+    library = ":mcpclient",
+    patch = "controls/stdio-toolcred-ignored.patch",
 )

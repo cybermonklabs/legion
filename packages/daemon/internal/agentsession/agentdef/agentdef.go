@@ -49,6 +49,8 @@ type Definition struct {
 	MCPServers map[string]any
 	// A nil list selects all of the deployment's bundles; an empty list selects none.
 	Bundles []string
+	// Raw is the exact definition body to record when a child pins it by digest.
+	Raw []byte `json:"-"`
 }
 
 // DefaultCompaction is the order of compaction methods a definition that names none takes.
@@ -173,6 +175,7 @@ func Parse(data []byte) (Definition, error) {
 		Hooks:       fm.Hooks,
 		MCPServers:  fm.MCPServers,
 		Bundles:     fm.Bundles,
+		Raw:         data,
 	}
 	if fm.Tools != nil {
 		tools := make([]string, len(*fm.Tools))

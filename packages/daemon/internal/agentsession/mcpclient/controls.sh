@@ -35,6 +35,7 @@ declare -A runs=(
 	[request-body-capped]='^TestToolsCall$'
 	[reader-reads-tokens]='^TestOAuth$'
 	[refresh-without-lock]='^TestOAuthConcurrentRefresh$'
+	[stdio-toolcred-ignored]='^TestStdioCredential$'
 	[timeout-may-have-run]='^TestCallOutcomes$'
 )
 declare -A messages=(
@@ -55,6 +56,7 @@ declare -A messages=(
 	[request-body-capped]='toolsCall of a call longer than maxFrame'
 	[reader-reads-tokens]='want the read allowed only to the driver'
 	[refresh-without-lock]='at the same time'
+	[stdio-toolcred-ignored]='with ToolCred, cat must not read the credential fixture'
 	[timeout-may-have-run]='want timeout'
 )
 # The package whose tests a control runs, when it is not this one: the login command's test is in

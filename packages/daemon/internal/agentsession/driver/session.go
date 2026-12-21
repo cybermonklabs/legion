@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -37,15 +39,21 @@ type session struct {
 	// to (nil for none); base is the tools its authority allows; allowed is those it may call now:
 	// the tools its window's head offers, and only the driver-placed ones while it has no
 	// workspace.
-	def       agentdef.Definition
-	routes    []modelcall.Route
-	reqHead   reqctx.Head
-	setupErr  error
-	bound     []string
-	base      []string
-	allowed   []string
-	depth     int
-	workspace *event.WorkspaceRef
+	def              agentdef.Definition
+	routes           []modelcall.Route
+	reqHead          reqctx.Head
+	setupErr         error
+	bound            []string
+	base             []string
+	allowed          []string
+	depth            int
+	workspace        *event.WorkspaceRef
+	extensionHooks   []hooks.Spec
+	extensionServers []mcpclient.ServerSpec
+	inheritedHooks   []hooks.Spec
+	extensionErr     error
+	bundleSkills     []agentdef.Skill
+	bundleAgents     []agentdef.Definition
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -210,6 +218,9 @@ func (s *session) resume() error {
 	}
 	s.head = loaded.Head
 	s.workspace = loaded.Head.Spec.Workspace
+	if err := s.loadInheritedHooks(loaded); err != nil {
+		return err
+	}
 	s.setup()
 	var floor int64
 	var baseFacts facts
@@ -288,17 +299,19 @@ func (s *session) setup() {
 	if spec.Parent == nil && s.depth == 0 {
 		s.depth = s.d.cfg.Depth
 	}
-	def, err := s.definition(spec.Agent, spec.AgentDigest)
+	def, err := s.definition()
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
 		s.base = s.d.tools.Allowed([]string{}, s.bound)
 		return
 	}
+	def.Raw = nil
 	s.def = def
+	s.extensionErr = s.resolveExtensions()
 	s.base = s.d.tools.Allowed(def.Tools, s.bound)
 	s.reqHead = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules}
-	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err != nil {
+	if s.reqHead.Skills, err = agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		return
 	}
@@ -311,20 +324,24 @@ func (s *session) setup() {
 	}
 }
 
-// definition is the agent definition the log stores under digest, or, with no digest, the one
-// the driver's definitions hold under name.
-func (s *session) definition(name, digest string) (agentdef.Definition, error) {
-	var body []byte
-	var err error
-	if digest != "" {
-		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
-	} else {
-		body, err = s.d.cfg.Agents(name)
+// definition reads either the deployment file or the bytes the session pinned when it opened.
+func (s *session) definition() (agentdef.Definition, error) {
+	spec := s.head.Spec
+	if spec.AgentDigest == "" {
+		for _, b := range s.d.cfg.Bundles {
+			if def, ok := bundledAgent(b.Agents, spec.Agent); ok {
+				return def, nil
+			}
+		}
+		return s.d.cfg.Agents(spec.Agent)
 	}
+	_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	return agentdef.Parse(body)
+	def, err := agentdef.Parse(body)
+	def.Path = spec.AgentDefinitionPath
+	return def, err
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -357,13 +374,17 @@ func (s *session) placeable(names []string) []string {
 // A definition that cannot be read now leaves the head read on acquire.
 func (s *session) newWindowHead() event.WindowHead {
 	head, base := s.reqHead, s.base
-	if def, err := s.definition(s.head.Spec.Agent, s.head.Spec.AgentDigest); err == nil {
-		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills); err == nil {
+	if def, err := s.definition(); err == nil {
+		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err == nil {
 			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
 			base = s.d.tools.Allowed(def.Tools, s.bound)
 		}
 	}
-	return reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	result := reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
+		result = s.d.mcp.windowHead(s, result)
+	}
+	return result
 }
 
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
@@ -487,6 +508,11 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if ev.Seq <= s.fed {
 		return nil
 	}
+	if act && s.d.hooks.beforeFeed != nil {
+		if err := s.d.hooks.beforeFeed(s, ev); err != nil {
+			return err
+		}
+	}
 	s.fed = ev.Seq
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
@@ -507,6 +533,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("seq %d (%s): %w", ev.Seq, ev.Kind, err)
 			}
 			s.workspace = set.Workspace
+			s.extensionErr = s.resolveExtensions()
 			s.refreshAllowed()
 			s.window.Append(ev)
 		default:
@@ -568,6 +595,9 @@ func (s *session) flushLive(ctx context.Context) {
 
 // index keeps each call's plan, and the executor that started it.
 func (s *session) index(ev event.Event) {
+	if s.d.hooks.index != nil {
+		s.d.hooks.index(s, ev)
+	}
 	switch ev.Kind {
 	case event.KindToolPlanned:
 		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {

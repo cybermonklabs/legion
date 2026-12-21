@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
@@ -50,7 +51,8 @@ type driverFlags struct {
 	outputTokens       int
 	costLimit          float64
 	// models is harness.models of --config, which --models-file overrides.
-	models *agentdef.ModelTable
+	models     *agentdef.ModelTable
+	extensions bundle.Config
 }
 
 func (f *driverFlags) register(cmd *cobra.Command) {
@@ -75,6 +77,20 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	if err != nil {
 		return driver.Config{}, err
 	}
+	dataRoot := ""
+	if len(f.extensions.Bundles) != 0 {
+		dataRoot, err = harnessBundleDataRoot()
+		if err != nil {
+			return driver.Config{}, err
+		}
+	}
+	_, _, bundles, err := bundle.LoadConfig(f.extensions, dataRoot)
+	if err != nil {
+		return driver.Config{}, err
+	}
+	if err := configureHarnessInterceptor(f.extensions.BashInterceptor); err != nil {
+		return driver.Config{}, err
+	}
 	env := map[string]string{}
 	for _, kv := range f.toolEnv {
 		k, v, ok := strings.Cut(kv, "=")
@@ -91,6 +107,7 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	return driver.Config{
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(f.agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env,
+		Extensions: f.extensions, Bundles: bundles,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
 	}, nil
 }
@@ -99,12 +116,12 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 var agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // definitionsIn reads the definition named name as <dir>/<name>.md.
-func definitionsIn(dir string) func(string) ([]byte, error) {
-	return func(name string) ([]byte, error) {
+func definitionsIn(dir string) func(string) (agentdef.Definition, error) {
+	return func(name string) (agentdef.Definition, error) {
 		if !agentName.MatchString(name) {
-			return nil, fmt.Errorf("%q names no agent definition file", name)
+			return agentdef.Definition{}, fmt.Errorf("%q names no agent definition file", name)
 		}
-		return os.ReadFile(filepath.Join(dir, name+".md"))
+		return agentdef.Load(filepath.Join(dir, name+".md"))
 	}
 }
 
@@ -335,7 +352,7 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().Lookup("executor-id").Usage = "the ID this run's executor goes by, which its sessions' workspaces name; local-<workdir hash>, or local-<workdir hash>-<n> while another run holds it, when empty. A session runs tools only while some run holds its executor ID; a session made by a second run answers its calls as not run once that run has stopped"
 	df.register(cmd)
 	ef.register(cmd)
-	registerHarnessConfig(cmd, &df.models, &hf)
+	registerHarnessConfig(cmd, &df, &hf)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarness(ctx, hf, df, ef, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
@@ -435,7 +452,7 @@ func newHarnessDriverCommand(_, stderr io.Writer) *cobra.Command {
 	var df driverFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database, reached directly, not through a transaction pooler, since the driver LISTENs")
 	df.register(cmd)
-	registerHarnessConfig(cmd, &df.models, nil)
+	registerHarnessConfig(cmd, &df, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessDriver(ctx, dsnFile, df, logger); err != nil && ctx.Err() == nil {

@@ -62,8 +62,8 @@ type harnessCaller struct {
 }
 
 // registerHarnessConfig gives cmd --config. Before cmd runs, the file's values fill each of cmd's
-// flags the command line left unset; models, when not nil, takes the file's model table.
-func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
+// flags the command line left unset and supply the driver its model and extension sources.
+func registerHarnessConfig(cmd *cobra.Command, driver *driverFlags, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -74,8 +74,9 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 		if err != nil {
 			return err
 		}
-		if models != nil && cfg.Models != nil {
-			*models = cfg.Models
+		if driver != nil {
+			driver.models = cfg.Models
+			driver.extensions = cfg.Extensions
 		}
 		return applyHarnessConfig(cmd, cfg, gateway)
 	}

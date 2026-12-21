@@ -31,6 +31,7 @@ declare -A runs=(
 	[pretooluse-fails-open]='^(TestParseTable|TestRunMissingCommand)$'
 	[run-inherits-environment]='^TestRunEnvironment$'
 	[run-kills-leader-only]='^TestRunDeadline$'
+	[schema-mapping-drifts]='^TestToolInputCoversSchemas$'
 	[timeout-uncapped]='^TestTimeoutCap$'
 )
 declare -A messages=(
@@ -45,6 +46,7 @@ declare -A messages=(
 	[pretooluse-fails-open]='want status failed, verdict deny'
 	[run-inherits-environment]="the hook's environment is"
 	[run-kills-leader-only]="is still running after the hook's deadline"
+	[schema-mapping-drifts]='hook mapping for "stale_tool" has no tool in the registry'
 	[timeout-uncapped]='timeouts = '
 )
 
