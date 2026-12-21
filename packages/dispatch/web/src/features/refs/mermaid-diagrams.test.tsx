@@ -12,7 +12,7 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { userOnFakeClock } from "../../__tests__/user";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
@@ -1121,6 +1121,54 @@ describe("Mermaid diagrams", () => {
         view.container.querySelector("pre") === block,
         "cannot decide: the repaint drew the block anew"
       ).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  // A layout can run for seconds, and an abandoned one stops its worker (`stopAnAbandonedJob`):
+  // the result selected again draws the same diagram, so its worker goes on drawing it.
+  test("in an Inbox result selected again, a diagram still drawing keeps its worker, which draws it into the new block", async () => {
+    const sent: MermaidRequest[] = [];
+    FakeWorker.answer = (request) => {
+      sent.push(request);
+      return undefined;
+    };
+    class HeldWorker extends FakeWorker {
+      readonly heard: ((event: unknown) => void)[] = [];
+      override addEventListener(type: string, listener: (event: unknown) => void): void {
+        super.addEventListener(type, listener);
+        if (type === "message") this.heard.push(listener);
+      }
+    }
+    globalThis.Worker = HeldWorker as unknown as typeof Worker;
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Reselected");
+    const draw = (generation: string) => (
+      <InboxOpenGenerationContext value={generation}>
+        {inResult(<MarkdownBody markdown={diagram} taskComments={WHOLE_TEXT} />)}
+      </InboxOpenGenerationContext>
+    );
+    const view = render(draw("1"));
+    try {
+      await waitFor(() => expect(sent).toHaveLength(1));
+      const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+      const shown = body.querySelector("pre");
+      view.rerender(draw("2"));
+      await waitFor(() => {
+        expect(body).not.toHaveAttribute("data-markdown-pending");
+        expect(body.querySelector("pre") === shown).toBe(false);
+      });
+      await act(async () => {});
+      expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([false]);
+      expect(sent).toHaveLength(1);
+      const [worker] = FakeWorker.created as HeldWorker[];
+      act(() => {
+        for (const listener of worker?.heard ?? []) {
+          listener({ data: answerMermaidRequest(sent[0] as MermaidRequest) });
+        }
+      });
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      expect(figuresIn(view.container)[0]?.contains(body.querySelector("pre"))).toBe(true);
     } finally {
       view.unmount();
     }

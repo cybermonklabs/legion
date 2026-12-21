@@ -4,7 +4,7 @@ import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, waitFor } from "@testing-library/react";
 import { type Window as HappyDOMWindow, PropertySymbol } from "happy-dom";
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -13,6 +13,7 @@ import { inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { resetCodeHighlighting } from "./code-highlighting";
 import { drawnSources } from "./drawn-sources";
@@ -822,6 +823,74 @@ test("a reselection puts a decision card's footer of more than a batch's nodes i
   }
 });
 
+test("a reselection that a render of its own staging stops paints that render's words, from the step it was stopped in", async () => {
+  let armed = false;
+  let rewrite: ((words: string) => void) | undefined;
+  // A card that, mounted into a block the reselection builds, has the body's host draw new words:
+  // a render the staging's `flushSync` runs inside the reselection's own step.
+  function RewritingCard({ host }: { host: AskBlockHost }): ReactNode {
+    useLayoutEffect(() => {
+      if (!armed) return;
+      armed = false;
+      rewrite?.("Second words.");
+    }, []);
+    return <TextAskBlockCard host={host} />;
+  }
+  function Host({ generation }: { generation: string }): ReactNode {
+    const [words, setWords] = useState("First words.");
+    rewrite = setWords;
+    return (
+      <SelectedResult generation={generation}>
+        <TextAskCard.Provider value={RewritingCard}>
+          <MarkdownBody markdown={`${ASK_BLOCK}\n${words}`} taskComments={WHOLE_TEXT} />
+        </TextAskCard.Provider>
+      </SelectedResult>
+    );
+  }
+  const view = renderWithQueries(<Host generation="1" />);
+  let tasks: PageTasks | undefined;
+  let clock: { mockRestore: () => void } | undefined;
+  try {
+    const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => {
+      expect(body).not.toHaveAttribute("data-markdown-pending");
+      expect(body.textContent).toContain("First words.");
+    });
+    tasks = pageTasks(() => {});
+    // Each read of the clock passes a slice's budget, so the reselection builds its body a piece a
+    // task and stages its portals from one of those tasks, not from the commit that started it.
+    const realNow = performance.now.bind(performance);
+    let skew = 0;
+    clock = spyOn(performance, "now").mockImplementation(() => {
+      skew += 60;
+      return realNow() + skew;
+    });
+    armed = true;
+    view.rerender(<Host generation="2" />);
+    tasks.until(() => !armed && !body.hasAttribute("data-markdown-pending"));
+    clock.mockRestore();
+    clock = undefined;
+    tasks.restore();
+    tasks = undefined;
+    expect(body.textContent).toContain("Second words.");
+    expect(body.querySelector("[data-dispatch-ask-footer]")?.textContent).toContain("first");
+    const prefix = inboxOpenPrefix("2", "thread-1");
+    expect(
+      paintedHolders(body)
+        .filter(
+          (holder) =>
+            holder.closest("[data-dispatch-ask-header], [data-dispatch-ask-footer]") === null
+        )
+        .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
+        .map(described)
+    ).toEqual([]);
+  } finally {
+    clock?.mockRestore();
+    tasks?.restore();
+    view.unmount();
+  }
+});
+
 /** How many nodes `node` holds, itself included. */
 function size(node: Node): number {
   let count = 1;
@@ -964,15 +1033,6 @@ function nodesOf(root: Node, into = new Set<Node>()): Set<Node> {
   return into;
 }
 
-/** How many nodes of `node`'s subtree, `node` included, are not in `old`. */
-function newNodes(node: Node, old: ReadonlySet<Node>): number {
-  let count = old.has(node) ? 0 : 1;
-  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-    count += newNodes(child, old);
-  }
-  return count;
-}
-
 /** The words a list item shows of its own, without those of a list nested in it. */
 function itemWords(item: Element): string {
   return [...item.childNodes]
@@ -985,6 +1045,13 @@ function itemWords(item: Element): string {
     .trim();
 }
 
+/** Whether a reselection's swap opens `holder` and fills it in place (`swapInBlocks`): a
+ *  container of more than a batch's nodes whose children are all blocks, so it holds no words of
+ *  its own for the open to demand an entry of, and keeps the tag it was painted with. */
+function swapOpens(holder: Element): boolean {
+  return nodesOf(holder).size > ATTACH_BATCH && opensForAttach(holder);
+}
+
 /** A list item holding a nested list of more than a batch's nodes, and how many items the body
  *  shows in all. */
 const NESTED_LISTS = [
@@ -992,6 +1059,11 @@ const NESTED_LISTS = [
     kind: "a bulleted item holding a bulleted list",
     items: 301,
     markdown: `- Parent item\n${"  - x\n".repeat(300)}`,
+  },
+  {
+    kind: "a loose bulleted item holding a bulleted list",
+    items: 302,
+    markdown: `- First item\n\n- Parent item\n\n${"  - x\n".repeat(300)}`,
   },
   {
     kind: "an ordered list's item holding a bulleted list",
@@ -1006,7 +1078,7 @@ const NESTED_LISTS = [
 ] as const;
 
 for (const { items: count, kind, markdown } of NESTED_LISTS) {
-  test(`a reselection's swap of ${kind}, of more than a batch's nodes, interrupted or not, shows one list of each at every task end, each item once at its own number, and its new shell tagged from the first`, async () => {
+  test(`a reselection's swap of ${kind}, of more than a batch's nodes, interrupted or not, fills the item in place: one list of each at every task end, each item once at its own number, and no task attaching more than a batch`, async () => {
     const tree = displayTree(markdown);
     const draw = (generation: string, selected: boolean) => (
       <SelectedResult generation={generation} selected={selected}>
@@ -1024,15 +1096,15 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
       const body = view.container.querySelector(".dispatch-markdown") as HTMLElement;
       await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
       const parent = holderOf(body) as HTMLElement;
-      expect(parent.getAttribute("elementtiming")).toStartWith(inboxOpenPrefix("1", "thread-1"));
+      const tag = parent.getAttribute("elementtiming");
+      expect(tag).toStartWith(inboxOpenPrefix("1", "thread-1"));
+      expect(swapOpens(parent), "cannot decide: the swap would not open the item").toBe(true);
       const old = nodesOf(body);
       view.rerender(draw("2", false));
-      let prefix = inboxOpenPrefix("3", "thread-1");
       const added = recordMutations(body, { childList: true, subtree: true });
       const watch = watchPaint(body);
-      /** For each task of the swap, how many new nodes it put on the page, and how many it put
-       *  back on the page that stood there before. */
-      const batches: { readonly fresh: number; readonly moved: number }[] = [];
+      /** How many nodes each task of the swap put on the page. */
+      const batches: number[] = [];
       const faults: string[] = [];
       let ended = 0;
       let mixed = 0;
@@ -1044,12 +1116,10 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
           .flatMap((record) => [...record.addedNodes])
           .filter((node) => body.contains(node));
         // A shell put in and filled in the same task counts once, with what it holds.
-        const tops = nodes.filter(
-          (node) => !nodes.some((other) => other !== node && other.contains(node))
-        );
-        const fresh = tops.reduce((sum, node) => sum + newNodes(node, old), 0);
-        const moved = tops.reduce((sum, node) => sum + nodesOf(node).size, 0) - fresh;
-        if (fresh + moved > 0) batches.push({ fresh, moved });
+        const attached = nodes
+          .filter((node) => !nodes.some((other) => other !== node && other.contains(node)))
+          .reduce((sum, node) => sum + nodesOf(node).size, 0);
+        if (attached > 0) batches.push(attached);
         const lists = body.querySelectorAll("ul, ol").length;
         if (lists !== 2) faults.push(`task ${ended}: ${lists} lists`);
         const items = [...body.querySelectorAll("li")];
@@ -1066,17 +1136,10 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
             );
           }
         }
-        const holder = holderOf(body);
-        if (holder !== undefined && holder !== parent) {
-          if (!holder.getAttribute("elementtiming")?.startsWith(prefix)) {
-            faults.push(`task ${ended}: ${described(holder)} untagged`);
-          }
-          if (
-            items.some((item) => old.has(item)) &&
-            items.some((item) => item !== holder && !old.has(item))
-          ) {
-            mixed += 1;
-          }
+        if (holderOf(body) !== parent) faults.push(`task ${ended}: the item was replaced`);
+        const others = items.filter((item) => item !== parent);
+        if (others.some((item) => old.has(item)) && others.some((item) => !old.has(item))) {
+          mixed += 1;
         }
       };
       tasks = pageTasks(check);
@@ -1084,33 +1147,31 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
       check();
       tasks.until(() => mixed > 0);
       // A newer selection undoes the swap, which gives the old list back whole, and swaps again.
-      prefix = inboxOpenPrefix("4", "thread-1");
       view.rerender(draw("4", true));
       check();
       expect(
         [...body.querySelectorAll("li")].filter((item) => !old.has(item)).map(described)
       ).toEqual([]);
-      expect(parent.isConnected).toBe(true);
       tasks.until(() => !body.hasAttribute("data-markdown-pending"));
       tasks.restore();
       tasks = undefined;
       added.stop();
       watch.stop();
       expect(faults).toEqual([]);
-      expect(batches.filter(({ fresh }) => fresh > ATTACH_BATCH)).toEqual([]);
-      // Old nodes put back in a new shell go in with nothing new but that shell where they are
-      // more than a batch.
-      expect(batches.filter(({ fresh, moved }) => moved > ATTACH_BATCH && fresh > 1)).toEqual([]);
+      expect(batches.filter((attached) => attached > ATTACH_BATCH)).toEqual([]);
       expect(batches.length).toBeGreaterThan(1);
       expect(watch.retagged()).toEqual([]);
       const items = [...body.querySelectorAll("li")];
       expect([
         parent.isConnected,
+        parent.getAttribute("elementtiming") === tag,
         items.length,
         items.filter((item) => old.has(item)).length,
-      ]).toEqual([false, count, 0]);
+      ]).toEqual([true, true, count, 1]);
+      const prefix = inboxOpenPrefix("4", "thread-1");
       expect(
         paintedHolders(body)
+          .filter((holder) => !swapOpens(holder))
           .filter((holder) => !holder.getAttribute("elementtiming")?.startsWith(prefix))
           .map(described)
       ).toEqual([]);
@@ -1120,6 +1181,52 @@ for (const { items: count, kind, markdown } of NESTED_LISTS) {
     }
   });
 }
+
+test("an open of a result selected again, whose loose list item of more than a batch's nodes is filled in place, ends at the paint of its new holders with no missing observation", async () => {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  document.body.append(main);
+  const opens = timedInboxOpens(main);
+  const layout = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return main.contains(this) ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0);
+  });
+  const markdown = `- First item\n\n- Parent item\n\n${"  - x\n".repeat(300)}`;
+  const tree = displayTree(markdown);
+  const draw = (generation: string) => (
+    <SelectedResult generation={generation}>
+      <MarkdownBody markdown={markdown} taskComments={WHOLE_TEXT} tree={tree} />
+    </SelectedResult>
+  );
+  let unmount: (() => void) | undefined;
+  try {
+    opens.open(inboxOpenPrefix("1", "thread-1"));
+    const view = renderWithQueries(draw("1"), { container: main });
+    unmount = view.unmount;
+    const body = main.querySelector(".dispatch-markdown") as HTMLElement;
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    act(() => opens.paint(performance.now()));
+    await waitFor(() => expect(opens.marks()).toHaveLength(1));
+    const parent = [...body.querySelectorAll("li")].find((item) => swapOpens(item));
+    expect(parent !== undefined, "cannot decide: the swap would not open the item").toBe(true);
+    opens.open(inboxOpenPrefix("2", "thread-1"));
+    view.rerender(draw("2"));
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    expect(parent?.isConnected).toBe(true);
+    expect(opens.marks(), "a mark before the new holders are painted").toHaveLength(1);
+    act(() => opens.paint(performance.now()));
+    await waitFor(() => expect(opens.marks()).toHaveLength(2));
+    const [, second] = opens.marks();
+    expect(second).toMatchObject({ render_source: "element" });
+    expect(second).not.toHaveProperty("missed_paint");
+  } finally {
+    unmount?.();
+    opens.restore();
+    layout.mockRestore();
+    main.remove();
+  }
+});
 
 /** How far a table scrolls sideways: as far as its widest cell's words run past a column 100 px
  *  wide, at 8 px a character. */
