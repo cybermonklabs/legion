@@ -6,6 +6,7 @@ go_library(
         "concurrent_index_scan.go",
         "doc.go",
         "edits.go",
+        "giveway.go",
         "identity.go",
         "landed.go",
         "lock.go",
@@ -15,6 +16,7 @@ go_library(
         "scan.go",
         "scanl.go",
         "set.go",
+        "statements.go",
         "touched.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
@@ -47,6 +49,7 @@ go_test(
         "context_cut_test.go",
         "earlier_texts_test.go",
         "edits_test.go",
+        "giveway_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
@@ -60,10 +63,14 @@ go_test(
         "scan_test.go",
         "scanl_test.go",
         "set_test.go",
+        "statements_libpgquery_test.go",
+        "statements_test.go",
         "testmain_test.go",
         "touched_test.go",
     ],
+    # statements.go: TestStatementKindsNamesEveryStatementType parses it.
     data = glob(["testdata/**"]) + [
+        "statements.go",  # keep
         ":pgmigrate_test_trapchild",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
@@ -82,6 +89,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
