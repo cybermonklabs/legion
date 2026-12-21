@@ -7314,6 +7314,12 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	if !firstPhaseStart(payload, roleRun) {
 		return nil
 	}
+	if len(r.gatedSteps) == 0 {
+		if issue.WorkStart == nil {
+			return wait.Errorf("the first phase of %s waits for its architect's design report", issue.Key)
+		}
+		return nil
+	}
 	snapshot, err := r.readGateSnapshot(ctx, issue, true)
 	if err != nil {
 		return err

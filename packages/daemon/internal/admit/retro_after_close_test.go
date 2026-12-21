@@ -40,6 +40,7 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 // engine's): the start of the issue's run, and of the run of each issue above it.
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
+	completeDesignBeforePass(t, pool, admission, key)
 	stored := issue(t, pool, key)
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)

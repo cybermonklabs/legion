@@ -104,6 +104,8 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 	})
 
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	completeDesignBeforePass(t, pool, admission, closedChild)
+	completeDesignBeforePass(t, pool, admission, openChild)
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {

@@ -1,9 +1,11 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,14 +52,16 @@ func branchRowsOf(queued []heldRow) []int {
 	return at
 }
 
-// A child's first phase start, which admission's promotion makes when the waiting line gives the
-// child its slot (Engine.StartFirstPhase), starts the child's own architect beside its planner. The
-// outbox holds, on the child and in this order, the row that creates the child's branch, the
-// start of the child's architect, and the planner's start, so the outbox, which runs an issue's
-// starts oldest first, starts the architect before the worker it owns, and both after the branch
-// exists. The architect's start is the plain one (childArchitectStart): no phase, no task, no
-// entry and no slot mark, so it waits for no slot. A root's first phase start starts no architect:
-// admission started the root's with its tree.
+func prepareChildDesign(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
+	t.Helper()
+	issue := issueOf(t, pool, engine, key)
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.PrepareChildDesign(ctx, tx, issue)
+	})
+}
+
+// A new child's architect can design before the worker is given a slot. Its branch
+// has to be queued before either agent, and the planner must wait for that architect's report.
 func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) {
 	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
@@ -65,7 +69,15 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 		seedHeldTree(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3)})
 		seedAdmittedChild(t, pool, "LEGION-209")
 
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		prepareChildDesign(t, pool, engine, "LEGION-209")
+		if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
+			t.Fatalf("the child = %s while its architect designs, want admitted", got)
+		}
+		assertOutboxKinds(t, pool, []string{"issue_branch", "supervise"})
+
+		giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
+		admissionPass(t, pool, engine)
 		if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 			t.Fatalf("the child = %s after the line reached it, want planning", got)
 		}
@@ -84,12 +96,17 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 			t.Fatalf("the branch row is row %d, the architect's start row %d and the planner's start row %d of %#v; "+
 				"want the branch row, then the architect's start, then the planner's", branch[0], architect[0], planner[0], queued)
 		}
-		want := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 4}
-		if got := queued[architect[0]].payload; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the child's architect start = %#v; want the plain start %#v, with no phase, task, entry or slot mark", got, want)
+		start := queued[architect[0]].payload.(record.SuperviseRequest)
+		if start.Task == "" {
+			t.Fatalf("the child's architect start = %#v; want a design task", start)
 		}
-		if got := queued[planner[0]].payload.(record.SuperviseRequest); got.Phase != phase.Planning || got.Task == "" || !got.NeedsSlot {
-			t.Fatalf("the planner's start = %#v; want the planning task, waiting for the child's slot", got)
+		want := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 4, Task: start.Task}
+		if !reflect.DeepEqual(start, want) {
+			t.Fatalf("the child's architect start = %#v; want %#v with no phase, entry or slot mark", start, want)
+		}
+		if got := queued[planner[0]].payload.(record.SuperviseRequest); got.Tree != "LEGION-208" ||
+			got.Generation != 4 || got.Phase != phase.Planning || got.Task == "" || !got.NeedsSlot {
+			t.Fatalf("the planner's start = %#v; want the child's generation 4 planning task, waiting for its slot", got)
 		}
 	})
 
@@ -98,15 +115,17 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 		seedGatedTree(t, pool)
 		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})
 
-		admissionPass(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		giveDesign(t, applyFactsRaw(t, pool, engine), gatedRoot, 1)
+		admissionPass(t, pool, engine)
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-			t.Fatalf("the root = %s once its gate is open, want planning", got)
+			t.Fatalf("the root = %s once its owner completes the design and its gate is open, want planning", got)
 		}
 		queued := queuedRows(t, pool)
 		if got := startsOf(queued, claim.RoleArchitect); len(got) != 0 {
 			t.Fatalf("the root's first phase start queued architect starts at %v of %#v; want none", got, queued)
 		}
-		if branch, planner := branchRowsOf(queued), startsOf(queued, claim.RolePlanner); len(branch) != 1 || len(planner) != 1 || branch[0] > planner[0] {
+		if branch, planner := branchRowsOf(queued), startsOf(queued, claim.RolePlanner); len(branch) != 1 || len(planner) != 1 || branch[0] >= planner[0] {
 			t.Fatalf("the outbox holds branch rows at %v and planner starts at %v of %#v; want the root's branch row, then its planner's start",
 				branch, planner, queued)
 		}

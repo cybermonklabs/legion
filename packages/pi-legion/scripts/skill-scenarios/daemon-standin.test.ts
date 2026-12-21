@@ -684,6 +684,28 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
   );
 });
 
+test("an architect can hand off the design report in a scenario without a worker phase", async () => {
+  await withStandin(
+    freshDir(),
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted"],
+    async (standin) => {
+      const claim = await register(standin);
+      const body = {
+        grantId: await grant(standin, claim),
+        summary: "Design is complete.",
+        verdict: "",
+        report: '{"note":"Use the issue plan."}',
+        designComplete: true,
+      };
+      const route = "/legion/v1/handoff/complete";
+      const response = await post(standin, route, body);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({});
+      expect(lineOf(standin, route)).toMatchObject({ status: 200, body });
+    }
+  );
+});
+
 // Catches: a record route that answers the claim's issue in another phase than the one its role
 // works, or moves it, so a worker's `read_record` reads its phase as another while it is open, and
 // `claims/owed`, which the phase reminder asks and the stand-in answers from that phase, says its

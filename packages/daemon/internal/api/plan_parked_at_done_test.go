@@ -68,6 +68,7 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		if release := a.release(key); release.Code != http.StatusOK {
 			t.Fatalf("release of %s = %d %s, want released", key, release.Code, release.Body)
 		}
+		reportChildDesignComplete(t, a.harness, adoptionTree, key)
 		runs(t, a)
 	})
 
@@ -79,6 +80,7 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 			t.Fatalf("rerun_child of %s = %d %s, want it run again", key, rerun.Code, rerun.Body)
 		}
 		settleOwedPasses(t, a.store.Pool(), a.rankHandlers...)
+		reportChildDesignComplete(t, a.harness, adoptionTree, key)
 		runs(t, a)
 	})
 

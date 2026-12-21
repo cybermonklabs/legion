@@ -58,6 +58,7 @@ func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, g
 // mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
 func mnwSnapshot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	seedLegacyWorkStart(t, pool, key)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := record.NewStore().PutMergeSnapshot(context.Background(), tx, key, mnwMerged); err != nil {
 			t.Fatalf("record the merge of %s: %v", key, err)
@@ -323,7 +324,9 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	}
 	parent := deref(got.Parent)
 	got.Parent = nil
-	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
+	workStart := got.WorkStart
+	got.WorkStart = nil
+	return fmt.Sprintf("%+v under %q %v; work start: %+v", withoutMovement(*got), parent, claims, workStart)
 }
 
 // mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"

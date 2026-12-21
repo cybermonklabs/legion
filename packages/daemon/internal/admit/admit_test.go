@@ -811,6 +811,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 			t.Fatalf("seed the child's merger: %v", err)
 		}
 	})
+	seedLegacyWorkStart(t, pool, key)
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
@@ -917,6 +918,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 					}
 				}
 			})
+			seedLegacyWorkStart(t, pool, child)
 			// The child closed with no merge in its record: a person confirmed that its work never
 			// merged (D17), so its todo re-enters it, or admits it as an orphan, as today.
 			confirmNeverMerged(t, pool, child)

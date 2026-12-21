@@ -2056,8 +2056,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // in the workflow by its status — and its tree must run: its root recorded among the pass's
 // issues, not lingering, and live, since the line is work the daemon is about to start and a
 // tree that has left runs nothing. A root that handed work to a person starts nothing of its tree
-// while it waits: its members start with its resume (admit's promotion of the answered root). The
-// tree's design gate must stand open.
+// while it waits.
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
 // promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
@@ -2096,6 +2095,9 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
 	}
+	if issue.WorkStart == nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false
+	}
 	root, recorded := line.ByKey[issue.Tree]
 	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
 		return false
@@ -2103,7 +2105,9 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	gate := line.Facts.Gates[issue.Tree]
+	requiresOpenTreeGate := len(gate.Steps) != 0 || !root.WorkStart.ReportedByArchitect()
+	if root.AwaitingPerson() || requiresOpenTreeGate && !gate.Open() {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {

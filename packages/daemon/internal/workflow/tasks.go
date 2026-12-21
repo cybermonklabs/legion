@@ -136,6 +136,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		written = *now
 		return nil
 	}
+	var report string
 	for _, id := range ready {
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
@@ -199,10 +200,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head. Its reason names the change and the defects carried for this task.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
+		if report == "" && trigger == TriggerGateOpened && issue.WorkStart != nil && issue.WorkStart.Generation == issue.Generation && issue.WorkStart.Report != "" {
+			report = fmt.Sprintf("Design completion by %s (session %s): %s\n\n%s",
+				issue.WorkStart.Claim, issue.WorkStart.Session, issue.WorkStart.Summary, issue.WorkStart.Report)
+		}
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReport: report, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

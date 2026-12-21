@@ -1,0 +1,5 @@
+kind: Added
+body: 'Architects report the completed design with `handoff_complete` and `design_complete: true`. Include the summary and design report in that call.'
+time: 2026-12-21T11:04:41.550721399Z
+custom:
+    Issue: pr11595

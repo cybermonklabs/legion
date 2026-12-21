@@ -178,9 +178,9 @@ func (r *versionNewsLive) a2() {
 }
 
 // Step A1. One approval request names both documents of a tree, the architect registers the
-// Verification document as criteria and then the spec, and one approval of both opens both rows,
-// which releases the root into planning; a new version of the Verification document then closes
-// the criteria row, the spec row standing approved.
+// Verification document as criteria and then the spec, and reports its completed design. One
+// approval opens both rows and releases planning; a new version of the Verification document
+// then closes the criteria row while the spec row stays approved.
 func (r *versionNewsLive) a1() {
 	tree := r.trees["a1"]
 	key := tree.root().key
@@ -200,6 +200,7 @@ func (r *versionNewsLive) a1() {
 		return len(views) == 2 && views[record.DesignStepCriteria].Status == api.GatedStepWaiting && views[record.DesignStepSpec].Status == api.GatedStepWaiting
 	})
 	r.held("register_gate took criteria and then spec under root-issues, and both rows wait on the person")
+	r.reportDesign(architect)
 	r.approve(tree.spec, 1)
 	views := r.awaitSteps(tree, "both rows of "+key+" approved", func(views map[record.DesignStep]api.GatedStepView) bool {
 		return views[record.DesignStepCriteria].Status == api.GatedStepApproved && views[record.DesignStepSpec].Status == api.GatedStepApproved

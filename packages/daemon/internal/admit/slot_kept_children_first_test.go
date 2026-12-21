@@ -196,6 +196,13 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	// decision that does not rank the child would start the root ranked behind it first.
 	seedFixtureRank(t, pool, admission)
 
+	admittedChild := issue(t, pool, child)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := admission.engine.PrepareChildDesign(t.Context(), tx, admittedChild); err != nil {
+			t.Fatalf("prepare %s's architect and its branch: %v", child, err)
+		}
+	})
+	completeDesignBeforePass(t, pool, admission, child)
 	spPass(t, pool, admission)
 	stopped := issue(t, pool, parent)
 	if stopped.Phase != phase.AwaitingChildren || stopped.ChildrenWait == nil || stopped.ChildrenWait.Start != phase.Accepting ||

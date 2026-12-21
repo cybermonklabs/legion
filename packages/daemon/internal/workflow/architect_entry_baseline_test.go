@@ -45,8 +45,13 @@ func TestARootArchitectsEntryTakesNoBaselineForTheRootsHolder(t *testing.T) {
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	apply("approve-4", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
 	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("%s = %s on approval alone, want admitted until its owner completes the design", gatedRoot, got)
+	}
+	giveDesign(t, apply, gatedRoot, 1)
+	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-		t.Fatalf("%s = %s after the opening's pass, want planning: its first working phase", gatedRoot, got)
+		t.Fatalf("%s = %s after its design completion and the admission pass, want planning", gatedRoot, got)
 	}
 
 	want := map[string]map[record.DesignStep]int{

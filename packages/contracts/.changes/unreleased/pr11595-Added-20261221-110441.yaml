@@ -1,0 +1,5 @@
+kind: Added
+body: 'The handoff completion request accepts `designComplete: true` with the issue architect’s summary and design report (daemon API entry `20261221082901`).'
+time: 2026-12-21T11:04:41.434027775Z
+custom:
+    Issue: pr11595

@@ -217,9 +217,11 @@ function goldenDaemon(
   status = 200
 ) {
   const posted: Array<readonly [string, unknown]> = [];
+  const methods: string[] = [];
   const calls = new Map<string, number>();
   const stub = (async (input, init) => {
     const route = new URL(input.toString()).pathname;
+    methods.push(init?.method ?? "GET");
     posted.push([route, init?.body == null ? undefined : JSON.parse(init.body.toString())]);
     const call = calls.get(route) ?? 0;
     calls.set(route, call + 1);
@@ -236,7 +238,7 @@ function goldenDaemon(
     pluginContract: PLUGIN_CONTRACT,
     fetch: stub,
   });
-  return { posted, daemon: () => client };
+  return { posted, methods, daemon: () => client };
 }
 
 /** Every session kind the tool answers for: a root architect, a sub-architect, each phase worker,
@@ -366,6 +368,7 @@ const OMP_LEGION_TOOL_SCHEMA = {
     return_to: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
     report: { type: "string" },
+    design_complete: { type: "boolean" },
     event: { type: "string", enum: ["approve", "request_changes", "comment"] },
     body: { type: "string" },
     comments: {
@@ -537,14 +540,10 @@ test("pull_request takes assign_review's number and submit_review's object, each
   expect(calls.filter(([name]) => name === "reviewAssign" || name === "reviewSubmit")).toEqual([]);
 });
 
-// A root architect completes nothing but the retro it does as the owner of a task that merges with
-// no implementation step, whose report carries plan_rating and plan_reason (pi-shared's
-// executePhaseOp lets that report through to the daemon); a completion with neither, or with one
-// of the two, is refused before its arguments are read.
-test("a root architect's handoff_complete with no plan rating is refused as unavailable before its arguments are read", async () => {
+test("an architect's handoff_complete without design completion or a plan rating is refused", async () => {
   const root = toolFor(claimSession("architect"));
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+    "an architect's handoff_complete requires design_complete: true with summary and report, or plan_rating and plan_reason for a retro";
   for (const parameters of [
     {},
     { summary: "" },
@@ -566,7 +565,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
     content: [
       {
         type: "text",
-        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`,
+        text: `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks; ${refusal}`,
       },
     ],
   });
@@ -608,6 +607,45 @@ test("a root architect's retro report with plan_rating and plan_reason is posted
     commit: "c".repeat(40),
     planRating: 4,
     planReason: "The plan fit the work.",
+  });
+});
+
+test.each(["LEGION-208", "LEGION-209"])("design handoff from %s uses one POST", async (issue) => {
+  const { posted, methods, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/handoff/complete": "handoff-complete.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect", issue),
+  });
+  const summary = "Design is complete.";
+  const report = '{"note":"Use the issue plan."}';
+  const result = await tool.execute(
+    "",
+    { op: "handoff_complete", design_complete: true, summary, report },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(result.isError).toBeUndefined();
+  expect(methods).toEqual(["POST", "POST"]);
+  expect(posted.map(([route]) => route)).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)?.[1]).toEqual({
+    grantId: "grant-for-one-command",
+    summary,
+    verdict: "",
+    report,
+    designComplete: true,
   });
 });
 
@@ -2605,17 +2643,13 @@ test("report_defect and withdraw_defect refuse each field they require by name, 
 });
 
 test("handoff_complete posts the report it is given and the head it names, with a fresh grant", async () => {
-  // The daemon names the phase each claim's completion is of: the implementer's run is of the
-  // implementing the issue stands in, the tester's and the merger's runs are of the phases they
-  // left, which the issue in implementing does not stand in, and the sub-architect, which runs no
-  // run at admitted, completes the phase its issue stands in.
+  // The tester and the merger complete the phases of their runs, which the issue has left.
   const { calls, daemon } = recordingDaemon({
     state: stateAt("implementing"),
     completionPhases: {
       [roleToken("omp", "LEGION-208", "implementer")]: "implementing",
       [roleToken("omp", "LEGION-208", "tester")]: "testing",
       [roleToken("omp", "LEGION-208", "merger")]: "merging",
-      [roleToken("omp", "LEGION-209", "architect")]: "admitted",
     },
   });
   const run = (
@@ -2659,10 +2693,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
 
   // A claim whose run is of a phase the issue has left sends the report it gives of that phase,
   // the one the daemon names: the tester at implementing its test report and the head it names,
-  // with the verdict as given. A phase that writes no record sends the commit the workspace
-  // stands on: the merger's merging, and a sub-architect's admitted, which it works, each posting
-  // @- (the daemon then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon
-  // records it).
+  // with the verdict as given. The merger sends the commit the workspace stands on.
   await run(claimSession("tester"), {
     op: "handoff_complete",
     summary: "Red.",
@@ -2678,21 +2709,11 @@ test("handoff_complete posts the report it is given and the head it names, with 
     "handoffComplete",
     { grantId: "grant-208", summary: "Merged.", verdict: "", commit: STANDING },
   ]);
-  await run(claimSession("architect", "LEGION-209"), {
-    op: "handoff_complete",
-    summary: "Children released.",
-  });
-  expect(calls.at(-1)).toEqual([
-    "handoffComplete",
-    { grantId: "grant-208", summary: "Children released.", verdict: "", commit: STANDING },
-  ]);
 
-  // Refused before any daemon call: a root architect, which runs no phase; a missing summary; a
-  // verdict of the wrong shape; a phase, which the daemon knows from the grant; and a report that
-  // is no JSON object.
+  // These refusals name the invalid input before any daemon call.
   const before = calls.length;
   const refusals = [
-    [claimSession("architect"), { summary: "Done." }, "root architect session"],
+    [claimSession("architect"), { summary: "Done." }, "requires design_complete: true"],
     [claimSession("implementer"), {}, "handoff_complete requires summary"],
     [
       claimSession("tester"),

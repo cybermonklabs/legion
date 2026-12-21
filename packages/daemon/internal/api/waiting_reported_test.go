@@ -232,14 +232,15 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
-	// The design gate of the started root, opened: its architect has handed the work on, so its
-	// own first phase is what the open child holds.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.RecordWorkStart(ctx, tx, startedChild, 1, record.WorkStart{At: waitNow, Generation: 1}); err != nil {
+			return err
+		}
 		approved := 1
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
 			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	}); err != nil {
-		t.Fatalf("seed the gate of %s: %v", startedChild, err)
+		t.Fatalf("seed the work start and gate of %s: %v", startedChild, err)
 	}
 	seedWaitMirror(t, st, records, startedLink, "in_progress", "", linkBlocker)
 	seedWaitMirror(t, st, records, startedChild, "in_progress", "")

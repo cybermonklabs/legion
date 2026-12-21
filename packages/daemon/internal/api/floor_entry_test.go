@@ -7,18 +7,8 @@ import (
 	"testing"
 )
 
-// mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// one-call-completion (20261218082828): the 24 entries main held below reviewer-own-clone
-// (20261130013039) at cef0916a, the floor's entry before it, the entries from that one up to
-// the one-call entry's base, 7504f085 on infra-3570/train-batch, state-read-credential
-// (20261130025255), which main merged at 8e607bde, and the three main merged after
-// (stable-delivery-id, which raised main's floor, narrowed-github-credentials and
-// failed-inputs-on-main). Every new entry takes the UTC second its script ran
-// (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one; this change's
-// entries took new seconds at its merge of main 91611d77, so its floor's entry sorts above
-// stable-delivery-id in a build with no stamp too. A change that raises the floor (version.go's
-// rule) adds here each merged entry that then sorts below the new floor's entry, since a merged
-// entry is never renamed (CONTRIBUTING.md).
+// The allowlist keeps an unstamped build's floor from moving when a change adds an entry with an
+// earlier ID. A floor raise only adds entries already merged below the new floor.
 var mainEntriesBelowTheFloor = []int{
 	20261125161152, // gate-basis
 	20261125161436, // role-identities
@@ -105,9 +95,21 @@ var mainEntriesBelowTheFloor = []int{
 	20261214162916, // open-steps-task-required
 	20261214231304, // repository-visibility
 	20261215031312, // gh-session-rest-budget-removed
-	20261215201949, // stable-delivery-id (main's #9914, merged at 91611d77; the floor before this one)
+	20261215201949, // stable-delivery-id
 	20261216100342, // narrowed-github-credentials
 	20261217042417, // failed-inputs-on-main (main's #9982, with this change's text folded in)
+	20261218082828, // one-call-completion
+	20261218082829, // declared-wait-line
+	20261218082830, // review-submission
+	20261218082831, // wait-id-without-slash
+	20261218082832, // completion-core-answers
+	20261218082835, // no-round-count
+	20261218203636, // parked-tree-adoption
+	20261219051005, // run-superseded
+	20261219151642, // plan-before-adoption
+	20261220024424, // other-place-report
+	20261220050634, // held-root-close
+	20261220174136, // installation-wide-github-credentials
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

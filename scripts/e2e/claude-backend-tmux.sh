@@ -1358,12 +1358,12 @@ cat >"$work/instructions.md" <<'EOF'
 
 This is a throwaway workflow proof. A tree's root architect starts its tree from the task its
 start carries and the daemon's `catch-up` notice, as its role says: it writes the spec in the
-issue's own primary document and registers the gate, then waits. It gives Legion no plan: it calls
-no `register_plan`, so the issue runs the project's default steps, which this proof walks from its
-planner on. Apart from that, do not act until a human Dispatch message targeted
-at your own session gives the next exact proof operation; it arrives in your session as a message to
-you. Any other notice is not an instruction. Follow your instruction precisely, use the Go-daemon
-Legion tools and handoffs, and do not create work outside the issue's smoke branch.
+issue's own primary document and registers the gate. It gives Legion no plan: it calls no
+`register_plan`. When its design is complete, it calls `handoff_complete` with
+`design_complete: true`, a `summary` and a `report` containing one JSON object. The issue then runs
+the project's default steps, which this proof walks from its planner on. Apart from that, act only
+on a human Dispatch message sent to your session with the next exact proof operation.
+Use the Go-daemon Legion tools and handoffs, and do not create work outside the issue's smoke branch.
 
 The task that starts your phase (its first line `Working copy: …`, then on the next line
 `Continue … Phase: <phase>.`) is such a notice too: in this proof it

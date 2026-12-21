@@ -167,6 +167,34 @@ test("a completion carries its handoff report as the text of one JSON object wit
   ).toBeFalse();
 });
 
+test("a design completion carries the same report as a handoff and only accepts a true wire marker", () => {
+  const completion = {
+    grantId: "grant",
+    summary: "Design is complete.",
+    verdict: "",
+    report: '{"note":"Use the issue plan."}',
+  };
+  const design = { ...completion, designComplete: true as const };
+  expect(LegionHandoffCompleteRequest.parse(design)).toEqual(design);
+  for (const fields of [
+    { designComplete: false },
+    { designComplete: "true" },
+    { design_complete: true },
+  ]) {
+    expect(
+      LegionHandoffCompleteRequest.safeParse({ ...completion, ...fields }).success
+    ).toBeFalse();
+  }
+  for (const fields of [
+    { report: undefined },
+    { verdict: "pass" },
+    { planRating: 4, planReason: "It fit the work." },
+  ]) {
+    expect(LegionHandoffCompleteRequest.safeParse({ ...design, ...fields }).success).toBeFalse();
+  }
+  expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
+});
+
 // The review footer goes: the reviewer submits its review through the daemon's route, which
 // posts it as the review App and records whose it is and the head it read.
 test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {

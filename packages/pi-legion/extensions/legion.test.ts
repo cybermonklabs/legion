@@ -4214,7 +4214,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason",
+            text: "an architect's handoff_complete requires design_complete: true with summary and report, or plan_rating and plan_reason for a retro",
           },
         ],
       });

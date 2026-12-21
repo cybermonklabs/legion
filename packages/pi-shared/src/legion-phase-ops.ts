@@ -75,10 +75,6 @@ export function isPhaseOp(op: string): op is PhaseOp {
   return (PHASE_OPS as readonly string[]).includes(op);
 }
 
-function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
-}
-
 /** A string field `op` requires: present, and not blank. The value is passed on as it was sent. */
 const requiredString = (op: PhaseOp, field: string) => {
   const message = `${op} requires ${field}`;
@@ -315,6 +311,12 @@ export const PhaseOpArguments = z.discriminatedUnion(
       plan_reason: planReason.optional(),
       return_to: returnTo("handoff_complete").optional(),
       report: handoffReport.optional(),
+      design_complete: z
+        .boolean({ error: "handoff_complete's design_complete must be true when given" })
+        .refine((value) => value, {
+          error: "handoff_complete's design_complete must be true when given",
+        })
+        .optional(),
       failed_tasks: z
         .array(requiredString("handoff_complete", "failed_tasks input"))
         .min(1)
@@ -589,11 +591,13 @@ export function legionToolDescription(host: {
   return (
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
-    "handoff_complete (phase workers alone: the daemon refuses an architect's completion, with ACCEPTANCE_IS_SIGN_OFF where nothing else refuses it first, since an architect accepts with sign_off, the architect's own operation, and no architect runs on Claude Code; " +
-    "the daemon accepts a completion only from the role working the current step of its task, " +
-    "or a role's first completion of the phase it left, which it records and which moves nothing, " +
-    "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
+    "handoff_complete takes an architect's design report for their own issue: give `design_complete: true`, " +
+    "`summary` and `report` (one JSON object). Give any plan first. Leave out verdict and plan rating. " +
+    "A root architect uses handoff_complete without design_complete only for their retro, with plan_rating and plan_reason. " +
+    "Use sign_off for acceptance. " +
+    "A phase worker uses handoff_complete to complete its current step, to report the first completion of the phase it left " +
+    "(which advances nothing), to report a production check, or to report its retro. Give `summary`, " +
+    "`verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
     "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
@@ -619,7 +623,7 @@ export function legionToolDescription(host: {
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
     "`look_id` is the look id in that task. Only that task gives the look id. " +
-    "Only `check_opened_at` selects a check report. Without it, the tool prepares a phase completion unless it sends a retro report: a completion with `plan_rating` and no `verdict` whose record says your claim serves a retro (`completionRetroReport`). " +
+    "Only `check_opened_at` selects a check report. Without it or `design_complete`, the tool prepares a phase completion unless it sends a retro report: a completion with `plan_rating` and no `verdict` whose record says your claim serves a retro (`completionRetroReport`). " +
     "In `done`, the daemon refuses a call without `check_opened_at` unless the claim serves a retro (CHECK_LOOK_NOT_SERVED). " +
     "In `verifying`, it refuses a call without `check_opened_at` from a claim that serves a look (CHECK_LOOK_NOT_SERVED). " +
     "A step's completion gives no `look_id`. This tool refuses a step's completion that gives one. " +
@@ -638,7 +642,7 @@ export function legionToolDescription(host: {
     "it carries no `report` and no commit, and the daemon refuses it when that retro is not open (RETRO_NOT_OPEN) or is another agent's (RETRO_AGENT_MISMATCH). " +
     "The daemon refuses " +
     "HANDOFF_REPORT_REQUIRED (a phase that ends with a handoff record completed with no `report`), HANDOFF_REPORT_INVALID (a `report` that is not one JSON object, or is too long), " +
-    "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that ends with no handoff record), " +
+    "HANDOFF_REPORT_UNEXPECTED (a `report` on a completion that takes no handoff report), " +
     "HANDOFF_RETRY_CHANGED (this completion was sent before with another report: send it again with the report it first carried), " +
     "DISPATCH_WRITE_FAILED (Dispatch did not take the record: send the same completion again), " +
     "HANDOFF_NOT_THE_STEPS_WORKER (another claim of your role works the step: end this turn without " +
@@ -792,12 +796,8 @@ function claimStep(runtime: PhaseOpRuntime, record: LegionIssue): StepCopy {
   );
 }
 
-/** What a root architect's `handoff_complete` is refused with, unless it carries `plan_rating`
- * and `plan_reason`: the report of the retro it does as the owner of a task that merges with no
- * step of the type implementation, which the daemon takes as that retro's completion and judges
- * (its every other completion of an architect is ACCEPTANCE_IS_SIGN_OFF there). */
-const ROOT_COMPLETION_REFUSAL =
-  "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+const ARCHITECT_COMPLETION_REFUSAL =
+  "an architect's handoff_complete requires design_complete: true with summary and report, or plan_rating and plan_reason for a retro";
 
 /** The three words `read_build` answers under `daemonContractNote`, where `daemonContract` is
  * null: the daemon answered the health route and stated no contract, which a daemon older than
@@ -853,33 +853,6 @@ export async function readBuild(runtime: {
   };
 }
 
-/**
- * Runs one phase op and answers its JSON result: `{ record }` for `read_record`, of the issue it
- * names or of the claim's own when it names none, the window's records and their counts for
- * `read_release_records`, the daemon's answer for `handoff_complete`, `report_defect` and
- * `submit_review`, `{}` for `request_backward_move`, this process's build and the daemon's stated
- * contract for `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head
- * lookup failed. A refusal throws before any write, minting nothing and posting nothing: each
- * problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named
- * first, then a root architect's completion that carries no plan_rating and plan_reason (one that
- * carries both is the report of the retro it does as an owner, which goes on to the daemon),
- * then each problem with the operation's own fields, a lone plan rating or reason, a report that
- * is no JSON object or is too long, an invalid verdict, a phase call's pending, wake_at or
- * look_id without check_opened_at, a named report's return_to or handoff report, the issue a
- * completion or move names, or a handoff report the pane refuses.
- * A daemon refusal throws its code and sentence. Only check_opened_at selects a look report:
- * it goes straight to the daemon with no record read or commit lookup, with the look_id it gives
- * or none. Without it, the tool reads the issue's record for its claim: a completion carrying a
- * plan rating and no verdict whose record says the claim serves a retro of no phase
- * (`completionRetroReport`), after the close or beside the merge (in `merging`, or in `verifying`
- * while the merged issue waits for its close), is posted as that retro's report with no commit
- * lookup; every other call without check_opened_at follows the step completion path and reads the
- * phase the record names for the claim's completion (`completionPhase`) to work out its commit,
- * refusing a record that names none. Neither the role nor the issue's phase decides the call's
- * meaning. The daemon selects the call again from its own snapshot, and decides the check's
- * state, its role, whether the look id is the current
- * look's and the last-look wake rules; a plan rating is sent as given.
- */
 export async function executePhaseOp(
   runtime: PhaseOpRuntime,
   input: unknown
@@ -889,22 +862,23 @@ export async function executePhaseOp(
   const issues = parsed.success ? [] : parsed.error.issues;
   const unknownFields = issues.filter((issue) => issue.code === "unrecognized_keys");
   const fieldProblems = issues.filter((issue) => issue.code !== "unrecognized_keys");
-  const rootCompletion =
+  const bareArchitectCompletion =
     typeof input === "object" &&
     input !== null &&
     "op" in input &&
     input.op === "handoff_complete" &&
     claim.role === "architect" &&
     claim.issue === claim.tree &&
+    !("design_complete" in input && input.design_complete !== undefined) &&
     !(
       "plan_rating" in input &&
       input.plan_rating !== undefined &&
       "plan_reason" in input &&
       input.plan_reason !== undefined
     );
-  if (rootCompletion) {
+  if (bareArchitectCompletion) {
     throw new Error(
-      [...unknownFields.map((issue) => issue.message), ROOT_COMPLETION_REFUSAL].join("; ")
+      [...unknownFields.map((issue) => issue.message), ARCHITECT_COMPLETION_REFUSAL].join("; ")
     );
   }
   if (!parsed.success) {
@@ -940,15 +914,7 @@ export async function executePhaseOp(
           `handoff_complete reports this session's own issue ${claim.issue}; leave issue out, or name ${claim.issue}, not ${named}`
         );
       }
-      // The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED)
-      // before it refuses a return_to without the verdict fail, a pending verdict or a wake
-      // (answerCompletion in the daemon's internal/api/handoff.go). So this refuses it before each
-      // of those here too, the return_to just below and completeHandoff's pending verdict and wake,
-      // and a call that gives a look id beside any of them is told of its look id, as the daemon
-      // would tell it, without the round trip. Three checks of the tool's still come before it: the
-      // form of each field (PhaseOpArguments, a return_to below 1 among them), a root architect's
-      // completion, and the issue above, which is never sent.
-      if (!namesCheck(args) && args.look_id !== undefined) {
+      if (args.check_opened_at === undefined && args.look_id !== undefined) {
         throw new Error(
           `handoff_complete's look_id reports a production check. ${LOOK_REPORT_RULE} A step's completion gives no look id.`
         );
@@ -968,10 +934,7 @@ export async function executePhaseOp(
         planRating === undefined || planReason === undefined
           ? undefined
           : { planRating, planReason };
-      // Retried whole while the daemon restarts: the record, the handoff report and a fresh grant
-      // are read again on each attempt. A repeat never applies twice, but it cannot tell a landed
-      // attempt from a refused one (the daemon records both under the completion's key), so its
-      // refusal is passed on, marked as possibly following an applied attempt.
+      // A retry needs a fresh grant; the daemon fences replays of the same completion.
       return retryWhileDaemonRestarts(
         "handoff_complete",
         () => completeHandoff(runtime, args, rating),
@@ -1070,8 +1033,8 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
       const head =
+        // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
         pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
@@ -1249,19 +1212,41 @@ interface PlanRatingGiven {
   readonly planReason: string;
 }
 
-/** One attempt of `handoff_complete` (`executePhaseOp`'s doc comment), with the rating of the plan
- * the call gave, or none. */
 async function completeHandoff(
   runtime: PhaseOpRuntime,
   args: Extract<z.infer<typeof PhaseOpArguments>, { op: "handoff_complete" }>,
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
+  if (args.design_complete === true) {
+    if (claim.role !== "architect") {
+      throw new Error("handoff_complete's design_complete is for an architect");
+    }
+    if (args.report === undefined) {
+      throw new Error("handoff_complete with design_complete requires report");
+    }
+    if (
+      args.verdict !== undefined ||
+      args.check_opened_at !== undefined ||
+      args.wake_at !== undefined ||
+      rating !== undefined ||
+      args.failed_tasks !== undefined
+    ) {
+      throw new Error("handoff_complete with design_complete takes only issue, summary and report");
+    }
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: "",
+      report: args.report,
+      designComplete: true,
+    });
+  }
   // Only the explicit field selects a look report. No record read chooses the call or adds a
   // handoff to it; the daemon checks the named check, its role, the look id and its last-look
   // state. A report that gives no look_id is sent as it is, so the daemon's own answer
   // (CHECK_LOOK_ID_REQUIRED, which names the current look) reaches the agent.
-  if (namesCheck(args)) {
+  if (args.check_opened_at !== undefined) {
     if (args.verdict === undefined) {
       throw new Error(
         "handoff_complete with check_opened_at names a verdict of pass, pending or fail"

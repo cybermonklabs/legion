@@ -95,6 +95,7 @@ func (r *ncwRig) childOnChange() {
 	putIssue(r.t, r.pool, record.Issue{Key: ncwChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: ncwChild, Tree: ncwRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B1",
 		LastDispatchSeq: 1})
+	seedLegacyWorkStart(r.t, r.pool, ncwChild)
 	r.approveGate(ncwRoot)
 	r.approveGate(ncwChild)
 	rcPullRequest(r.t, r.pool, ncwChild, 31)
@@ -111,6 +112,7 @@ func (r *ncwRig) rootOnChange() {
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Merging, func(root *record.Issue) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
+	seedLegacyWorkStart(r.t, r.pool, ncwRoot)
 	r.approveGate(ncwRoot)
 	rcPullRequest(r.t, r.pool, ncwRoot, 21)
 	rcMerge(r.t, r.pool, r.admission, ncwRoot, 21)

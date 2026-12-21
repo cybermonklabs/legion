@@ -306,6 +306,7 @@ func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
 			shapeRoot(t, pool, "ACME-1547", record.P0)
 			shapeMember(t, pool, "ACME-1547", "ACME-1549", "todo", 1, record.NoPriority, record.Resolved{})
 
+			completeDesignBeforePass(t, pool, admission, "ACME-1549")
 			apply(t, pool, admission, "update", decodedShapeEvent(t, "ACME-1549", []byte(raw)), admission.engine)
 			tick(t, pool, admission, "tick")
 

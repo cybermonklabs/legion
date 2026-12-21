@@ -580,10 +580,7 @@ func (r *deploymentRolesRig) givePlan(steps ...string) {
 	}
 }
 
-// openGate is a person approving the walk's issue's spec at version 1 and its architect registering
-// that version (register_gate), which carries the approval and so opens the issue's gate; the
-// waiting line then starts the issue's first step. It answers the phase the issue stands in once it
-// has left admitted.
+// openGate approves the spec, reports the completed design, and returns the first phase.
 func (r *deploymentRolesRig) openGate() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
@@ -593,6 +590,7 @@ func (r *deploymentRolesRig) openGate() phase.Phase {
 	if status != http.StatusOK {
 		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
 	}
+	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
 	var stands string
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)

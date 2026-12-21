@@ -87,7 +87,7 @@ func appliedFactKinds(t *testing.T) []string {
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
-			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
+			DefectReport DefectWithdrawal DesignCompleted DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound
@@ -385,6 +385,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"PlanGiven": {{name: "an owner's plan of a child whose work started is refused and keeps its step", arrange: none,
 			fact: intake.PlanGiven{Issue: planning, Generation: 1, GivenBy: ownersArchitect(t, finishedRoot), Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1,
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
+		"DesignCompleted": {{name: "an owner reporting design completion during planning keeps its step",
+			arrange: none, fact: designCompletion(t, testProject, planning, 1), keeps: planning}},
 		"TaskStopped": {{name: "the owner stops the task of a child in planning", arrange: none,
 			fact: intake.TaskStopped{Issue: planning, Task: "default", By: ownersArchitect(t, finishedRoot), Generation: 1}, leaves: planning}},
 		"PullRequestMerged": {{name: "a member's merge lands while its tree lingers", arrange: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {

@@ -451,6 +451,7 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 3, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve gate: %v", err)
 	}
+	completeDesign(t, pool, admission, root.Key)
 	resumed := issue(t, pool, root.Key)
 	if resumed.Phase != phase.Planning || resumed.Awaiting != nil {
 		t.Fatalf("root after approval = %#v, want its wait ended and its first phase started on the row it held", resumed)
@@ -621,6 +622,8 @@ func TestAResumeWithTheGateOpenAdvancesTheAdmittedChildren(t *testing.T) {
 		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
 		Title: "LEGION-759", Rank: "A", HandedOver: true,
 	}, admission.engine)
+	completeDesign(t, pool, admission, "LEGION-100")
+	completeDesign(t, pool, admission, "LEGION-752")
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
 		t.Fatalf("root after its resume = %#v, want planning", got)
 	}
@@ -1047,6 +1050,7 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 		applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(12), Actor: alice})
 		nextFinished(t, pool, admission)
+		completeDesign(t, pool, admission, "LEGION-100")
 		task := lastArchitectTask(t, pool, "LEGION-100")
 		if !strings.Contains(task, "ask ask-q1") || !strings.Contains(task, "ask ask-q2") || strings.Contains(task, "Handing") || strings.Contains(task, "hand") {
 			t.Fatalf("resume task with the gate open = %q, want both questions named and no hand-back advice", task)
@@ -1222,6 +1226,9 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 			applyFact(t, pool, admission, "live-review", tc.live)
 			// The gate seed's read of the same review follows, under an id of its own.
 			applyFact(t, pool, admission, "seeded-review", tc.live)
+			if tc.resumeAt == phase.Planning {
+				completeDesign(t, pool, admission, "LEGION-100")
+			}
 			resumed := issue(t, pool, "LEGION-100")
 			if resumed.Phase != tc.resumeAt || resumed.Awaiting != nil {
 				t.Fatalf("root after the reviews = %#v, want %s with no wait", resumed, tc.resumeAt)
@@ -1550,6 +1557,7 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 			Key: "LEGION-755", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done",
 			Title: "LEGION-755", Rank: "B", HandedOver: true,
 		}, admission.engine)
+		completeDesign(t, pool, admission, "LEGION-100")
 		if resumed := issue(t, pool, "LEGION-100"); resumed.Phase != phase.Planning || resumed.Awaiting != nil {
 			t.Fatalf("root once a slot freed = %#v, want planning with no wait", resumed)
 		}

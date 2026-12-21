@@ -219,6 +219,7 @@ go_test(
         "waiting_slot_return_test.go",
         "waiting_slot_test.go",
         "waiting_slot_work_test.go",
+        "work_start_test.go",
         "worker_claim_test.go",
     ],
     args = [

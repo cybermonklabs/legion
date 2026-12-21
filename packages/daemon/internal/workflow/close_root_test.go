@@ -221,9 +221,8 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Every phase change is one journal line once its fact commits, naming the issue, tree, phases,
-// trigger and resulting status. Here the design gate is off, so the architect's registration
-// opens it and the admitted root moves to planning.
+// Only the committed move after the owner reports the design should log a phase change:
+// opening the configured gate does not start the root.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -234,7 +233,7 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	// The gate's opening releases the root; the waiting line starts its first phase.
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-1", 1)
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {

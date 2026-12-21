@@ -377,6 +377,7 @@ func TestATreeHoldsOneRowForEachIssueTheDaemonHasStarted(t *testing.T) {
 	applyFact(t, pool, admission, "released", intake.ControllerTick{})
 
 	for _, child := range children {
+		completeDesign(t, pool, admission, child)
 		if got := issue(t, pool, child); got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning on a row of its own", child, got)
 		}

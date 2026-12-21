@@ -351,8 +351,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	// queued behind the running turn; once that turn ends, the retro's own turn reports it.
 	t.Run("a turn of another phase after the close", func(t *testing.T) {
 		h, facts, implementer := closedBehindAnImplementingTurn(t)
-		// The setup's own routes applied facts (the owner's plan); what this subtest holds is
-		// every fact recorded after them.
+		// Count only facts applied after the fixture's work started.
 		before := len(facts.recorded())
 		since := func() []intake.Fact { return facts.recorded()[before:] }
 		machine, ok := h.supervisor.Machine(implementer.token)
@@ -420,6 +419,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
+	reportDesignComplete(t, h, architect)
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)

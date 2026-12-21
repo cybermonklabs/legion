@@ -173,6 +173,11 @@ func ancestorStandsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := registeredPending(t)
+	giveDesign(t, apply, gatedRoot, 1)
+	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("the root = %s while the ancestor's approval is pending, want it admitted", got)
+	}
 	approved := ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")
 
 	cueThenRead(t, pool, apply, "ancestor-approved", approved, currentRead(approved))

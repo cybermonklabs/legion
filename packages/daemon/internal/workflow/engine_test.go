@@ -40,7 +40,7 @@ func (admissionStub) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result,
 	return intake.Result{}, nil
 }
 
-func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *testing.T) {
+func TestGateRegistrationWithDesignGateOffSeedsApprovalReadAndDesignCompletionStartsPlanning(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	store := record.NewStore()
@@ -62,16 +62,9 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
-	// The registration opens the gate and releases the root; the waiting line starts its first
-	// phase, at the slot that phase needs.
 	startUnblockedChildren(t, pool, engine)
-
-	var gotPhase string
-	if err := pool.QueryRow(ctx, "select phase from issues where key = $1", "LEGION-208").Scan(&gotPhase); err != nil {
-		t.Fatalf("read issue phase: %v", err)
-	}
-	if gotPhase != string(phase.Planning) {
-		t.Fatalf("issue phase = %q, want %q", gotPhase, phase.Planning)
+	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
+		t.Fatalf("issue phase after registration alone = %q, want admitted", got)
 	}
 
 	var latest int
@@ -83,15 +76,11 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 		t.Fatalf("gate = latest %d approved %v, want version 4 open", latest, approved)
 	}
 
-	// Every row the registration left, with no start passed over. In this package a phase worker's
-	// start carries its task (every phase start through StartOrOwe), as do the architect's
-	// (awaiting_reconcile.go) and the wake's (wake.go); a child's own architect's plain start carries
-	// none (gateOpened, reviveArchitect), and the task-less starts admission brings back beside a
-	// phase worker are written in internal/admit, never here. The registration binds the spec step
-	// to its document, which moves the issue's step-to-document pairs, so it queues the publication
-	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
-	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
-	// own rows.
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 1)
+	startUnblockedChildren(t, pool, engine)
+	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
+		t.Fatalf("issue phase after its owner's completion and admission pass = %q, want planning", got)
+	}
 	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
 }
 
@@ -113,6 +102,11 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}
+	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
+		t.Fatalf("the child = %s after release, want admitted until its architect completes the design", got)
+	}
+	prepareChildDesign(t, pool, engine, "LEGION-209")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	var tree, gotPhase string
@@ -122,11 +116,8 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	if tree != "LEGION-208" || gotPhase != string(phase.Planning) {
 		t.Fatalf("child tree/phase = %q/%q, want LEGION-208/planning", tree, gotPhase)
 	}
-	// The first supervise row is the child's own architect's start, before its planner's
-	// (Engine.gateOpened). The one notice is the child-status that every child the line starts
-	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
-	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
-	// workflow core, which decides it at the fact's settle.
+	// The planner's start comes after the parent notice because the workflow core
+	// decides the start at the fact's settle.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	var branchIssue string
 	var generation int

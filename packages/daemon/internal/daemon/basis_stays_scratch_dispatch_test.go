@@ -450,6 +450,7 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 		if status, refusal := r.gateCall(plainCall(run.grant(), run.root, second)); status != http.StatusOK {
 			t.Fatalf("%s's registration of version %d with no basis = %d %+v, want 200", run.root.Key, second, status, refusal)
 		}
+		r.reportGatedOwnerDesign(run.root.Key, run.grant)
 		approved := r.approve(run.root.PrimaryArtifactID)
 		if approved.Version != second {
 			t.Fatalf("the person approved %s at version %d, want %d", run.root.Key, approved.Version, second)
@@ -481,6 +482,9 @@ func (r *personHandoverRig) openRun(held *outboxHold, names []string, opt stayin
 	r.writeDocument(run.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(run.parent.Key, "p2")}}))
 	if opt.holdSeed {
 		held.hold(run.root.Key, record.OutboxKindGateSeed)
+	}
+	if !opt.approvedV2 {
+		r.reportGatedOwnerDesign(run.root.Key, run.grant)
 	}
 	r.registerOn(run)
 	if opt.approvedV2 {
@@ -981,6 +985,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	}
 	if opt.openedBefore || opt.member != "" {
 		r.writeDocument(run.root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(run.parent.Key, "p2")}}))
+		r.reportGatedOwnerDesign(run.root.Key, run.grant)
 		r.registerBasis(run.grant(), run.root, 1, run.parent, run.basisVersion, basisReason)
 		r.openedOnBasis(run.root, run.parent, 1, run.basisVersion)
 		r.dispatchRowsDone(run.root.Key)
@@ -988,6 +993,22 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			// The person files the member, as createBlockersIssue files a child.
 			run.member = r.create(asPerson, opt.member, map[string]any{"labels": []string{"legion"}, "parent": run.root.Key})
 			r.setStatus(run.member.Key, "todo")
+			token := r.architectToken(run.member.Key)
+			testwait.Eventually(t, "the daemon to launch the architect of "+run.member.Key, func() bool {
+				return r.launches(string(token)) > 0
+			})
+			session, secret := registerLaunch(t, r.d, lastLaunch(t, r.rt, token))
+			status, body := r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
+				SessionID: session, Secret: secret, Tree: run.root.Key, Issue: run.member.Key,
+			}, false)
+			if status != http.StatusOK {
+				t.Fatalf("the architect's grant on %s = %d %s, want 200", run.member.Key, status, body)
+			}
+			var grant api.GrantResponse
+			if err := json.Unmarshal(body, &grant); err != nil {
+				t.Fatalf("decode the architect's grant on %s: %v", run.member.Key, err)
+			}
+			reportOwnerDesign(t, r.d, grant.GrantID)
 			// The member is an open Dispatch child of the root, whose own phases have started, so
 			// the admission pass moves the root to awaiting_children, where it holds no slot, for
 			// as long as the member is open (dispatch://INFRA-3320 R9, R11).
@@ -1282,8 +1303,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	approved := r.pendingWorld([]string{"Canal lock sequencer", "Inland waterway modernisation"},
 		pendingOptions{place: ancestorLive, sibling: "Towpath lantern relay"})
 	r.registerOn(approved.basisRun)
+	r.reportGatedOwnerDesign(approved.root.Key, approved.grant)
 	r.pendingRegistered(approved.basisRun, approved.ask, true, phase.Admitted)
 	r.registerOn(*approved.sibling)
+	r.reportGatedOwnerDesign(approved.sibling.root.Key, approved.sibling.grant)
 	r.pendingRegistered(*approved.sibling, approved.ask, true, phase.Admitted)
 	state, _ := settled(t, r.d, "answer its state", func(api.State) bool { return true })
 	if runs := state.Issues[approved.parent.Key].TreeRuns; runs == nil || !*runs {
@@ -1377,6 +1400,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// The person's approval of R's own document while the step waits: both notices.
 	own := r.pendingWorld([]string{"Chimney sweep roster", "Historic district upkeep"}, pendingOptions{place: ancestorLive})
 	r.registerOn(own.basisRun)
+	r.reportGatedOwnerDesign(own.root.Key, own.grant)
 	r.pendingRegistered(own.basisRun, own.ask, true, phase.Admitted)
 	r.approve(own.root.PrimaryArtifactID)
 	state, body := settled(t, r.d, "open the spec step of "+own.root.Key+" on the person's approval of its own document", func(s api.State) bool {
@@ -1421,6 +1445,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// P a member issue of another live tree.
 	nested := r.pendingWorld([]string{"Weather balloon tracker", "Atmospheric sampling", "National forecasting overhaul"}, pendingOptions{place: ancestorMember})
 	r.registerOn(nested.basisRun)
+	r.reportGatedOwnerDesign(nested.root.Key, nested.grant)
 	r.pendingRegistered(nested.basisRun, nested.ask, true, phase.Admitted)
 	r.approve(nested.parent.PrimaryArtifactID)
 	r.openedOnBasis(nested.root, nested.parent, 1, nested.basisVersion)
@@ -1428,6 +1453,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// P a Legion root on the backlog the daemon has not recorded.
 	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
 	r.registerOn(onBacklog.basisRun)
+	r.reportGatedOwnerDesign(onBacklog.root.Key, onBacklog.grant)
 	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, false, phase.Admitted)
 	r.handovers.hold(onBacklog.parent.Key, 1)
 	r.approve(onBacklog.parent.PrimaryArtifactID)
@@ -1441,6 +1467,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// dropped when it starts again.
 	restarted := r.pendingWorld([]string{"Tidal turbine monitor", "Offshore energy pilot"}, pendingOptions{place: ancestorLive})
 	r.registerOn(restarted.basisRun)
+	r.reportGatedOwnerDesign(restarted.root.Key, restarted.grant)
 	r.pendingRegistered(restarted.basisRun, restarted.ask, true, phase.Admitted)
 	testwait.Eventually(t, "the pending-basis seed of "+restarted.root.Key+" to run", func() bool {
 		return r.outboxCount(restarted.root.Key, record.OutboxKindPendingBasisSeed) == 0
@@ -1476,6 +1503,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	if answer := releasedAnswer(t, answered); answer.err != nil || answer.status != http.StatusOK {
 		t.Fatalf("the held registration of %s = %d %s (%v), want 200", window.root.Key, answer.status, answer.body, answer.err)
 	}
+	r.reportGatedOwnerDesign(window.root.Key, window.grant)
 	r.pendingRegistered(window.basisRun, window.ask, true, phase.Admitted)
 	held.release(window.root.Key)
 	r.openedOnBasis(window.root, window.parent, 1, window.basisVersion)
@@ -1492,6 +1520,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	} {
 		header := r.pendingWorld(tc.names, pendingOptions{place: tc.place})
 		r.registerOn(header.basisRun)
+		r.reportGatedOwnerDesign(header.root.Key, header.grant)
 		r.pendingRegistered(header.basisRun, header.ask, tc.place.recorded(), phase.Admitted)
 		r.approve(header.parent.PrimaryArtifactID)
 		r.openedOnBasis(header.root, header.parent, 1, header.basisVersion)
@@ -1503,6 +1532,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 
 	// From P approved at v3: a changes request on v3 inside the registration's window.
 	inside := r.pendingWorld([]string{"Glasshouse vent opener", "Botanical garden renewal"}, pendingOptions{place: ancestorLive, noV4: true})
+	r.reportGatedOwnerDesign(inside.root.Key, inside.grant)
 	reached, release = pause.arm(t, inside.root.Key)
 	answered = sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(inside.grant(), inside.root, inside.rootVersion, inside.parent.PrimaryArtifactID, inside.basisVersion, basisReason))
 	heldAfterReads(t, reached, answered)
@@ -1522,6 +1552,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	// From P approved at v3 and R open on v3: the changes request through a later request that
 	// names v3 beside P's Verification document.
 	later := r.pendingWorld([]string{"Planetarium seat booking", "Science museum expansion"}, pendingOptions{place: ancestorLive, noV4: true})
+	r.reportGatedOwnerDesign(later.root.Key, later.grant)
 	r.registerOn(later.basisRun)
 	r.openedOnBasis(later.root, later.parent, 1, later.basisVersion)
 	r.dispatchRowsDone(later.root.Key)

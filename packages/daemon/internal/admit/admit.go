@@ -3612,6 +3612,13 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedDeclaredWait)
 				continue
 			}
+			if candidate.Kind == record.LineFirstPhase && issue.WorkStart == nil {
+				// The architect must be able to finish the design before a worker slot is free.
+				if err := a.engine.PrepareChildDesign(ctx, tx, issue); err != nil {
+					return admitted, released, err
+				}
+				continue
+			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
 			// takes no slot and so is never held by the cap: a root another tree handed to
 			// Legion carrying the phase it ran there opens its tree at once on the row it

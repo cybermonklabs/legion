@@ -125,7 +125,7 @@ admission to close. The architect:
 2. extends your issue's spec in place, writing each open question as an ask block for you to
    answer;
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
-4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
+4. reports the completed design, asks you to approve the spec where the project requires it (the [design gate](#the-design-gate)), and releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a task keeps coming back from review, or CI keeps failing;
 6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
@@ -140,13 +140,13 @@ They can conflict with each other, and dependent slices run in sequence.
 A child may wait on a sibling's merge in the same repository: link it to that sibling before you release it, and Legion holds it until the sibling is `done`.
 Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files the child, or with `dispatch issue blocker add` for a child that exists.
 
-**Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
-starts an architect on that child; no agent starts one. That architect owns the child to its close
+**Each child gets an architect of its own.** The daemon starts the architect to prepare the child's
+design before it starts the child's first worker. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
 gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
-question only you can answer goes up to the root's architect, which asks it on the root. Until the
-child's first phase starts, the architect above it keeps the child.
+question only you can answer goes up to the root's architect, which asks it on the root.
+The child's own architect reports its completed design before its first worker starts.
 
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
@@ -259,11 +259,12 @@ and review, and its attestation of their joined work gates the merge.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
-gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
-starts: for a child, before `release_children` releases it, since a released child can start its
-first step in the next admission pass, which runs within one rest and one pass of the release (the
-rest is twice the summed duration of the passes that began since the last rest ran out, and at
-least two seconds), so a plan given after the release comes too late.
+gives that version to Legion with the `legion` tool's `register_plan`.
+Giving a plan does not start the work.
+When the design is complete, the issue's architect calls `handoff_complete` with
+`design_complete: true`, a `summary`, and a `report` containing one JSON object.
+Legion takes the plan in force at that call, or the project's default steps if the owner gave none.
+The first step receives the design report. Repeating the same completion does not start a second run.
 Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. The same holds for a child
 Legion records in another tree that the release would adopt: a member of a parked tree, or of a
@@ -1266,7 +1267,8 @@ The record is those results and the pull request.
 Each look's report gives `check_opened_at`, the RFC 3339 opening time its task gives, with the stored microseconds unchanged, and `look_id`, the secret id of that look, which only its task gives.
 The daemon takes the report's look from that id, never from the turn the agent is in, and it refuses a report with no look id, or with an id that is not the current look's, and records nothing.
 `check_opened_at` selects the production check report.
-Without it, `handoff_complete` is a step completion or a report of the retro the agent serves.
+`design_complete: true` selects the issue architect's design report.
+Without either field, `handoff_complete` is a step completion or a report of the retro the agent serves.
 The daemon refuses a step completion with `CHECK_LOOK_NOT_SERVED` in `done`, or in `verifying`
 while the agent's claim serves a look. A refusal records nothing.
 A look's task ends when its look ends, and the daemon sends no task of a look that has ended.

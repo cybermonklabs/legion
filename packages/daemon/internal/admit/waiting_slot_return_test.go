@@ -310,6 +310,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		// A tree's own root whose design gate has opened: its own first phase is what waits, and
 		// an open Dispatch child under it is what holds that phase (record.LineFacts.ChildWaits).
 		seedStarted(t, pool, parent, phase.Admitted, nil)
+		completeDesignBeforePass(t, pool, admission, parent)
 		seedGate(t, pool, record.DesignGate{Issue: parent, ArtifactID: "artifact-60", LatestVersion: 1,
 			ApprovedVersion: new(1), EverOpened: true})
 		seedMirror(t, pool, parent, "in_progress")

@@ -245,10 +245,7 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 	}
 }
 
-// firstStep is a person approving the walk's issue's spec at version 1 and its architect
-// registering that version (register_gate), which carries the approval and so opens the issue's
-// gate; the waiting line then starts the issue's first step. It answers the phase the issue stands
-// in once it has left admitted.
+// firstStep completes the design after the spec is approved and returns the phase that starts.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
@@ -258,12 +255,23 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	if status != http.StatusOK {
 		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
 	}
+	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted after its design report", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	return phase.Phase(stands)
+}
+
+func reportOwnerDesign(t *testing.T, d *daemon, grant string) {
+	t.Helper()
+	status, body := d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: grant, DesignComplete: true, Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("report owner design: %d %s, want 200", status, body)
+	}
 }
 
 // stepPhase is the phase a step of a plan runs as, which a step word names by its role.

@@ -252,6 +252,7 @@ func (r *rankProject) putWorkerHolder(title string) scratchIssue {
 	grant := r.admit(working.Key)
 	r.registerGate(working.Key, working.PrimaryArtifactID, grant)
 	r.approve(working.PrimaryArtifactID)
+	reportOwnerDesign(r.t, r.d, grant())
 	r.workerTask(working, claim.RolePlanner, phase.Planning)
 	return working
 }

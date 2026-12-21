@@ -264,6 +264,7 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	parent := pathsRoot
 	putIssue(t, pool, record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 2})
+	seedLegacyWorkStart(t, pool, pathsChild)
 	confirmNeverMerged(t, pool, pathsChild)
 	return admission
 }
@@ -320,6 +321,7 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: pathsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot,
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+	seedLegacyWorkStart(t, pool, pathsRoot)
 }
 
 // readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
@@ -686,6 +688,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 
 			// The architect's release_children writes todo on the issue (api's enterTodoChild).
 			ownTodoOnChild(t, pool, admission, "release")
+			completeDesign(t, pool, admission, pathsChild)
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)

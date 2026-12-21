@@ -334,6 +334,7 @@ func (r *retroLineRig) openGate(issue string) {
 	if status != http.StatusOK {
 		t.Fatalf("register_gate of %s = %d %s, want 200", issue, status, body)
 	}
+	reportOwnerDesign(t, r.d, r.workerOf(issue, claim.RoleArchitect).grant())
 	r.waitPhaseOf(issue, phase.Planning)
 }
 

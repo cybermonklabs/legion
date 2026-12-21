@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedOpenTree seeds root holding an admission slot with its design gate approved at its latest
-// version, so a todo child entering its tree starts planning at once.
+// seedOpenTree seeds root holding a slot under its approved legacy gate.
 func seedOpenTree(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedSlotted(t, pool, root, "A")
@@ -82,6 +81,7 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 	}
 	spare := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	applyFact(t, pool, spare, "tick-after-"+child, intake.ControllerTick{})
+	completeDesign(t, pool, spare, child)
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation || got.Phase != phase.Planning {
 		t.Fatalf("%s at its slot = %#v, want it planning in the tree of %s at generation %d", child, got, tree, generation)
 	}
@@ -250,6 +250,10 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	for _, key := range []string{middle, leaf} {
+		completeDesignBeforePass(t, pool, admission, key)
+	}
+	tick(t, pool, admission, "tick-after-design")
+	for _, key := range []string{middle, leaf} {
 		got := issue(t, pool, key)
 		if got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
@@ -297,6 +301,7 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
+	completeDesign(t, pool, admission, root)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
@@ -491,6 +496,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %v", child, got, chain)
 	}
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	completeDesign(t, pool, admission, ancestor)
 	assertWaiting(t, pool, nil)
 	// The tree's own root takes a slot for its first phase, and the ancestor it took in takes
 	// the next; the child held under that ancestor's chain takes none.
@@ -579,6 +585,10 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	}
 
 	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
+	for _, key := range []string{held, child} {
+		completeDesignBeforePass(t, pool, admission, key)
+	}
+	tick(t, pool, admission, "tick-after-design")
 	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)

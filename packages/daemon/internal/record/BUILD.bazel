@@ -126,6 +126,7 @@ go_library(
         "submitted_reviews.go",
         "todo_wake.go",
         "update_ask_key.go",
+        "work_start.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/record",
     visibility = ["//packages/daemon:__subpackages__"],

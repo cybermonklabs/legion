@@ -335,6 +335,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      design_complete: { type: "boolean" },
       failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
@@ -1417,10 +1418,10 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-test("a root architect's handoff_complete with no plan rating is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
+test("an architect's handoff_complete without design completion or a rating is refused before its own fields are checked", async () => {
   const root = runtime({ ...implementer, role: "architect" });
   const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason";
+    "an architect's handoff_complete requires design_complete: true with summary and report, or plan_rating and plan_reason for a retro";
   for (const input of [
     { op: "handoff_complete" },
     { op: "handoff_complete", summary: "x" },
@@ -1432,18 +1433,32 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
   }
   await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
     new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks; ${refusal}`
+      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks; ${refusal}`
     )
   );
   expect(root.routes).toEqual([]);
 });
 
-// The owner of a task that merges with no step of the type implementation does that task's retro
-// itself; on a root that owner is the root
-// architect, so its completion of the retro, which carries plan_rating and plan_reason, goes to
-// the daemon, which judges it. The fault is the tool refusing it before the daemon sees it (its
-// control: rootCompletion without its `!(... plan_reason ...)` term, under which this report is
-// refused as unavailable).
+test("design completion rejects a non-architect, a false marker or a missing report before a daemon request", async () => {
+  const worker = runtime();
+  const architect = runtime({ ...implementer, role: "architect" });
+  const completion = {
+    op: "handoff_complete",
+    summary: "Design is complete.",
+    design_complete: true,
+  };
+  const report = '{"note":"Use the issue plan."}';
+  await expect(executePhaseOp(worker.ops, { ...completion, report })).rejects.toThrow(
+    "design_complete is for an architect"
+  );
+  await expect(
+    executePhaseOp(architect.ops, { ...completion, report, design_complete: false })
+  ).rejects.toThrow("design_complete must be true when given");
+  await expect(executePhaseOp(architect.ops, completion)).rejects.toThrow("requires report");
+  expect(worker.routes).toEqual([]);
+  expect(architect.routes).toEqual([]);
+});
+
 test("a root architect's report of the retro it owns, carrying plan_rating and plan_reason, goes to the daemon", async () => {
   const { ops, routes, posted, lookups } = runtime(
     { ...implementer, role: "architect" },
@@ -1492,7 +1507,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks',
     ],
   ] as const;
   for (const [input, message] of refusals) {

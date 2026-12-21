@@ -2157,6 +2157,14 @@ type HandoffComplete struct {
 
 func (f HandoffComplete) namedIssue() (string, bool) { return f.Issue, true }
 
+type DesignCompleted struct {
+	Issue      string
+	Generation uint64
+	Start      record.WorkStart
+}
+
+func (f DesignCompleted) namedIssue() (string, bool) { return f.Issue, true }
+
 // BackwardMove asks the workflow to return to an earlier phase. By, Generation and Entry are the
 // architect's request from accepting (Requester claim.RoleArchitect, api's phaseBackward): the
 // claim of the architect, the issue's generation and the run of the step the issue stood in

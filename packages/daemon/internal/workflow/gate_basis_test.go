@@ -127,6 +127,11 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
 	seedLiveAncestor(t, pool)
+	giveDesign(t, apply, gatedRoot, 1)
+	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("the root = %s before registration on the approved basis, want it admitted", got)
+	}
 
 	apply("register-on-basis", onBasis(approvedBasis(), 6))
 

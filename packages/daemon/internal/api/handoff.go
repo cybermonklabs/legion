@@ -83,7 +83,8 @@ type HandoffCompleteRequest struct {
 	// handoff (answerCompletion): the workflow core requires it on the completion of a phase with a
 	// handoff by the role that writes it, and refuses it on every other completion; the route
 	// refuses it on a check report and on a retro's report.
-	Report string `json:"report,omitempty"`
+	Report         string `json:"report,omitempty"`
+	DesignComplete bool   `json:"designComplete,omitempty"`
 	// HandoffID and HandoffVersion are read only so that the body of a plugin from before
 	// oneCallCompletionContract is refused with a sentence of its own rather than as an unknown
 	// member: such a plugin names a record its worker wrote, and the daemon writes the record now
@@ -289,6 +290,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	at = completedAtOf(position)
 	if issue == nil {
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
+		return
+	}
+	if req.DesignComplete {
+		s.completeDesign(w, r, grant, *issue, c, req, receivedAt)
 		return
 	}
 	// Only the request field chooses the check route. A check report reads nothing of the claim:

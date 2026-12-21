@@ -47,9 +47,10 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return quiet(t, cap)
 }
 
-// openGate applies a person's approval of the root's spec, the fact that opens its design gate.
+// openGate completes the root's design and applies the legacy gate's approval.
 func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
+	completeDesign(t, pool, admission, cfRoot)
 	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
@@ -130,10 +131,11 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The architect's design-approved turn releases the wave. Each child takes a slot of its own
-	// and starts planning; the root still waits, and is told nothing more.
+	// Each child takes a slot of its own. Its owner completes design before its first worker starts.
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
+	completeDesign(t, pool, admission, cfFirst)
+	completeDesign(t, pool, admission, cfSecond)
 	for _, key := range []string{cfFirst, cfSecond} {
 		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
 			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)
@@ -171,6 +173,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 
 	openGate(t, pool, admission, "gate-approved")
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
+	completeDesign(t, pool, admission, cfFirst)
 
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
@@ -258,9 +261,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	}
 }
 
-// A5. A root with no Dispatch children at all starts planning at its gate's opening, on the slot
-// it holds, which is the control for every wait above.
-func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
+func TestARootWithNoChildrenStartsPlanningAfterDesignAndGateApproval(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)

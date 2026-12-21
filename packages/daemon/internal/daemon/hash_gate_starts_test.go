@@ -205,6 +205,31 @@ func (r *startsRig) execute(key string, start record.SuperviseRequest) error {
 
 func (r *startsRig) spawns() int { return len(r.rt.CallsOf("Spawn")) }
 
+func (r *startsRig) recordWorkStart(key string) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RecordWorkStart(ctx, tx, key, 1, record.WorkStart{At: r.clock, Generation: 1})
+	}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestTheFirstWorkerNeedsNoLegacyRegistrationWhereApprovalIsOff(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, nil, nil)
+	start := r.firstPhase(startsChild)
+	if err := r.execute(startsChild, start); err == nil || r.spawns() != 0 {
+		t.Fatalf("launch before the design report: %v, spawns: %d", err, r.spawns())
+	}
+	r.recordWorkStart(startsChild)
+	if err := r.execute(startsChild, start); err != nil || r.spawns() != 1 {
+		t.Fatalf("launch with approved design not required: %v, spawns: %d", err, r.spawns())
+	}
+	if r.client.reads() != 0 {
+		t.Fatalf("approval off, but the worker launch read approval %d times", r.client.reads())
+	}
+}
+
 func (r *startsRig) seeds() []record.GateSeed {
 	r.t.Helper()
 	return gateSeedsOf(r.t, r.pool, startsRoot)
@@ -565,6 +590,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		t.Run(tc.name+" reads nothing", func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, tc.steps, tc.gate)
+			r.recordWorkStart(startsRoot)
 			r.client.answers(startsNotStanding())
 			if err := r.execute(startsRoot, r.firstPhase(startsRoot)); err != nil {
 				t.Fatalf("the first phase's start = %v, want it run", err)

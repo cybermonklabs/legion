@@ -35,11 +35,7 @@ func statusWritesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.Statu
 	return writes
 }
 
-// A child released into a live tree whose design gate is open takes a slot in the same pass and
-// starts planning, and Dispatch is told so: the issue a person watches shows in_progress from the
-// moment Legion works it, which is the whole of R2 (dispatch://INFRA-714/spec, dispatch://INFRA-326).
-// The release itself writes todo, because the child enters the waiting line, so without the write
-// this start queues the board would read todo for as long as the child runs.
+// The child's first worker start must update the board from todo to in_progress.
 func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -48,6 +44,7 @@ func TestAReleasedChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	completeDesign(t, pool, admission, cfFirst)
 
 	child := issue(t, pool, cfFirst)
 	if child.Phase != phase.Planning {
@@ -78,6 +75,7 @@ func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	seedStarted(t, pool, "LEGION-90", phase.Implementing, nil)
 	seedMirrorChild(t, pool, cfFirst, "todo", cfRoot)
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 9)
+	completeDesign(t, pool, admission, cfFirst)
 
 	if waiting := issue(t, pool, cfFirst); waiting.Phase != phase.Admitted || len(statusWritesOf(t, pool, cfFirst)) != 0 {
 		t.Fatalf("the released child at a full cap = %#v with %#v queued, want it admitted with no status write: it waits in the line",

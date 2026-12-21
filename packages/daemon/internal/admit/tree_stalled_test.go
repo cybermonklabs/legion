@@ -871,6 +871,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, firstSlotRoot, "in_progress")
 		seedMirrorChild(t, pool, firstSlot, "todo", firstSlotRoot)
 		idle(firstSlotRoot, firstSlotRoot)
+		completeDesignBeforePass(t, pool, admission, firstSlot)
 
 		// 6. A tree with none of those waits: the plain stopped tree.
 		const stopped = "LEGION-540"
@@ -1123,6 +1124,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		deadRecords := claimStore(t, deadPool)
 		seedClaim(t, deadRecords, deadAwaiting, deadAwaiting, claim.RoleArchitect, supervise.StateIdle)
 		seedClaim(t, deadRecords, deadParent, deadParent, claim.RoleArchitect, architect)
+		if opened {
+			completeDesignBeforePass(t, deadPool, deadAdmission, deadParent)
+			completeDesignBeforePass(t, deadPool, deadAdmission, deadChild)
+		}
 
 		// The project's own premise, read from the facts its pass judges from before any pass
 		// runs: both slots of the project are held, each by a root one of the five waits

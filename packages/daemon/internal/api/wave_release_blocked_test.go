@@ -39,11 +39,8 @@ const releaseRoot = "LEGION-208"
 // gate approved only when open says so — the gate, not a blocker, is what holds every child of a
 // tree whose design is not approved yet.
 //
-// Admission is in the chain because nothing else starts a released child any more: a child is an
-// issue the admission cap counts, so its first phase begins when the waiting line gives it a slot
-// (record.LineFirstPhase), not when the release records it. A harness without admission would
-// answer every release "started nothing", which says nothing about the release. The cap is large
-// enough that no wave of these tests queues behind it.
+// A child needs an admission slot before its first phase can start. A harness without admission
+// would never exercise promotion after the child's own design report.
 func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -176,8 +173,8 @@ func releaseWave(t *testing.T, h *harness, architect liveClaim, issues ...string
 	return response, body
 }
 
-// The answer lists all released children and names each held child's unfinished blockers in
-// request order. The free child starts at the rank read after the fixture records the response.
+// The answer names each child's unfinished blockers in request order. The free child can start
+// once its own architect reports its design complete.
 func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
 	held, free, waiting := "LEGION-209", "LEGION-210", "LEGION-211"
@@ -199,6 +196,7 @@ func TestWaveReleaseListsBlockersAndTheFreeChildStartsAfterItsRankRead(t *testin
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
+	reportChildDesignComplete(t, h, releaseRoot, free)
 	for key, wantPhase := range map[string]phase.Phase{held: phase.Admitted, free: phase.Planning, waiting: phase.Admitted} {
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Phase != wantPhase {
 			t.Fatalf("the record of %s = %#v, want it at %s", key, recorded, wantPhase)
@@ -230,10 +228,8 @@ func TestWaveReleaseHoldsAChildOnABlockerTheDaemonHasNeverObserved(t *testing.T)
 	}
 }
 
-// A tree whose design gate is still closed starts none of the children a release names, and that
-// is not a wait on another issue: every child is released, none is started, and none is held. The
-// gate's own opening starts them (the workflow's advanceAdmittedTree), so calling them started
-// here would be a lie and holding them would name a blocker that does not exist.
+// A closed design gate does not count as a wait on another issue. Every child is released, but
+// the answer names none as started or held on a blocker.
 func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
 	h, statuses := releaseHarness(t, false)
 	first, second := "LEGION-209", "LEGION-210"
@@ -257,12 +253,8 @@ func TestWaveReleaseUnderAClosedDesignGateHoldsNoChild(t *testing.T) {
 	}
 }
 
-// A child the release moves out of backlog is recorded by the release itself, from the issue
-// Dispatch answered the write with, at that write's sequence: before, it was recorded only when the
-// write's todo event came back through the Dispatch consumer, after the answer, so a consumer
-// running behind left the child unrecorded and unstarted for as long as it ran behind. The blocked
-// one is held at admitted and named with its blocker. The free child starts on the next rank
-// read. When the consumer delivers the write's todo event, it records and starts nothing again.
+// The consumer is still behind, so the release must record the child from the sequence Dispatch
+// returned for the write. The echo must not re-enter it or start another worker.
 func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	h, statuses := releaseHarness(t, true)
 	blocked, free := "LEGION-209", "LEGION-210"
@@ -284,7 +276,21 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	if wantWrites := []statusWrite{{blocked, "todo", 7}, {free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %#v", statuses.writes, wantWrites)
 	}
-	// The free child enters planning after the rank read. The child held at admitted stays todo.
+	plannerStarts := func() []int64 {
+		t.Helper()
+		var ids []int64
+		if err := h.store.Pool().QueryRow(t.Context(), `select coalesce(array_agg(id order by id), '{}') from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
+			and payload->>'role' = 'planner' and (payload->>'generation')::bigint = 1`,
+			free).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if starts := plannerStarts(); len(starts) != 0 {
+		t.Fatalf("child %s has planner starts %v before its design report, want none", free, starts)
+	}
+	reportChildDesignComplete(t, h, releaseRoot, free)
 	wantPhase := map[string]phase.Phase{blocked: phase.Admitted, free: phase.Planning}
 	// The held child keeps the todo the release wrote, since admitted has no status of its own;
 	// the free child's entry into planning writes in_progress over it.
@@ -294,17 +300,21 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	for _, key := range []string{blocked, free} {
 		recorded := recordedChild(t, h, key)
 		if recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != wantPhase[key] || recorded.Generation != 1 || recorded.LastDispatchSeq != 8 || recorded.Status != wantStatus[key] {
-			t.Fatalf("the record of %s after the release and its rank read = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
+			t.Fatalf("the record of %s before its todo echo = %#v, want it in %s's tree at %s, status %s, generation 1, at the write's sequence 8",
 				key, recorded, releaseRoot, wantPhase[key], wantStatus[key])
 		}
 		before[key], rowsBefore[key] = *recorded, outboxRows(t, h, key)
 	}
-	if rowsBefore[free][string(record.OutboxKindSupervise)] == 0 {
-		t.Fatalf("outbox of %s = %v, want its planner's start queued by the rank read", free, rowsBefore[free])
+	starts := plannerStarts()
+	if len(starts) != 1 {
+		t.Fatalf("child %s has planner starts %v after its design report, want exactly one", free, starts)
 	}
 
 	for _, key := range []string{blocked, free} {
 		deliverEcho(t, h, statuses.issues[key])
+	}
+	if after := plannerStarts(); !slices.Equal(after, starts) {
+		t.Fatalf("child %s has planner starts %v after its todo echo, want the same start %v", free, after, starts)
 	}
 	for _, key := range []string{blocked, free} {
 		if after := recordedChild(t, h, key); after == nil || !reflect.DeepEqual(*after, before[key]) {
@@ -316,11 +326,8 @@ func TestWaveReleaseRecordsABacklogChildFromItsOwnWrite(t *testing.T) {
 	}
 }
 
-// A parked child — its record at done, Dispatch at backlog — released again is re-entered by the
-// release's own write, as its todo event would re-enter it: a new run, held at admitted while it
-// waits on an unfinished issue, or started at planning by the rank read after the response.
-// Before, the record stayed parked at done until that event came back through the consumer. The
-// event itself, delivered later, changes nothing.
+// A parked child needs a new generation from the release's own todo write, not its later echo.
+// An unfinished blocker holds one run. The other child's architect can report design complete.
 func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -348,9 +355,12 @@ func TestWaveReleaseReentersAParkedChildFromItsOwnWrite(t *testing.T) {
 			if !reflect.DeepEqual(response, want) {
 				t.Fatalf("release answered %#v, want %#v", response, want)
 			}
+			if len(tc.waits) == 0 {
+				reportChildDesignComplete(t, h, releaseRoot, child)
+			}
 			recorded := recordedChild(t, h, child)
 			if recorded == nil || recorded.Phase != tc.phase || recorded.Generation != 2 || recorded.Status != tc.status || recorded.LastDispatchSeq != 8 {
-				t.Fatalf("the record of %s after the release and its rank read = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
+				t.Fatalf("the record of %s before its todo echo = %#v, want its next run, generation 2, at %s, status %s, at the write's sequence 8", child, recorded, tc.phase, tc.status)
 			}
 			rows := outboxRows(t, h, child)
 
@@ -417,6 +427,7 @@ func TestWaveReleaseRecordsAChildWhoseDispatchDetailReadFails(t *testing.T) {
 		t.Fatalf("release answered %#v, want %#v", response, want)
 	}
 	for key, seq := range map[string]int64{alreadyTodo: 7, unreleased: 8} {
+		reportChildDesignComplete(t, h, releaseRoot, key)
 		if recorded := recordedChild(t, h, key); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != seq {
 			t.Fatalf("the record of %s = %#v, want it in %s's tree, planning, at sequence %d", key, recorded, releaseRoot, seq)
 		}
@@ -506,6 +517,7 @@ func TestWaveReleaseWritesAndRecordsTheWaveBeforeAStuckTodoChildAnswers(t *testi
 	if wantWrites := []statusWrite{{free, "todo", 7}}; !reflect.DeepEqual(statuses.writes, wantWrites) {
 		t.Fatalf("Dispatch writes = %#v, want %s released whatever %s answered", statuses.writes, free, stuck)
 	}
+	reportChildDesignComplete(t, h, releaseRoot, free)
 	if recorded := recordedChild(t, h, free); recorded == nil || recorded.Tree != releaseRoot || recorded.Phase != phase.Planning || recorded.LastDispatchSeq != 8 {
 		t.Fatalf("the record of %s = %#v, want it recorded from its own write, planning, at sequence 8", free, recorded)
 	}
@@ -629,11 +641,14 @@ func TestWaveReleaseRecordsATodoChildUnderAWrittenChildOfTheWaveInItsTree(t *tes
 	assertWaveStartsChildrenFirst(t, h, bottom, middle, top)
 }
 
-// The rank read runs after the whole wave commits. Each open child now holds its parent's
-// first phase, so close the leaves in order and require each released member to start.
+// Each open child holds its parent's first phase, even after the parent's architect reports
+// its design complete.
 func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string) {
 	t.Helper()
 	ctx := context.Background()
+	for _, key := range leafToTop {
+		reportChildDesignComplete(t, h, releaseRoot, key)
+	}
 	for idx, key := range leafToTop {
 		started := recordedChild(t, h, key)
 		if started == nil || started.Phase != phase.Planning {

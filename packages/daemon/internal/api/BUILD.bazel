@@ -114,6 +114,7 @@ go_library(
         "contract_20261220024424_other-place-report.go",
         "contract_20261220050634_held-root-close.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
+        "contract_20261221082901_work-start.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
@@ -157,6 +158,7 @@ go_library(
         "updatestate.go",
         "version.go",
         "wait.go",
+        "work_start.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/api",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -442,6 +444,7 @@ go_test(
         "who_approved_test.go",
         "why_and_line_fields_test.go",
         "why_state_test.go",
+        "work_start_test.go",
         "worker_claim_test.go",
     ],
     # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.

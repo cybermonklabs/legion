@@ -84,6 +84,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
+  The issue's architect uses the same call to record its design report and start its work; giving a plan does not start it.
 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.

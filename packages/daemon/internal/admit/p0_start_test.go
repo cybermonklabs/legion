@@ -119,6 +119,7 @@ func TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority(t *testing.T) {
 		for c, childPriority := range p0Priorities {
 			child := root + string(rune('0'+c))
 			p0Member(t, pool, root, child, "C"+string(rune('a'+r))+string(rune('0'+c)), phase.Admitted, "todo", childPriority)
+			completeDesignBeforePass(t, pool, admission, child)
 			if childPriority == record.P0 {
 				want = append(want, child)
 			}

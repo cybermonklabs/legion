@@ -233,6 +233,7 @@ func (r *ownerStepsRig) openGateAt(version int, first phase.Phase) {
 	if status != http.StatusOK {
 		r.t.Fatalf("register_gate of %s's spec version %d = %d %s, want 200", r.key, version, status, body)
 	}
+	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
 	r.waitPhase(first)
 }
 

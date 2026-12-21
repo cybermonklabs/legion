@@ -16,7 +16,7 @@ This part follows the architect's part, for the architect of a child issue. Wher
 
 Steps 1 to 3 take the place of the approval in step 3 of the architect's workflow, and steps 4 and 5 add to it. Steps 1 to 3 belong to spec-writing mode, and steps 4 and 5 to owning the work.
 
-1. **REQUIRED: settle your spec before your other work.** Your issue's first step can be at work when you start. Until the architect above you approves a version, your workers follow the parent's agreed spec.
+1. **REQUIRED: settle your spec before your other work.** When the design is complete, report it with `handoff_complete` and `design_complete: true`.
 2. **REQUIRED: show each surface that a person sees.** A feature that a person sees needs a mockup or a running build before the architect above you approves it. Where the root's spec does not show your part, send it up: the root's architect shows it to the person. The person's answer on the root is the record.
 3. **REQUIRED: send each version of your spec and its Verification document to the architect above you when you write it.** Its approving comment is your approval.
 4. **REQUIRED: tell your workers of each approved version.** Nobody else tells them of a new version of a child's spec. Name the version and what changed.

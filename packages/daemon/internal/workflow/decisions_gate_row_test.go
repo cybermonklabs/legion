@@ -43,11 +43,13 @@ func TestADecisionsGateRowIsIgnored(t *testing.T) {
 		t.Fatalf("seed the approval kept of the decisions step of %s: %v", gatedRoot, err)
 	}
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
+	giveDesign(t, apply, gatedRoot, 1)
 
 	reviewer := dispatch.Actor{Kind: "user", ID: "alice"}
 	apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2,
 		ApprovedVersion: 2, ReviewedBy: reviewer})
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
+	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 		t.Fatalf("the root = %s with the spec step closed, want it admitted", got)
 	}

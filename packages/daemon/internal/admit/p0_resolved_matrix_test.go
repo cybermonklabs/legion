@@ -229,6 +229,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 		for c, resolved := range p0Priorities {
 			member := root + string(rune('0'+c))
 			matrixMember(t, pool, root, member, "C"+string(rune('a'+r))+string(rune('0'+c)), phase.Admitted, "todo", resolvedTo(resolved))
+			completeDesignBeforePass(t, pool, admission, member)
 			members, want[member] = append(members, member), resolved
 		}
 	}
@@ -236,6 +237,7 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	matrixMember(t, pool, "LEGION-470", ownP1, "Ca9", phase.Admitted, "todo", func(issue *record.Issue) {
 		issue.Priority, issue.Resolved = record.P1, record.Resolved{Priority: record.P1, Known: true}
 	})
+	completeDesignBeforePass(t, pool, admission, ownP1)
 	members, want[ownP1] = append(members, ownP1), record.P1
 
 	tick(t, pool, admission, "tick")
@@ -427,6 +429,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			seedLifecycle(t, pool, root)
 			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-" + root, LatestVersion: 1, ApprovedVersion: new(1),
 				ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true})
+			completeDesignBeforePass(t, pool, admission, root)
 			assertStandsAs(t, pool, root, record.LineFirstPhase, record.PartReturned, false)
 
 			tick(t, pool, admission, "tick")
@@ -443,6 +446,7 @@ func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 			p0Holder(t, pool, "LEGION-1", "A", record.P1)
 			p0Tree(t, pool, root, "B", record.P1, true)
 			matrixMember(t, pool, root, child, "B1", phase.Admitted, "todo", k.shape)
+			completeDesignBeforePass(t, pool, admission, child)
 			assertStandsAs(t, pool, child, record.LineFirstPhase, record.PartStarting, false)
 
 			tick(t, pool, admission, "tick")
@@ -615,6 +619,7 @@ func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 		p0Queued(t, pool, "LEGION-9", "C", record.NoPriority, explicit.shape)
 
 		tick(t, pool, admission, "tick")
+		completeDesign(t, pool, admission, "LEGION-971")
 
 		assertRowHolders(t, pool, "LEGION-1", "LEGION-2")
 		if line, want := waitingLine(t, pool, testProject, nil), []string{"LEGION-9", "LEGION-971"}; !reflect.DeepEqual(line, want) {
@@ -1144,6 +1149,7 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 				if _, err := applyRankedFact(t, context.Background(), pool, "api", "waves/release", child, admission.engine, admission); err != nil {
 					t.Fatalf("apply the released child: %v", err)
 				}
+				completeDesignBeforePass(t, pool, admission, "LEGION-501")
 				keeps(t, pool, admission, "LEGION-501")
 			})
 			t.Run("the issue a status write returns", func(t *testing.T) {

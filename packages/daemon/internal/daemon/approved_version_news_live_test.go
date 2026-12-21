@@ -955,6 +955,28 @@ func (r *versionNewsLive) register(architect *versionNewsClaimant, step record.D
 	r.note("POST /legion/v1/gates/register: %s's %s document %s at version %d, taken", architect.issue, step, artifact, version)
 }
 
+func (r *versionNewsLive) reportDesign(architect *versionNewsClaimant) {
+	r.t.Helper()
+	// The negative control copies this driver into a daemon that predates the design report.
+	var hasWorkStart bool
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = 'issues' and column_name = 'work_start'
+	)`).Scan(&hasWorkStart); err != nil {
+		r.fail("read whether the daemon records design completion: %v", err)
+	}
+	if !hasWorkStart {
+		return
+	}
+	status, failure := architect.call("/legion/v1/handoff/complete", map[string]any{
+		"grantId": architect.grant(), "designComplete": true, "summary": "Design complete.",
+		"report": `{"summary":"Use the issue plan."}`,
+	})
+	if status != http.StatusOK {
+		r.fail("the architect's design report for %s = %d %s: %s, want 200", architect.issue, status, failure.Code, failure.Error)
+	}
+}
+
 // versionNewsApproval is the approval request Dispatch opened, as its route answers it: the ask
 // and every document it names, each at the version it names.
 type versionNewsApproval struct {
