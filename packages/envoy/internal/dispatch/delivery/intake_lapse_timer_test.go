@@ -247,6 +247,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 			leftPre, renewalLead, intakeHoldTTL)
 	}
 	atRead.setNext(holder.intake.holder, leftPre-renewalLead)
+	time.Sleep(14 * time.Second) // CONTROL ONLY: a loaded machine's 14 s stall before the standby's clock moves to the lapse
 	standbyTries.clock.Set(lapse)
 	took := standbyTries.ended(t, "the standby's lapse timer's try")
 	if set, ran := atRead.noted(); ran && (set.err != nil || set.rows != 1) {
