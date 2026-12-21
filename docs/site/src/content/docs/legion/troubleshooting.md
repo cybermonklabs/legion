@@ -1836,7 +1836,15 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   agent keeps running. The daemon makes its own launches again at the window's end: the outbox
   runs a workflow start's row again, and the boot's relaunch is tried again (the line above). If the
   answer keeps coming, look at the database, and at the refused writes the daemon logs (`supervise:
-  a claim write the store refused`).
+  a claim write the store refused`). A caller older than the daemon's store-unavailable contract
+  entry (20261220184055), such as an older plugin, gets `500` with no `Retry-After` for the same
+  wait: ask it again after `probe_interval_seconds`.
+- **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
+  the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
+  daemon makes right before it starts an agent's process: the claim's state, the start its last
+  stop ended, and its issue's status. Nothing is started; the claim waits `launching` with no
+  process, and the launch is tried again every `probe_interval_seconds` until the read lands. If
+  the line keeps coming, look at the database.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

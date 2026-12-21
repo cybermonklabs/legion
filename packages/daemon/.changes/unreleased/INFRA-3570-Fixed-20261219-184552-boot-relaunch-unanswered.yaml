@@ -13,8 +13,16 @@ body: |-
     refused write or a restart could lose it: the request is answered the window's wait with
     nothing written, and whoever asked makes it again at the window's end — the outbox for a
     workflow start, the daemon for the boot's relaunch, the person for a retry or a fresh session,
-    which stops nothing in the window. An operator's or the controller's stop of a role whose
-    start the outbox makes again now ends that start too: when it runs again it launches nothing.
+    which stops nothing in the window. Every end of a role's work — an operator's or the
+    controller's stop, a close, or a move of its issue out of the workflow, such as to backlog —
+    now ends the start it serves and the boot's relaunch owed, also for a role that runs nothing:
+    a start the outbox makes again launches nothing, and neither does a relaunch the boot owed or a
+    restart. Every launch now reads the role's row and its issue once more right before it starts
+    a process, so an end or an issue status written after the launch began also launches nothing;
+    a person's retry or fresh session of a stopped role still starts it. A boot whose orphan
+    reconciliation failed now tries it again at each orphan sweep until it succeeds, and then
+    relaunches each launch of this run that the database left with no process recorded, instead of
+    leaving it to the next restart.
     A refusal is still not retried, even when a later call of the same launch gets no answer, such
     as retiring the refused start's old task. A relaunch waiting with no process that the tree's
     lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session
@@ -29,7 +37,8 @@ body: |-
     memory, the Envoy message mark that the row's write ends, so the role's next wake is no longer
     paced as a message's while its row holds no mark. New
     log lines: `supervise: the boot's relaunch of a launch the previous daemon left is still owed;
-    trying it again`, `supervise: the tree's
+    trying it again`, `supervise: the read of the claim's row before its start failed; the try
+    starts nothing; trying the launch again at the probe interval`, `supervise: the tree's
     lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session`,
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
