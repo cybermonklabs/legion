@@ -22,8 +22,7 @@ merge-queue group runs, and the bypass check dispatches. No list in it names a t
 filter picks a job: its `targets` job asks the Bazel graph which tests to run, on a pull request
 the tests the change reaches whose timeout is short or moderate and that are not tagged
 `external`, and on a merge group every test, which Bazel's test cache answers where the test's
-inputs did not change, and splits each machine class across the legs of that class's test job
-([graph selection](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
+inputs did not change, and splits each machine class across the legs of that class's test job.
 So a test joins CI by being a Bazel test target, and by nothing else.
 
 ## What a test needs
@@ -42,8 +41,7 @@ So a test joins CI by being a Bazel test target, and by nothing else.
    - its `timeout`, or the one its `size` implies, and `external`: a pull request runs a reached
      test only where its timeout is short or moderate and it is not `external` (which
      `requires-network` adds, and `no-sandbox` or `local` without `cacheable`); the merge group,
-     the train and the daily run run the others
-     ([the pull-request selection](../../../.github/ci-notes/ci-job-targets.md#the-pull-request-selection)).
+     the train and the daily run run the others.
      A run's `ci-targets` artifact holds `pr-left-out.json`, each reached test the pull request
      left out and why.
    - `merge-group-excluded`: left out of merge groups, authorized trains and full dispatches of main, but retained on pull requests, scheduled full and applicable named dispatches; the Lean deep runs use this tag.
@@ -62,7 +60,7 @@ So a test joins CI by being a Bazel test target, and by nothing else.
 6. A row in the times table, `.github/ci/test-times.json`, which packs the legs by each test's
    measured time. A test with no row still runs: it is packed at the 90th percentile of the
    measured tests its job selected (or of the whole table's, or at 60 s), and the `targets` job names it in
-   a notice ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
+   a notice.
    `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from a run's leg
    artifacts and its `ci-targets` manifest, both downloaded into one directory per run
    (`gh run download <run> -p 'bazel-bep-*' -p ci-targets -D <artifacts>/<run>`).
@@ -75,7 +73,7 @@ So a test joins CI by being a Bazel test target, and by nothing else.
 ## What a test does not need
 
 No edit of `ci.yaml`: no job, no filter and no list. `ci-ok` judges every job's result and the
-browser rows ([the verdict](../../../.github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict)).
+browser rows.
 
 ## Prevention
 
