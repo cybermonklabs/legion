@@ -123,14 +123,18 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
 		r.walkToMerging(pull, head)
-		r.awaitLaunch(r.token(claim.RoleMerger))
+		// The merger completes and ends its turn, as a real one does, so no claim of the issue
+		// stays in a turn that would keep its pod whatever the verifying hold decides.
+		mergedAt, status, body := r.mergeAndComplete(pull, commit)
 		if issue == m {
 			launchMark = len(r.rt.Calls())
 		}
-		mergedAt := r.mergeOf(issue, pull, commit)
 		row := r.issueRow(issue)
 		if row.Phase != phase.Verifying {
 			t.Fatalf("%s after merge: phase %s, want verifying while %s has no pass", issue, row.Phase, doneByChecksCheck)
+		}
+		if status != http.StatusOK {
+			t.Fatalf("the merger's completion of %s after its merge = %d %s, want 200", issue, status, body)
 		}
 		if row.Merge.MergedAt.IsZero() {
 			t.Fatalf("the daemon stored no GitHub merge time for %s", issue)
@@ -333,13 +337,16 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned bool)
 		if t.Failed() {
 			return
 		}
-		// The failure prints the hold last read, so a run that never records verifying names the
-		// rule's actual answer for the pod.
-		hold := testwait.Until(t, fmt.Sprintf("the day %d idle pass to record %s's own verifying hold", day, m), func() (*api.PodHoldView, bool) {
-			hold := r.d.state().Issues[m].PodHold
-			return hold, outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
+		// The bound is the rig's for the running daemon. The failure names the hold last read,
+		// so a run that never records verifying shows the rule's actual answer for the pod.
+		var hold *api.PodHoldView
+		if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+			hold = r.d.state().Issues[m].PodHold
+			return outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
 				hold != nil && hold.Reason == workflow.IdleHoldVerifying.String() && !hold.At.Before(at)
-		})
+		}) {
+			t.Fatalf("day %d: no idle pass recorded %s's own verifying hold within %s; its hold is %+v", day, m, stepRecordsWait, hold)
+		}
 		if got := outboxWrites(t, pool, m, record.OutboxKindIssueRelease); got != 0 {
 			t.Fatalf("day %d: release requested for %s's pod: %d rows (its hold then %+v)", day, m, got, hold)
 		}
