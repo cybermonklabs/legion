@@ -199,7 +199,7 @@ var WritingSQLFunctions = []string{
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write",
+	"pull_request_heads_older_read", "pull_request_heads_unread_write", "pull_request_moves_owe",
 	"pull_request_window_checks_cause", "question_document_bump",
 	"question_owner_bump", "question_project_bump", "question_version_bump",
 	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
