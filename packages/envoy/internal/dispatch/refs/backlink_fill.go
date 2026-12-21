@@ -33,15 +33,19 @@ import (
 // made before it, and an issue made after it is the mark loop's alone and leaves the fill's start
 // and end as they were.
 //
-// The fill's order starts with a stretch whose issues it counts alone: a count of one of them
-// takes every one of the definition's N slots (backlinkFillEverySlotSQL) and waits for the counts
-// that hold one to end, so no other count of the fill starts in any process while it runs. A count
-// of an issue with tens of thousands of links holds a backend for a large share of a second or
-// more, and two of them at once, at the fill's start, slow the reads of large issues beside them
-// more than one does. The stretch is a prefix of the fill's order over every issue, stored or not,
-// so a process that starts mid-fill reads the same stretch: the issues of at least
-// backlinkFillAloneLinks links, up to the last that keeps the running sum of links within
-// backlinkFillAloneTotal. The mark loop and the sweep take no slot and are not held by it.
+// The fill's order starts with a stretch whose issues it counts alone, so no other count of the
+// fill runs in any process beside one of them. A pass whose next issue is of the stretch reserves
+// the fill (backlinkFillReserveSQL), one reservation at a time across the processes, then waits for
+// the fill's gate (backlinkFillGateSQL), which every count of a single slot holds shared for its
+// transaction: while the reservation waits no new count takes a single slot, so the wait ends when
+// the counts running at the reservation end, and the count then takes every one of the
+// definition's N slots (backlinkFillEverySlotSQL). A count of an issue with tens of thousands of
+// links holds a backend for a large share of a second or more, and two of them at once, at the
+// fill's start, slow the reads of large issues beside them more than one does. The stretch is a
+// prefix of the fill's order over every issue, stored or not, so a process that starts mid-fill
+// reads the same stretch: the issues of at least backlinkFillAloneLinks links, up to the last that
+// keeps the running sum of links within backlinkFillAloneTotal. The mark loop and the sweep take
+// neither the gate nor a slot and are not held by it.
 
 // The bounds of the stretch the fill counts alone. backlinkFillAloneLinks takes in production's
 // four largest issues, 113,702 links in all: counted alone at production's 0.42 ms a link, and the
@@ -98,30 +102,38 @@ var backlinkFillRankSQL = backlinkIssueLinksSQL + `, ranked (key, n, total) as (
 const backlinkFillSlotNamespace int32 = 0x46494C4C
 
 // backlinkFillSlotSQL takes, in the count transaction of a pass of definition $2's fill, the
-// first of the definition's $3 slots no other transaction holds, slot s the transaction advisory
-// lock ($1, hashtext($2 || ':' || s)), and answers it, or no row where every slot is held. It
-// waits for none, and tries the slots in order and no further than the one it takes. The lock is
-// the transaction's, so its commit or rollback frees it, a pass that dies with it, and it needs no
-// connection beyond the count's own.
+// fill's gate shared and the first of the definition's $3 slots no other transaction holds, slot s
+// the transaction advisory lock ($1, hashtext($2 || ':' || s)), and answers it, or no row where
+// every slot is held or the gate is not to be had: a count the fill makes alone holds it or waits
+// for it (backlinkFillGateSQL). It waits for none, and tries the slots in order and no further
+// than the one it takes. The locks are the transaction's, so its commit or rollback frees them, a
+// pass that dies with them, and they need no connection beyond the count's own.
 const backlinkFillSlotSQL = `
 	select s.slot from pg_catalog.generate_series(0, $3::int - 1) s (slot)
-	where pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':' || s.slot::text))
+	where case when pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext($2::text || ':gate'))
+		then pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':' || s.slot::text)) end
 	limit 1`
 
-// backlinkFillEverySlotSQL takes, in the count transaction of a pass of definition $2's fill, the
-// definition's $3 slots of backlinkFillSlotSQL in order, and answers how many it took: all $3, or
-// fewer where it stopped at the first one another transaction holds, which the pass's rollback
-// then frees. It waits for none, so passes that take every slot and passes that take one never
-// wait on each other in a cycle, and of two that look for every slot at once only the one that
-// takes slot 0 can take them all.
+// backlinkFillReserveSQL reserves definition $2's fill for a count the fill makes alone, as the
+// first statement of its transaction, and answers whether it did: false where another such count's
+// transaction holds the reservation, which it waits for none of. So only one count at a time waits
+// for the gate, and the counts of single slots wait behind no queue of them.
+const backlinkFillReserveSQL = `select pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':reserve'))`
+
+// backlinkFillGateSQL takes definition $2's fill's gate, the lock every count of a single slot
+// holds shared (backlinkFillSlotSQL), and waits for it: for the counts that hold it to end. While
+// it waits, Postgres grants the gate shared to no new request, so no new count of a single slot
+// starts and the wait is bounded by the counts that ran when it began. Its transaction's snapshot
+// is taken before the wait, so the count holds no write committed during it, which the mark loop
+// counts by its marks.
+const backlinkFillGateSQL = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':gate'))`
+
+// backlinkFillEverySlotSQL takes, in the count transaction of a pass that holds definition $2's
+// fill's gate, the definition's $3 slots of backlinkFillSlotSQL, and answers how many it took: all
+// of them, since no count of a single slot runs while the gate is held.
 const backlinkFillEverySlotSQL = `
-	with recursive taken (slot, held) as (
-		select 0, pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':' || 0::text))
-		union all
-		select t.slot + 1, pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':' || (t.slot + 1)::text))
-		from taken t where t.held and t.slot + 1 < $3::int
-	)
-	select (pg_catalog.count(*) filter (where taken.held))::int from taken`
+	select pg_catalog.count(*)::int from pg_catalog.generate_series(0, $3::int - 1) s (slot)
+	where pg_catalog.pg_try_advisory_xact_lock($1, pg_catalog.hashtext($2::text || ':' || s.slot::text))`
 
 // backlinkFillBackOff is how long a fill pass that found no free slot waits before it looks again,
 // unless the fill's wake (BacklinkIdentity.CountCommitted) comes first: it bounds what a slot freed
@@ -352,8 +364,8 @@ func (c *backlinkFillCursor) done() bool {
 type backlinkFillTry int
 
 const (
-	// backlinkFillNoSlot found every slot held, or, for an issue counted alone, one slot held, and
-	// took no issue.
+	// backlinkFillNoSlot found every slot held or the fill reserved by a count it makes alone, or,
+	// for an issue counted alone, the fill reserved by another such count, and took no issue.
 	backlinkFillNoSlot backlinkFillTry = iota
 	// backlinkFillSkipped took a slot and no issue it counted: none was left, or the one it took
 	// was held (HoldBacklinkIssues), stored, claimed by another worker, or refused at its claim by
@@ -403,15 +415,19 @@ func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backli
 const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
 
 // fillCount is one count transaction of a fill pass, REPEATABLE READ: after it keeps its plans
-// serial (backlinkSerialSQL, which takes no snapshot), its first query takes a free slot of the
-// definition's slots (backlinkFillSlotSQL), or every slot where the cursor's next issue is of the
-// stretch counted alone (backlinkFillEverySlotSQL), which takes its snapshot; holding them,
-// it takes the next issue from cursor, skips it where the issue hold holds it or where the
-// transaction's snapshot finds it stored, and counts it through the claim, count and commit of
-// countIn. Its commit or rollback frees the slots. The claim of an issue whose count another worker
-// committed after the slot statement's snapshot is refused (40001), as any claim in an older
-// snapshot is. A pass that took every slot for an issue another pass then took counts the next
-// issue holding them all, whether or not it is counted alone.
+// serial (backlinkSerialSQL, which takes no snapshot), its first query, which takes its snapshot,
+// takes the fill's gate shared and a free slot of the definition's slots (backlinkFillSlotSQL),
+// or, where the cursor's next issue is of the stretch counted alone, reserves the fill
+// (backlinkFillReserveSQL). It then takes the next issue from cursor and skips it where the issue
+// hold holds it or where the transaction's snapshot finds it stored. For an issue counted alone it
+// only then waits for the gate (backlinkFillGateSQL) and takes every slot
+// (backlinkFillEverySlotSQL), so a pass whose round ranked an issue another process has counted
+// since holds back no count for it: that count held the reservation until its commit, so the
+// reservation's snapshot finds it stored. It counts the issue through the claim, count and commit
+// of countIn. Its commit or rollback frees what it took. The claim of an issue whose count another
+// worker committed after the transaction's snapshot is refused (40001), as any claim in an older
+// snapshot is. A pass that reserved the fill for an issue another pass then took counts the next
+// issue alone, whether or not it is of the stretch.
 func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backlinkFillCursor) (backlinkFillTry, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -421,12 +437,13 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if _, err := tx.Exec(ctx, backlinkSerialSQL); err != nil {
 		return 0, fmt.Errorf("keep a fill pass of backlink count definition %s serial: %w", w.Definition, err)
 	}
-	if cursor.alone() {
-		var taken int
-		if err := tx.QueryRow(ctx, backlinkFillEverySlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&taken); err != nil {
-			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: %w", w.Definition, err)
+	alone := cursor.alone()
+	if alone {
+		var reserved bool
+		if err := tx.QueryRow(ctx, backlinkFillReserveSQL, backlinkFillSlotNamespace, w.Definition).Scan(&reserved); err != nil {
+			return 0, fmt.Errorf("reserve the fill of backlink count definition %s: %w", w.Definition, err)
 		}
-		if taken < slots {
+		if !reserved {
 			return backlinkFillNoSlot, nil
 		}
 	} else {
@@ -442,9 +459,6 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if !ok || backlinkIssueHeld(issue) {
 		return backlinkFillSkipped, nil
 	}
-	if err := w.reach(ctx, backlinkFillAfterSlot, tx, issue); err != nil {
-		return 0, err
-	}
 	var stored bool
 	if err := tx.QueryRow(ctx, `
 		select exists (select 1 from public.issue_backlink_counts where issue_key = $1 and definition_id = $2 and part = '')
@@ -453,6 +467,21 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	}
 	if stored {
 		return backlinkFillSkipped, nil
+	}
+	if alone {
+		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
+			return 0, fmt.Errorf("wait for the fill gate of backlink count definition %s: %w", w.Definition, err)
+		}
+		var taken int
+		if err := tx.QueryRow(ctx, backlinkFillEverySlotSQL, backlinkFillSlotNamespace, w.Definition, slots).Scan(&taken); err != nil {
+			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: %w", w.Definition, err)
+		}
+		if taken < slots {
+			return 0, fmt.Errorf("take every fill slot of backlink count definition %s: took %d of %d with its gate held", w.Definition, taken, slots)
+		}
+	}
+	if err := w.reach(ctx, backlinkFillAfterSlot, tx, issue); err != nil {
+		return 0, err
 	}
 	counted, err := w.countAndLog(ctx, tx, issue)
 	switch {
