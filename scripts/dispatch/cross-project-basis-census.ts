@@ -4,6 +4,7 @@ import { ISSUE_KEY_PATTERN } from "../../packages/contracts/src/dispatch-block-r
 import { PROJECT_KEY_PATTERN } from "../../packages/contracts/src/dispatch-tools";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DispatchClient } from "../../packages/envoy-client/src/dispatch-http";
+import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
@@ -12,7 +13,7 @@ import { fetchIssueEvents, get, ISSUE_CONCURRENCY } from "./ask-census.ts";
 
 /** The first line of the notice the daemon posts on a root whose design gate step an ancestor's
  * approval opened: `basisOpenedLine` in `packages/daemon/internal/workflow/gate_basis.go`. */
-export const OPENED_LINE = "Design gate opened on an ancestor's approval.";
+const OPENED_LINE = "Design gate opened on an ancestor's approval.";
 
 /** The line of `basisOpenedMessage` that names the ancestor whose approval opened the step. Its
  * first spec reference is the root's own, so the ancestor is read from this line alone. */
@@ -33,7 +34,7 @@ interface LogActor {
  * The payload fields the census reads, by event type. A log spans releases, so each is optional
  * and checked before use.
  */
-export interface LogPayload {
+interface LogPayload {
   /** issue.created, issue.updated and issue.closed carry the issue as the write left it. */
   readonly key?: string;
   readonly parent?: string | null;
@@ -64,7 +65,7 @@ export interface LogPayload {
 
 /** One event as `GET /api/v1/events/log` and `GET /api/v1/issues/{key}/events` serve it, and as a
  * saved log holds it, one to a line. */
-export interface LogEvent {
+interface LogEvent {
   readonly id: number;
   readonly seq?: number;
   readonly type: string;
@@ -75,41 +76,41 @@ export interface LogEvent {
 }
 
 /** An issue as its last issue.created, issue.updated or issue.closed left it. */
-export interface IssueFacts {
+interface IssueFacts {
   readonly parent: string | null;
   readonly status: string;
   readonly primary: string;
 }
 
 /** A document's newest review: a person's when `by` is a user. */
-export interface ReviewFacts {
+interface ReviewFacts {
   readonly state: "approved" | "changes_requested";
   readonly version: number;
   readonly by: string;
 }
 
 /** A document at one moment: its latest version, and its newest review. */
-export interface DocumentFacts {
+interface DocumentFacts {
   readonly latestVersion: number;
   readonly review: ReviewFacts | null;
 }
 
 /** A person's answer to an ask, as the log's last ask.answered of it holds it. */
-export interface AnswerFacts {
+interface AnswerFacts {
   readonly by: string;
   readonly selected: readonly string[];
   readonly at: string;
 }
 
 /** How an ask closed without an answer: retracted, resolved, withdrawn or declined. */
-export interface ResolutionFacts {
+interface ResolutionFacts {
   readonly kind: string;
   readonly at: string;
 }
 
 /** What the census reads besides the events it counts, as of a moment: the moment is an event id,
  * and each answer is what the events before it left. */
-export interface CensusLookups {
+interface CensusLookups {
   issueAt(key: string, before: number): IssueFacts | undefined;
   documentAt(artifactId: string, before: number): DocumentFacts;
   closingOf(askId: string): { answer: AnswerFacts | null; resolution: ResolutionFacts | null };
@@ -120,7 +121,7 @@ export interface CensusLookups {
 
 /** A spec-approval ask on a root whose chain, read up to its first issue of another project, reaches
  * an issue whose spec held a person's approval of its latest version when the ask opened. */
-export interface CrossProjectAsk {
+interface CrossProjectAsk {
   readonly issue: string;
   readonly ask: string;
   readonly openedAt: string;
@@ -134,7 +135,7 @@ export interface CrossProjectAsk {
 /** A post in basisOpenedMessage's format on an issue, naming the ancestor whose approval opened
  * the issue's step. `message` is the post's id: the comment the daemon posts, or the message a
  * daemon before comments posted. */
-export interface GateOpening {
+interface GateOpening {
   readonly issue: string;
   readonly message: string;
   readonly createdAt: string;
@@ -142,13 +143,13 @@ export interface GateOpening {
 }
 
 /** A root and the ancestor of another project a reading names it with. */
-export interface Pair {
+interface Pair {
   readonly root: string;
   readonly ancestor: string;
 }
 
 /** One spec-approval ask on a pair's root, with the ancestor as it stood when the ask opened. */
-export interface PairAsk {
+interface PairAsk {
   readonly ask: string;
   readonly openedAt: string;
   readonly version: number | null;
@@ -161,19 +162,19 @@ export interface PairAsk {
 }
 
 /** A pair's root: each of its spec-approval asks, and each opening on it that names the ancestor. */
-export interface PairReading extends Pair {
+interface PairReading extends Pair {
   readonly asks: readonly PairAsk[];
   readonly openings: readonly GateOpening[];
 }
 
 /** What one run prints: the same in both output modes. */
-export interface CensusReport {
+interface CensusReport {
   readonly asks: readonly CrossProjectAsk[];
   readonly openings: readonly GateOpening[];
   readonly pairs: readonly PairReading[];
 }
 
-export interface CensusOptions {
+interface CensusOptions {
   readonly projects: readonly string[];
   readonly from?: string;
   readonly to?: string;
@@ -248,7 +249,7 @@ function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
  * document's versions and reviews from its artifact events, and each ask's last answer or
  * resolution. A primary spec's first version is made with its issue and has no event of its own,
  * so a document stands at version 1 until an event names a later one. */
-export function eventLookups(events: readonly LogEvent[]): CensusLookups {
+function eventLookups(events: readonly LogEvent[]): CensusLookups {
   const issues = new Map<string, Array<{ id: number; facts: IssueFacts }>>();
   const versions = new Map<string, Array<{ id: number; version: number }>>();
   const reviews = new Map<string, Array<{ id: number; review: ReviewFacts }>>();
@@ -452,10 +453,7 @@ function firstOpenings(events: readonly LogEvent[], lookups: CensusLookups): Log
  * approvals and the ask's first opening as of each ask, and an issue on a chain that they hold
  * nothing of is refused.
  */
-export function crossProjectAsks(
-  events: readonly LogEvent[],
-  lookups: CensusLookups
-): CrossProjectAsk[] {
+function crossProjectAsks(events: readonly LogEvent[], lookups: CensusLookups): CrossProjectAsk[] {
   return firstOpenings(events, lookups).flatMap((event) => askRow(event, lookups) ?? []);
 }
 
@@ -480,7 +478,7 @@ function openingOf(event: LogEvent): GateOpening | undefined {
  * Each post among `events` whose first line is exactly `OPENED_LINE` and whose line
  * `- The ancestor is KEY.` names an issue of another project than the one the post is on.
  */
-export function gateOpenings(events: readonly LogEvent[]): GateOpening[] {
+function gateOpenings(events: readonly LogEvent[]): GateOpening[] {
   return events.flatMap((event) => {
     const opening = openingOf(event);
     return opening !== undefined && ofAnotherProject(opening.ancestor, projectOf(opening.issue))
@@ -536,7 +534,7 @@ function windowOf(events: readonly LogEvent[], options: CensusOptions): LogEvent
  * the caller read more history than the window holds. An ask in the window counts only where it
  * first opened, as `lookups` read its whole history, so a restore in the window is no new request.
  */
-export function censusReport(
+function censusReport(
   events: readonly LogEvent[],
   options: CensusOptions,
   lookups: CensusLookups = eventLookups(events)
@@ -776,7 +774,7 @@ async function dispatchConfig(): Promise<DispatchConfig> {
     process.env,
     { cwd: process.cwd() }
   );
-  for (const warning of warnings) console.error(`dispatch: ${warning}`);
+  for (const warning of warnings) console.error(formatDispatchWarning(warning));
   if (!resolution.enabled) {
     throw new Error(
       resolution.error === null
