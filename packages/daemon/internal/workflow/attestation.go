@@ -264,11 +264,25 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err != nil {
 			return err
 		}
-		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
+		// The inputs the report's fail names: the set the settlement resolved where its move carries
+		// one (TaskScope.reported, settleByReport), since the evidence alone can hold a read where
+		// GitHub still decided the step and name no failed input at all; else the evidence of the
+		// report's run and the task's join attempt.
+		ids := failedInputs(s.plan, task, position, run.Entry.Entry, evidence)
+		if s.reported != nil && len(s.reported.named) > 0 {
+			ids = s.reported.named
+		}
+		for _, id := range ids {
 			if _, exists := failed[id]; exists {
 				continue
 			}
-			a, _ := evidenceOf(evidence, id, task.Task, position)
+			a, ok := evidenceOf(evidence, id, task.Task, position)
+			if !ok {
+				// No evidence of this input at this step: the report named it, and the heads its
+				// return tells are the input's own passed head and the head the join read.
+				input, _ := s.plan.TaskOf(id)
+				a = record.Attestation{SourceHead: input.PassedHead, ReadHead: task.JoinedHead}
+			}
 			failed[id] = failedReport{position: position, row: report, evidence: a}
 			failedOrder = append(failedOrder, id)
 		}
