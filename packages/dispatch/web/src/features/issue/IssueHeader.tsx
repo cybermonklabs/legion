@@ -638,7 +638,9 @@ export function IssueHeader({
                   second control. */}
               <h1
                 className={`break-words rounded-md px-1 text-xl leading-7 font-semibold ${textPrimaryOnSurface} ${
-                  isClosed ? "" : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
+                  isClosed
+                    ? ""
+                    : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
                 }`}
                 id={titleId}
                 {...{ elementtiming: "issue-page-content" }}
