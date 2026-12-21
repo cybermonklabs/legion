@@ -161,12 +161,11 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
 // GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
 // read every fact is kept in Takes, and given again while its digest stands (takeDigest).
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
 	}
 	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
-	base := mergewindow.BaseHeads(s)[pr.BaseRef]
 	r := Ready(pr, free, IssueResults{Read: true}, s.DefaultBranch, base)
 	if !r.Ready {
 		return takeOf(r, pr)

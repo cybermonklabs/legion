@@ -35,11 +35,8 @@ type Snapshot struct {
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
-	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
-	// built the snapshot from, for the moment it gives way (giveWayAt).
-	readAt    *time.Time
-	Published []string
-	Bot       *BotFacts `json:",omitempty"`
+	Published                    []string
+	Bot                          *BotFacts `json:",omitempty"`
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -202,6 +199,7 @@ type window struct {
 	s          Snapshot
 	prs        []PullRequest
 	readiness  []Readiness
+	bases      map[string]string
 	trunk      []string
 	trunkKnown []bool
 	// chain is each pull request's landing run, bottom first; nil where it is broken.
@@ -230,9 +228,9 @@ func newWindow(s Snapshot) *window {
 		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
-	bases := BaseHeads(s)
+	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = WindowReadiness(p, bases[p.BaseRef], s.Producer)
+		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i] = []int{i}

@@ -87,7 +87,6 @@ type WindowFacts struct {
 	Unread               []string
 	UnreadCauses         map[string]string
 	Mergeable            string
-	MergeableReadAt      time.Time
 	GitHubReadiness      *mergewindow.GitHubReadiness
 }
 
@@ -782,12 +781,11 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var queueWaits, checksUnread bool
 		var settlement []byte
 		var causes map[string]string
-		var mergeableReadAt *time.Time
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue,
 			&f.GitHubReadiness); err != nil {
 			return p, err
@@ -800,9 +798,6 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			if cause := causes[fact]; cause != "" {
 				f.addCause(fact, cause)
 			}
-		}
-		if mergeableReadAt != nil {
-			f.MergeableReadAt = *mergeableReadAt
 		}
 		if checksHead != nil {
 			var view cistore.Summary
@@ -848,7 +843,7 @@ func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
 				when f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref then $3::text
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
-			end, f.mergeable_read_at,
+			end,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
 			` + linkedFrom + `, ` + claimIssue + `,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref then

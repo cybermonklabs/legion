@@ -309,11 +309,12 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
+	base := mergewindow.BaseHeads(snapshot)[pr.BaseRef]
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); !take || unread != "" {
 		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); take || unread != "" {
 		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
 	}
 }

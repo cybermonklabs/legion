@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -57,6 +58,37 @@ func TestStartStagingRecordsItsStartMode(t *testing.T) {
 		if scanErr := p.QueryRow(t.Context(), `select started_mode from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&stored); err != nil || scanErr != nil || !found || got.StartedMode != mode || (stored == nil) != (mode == "") {
 			t.Fatalf("started under %q: read %q (found %t, %v), stored %v (%v)", mode, got.StartedMode, found, err, stored, scanErr)
 		}
+	}
+}
+
+// A database action can observe its deadline before the caller's cancellation
+// reaches it. Do not insert on the strength of a context still marked live.
+type stagingDeadline struct {
+	context.Context
+	at time.Time
+}
+
+func (d stagingDeadline) Deadline() (time.Time, bool) { return d.at, true }
+
+func TestStartStagingChecksItsDeadlineAtTheInsert(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	var now time.Time
+	if err := pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	g := mergebot.Staging{
+		Repo: "acme/widgets", ID: newID(t), Group: newID(t), BaseSHA: "base",
+		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand,
+	}
+	if ok, err := s.StartStaging(stagingDeadline{t.Context(), now.Add(-time.Second)}, g); err != nil || ok {
+		t.Fatalf("staging inserted past its deadline: started=%t, err=%v", ok, err)
+	}
+	if _, _, found, err := s.InFlightStaging(t.Context(), g.Repo); err != nil || found {
+		t.Fatalf("expired start left an in-flight staging: found=%t, err=%v", found, err)
+	}
+	if ok, err := s.StartStaging(stagingDeadline{t.Context(), now.Add(time.Minute)}, g); err != nil || !ok {
+		t.Fatalf("live deadline did not allow the staging: started=%t, err=%v", ok, err)
 	}
 }
 func TestStartStagingAllowsOnlyOneInFlight(t *testing.T) {

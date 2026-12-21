@@ -23,11 +23,9 @@ type BotView interface {
 	// Facts is the bot's facts of s's repository that the verdict reads and GitHub's facts do not
 	// carry, nil where the bot's mode is off. An error reads as every such fact unknown.
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	// WouldTake is whether the bot would take pr, a pull request of s, at its
-	// head, leaving the window's own verdict of pr out: the window decides that verdict from the
-	// holders this answer makes. unread names the fact the bot could not read, where it answers
-	// neither way.
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	// WouldTake asks whether the bot would take pr at this head and target base,
+	// without the window's own verdict. An unread answer names the missing fact.
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) (take bool, unread string)
 }
 
 // BotFacts is what the merge bot told the window of one repository with its snapshot
@@ -70,6 +68,9 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 			asked = append(asked, i)
 		}
 	}
+	if len(asked) == 0 {
+		return nil
+	}
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
 	var wg sync.WaitGroup
@@ -77,7 +78,8 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			pr := w.prs[i]
+			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, pr, w.bases[pr.BaseRef])
 		})
 	}
 	wg.Wait()

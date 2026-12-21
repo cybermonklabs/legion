@@ -610,7 +610,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		return
 	}
 	// Before readPass supplies watched_at, only a complete read's deadline is known.
-	if s.readAt != nil {
+	if s.GitHubReadinessCompleteAt != nil {
 		m.wake = giveWayAt(s, time.Time{})
 	}
 	for _, entry := range s.Queue {
@@ -644,8 +644,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	if s.GiveWay && m.token == "" {
 		// PostgreSQL keeps microseconds, so the marker compares equal on every replica.
 		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
+		if at := s.GitHubReadinessCompleteAt; at != nil {
+			since = at.Truncate(time.Microsecond)
 		}
 		if !since.Equal(state.mintGiveWaySince) {
 			m.mintGiveWaySince = since
@@ -831,7 +831,6 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
-	s.readAt = nil
 	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
@@ -890,13 +889,16 @@ func queueStays(s Snapshot) map[string][]int {
 // a stacked layer's merges of the layer below it are read against that layer's head, not the
 // default branch's.
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }

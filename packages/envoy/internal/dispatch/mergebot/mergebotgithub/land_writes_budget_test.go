@@ -1,9 +1,12 @@
 package mergebotgithub_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -68,5 +71,39 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				t.Fatalf("shared reservations=%d want=%d", reservations, want)
 			}
 		})
+	}
+}
+
+func TestLandCheckGuardCanRefuseAfterReservationWithoutSpendingIt(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const scope = "broker:" + brokertokens.GITHUB_DISPATCH_CHECKS
+	var calls atomic.Int32
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprint(w, `{"id":501}`)
+	})
+	write := mergebotgithub.NewLandWrites(client, pool, &brokerGrants{})
+	post := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}
+	reservations := func(ctx context.Context) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `select count(*) from merge_window_post_attempts where installation=$1`, scope).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	wait := errors.New("the observed head changed")
+	if _, err := write.PostCheck(t.Context(), repo, post, func(ctx context.Context) error {
+		if n := reservations(ctx); n != 1 {
+			t.Fatalf("guard ran before its budget reservation: %d reservations", n)
+		}
+		return wait
+	}); !errors.Is(err, wait) || calls.Load() != 0 || reservations(t.Context()) != 0 {
+		t.Fatalf("refused guard sent %d writes or retained its budget reservation: %v", calls.Load(), err)
+	}
+	if id, err := write.PostCheck(t.Context(), repo, post, func(context.Context) error { return nil }); err != nil || id != 501 || calls.Load() != 1 {
+		t.Fatalf("authorized guard: id=%d writes=%d err=%v", id, calls.Load(), err)
 	}
 }

@@ -22,9 +22,13 @@ func (s *Store) StagingWindowInput(ctx context.Context, repo string) (string, er
 }
 
 func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []int) (map[int]*mergewindow.GitHubReadiness, error) {
-	rows, err := s.pool.Query(ctx, `select number, github_readiness from pull_request_window_facts
-		where repo=$1 and number=any($2::int[]) and github_readiness is not null
-			and github_readiness->>'head'=head_sha and closed_head is distinct from head_sha`, repo, numbers)
+	rows, err := s.pool.Query(ctx, `select f.number, f.github_readiness from pull_request_window_facts f
+		where f.repo=$1 and f.number=any($2::int[]) and f.github_readiness is not null
+			and f.github_readiness->>'head'=f.head_sha
+			and f.closed_head is distinct from f.head_sha and f.draft is not true
+			and not exists (select 1 from merge_window_repositories w where w.repo=f.repo
+				and w.default_branch=f.github_readiness->>'base_ref'
+				and w.base_sha is distinct from f.github_readiness->>'base')`, repo, numbers)
 	if err != nil {
 		return nil, err
 	}

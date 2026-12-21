@@ -82,14 +82,14 @@ func BuildSnapshot(in SnapshotInput, now time.Time) Snapshot {
 	s := Snapshot{
 		Repo: in.Repo, DefaultBranch: in.DefaultBranch, BaseSHA: in.BaseSHA,
 		RequiredChecks: in.RequiredChecks, Rules: in.Rules, MergeGroups: in.MergeGroups, Queue: in.Queue,
-		readAt: in.GitHubReadinessCompleteAt, GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
-		PullRequests: make([]PullRequest, len(in.PullRequests)),
+		GitHubReadinessCompleteAt: in.GitHubReadinessCompleteAt,
+		PullRequests:              make([]PullRequest, len(in.PullRequests)),
 	}
-	switch {
-	case s.readAt == nil:
+	switch at := s.GitHubReadinessCompleteAt; {
+	case at == nil:
 		s.Unread = notReadYet
-	case now.Sub(*s.readAt) > GitHubReadBound:
-		giveWay(&s, *s.readAt)
+	case now.Sub(*at) > GitHubReadBound:
+		giveWay(&s, *at)
 	}
 	newer := false
 	for i, p := range in.PullRequests {
@@ -139,8 +139,8 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 	switch {
 	case s.GiveWay:
 		return time.Time{}
-	case s.readAt != nil:
-		return s.readAt.Add(GitHubReadBound + time.Nanosecond)
+	case s.GitHubReadinessCompleteAt != nil:
+		return s.GitHubReadinessCompleteAt.Add(GitHubReadBound + time.Nanosecond)
 	case s.Unread == notReadYet:
 		return watched.Add(GitHubReadBound + time.Nanosecond)
 	}
