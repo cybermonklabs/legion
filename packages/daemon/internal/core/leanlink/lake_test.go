@@ -99,4 +99,44 @@ func TestTheoremsReadABuiltProjectWithoutLake(t *testing.T) {
 	if err := th.Verify("unproved"); err == nil || !strings.Contains(err.Error(), "sorryAx") {
 		t.Errorf("unproved: got %v, want a refusal naming sorryAx", err)
 	}
+
+	// A build the named project lacks is built, not read as missing: with Axioms.olean moved
+	// aside, the check runs lake build, which finds no lake here.
+	olean := filepath.Join(project, ".lake", "build", "lib", "lean", "Axioms.olean")
+	if err := os.Rename(olean, olean+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(olean+".aside", olean) })
+	missing := &Theorems{Project: "testdata/axioms", Module: "Axioms", Names: []string{"proved"}}
+	if err := missing.Verify("proved"); err == nil || !strings.Contains(err.Error(), "lake build") {
+		t.Errorf("Axioms.olean missing: got %v, want the check to run lake build", err)
+	}
+}
+
+// unbuilt follows a module's imports through the project and finds the first module whose .olean
+// the project lacks; a module with no source there is the toolchain's.
+func TestUnbuiltFollowsImports(t *testing.T) {
+	dir := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("P/A.lean", "-- a comment\nimport P.B\nimport Init.Data\n\n/-! doc -/\nimport P.Nope\n")
+	write("P/B.lean", "import P.C\n")
+	write("P/C.lean", "\n")
+	write(".lake/build/lib/lean/P/A.olean", "")
+	write(".lake/build/lib/lean/P/B.olean", "")
+	if got, err := unbuilt(dir, []string{"P.A"}); err != nil || got != "P.C" {
+		t.Fatalf("unbuilt = %q, %v; want P.C, which P.B imports and the project has no build of", got, err)
+	}
+	write(".lake/build/lib/lean/P/C.olean", "")
+	if got, err := unbuilt(dir, []string{"P.A"}); err != nil || got != "" {
+		t.Fatalf("unbuilt = %q, %v; want none: P.Nope follows the header, and Init.Data is the toolchain's", got, err)
+	}
 }

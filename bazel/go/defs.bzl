@@ -202,33 +202,38 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
+def all_files(exclude = []):
     """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it."""
+    earlier rule of the package declared it.
+
+    Args:
+      exclude: patterns no group holds, such as a tool's local build output (a Lake project's
+        `.lake/**`), which a checkout may hold and no test may read.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
-            srcs = native.glob(["**"]),
+            srcs = native.glob(["**"], exclude = exclude),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("context_files"):
         native.filegroup(
             name = "context_files",
-            srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED),
+            srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED + exclude),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("test_files"):
         # Empty where the package holds only its BUILD file and documents.
         native.filegroup(
             name = "test_files",
-            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["**"], exclude = TEST_EXCLUDED + exclude, allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):
         # Empty where the package holds only tests, or no Go at all.
         native.filegroup(
             name = "go_files",
-            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
+            srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"] + exclude, allow_empty = True),
             visibility = ["//visibility:public"],
         )
 

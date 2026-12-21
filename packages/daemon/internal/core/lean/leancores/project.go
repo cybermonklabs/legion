@@ -281,11 +281,12 @@ func (p project) reach(roots []string) map[string]bool {
 }
 
 // unbuilt is a problem for each module a theorem or a fault of the entry names that the entry's
-// build does not reach: its lean.modules, its lean.archive and every module they import. The
-// entry's test runs with those modules built and no other source, so a TestLean_ test of such a
-// module would find nothing to build; the entry names it in lean.modules instead.
+// lean.modules do not reach (those modules and every module they import). The entry's test runs
+// with the .olean of each of them and no other: its lean.archive and the modules only the archive
+// imports reach the test as objects linked into the binaries, so a TestLean_ test of such a module
+// would find no build to read; the entry names it in lean.modules instead.
 func (p project) unbuilt(where string, e entry) []string {
-	built := p.reach(append(slices.Clone(e.Lean.Modules), e.Lean.Archive))
+	built := p.reach(e.Lean.Modules)
 	var named []string
 	for _, theorem := range e.Theorems {
 		named = append(named, theorem.Module)
@@ -297,7 +298,7 @@ func (p project) unbuilt(where string, e entry) []string {
 	var problems []string
 	for _, module := range slices.Compact(named) {
 		if module != "" && !built[module] {
-			problems = append(problems, fmt.Sprintf("%s: a theorem or fault names the module %s, which none of the entry's lean.modules and lean.archive imports: add it to lean.modules, so its test finds it built", where, module))
+			problems = append(problems, fmt.Sprintf("%s: a theorem or fault names the module %s, which none of the entry's lean.modules imports: add it to lean.modules, so its test finds its build (the lean.archive brings the test no .olean)", where, module))
 		}
 	}
 	return problems
