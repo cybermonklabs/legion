@@ -104,6 +104,10 @@ The selector, [`.github/scripts/squawk-migrations.sh`](../../../../../.github/sc
 A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
+CI's edit check also holds each Dispatch migration a change adds to `pgmigrate.CheckAdded` ([`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge").
+It refuses, with no waiver, an index build without `concurrently`, a unique constraint or an inline `unique`, and a `reindex` without `concurrently` of a table of the change's base, each of which has a marked build as its route, so a `-- squawk-ignore require-concurrent-index-creation` no longer admits one.
+It also refuses, with no waiver, dynamic SQL the statement reader cannot read, a statement the reader does not know, a composite type's attribute change, and a rename of a function or a schema.
+A rewrite, a column type change, `cluster`, a primary-key or exclusion constraint, `attach partition`, and an index alter other than `set`, `reset` or `rename` of an index of a table of the base merge only with `-- pgmigrate:large-table-reviewed <reason>` right before the statement, whose reason says that the table stays below the guard's bound in production or that the release accepts the guard's refusal; the guard judges each at the step either way.
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
@@ -194,16 +198,27 @@ At any size it refuses a statement the reader does not know (`Unclassified`) unt
 Each refused form names its fix:
 
 - A plain build: a marked build in a migration of its own, whose first line is `-- pgmigrate:non-transactional`.
+
 - A unique constraint, or an added column's inline `unique`: a migration that drops the constraint if it exists, then a marked unique build whose index holds the key, with no constraint.
+
 - `reindex`, or an `alter index` other than `set`, `reset` or `rename`: a marked build of the same definition under a new name, and the retirement of the old index ([Retired indexes](#retired-indexes)).
+
 - `attach partition`: a marked build of each of the parent's indexes on the partition, in an earlier release.
+
 - A primary-key or exclusion constraint: no route builds it off the release path; the superseded entry names it as a difference, and [Rolling releases](#rolling-releases) says how a person plans it.
+
 - A column's type or expression: a new column, a backfill, writes to both columns, and a later drop of the old one, after a release that lists as no longer owed each index of a marked build that names that column.
+
 - An added column that would rewrite the table: a nullable column with no volatile default, filled by a trigger and a batched backfill, as the landed search-column migrations do.
+
 - `cluster`, `set logged`, `set unlogged` and `set access method`: no migration runs it on a table above the bound, and [Rolling releases](#rolling-releases) says how a person plans it.
+
 - A build on a partitioned table: a background task of the store that builds the index on each partition, as `api.RunMeaningVectorIndexBuild` builds each partition's HNSW index, which for any other index is new work.
+
 - A subcommand or a statement the reader does not classify: the reader's classification gains it first, with its test.
+
 - A rename or schema move of a function, or a rename of a schema: the function defined under its new name with a new `create function`.
+
 - Dynamic SQL: SQL the reader reads, a string literal or `format`'s literal template whose placeholder stands only for a table's or an index's name.
 
 A refused migration has merged already, since every test database is small, so a release carries the recovery: an entry of `store.SupersededMigrations` ([`superseded.go`](superseded.go)) for its version, which the runner records without running it (`dispatch: recorded a superseded migration without running it`) and the guard never judges, beside the later migration that carries its effect where one does, such as a marked build of the same index.
