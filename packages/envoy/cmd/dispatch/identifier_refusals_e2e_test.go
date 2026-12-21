@@ -8101,7 +8101,7 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
-	fixture, err := identifierRefusalBuildFixture(mode, right.Sent, req.RecipientSeeds, identifierInboxCountsFixture(t, right, rightStack))
+	fixture, err := identifierRefusalBuildFixture(mode, right, req.RecipientSeeds, identifierInboxCountsFixture(t, right, rightStack))
 	if err != nil {
 		t.Errorf("%s (%s): WB-1's prediction: %v", id, form, err)
 	}
