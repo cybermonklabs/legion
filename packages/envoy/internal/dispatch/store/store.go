@@ -472,7 +472,7 @@ func MigrationCount() (int, error) {
 // leaves every file as it is keeps the digest. storetest names the template it migrates once on a
 // server, and clones for each test, by it, so a tree with other migrations never clones a template
 // migrated by a different set; a template the earlier runner built is dropped by hand where the
-// runner changes (docs/testing.md, "A database a Go test creates").
+// runner changes (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 func MigrationsDigest() (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
