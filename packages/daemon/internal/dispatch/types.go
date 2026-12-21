@@ -299,10 +299,7 @@ type StepExperiment struct {
 }
 
 // StepPullRequest is the pull request a step's run worked on, as the record's step route takes it:
-// the repository, owner/name, and its number from 1, both written or neither. It mirrors the
-// record's own StepPullRequest, which the outbox converts to it, because this package imports no
-// record of the daemon's; internal/daemon's TestAStepRecordReachesDispatchWithEveryField holds the
-// two to the same fields.
+// the repository, owner/name, and its number from 1, both written or neither.
 type StepPullRequest struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"pull_request"`

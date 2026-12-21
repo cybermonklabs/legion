@@ -638,10 +638,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	// So are the repository and the number of the pull request the run worked on, whose number
 	// Dispatch takes from 1 alone, and whose repository it takes in the owner/name form GitHub
 	// allows alone: a pair it refuses is a 400 STEP_INPUT that ends the row, and the run's end would
-	// be lost with it. ghrepo.Parse is the daemon's reading of that form, which Dispatch's rule
-	// (refs.SplitGitHubRepo) copies; the only names Parse takes and Dispatch refuses are `acme/.GIT`,
-	// `acme/..GIT` and `acme/...GIT` (the comment on refs.GitHubOwnerPattern), which name no GitHub
-	// repository.
+	// be lost with it.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -665,11 +662,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
 		}
-		if pull := value.StepPullRequest; pull != nil && (pull.Repo == "" || pull.Number < 1) {
-			return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
-				pull.Repo, pull.Number)
-		}
 		if pull := value.StepPullRequest; pull != nil {
+			if pull.Repo == "" || pull.Number < 1 {
+				return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
+					pull.Repo, pull.Number)
+			}
 			if _, err := ghrepo.Parse("a step record's pull request repository", pull.Repo); err != nil {
 				return err
 			}

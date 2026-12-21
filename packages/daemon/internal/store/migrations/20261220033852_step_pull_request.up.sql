@@ -19,6 +19,6 @@
 -- forward apply this migration again, which changes nothing.
 --
 -- begin;
--- update outbox set payload = payload - 'repo' - 'pull_request' where kind = 'step_record' and payload ?| array['repo', 'pull_request'];
+-- update outbox set payload = payload - array['repo', 'pull_request'] where kind = 'step_record' and payload ?| array['repo', 'pull_request'];
 -- delete from schema_version where version = 20261220033852;
 -- commit;
