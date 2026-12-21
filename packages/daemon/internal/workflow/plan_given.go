@@ -166,7 +166,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
 // whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that removes a task with implementation work, whatever its state (issueWork.of,
+// that removes a task with implementation work, whatever its state (removalRefusal,
 // intake.TaskWorkRemoved), one that moves the merge away from a running task
 // (mergeMovedFromRunning), one that moves a running task's base or runs the step it stands at as
 // another agent (startedTasksMoved), and any change of a task that is done or left the workflow. A
@@ -385,17 +385,24 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
+		if !slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == id }) {
+			finished, reason, err := e.removalRefusal(ctx, tx, judged, &fact, task, &work)
+			if err != nil {
+				return nil, err
+			}
+			if finished != nil {
+				return finished, nil
+			}
+			if reason.Reason != "" {
+				refused = append(refused, reason)
+			} else {
+				given.changed = append(given.changed, id)
+			}
+			continue
+		}
 		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
-		}
-		reason, err := e.omittedTaskRefusal(ctx, tx, judged, &fact, task, &work)
-		if err != nil {
-			return nil, err
-		}
-		if reason.Reason != "" {
-			refused = append(refused, reason)
-			continue
 		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.

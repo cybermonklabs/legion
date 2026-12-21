@@ -165,7 +165,10 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 	}
 	var refused []plan.Refusal
 	for _, task := range tasks {
-		reason, err := e.omittedTaskRefusal(ctx, tx, issue, fact, task, work)
+		if slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
+			continue
+		}
+		reason, err := e.taskWorkRefusal(ctx, tx, issue, fact, task, work)
 		if err != nil {
 			return nil, err
 		}
@@ -179,10 +182,30 @@ func (e *Engine) firstPlanRefusal(ctx context.Context, tx pgx.Tx, fact *intake.P
 	return nil, nil
 }
 
-// omittedTaskRefusal reads work only on the first omission. A version that only edits or adds
-// tasks need not read pull requests or runs. The callers keep their own refusal order.
-func (e *Engine) omittedTaskRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (plan.Refusal, error) {
-	if issue == nil || slices.ContainsFunc(fact.Plan.Tasks, func(next plan.Task) bool { return next.ID == task.Task }) {
+// removalRefusal is Legion's one answer to whether it refuses a version that removes task, a task
+// of the plan in force, and why: TASK_DONE for a task that is done or left the workflow
+// (intake.FinishedTask), a reason naming the task's implementation work where it has any
+// (taskWorkRefusal), and a reason saying that it runs where it runs, is held or passed
+// (plan.RunningTaskChanged, which plan.RunningChange gives for a removed task). It judges the task
+// alone, whether or not the version names its id, so it also answers for a task a version replaces.
+func (e *Engine) removalRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (*intake.Refusal, plan.Refusal, error) {
+	if refusal := intake.FinishedTask(fact.Issue, task.Task, task.State, intake.ChangeOfTask); refusal != nil {
+		return refusal, plan.Refusal{}, nil
+	}
+	reason, err := e.taskWorkRefusal(ctx, tx, issue, fact, task, work)
+	if err != nil || reason.Reason != "" {
+		return nil, reason, err
+	}
+	if task.State.RunningOrHeld() || task.State == record.TaskPassed {
+		return nil, plan.RunningTaskChanged(task.Task), nil
+	}
+	return nil, plan.Refusal{}, nil
+}
+
+// taskWorkRefusal reads work only on the first task it judges, so a version that only edits or
+// adds tasks reads no pull requests or runs.
+func (e *Engine) taskWorkRefusal(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact *intake.PlanGiven, task record.PlanTask, work *issueWork) (plan.Refusal, error) {
+	if issue == nil {
 		return plan.Refusal{}, nil
 	}
 	if work.generation == 0 {
