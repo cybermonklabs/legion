@@ -407,9 +407,7 @@ func actorAcceptCompat(
 		}
 	}
 	if kind == "H" {
-		if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{CaseID: label, Tokens: req.SideTokens}); len(findings) != 0 {
-			t.Errorf("%s: layered R4 scanner detected leak: %s", label, formatLeakFindingsSummary(findings))
-		}
+		identifierLeakScan(t, label, req, ans, logLines, req.SideTokens)
 	} else {
 		actorAcceptWarnings(t, stack, entry.ID, compat.Form, req, logLines)
 	}
