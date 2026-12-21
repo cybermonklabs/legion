@@ -572,18 +572,32 @@ architect_ready() { until_true 1800 "the live architect of $1 to register" archi
 
 # ---- M, the issue of four tasks -------------------------------------------------------------------
 m_tasks() { record "$issue_m" | jq -c '[.tasks[]?.id] | sort'; }
-m_plan_settled() { [ "$(m_tasks)" = '["checks","early","left","right"]' ] || [ -n "$(plan_refusal "$issue_m")" ] || rest; }
+# architect_comments ISSUE prints, as one JSON array, each comment ISSUE's log holds by a session of
+# ISSUE's architect: the deployment's instructions have an architect whose plan Legion refuses, or
+# Dispatch refuses to store, post the reasons as a comment and stop.
+architect_comments() {
+  local sessions
+  sessions=$(architect_sessions "$1" | jq -R . | jq -s -c .)
+  dispatch_events "$1" | jq -c --argjson sessions "$sessions" \
+    '[.[] | select(.type == "comment.created" and (.actor.id as $id | $sessions | index($id))) | {seq, at: .created_at, body: .payload.body}]'
+}
+m_plan_settled() {
+  [ "$(m_tasks)" = '["checks","early","left","right"]' ] || [ "$(architect_comments "$issue_m")" != '[]' ] || rest
+}
 # m-plan-taken: the architect wrote and registered the spec's plan, and the daemon holds it in force:
 # its record has the four tasks, and Dispatch's steps of M name checks' needs and steps as the spec
-# gives them. A refused plan fails it with the refusal the architect was answered.
+# gives them. A refused plan fails it with the architect's comment of the refusal, and the refusal
+# register_plan answered where the architect's transcript holds one (a release whose Dispatch
+# refuses the plan document itself never reaches register_plan).
 m_plan_taken() {
-  local steps refusal checks
+  local steps refusal comment checks
   architect_ready "$issue_m"
   until_true 2700 "$issue_m's architect to have its plan of four tasks taken, or refused" m_plan_settled
   record "$issue_m" | keep m-plan-taken record.json >/dev/null
   if [ "$(m_tasks)" != '["checks","early","left","right"]' ]; then
     refusal=$(plan_refusal "$issue_m" | keep m-plan-taken refusal.txt)
-    fail "the daemon holds no plan of M's four tasks (its tasks: $(m_tasks)); the architect's register_plan was answered: ${refusal//$'\n'/ }"
+    comment=$(architect_comments "$issue_m" | keep m-plan-taken architect-comments.json | jq -r 'map(.body) | join(" / ")')
+    fail "the daemon holds no plan of M's four tasks (its tasks: $(m_tasks)); the architect's comment: ${comment//$'\n'/ }${refusal:+; register_plan answered: ${refusal//$'\n'/ }}"
   fi
   steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
   checks=$(jq -c '.tasks[] | select(.task == "checks") | {needs: (.needs | sort), planned: [.planned[]?.name]}' <<<"$steps")

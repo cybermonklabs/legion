@@ -74,7 +74,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child`, or a pane
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
 | `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; the claims list's sessions of P's architect |
-| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it with the refusal the architect's `register_plan` was answered | the daemon's record of M; Dispatch's steps of M; the `PLAN_REFUSED` text in the architect's transcript, which no API records |
+| `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the comment M's architect posts of the refusal and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, since the daemon records no refusal |
 | `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; P's event log's last sequence then is the fence of the checks below | Dispatch's steps of P (its merge run); C2's status; P's event log |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |
 | `m-early-merges-first` | `m-plan-taken` | `early`'s pull request merged into `main` before `checks`' first step started | Dispatch's steps of M (early's merge run, checks' first start); GitHub's pull request |
@@ -91,7 +91,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child`, or a pane
 
 The gates each check waits on, where a release lacks them:
 
-- `m-plan-taken`: a release that refuses joined steps (`joinOff`) or a second merging task (`manyMerges`) refuses M's plan, and every check of M after it is `UNKNOWN`.
+- `m-plan-taken`: a release that refuses joined steps (`joinOff`) or a second merging task (`manyMerges`) refuses M's plan, and so does a release whose Dispatch refuses a plan document that names its tasks' needs by task id, and every check of M after it is `UNKNOWN`.
 
 - `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
 
