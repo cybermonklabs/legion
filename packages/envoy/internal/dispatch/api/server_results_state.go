@@ -154,15 +154,18 @@ func (s *server) historyDeadline() time.Duration {
 	return cmp.Or(s.resultsHistoryDeadline, resultsHistoryTimeout)
 }
 
-// resultsLog is the logger a results read of ctx writes its lines through (comparisonReader.log):
-// the server's, naming the read's log_id, its request's (accesslog.LogID), or, where ctx carries no
-// request, as the merge bot gate's reads do not, an id of the read's own.
-func (s *server) resultsLog(ctx context.Context) *slog.Logger {
+// resultsLog is a results read of ctx under its id, the read's log_id: its request's
+// (accesslog.LogID), or, where ctx carries no request, as the merge bot gate's reads do not, an id
+// of the read's own. It answers ctx carrying the id (delivery.WithReadID), which the holds the read
+// fails and the incomplete-read stamps its writes leave name, so a later read that rests on them
+// names this read, and the server's logger naming it, which the read writes its lines through
+// (comparisonReader.log).
+func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger) {
 	id := accesslog.LogID(ctx)
 	if id == "" {
 		id = uuid.NewString()
 	}
-	return s.log().With("log_id", id)
+	return delivery.WithReadID(ctx, id), s.log().With("log_id", id)
 }
 
 // startResultsComputation takes a results slot for one GitHub-capable results computation of

@@ -52,6 +52,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -464,12 +465,15 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // of the repositories after it has its reviews marked unread as well. Any other failure of one
 // read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
 // caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
-// test harness, may call it directly.
+// test harness, may call it directly. The refresh carries an id of its own (WithReadID), which its
+// line names as read_id and the incomplete-read stamps its head writes leave name, so a results
+// read that meets such a row names this refresh.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), windowPassTimeout)
+	id := uuid.NewString()
+	ctx, cancel := r.clock.WithTimeout(githubrate.WithCaller(WithReadID(ctx, id), mergewindow.GitHubCaller), windowPassTimeout)
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
@@ -526,7 +530,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	}
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
-		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
+		r.logger.Info("dispatch: merge window refresh", "read_id", id, "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
@@ -708,12 +712,15 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // ends; a repository the deadline left unstarted is a failure of the pass, logged as not started,
 // while file reads their end left undone are none. Each repository logs its result and failed
 // stage; the pass's line counts the repositories read completely (complete); every call is counted
-// under the window caller.
+// under the window caller. The pass carries an id of its own (WithReadID), which its line names as
+// read_id and the incomplete-read stamps its head writes leave name, so a results read that meets
+// such a row names this pass.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
-	outer := githubrate.WithCaller(ctx, mergewindow.GitHubCaller)
+	id := uuid.NewString()
+	outer := githubrate.WithCaller(WithReadID(ctx, id), mergewindow.GitHubCaller)
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -752,7 +759,7 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 	}
 	errs = append(errs, r.readPassFiles(outer, start.Add(windowPassTimeout), read, &cost)...)
 	r.logUnread(&cost)
-	r.logger.Info("dispatch: merge window reconcile pass", "repositories", len(r.repos), "complete", len(read), "failed", len(errs),
+	r.logger.Info("dispatch: merge window reconcile pass", "read_id", id, "repositories", len(r.repos), "complete", len(read), "failed", len(errs),
 		"queries", cost.queries, "points", cost.points, "open_pages", cost.openPages, "github_time", cost.github, "wait", cost.wait,
 		"checks_unread", cost.checksUnread, "queue_entries_unread", cost.queueEntriesUnread,
 		"heads_written", cost.headsWritten, "heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,

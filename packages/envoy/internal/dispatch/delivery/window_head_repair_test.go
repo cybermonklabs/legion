@@ -3,19 +3,23 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -322,6 +326,43 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 				t.Fatalf("the pass read #44 over REST %d times, want once: a read GitHub did not answer is no busy retry", got)
 			}
 		})
+	}
+}
+
+// TestARefusedHeadRepairNamesItsWindowPass: a pass whose repair of an incomplete head row GitHub
+// refuses stamps the row with the read that left it so (stampRefusedWindowHead): the id the pass
+// minted for itself, which its own line names as read_id, and GitHub's refusal. So a results read
+// that meets the row names the window pass as earlier_log_id, as it names a delivery reconcile
+// pass (Reconcile.runOnce).
+func TestARefusedHeadRepairNamesItsWindowPass(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedRankedWindowPair(t, ctx, r.pool, 44, 45, "main")
+	if _, err := r.pool.Exec(ctx, `update pull_request_heads set attribution_complete = false
+		where lower(repo) = 'acme/widgets' and number = 44`); err != nil {
+		t.Fatalf("leave #44's head row incomplete: %v", err)
+	}
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{windowTestPullAt(44, "main", "head-44b"), windowTestPull(45, "main")}
+	fake.rest[44] = windowRESTPullAt(44, "LINK-1: the work", "main", "head-44b")
+	fake.restForbidden = true
+	fake.mu.Unlock()
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("Pass: %v", err)
+	}
+	lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile pass"))
+	if len(lines) != 1 {
+		t.Fatalf("the pass wrote %d lines, want one:\n%s", len(lines), logs.String())
+	}
+	id, _ := lines[0]["read_id"].(string)
+	if _, err := uuid.Parse(id); err != nil {
+		t.Fatalf("the pass's line names read_id %q, want the id the pass mints: %v", id, err)
+	}
+	if stamp := readIncompleteStamp(t, ctx, r.pool, 44); stamp.By != id || !strings.Contains(stamp.Cause, "cannot read the repository") {
+		t.Errorf("#44's stamp after the refused repair names %+v, want the pass's read %s and GitHub's refusal", stamp, id)
 	}
 }
 

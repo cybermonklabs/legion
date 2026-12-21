@@ -25,14 +25,20 @@ import (
 // table commit_pull_reads), and every results read reads those records before it reads any bases
 // (AnsweredCommitPulls): Dispatch runs several processes behind one load balancer, and a caller's
 // asks land on any of them, so an answer one process stored holds the others off GitHub too.
+// Only a record of an answer that read each pull request's whole history counts
+// (answered_whole_at): a record the release before wrote from cut commit lists holds no read off
+// GitHub.
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
-// each page GitHub lists, at most commitPullPages, and one to five more, pages of 100 commits
-// (maxCommitPages), per pull request GitHub names whose head is in the pull request's own
-// repository and whose links, cited GitHub issue, branch and body `Dispatch:` trailer name no
-// issue Dispatch holds, whatever its title or body mentions, since that one's commit messages are
-// paged too (attributeHead). The
+// each page GitHub lists, at most commitPullPages, and the whole history of each pull request
+// GitHub names whose head is in the pull request's own repository and whose links, cited GitHub
+// issue, branch and body `Dispatch:` trailer name no issue Dispatch holds, whatever its title or
+// body mentions (attributeHead, fetchCommitMessagesWithToken): its commit list, which GitHub cuts
+// at 250 commits, three pages of 100, and past that, a read of the pull request and a page of its
+// comparison per 250 commits, unless the process's memo of whole histories holds it
+// (CommitHistories) or the stored row of a whole read at its head and base branch stands in for it
+// (storedHistoryKeys). The
 // Verification tab refetches an issue's results on every result.recorded, so without a bound
 // every refetch would spend those calls again for every result at a commit heading no pull
 // request Dispatch knows — for ever, since nothing about such a commit is stored. Five minutes
@@ -128,12 +134,15 @@ type CommitPullReads struct {
 
 // commitPullEntry is what holds one pair (hold), the moment the claim that holds it was granted
 // (claimed), which names the holder whose terminal call may end it, the moment it stops refusing
-// claims (until), and, for a completed hold, the count of the completion that made it (ended).
+// claims (until), for a completed hold, the count of the completion that made it (ended), and, for
+// a failed hold, the id of the read whose ask failed (by) and its error (cause), which FailedBy
+// answers.
 type commitPullEntry struct {
-	hold    CommitPullHold
-	claimed time.Time
-	until   time.Time
-	ended   uint64
+	hold      CommitPullHold
+	claimed   time.Time
+	until     time.Time
+	ended     uint64
+	by, cause string
 }
 
 // commitPullReadSweepAt is the size the map is swept from. An entry whose span has passed
@@ -197,14 +206,30 @@ func (c *CommitPullReads) Refuses(repoFull, sha string, now time.Time) bool {
 	return c.Held(repoFull, sha, now) != CommitPullUnheld
 }
 
-// heldLocked is what holds key at now, the one test Claim, Held, Refuses and CompletedSince read
-// the hold by: the entry's hold while its span has not passed, and CommitPullUnheld after.
+// heldLocked is what holds key at now, the one test Claim, Held, Refuses, CompletedSince and
+// FailedBy read the hold by: the entry's hold while its span has not passed, and CommitPullUnheld
+// after.
 func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPullHold {
 	entry, found := c.holds[key]
 	if !found || !now.Before(entry.until) {
 		return CommitPullUnheld
 	}
 	return entry.hold
+}
+
+// FailedBy is the read whose failed ask holds sha's pull requests in repoFull at now (Fail): its
+// id, the moment its claim was granted and its error, which a read refused by the failed mark
+// names as the read its failed discovery rests on (api/results_comparison.go, discover); false
+// where no failed mark holds the pair.
+func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	if c.heldLocked(key, now) != CommitPullFailed {
+		return EarlierRead{}, false
+	}
+	entry := c.holds[key]
+	return EarlierRead{By: entry.by, At: entry.claimed, Cause: entry.cause}, true
 }
 
 // Completions is how many entries have become completed so far, by Complete or Settle. A results
@@ -232,15 +257,16 @@ func (c *CommitPullReads) CompletedSince(repoFull, sha string, now time.Time, ma
 // GitHub's answer, so a read inside the claim's span reads the stored rows. The span stays the
 // claim's. It reports whether this holder completed it and when that completed hold ends.
 func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (time.Time, bool) {
-	return c.end(repoFull, sha, claimed, CommitPullCompleted)
+	return c.end(repoFull, sha, claimed, CommitPullCompleted, EarlierRead{})
 }
 
 // Fail ends the claim on sha's pull requests in repoFull granted at claimed: its holder's ask of
 // GitHub failed while its request stood, so a read inside the claim's span answers the commit's
-// discovery failed and asks GitHub nothing. The span stays the claim's, and the sweep drops the
-// mark after it as it drops any other.
-func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullFailed)
+// discovery failed and asks GitHub nothing, and names the holder's read: by, the id its lines name,
+// and cause, why its discovery failed (FailedBy). The span stays the claim's, and the sweep drops
+// the mark after it as it drops any other.
+func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, by string, cause error) {
+	c.end(repoFull, sha, claimed, CommitPullFailed, EarlierRead{By: by, Cause: causeText(cause)})
 }
 
 // Release drops the claim on sha's pull requests in repoFull granted at claimed: its holder stored
@@ -248,15 +274,16 @@ func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
 // request that ended, so no claim, failed mark or settle is left and the next read is granted at
 // once.
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullUnheld)
+	c.end(repoFull, sha, claimed, CommitPullUnheld, EarlierRead{})
 }
 
 // end makes hold what holds the pair where the claim granted at claimed still holds it in flight,
-// counting the completion where hold is CommitPullCompleted, and drops the entry where hold is
-// CommitPullUnheld. A claim that lapsed and was granted again is another holder's, whose entry
-// another moment names, so a late terminal call of the first holder leaves it as it is. It reports
-// whether it ended this holder's claim and, unless it released it, when the resulting hold ends.
-func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold) (time.Time, bool) {
+// counting the completion where hold is CommitPullCompleted, keeping failed's read where hold is
+// CommitPullFailed, and dropping the entry where hold is CommitPullUnheld. A claim that lapsed and
+// was granted again is another holder's, whose entry another moment names, so a late terminal call
+// of the first holder leaves it as it is. It reports whether it ended this holder's claim and,
+// unless it released it, when the resulting hold ends.
+func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold CommitPullHold, failed EarlierRead) (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := commitPullKey{repo: repoFull, sha: sha}
@@ -268,9 +295,12 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 		delete(c.holds, key)
 		return time.Time{}, true
 	}
-	if hold == CommitPullCompleted {
+	switch hold {
+	case CommitPullCompleted:
 		c.completions++
 		entry.ended = c.completions
+	case CommitPullFailed:
+		entry.by, entry.cause = failed.By, failed.Cause
 	}
 	entry.hold = hold
 	c.holds[key] = entry

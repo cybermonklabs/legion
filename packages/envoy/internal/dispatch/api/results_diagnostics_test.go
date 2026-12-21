@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,14 +27,14 @@ import (
 // never their wording. Two reads of two issues at once each name their own cause under their own
 // log_id alone.
 //
-// The producers whose not-known answer rests on an earlier read's failure, a cached failed read of
-// a repository (B2), an earlier request's unseen hold of a branch (B3), a stored row an earlier read
-// left incomplete (D3's stored-row arm), another request's failed claim (D4), a history read behind
-// unattributedPast whose failure an earlier read stored (D6), the recheck after another request's
-// completion (D8) and a merge time the current rule already offered (M6), have their
-// current-request part here: the line this request writes, under its own log_id. The earlier read
-// those lines name is t-diag-earlier's (api/results_concurrent_discovery_test.go, and the rows of
-// this file it adds, TestAStoredIncompleteRowNamesTheReadThatLeftIt).
+// A not-known answer that rests on an earlier read's failure names that read too: its log_id
+// (earlier_log_id), when it was made (earlier_at) and its error (earlier_error). The rows of a
+// cached refused read of a repository (B2), an earlier request's unseen hold of a branch (B3), a
+// stored row an earlier read left incomplete (D3), another request's failed claim (D4), a claim
+// another request's history read behind unattributedPast failed (D6), the recheck after another
+// request's completion (D8) and a merge time the current rule already offered (M6) make that
+// earlier read first, and assert that the later read's line names it;
+// TestAStoredIncompleteRowNamesTheReadThatLeftIt makes it on another Dispatch of the same database.
 
 // causeWant is the line of a cause a row wants: its dependency, the fields that name the read it
 // failed, by their JSON values, and a part of its error.
@@ -41,6 +42,41 @@ type causeWant struct {
 	dependency string
 	fields     map[string]any
 	errorPart  string
+}
+
+// earlierWant is the earlier read a row wants its cause line to name: the read's log_id, the
+// window its moment falls in, and a part of its error.
+type earlierWant struct {
+	id        string
+	from, to  time.Time
+	errorPart string
+}
+
+// earlierAt is the earlier read id made at at, whose error holds errorPart.
+func earlierAt(id string, at time.Time, errorPart string) earlierWant {
+	return earlierWant{id: id, from: at, to: at, errorPart: errorPart}
+}
+
+// wantEarlier asserts that lines hold a line at Info or above whose log_id is logID, naming want and
+// the earlier read earlier: its earlier_log_id, an earlier_at in earlier's window, which a stored
+// moment's microseconds cut no later than its start, and an earlier_error holding its part.
+func wantEarlier(t *testing.T, lines []map[string]any, logID string, want causeWant, earlier earlierWant) {
+	t.Helper()
+	for _, line := range causeLines(lines, logID, want) {
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["earlier_at"]))
+		text, _ := line["earlier_error"].(string)
+		if line["earlier_log_id"] == earlier.id && err == nil && !at.Before(earlier.from.Truncate(time.Microsecond)) &&
+			!at.After(earlier.to) && strings.Contains(text, earlier.errorPart) {
+			return
+		}
+	}
+	var written []string
+	for _, line := range lines {
+		written = append(written, fmt.Sprint(line))
+	}
+	t.Errorf("no line at Info or above names log_id %s, the dependency %q, %v and an error holding %q, and the earlier read %s "+
+		"made from %v to %v whose error holds %q; the read wrote:\n%s",
+		logID, want.dependency, want.fields, want.errorPart, earlier.id, earlier.from, earlier.to, earlier.errorPart, strings.Join(written, "\n"))
 }
 
 // diagnosticsRig is a discoveryRig whose server writes its lines, the request lines among them, as
@@ -83,6 +119,35 @@ func (r *diagnosticsRig) readLogged(t *testing.T, caller discoveryCaller, what s
 	read, _ := r.read(t, caller, what)
 	lines := logtest.JSONLines(t, r.logged.String()[mark:])
 	return read, r.logID(t, lines), lines
+}
+
+// readEarlier is one read of the rig's issue's results by caller, made as the earlier read a later
+// read names: its request line's log_id and the moment of the results clock it read at.
+func (r *diagnosticsRig) readEarlier(t *testing.T, caller discoveryCaller, what string) (string, time.Time) {
+	t.Helper()
+	at := r.clock.now()
+	_, id, _ := r.readLogged(t, caller, what)
+	return id, at
+}
+
+// beside is a second Dispatch on the rig's database, of the rig's identity and on its clock,
+// reading the rig's issue: a stand-in of its own, and its server's lines as JSON in a log of its
+// own.
+func (r *diagnosticsRig) beside(t *testing.T) *diagnosticsRig {
+	t.Helper()
+	logged := &logtest.Buffer{}
+	stack := r.identity.stackWith(t, "the second Dispatch", parityWriterToken, func(options *testServerOptions) {
+		options.store, options.logger = r.stack.rig.database, slog.New(slog.NewJSONHandler(logged, nil))
+	})
+	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]discoveryAnswer{}}
+	stack.github.intercepts(github.intercept)
+	return &diagnosticsRig{
+		discoveryRig: &discoveryRig{
+			identity: r.identity, stack: stack, served: stack.rig.served, caller: r.caller, clock: r.clock,
+			github: github, issue: r.issue, ids: r.ids, names: r.names,
+		},
+		logged: logged,
+	}
 }
 
 // logID is the log_id the request line of the last read of the rig's issue's results among lines
@@ -253,9 +318,12 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 		name   string
 		caller discoveryCaller
 		// plant builds the row's Dispatch with its failure in place, and answers it and the check
-		// its failure leaves not known.
-		plant func(t *testing.T) (*diagnosticsRig, string)
-		want  causeWant
+		// its failure leaves not known. plantEarlier, where a row sets it in plant's place, also
+		// makes the earlier read the failure rests on, and answers that read as the row's line
+		// must name it.
+		plant        func(t *testing.T) (*diagnosticsRig, string)
+		plantEarlier func(t *testing.T) (*diagnosticsRig, string, earlierWant)
+		want         causeWant
 	}{
 		{name: "D1 the discovery's read of the repository answers 500",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
@@ -286,29 +354,32 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			},
 			want: causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "canceled"}},
 		{name: "D3 a stored row at the commit an earlier read left incomplete",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
 				rig := newDiagnosticsRig(t, appKey, "CDD", nil)
 				rig.upload(t, siblingChecks)
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				rig.record(t, passAtHead, "k1", "pass", headCommit)
 				rig.namesUnattributedPull()
 				rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
-				// The record's read-through stores the row without its attribution.
+				// The record's read-through stores the row without its attribution, stamped with
+				// the record's request and its moment, a moment of the wall clock.
+				mark, from := rig.logged.Len(), time.Now()
 				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+				earlier := earlierWant{id: rig.logID(t, logtest.JSONLines(t, rig.logged.String()[mark:])), from: from, to: time.Now(), errorPart: "PR #62"}
 				// GitHub now names no pull request for the commit, so this read's own ask fails
 				// nothing: the stored row alone leaves the result not known.
 				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("[]"))
 				rig.clock.advance(time.Minute)
-				return rig, "k1"
+				return rig, "k1", earlier
 			},
 			want: causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "incomplete"}},
 		{name: "D4 a read inside another request's failed claim",
-			plant: func(t *testing.T) (*diagnosticsRig, string) {
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
 				rig := unheaded(t, "CDE", nil)
 				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
-				rig.read(t, discoveryWriter, "the writer's read whose discovery fails the claim")
+				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read whose discovery fails the claim")
 				rig.clock.advance(time.Minute)
-				return rig, "k1"
+				return rig, "k1", earlierAt(id, at, "502")
 			},
 			want: commitPulls(unheadedCommit, "claim")},
 		{name: "D5 the commit's pull requests answer 502 at every try",
@@ -357,6 +428,16 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "k1"
 			},
 			want: history(62, "500")},
+		{name: "D6 a read inside the claim another request's history read behind a head past the commit failed",
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
+				rig := unheaded(t, "CEJ", nil)
+				rig.namesPullPast()
+				rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read whose history read behind the head past the commit fails the claim")
+				rig.clock.advance(time.Minute)
+				return rig, "k1", earlierAt(id, at, "PR #62")
+			},
+			want: commitPulls(unheadedCommit, "claim")},
 		{name: "D7 a read-only caller's own ask of the commit's pull requests answers 502",
 			caller: discoveryReadOnly,
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
@@ -454,6 +535,27 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "d1"
 			},
 			want: causeWant{dependencyHolds, map[string]any{"repo": parityRepo, "commit": diagnosticsOnMain, "merge": mergeCommit}, "502"}},
+		{name: "M6 a merge time the current rule already offered, after an earlier read GitHub answered 404",
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
+				rig := onMain(t, "CEK", nil)
+				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", mergeCommit)
+				// #52 merged into main and holds no time of its merge: a row an incomplete write left
+				// credited by its branch, which no history can change, judged by the rule before this
+				// build's, so a read orders it after asking GitHub for its time once.
+				if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+					insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+						attribution_source, title, url, event_at, checked_at, attribution_rule, merge_commit_sha, attribution_complete)
+					values ($1, 52, $2, 'legion/work', 'main', 'merged', $3, 'branch', 'An earlier change', $4, now(), now(), $5, $6, false)`,
+					parityRepo, strings.Repeat("c7", 20), rig.issue, "https://github.com/"+parityRepo+"/pull/52",
+					delivery.AttributionRuleVersion-1, strings.Repeat("c8", 20)); err != nil {
+					t.Fatalf("store the merge of #52 with no time: %v", err)
+				}
+				rig.github.answer(parityPull+" of "+parityRepo, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read whose refresh of #52 GitHub answers 404")
+				rig.clock.advance(time.Minute)
+				return rig, "d1", earlierAt(id, at, "not found")
+			},
+			want: causeWant{dependencyMergedPull, map[string]any{"repo": parityRepo, "number": float64(52)}, "current rule"}},
 		{name: "B1 the branch answer read on a context that ended",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := onMain(t, "CDX", nil)
@@ -461,6 +563,32 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				return rig, "d1"
 			},
 			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "main", "commit": diagnosticsOnMain}, "canceled"}},
+		{name: "B2 the repository's default branch an earlier read found the App cannot read",
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
+				// The earlier read is refused, the App's lasting answer, which this process holds
+				// for every later read (delivery.Branches.branchOf). A 5xx cannot be met from the
+				// hold by another request: a read whose newest read of the repository failed asks
+				// GitHub again (DefaultBranchOf), so only a refusal is a cached read another
+				// request believes.
+				rig := unheaded(t, "CEH", nil)
+				rig.github.answer(parityRepository+" of "+parityRepo, discoveryRefused)
+				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read the App is refused the repository in")
+				rig.clock.advance(time.Minute)
+				return rig, "k1", earlierAt(id, at, "cannot read")
+			},
+			want: causeWant{dependencyDefaultBranch, map[string]any{"repo": parityRepo}, "earlier read"}},
+		{name: "B3 a branch an earlier request's compare read was refused",
+			plantEarlier: func(t *testing.T) (*diagnosticsRig, string, earlierWant) {
+				rig := newDiagnosticsRig(t, appKey, "CEI", nil)
+				rig.upload(t, ":::check{#a1 when=\"after_merge\"}\nThe branch the work merged into carries the commit.\n:::\n")
+				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "release", mergeCommit)
+				rig.record(t, "a1's pass on main", "a1", "pass", diagnosticsOnMain)
+				answerWith(rig, discoveryRefused, compares("release"))
+				id, at := rig.readEarlier(t, discoveryWriter, "the writer's read whose compare read of release is refused")
+				rig.clock.advance(time.Minute)
+				return rig, "a1", earlierAt(id, at, "cannot read")
+			},
+			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "release", "commit": diagnosticsOnMain}, "refused within"}},
 		{name: "B4 the branch compare answers 502",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
 				rig := onMain(t, "CDY", nil)
@@ -524,7 +652,16 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			if caller.token == "" {
 				caller = discoveryWriter
 			}
-			rig, check := row.plant(t)
+			var rig *diagnosticsRig
+			var check string
+			var earlier *earlierWant
+			if row.plantEarlier != nil {
+				var named earlierWant
+				rig, check, named = row.plantEarlier(t)
+				earlier = &named
+			} else {
+				rig, check = row.plant(t)
+			}
 			read, logID, lines := rig.readLogged(t, caller, "the read of "+row.name)
 			wantNotKnown(t, read, check)
 			want := row.want
@@ -532,13 +669,92 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 				want.dependency == dependencyIssueMerges || want.dependency == dependencyLinkedRepositories {
 				want.fields["issue"] = rig.issue
 			}
-			wantCause(t, lines, logID, want)
+			if earlier == nil {
+				wantCause(t, lines, logID, want)
+				return
+			}
+			if logID == earlier.id {
+				t.Fatalf("the read and the earlier read it rests on name one log_id %s, want one each", logID)
+			}
+			wantEarlier(t, lines, logID, want, *earlier)
 		})
 	}
 	t.Run("two reads at once of two issues each name their own cause under their own log_id", func(t *testing.T) {
 		t.Parallel()
 		twoReadsAtOnce(t, appKey)
 	})
+	t.Run("D8 the recheck after another request's completion names the read that left the row incomplete", func(t *testing.T) {
+		t.Parallel()
+		recheckAfterAnotherCompletion(t, appKey)
+	})
+}
+
+// recheckAfterAnotherCompletion: read B, a writer's, has taken its bases and its mark of the claims
+// completed when read A, a writer's, stores the pull request GitHub names for B's result commit with
+// its attribution incomplete, its history read failing, and completes its claim. B, refused the
+// claim, reads the stored heads again for that completion and finds the row incomplete (D8): its
+// line names A's read, A's log_id, the moment A read at and A's history error, beside A's own line.
+func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
+	rig := newDiagnosticsRig(t, appKey, "CEL", nil)
+	rig.upload(t, siblingChecks)
+	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+	rig.record(t, passAtHead, "k1", "pass", headCommit)
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.namesUnattributedPull()
+	rig.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+	gates := newRaceGates(t)
+	bReading := gates.hold(raceReadingThrough, raceB)
+	gates.install(rig.served)
+	mark := rig.logged.Len()
+	bAnswer := rig.start(t, raceRead(t.Context(), raceB), discoveryWriter)
+	testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
+	aMark, aAt := rig.logged.Len(), rig.clock.now()
+	rig.finish(t, testwait.Receive(t, "A's answer", rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)), discoveryWriter, "A's read")
+	aLines := logtest.JSONLines(t, rig.logged.String()[aMark:])
+	aID := rig.logID(t, aLines)
+	wantCause(t, aLines, aID, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"})
+	bReading.open()
+	read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
+	awaitBackgroundWrites(t, rig.served)
+	lines := logtest.JSONLines(t, rig.logged.String()[mark:])
+	bID := rig.logID(t, lines)
+	if bID == aID {
+		t.Fatalf("A and B name one log_id %s, want one each", aID)
+	}
+	wantNotKnown(t, read, "k1")
+	wantEarlier(t, lines, bID, causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "incomplete"},
+		earlierAt(aID, aAt, "PR #62"))
+}
+
+// TestAStoredIncompleteRowNamesTheReadThatLeftIt runs two Dispatches on one database. The first's
+// read, a writer's, stores the pull request GitHub names for a result commit with its attribution
+// incomplete, its history read failing, and records its answer for every process. The second's
+// read, held off GitHub by that record, finds the stored row incomplete and reads the result not
+// known: its line names the first's read, by its log_id, the moment it read at and its history
+// error, which the first's own line names under that log_id.
+func TestAStoredIncompleteRowNamesTheReadThatLeftIt(t *testing.T) {
+	t.Parallel()
+	first := newDiagnosticsRig(t, fixtureAppPEM(t), "CEM", nil)
+	first.upload(t, siblingChecks)
+	storeParityHead(t, first.stack.rig.database, 41, headCommit, first.issue, first.clock.now().Add(-time.Hour))
+	first.record(t, passAtHead, "k1", "pass", headCommit)
+	first.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	first.namesUnattributedPull()
+	first.github.answer(messagesKey(parityRepo, 62), discoveryServerError)
+	aAt := first.clock.now()
+	_, aID, aLines := first.readLogged(t, discoveryWriter, "the first Dispatch's read")
+	wantCause(t, aLines, aID, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"})
+	awaitBackgroundWrites(t, first.served)
+
+	second := first.beside(t)
+	first.clock.advance(time.Minute)
+	read, bID, bLines := second.readLogged(t, discoveryWriter, "the second Dispatch's read")
+	wantNotKnown(t, read, "k1")
+	wantEarlier(t, bLines, bID, causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "incomplete"},
+		earlierAt(aID, aAt, "PR #62"))
+	if asked := second.github.snapshot()[pullsKey(parityRepo, unheadedCommit)]; asked != 0 {
+		t.Errorf("the second Dispatch asked GitHub for the pull requests of the commit %d times, want none: the first's record holds it off", asked)
+	}
 }
 
 // twoReadsAtOnce: two reads of two issues of one Dispatch, under way at once, each with a failed

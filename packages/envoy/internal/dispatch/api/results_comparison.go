@@ -896,8 +896,8 @@ func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]
 		if keeping.Err() != nil {
 			return
 		}
-		stored, unattributed, err := c.headStoredAt(keeping, pair[0], pair[1], read.issue)
-		if err != nil || (stored && !unattributed) {
+		heads, err := c.headStoredAt(keeping, pair[0], pair[1], read.issue)
+		if err != nil || (len(heads) > 0 && !slices.ContainsFunc(heads, storedUnattributed)) {
 			continue
 		}
 		claimed := c.server.resultsNow()
@@ -976,9 +976,9 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+			heads, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
 				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
-			if err == nil && (!stored || unattributed) {
+			if err == nil && (len(heads) == 0 || slices.ContainsFunc(heads, storedUnattributed)) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
 		}
@@ -1376,9 +1376,10 @@ func (c *comparisonReader) onNamedBranch(
 // read failed, a failed claim refused it, GitHub's answer named an open or merged pull request
 // headed past the commit whose attribution its read could not complete and which credits another
 // issue or none, or, after the read-through, the commit still holds such a row unattributed for
-// the result's issue (delivery.HeadStoredAt's unattributed). Checks whose heads or merge
-// requirements the discovery could change then compare unread (failedDiscoveries, headBases,
-// branchBases); a cancelled request is no failed discovery.
+// the result's issue (delivery.StoredHead.Unattributed), each such row a cause of its own that
+// names the read that left it so (unattributedCauses). Checks whose heads or merge requirements
+// the discovery could change then compare unread (failedDiscoveries, headBases, branchBases); a
+// cancelled request is no failed discovery.
 //
 // Two tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
 // A repository Dispatch cannot see is the unknown answer whatever GitHub would say, and the
@@ -1413,12 +1414,13 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	if c.server.resultsReadingThrough != nil {
 		c.server.resultsReadingThrough(ctx, repo, sha)
 	}
-	stored, unattributed, err := c.headStoredAt(ctx, repo, sha, issue)
+	heads, err := c.headStoredAt(ctx, repo, sha, issue)
+	unattributed := unattributedCauses(repo, sha, heads)
 	switch {
 	case err != nil:
 		c.discoveryFailed(issue, repo, storedHeadsCause(repo, sha, err))
 		return true
-	case stored && !unattributed:
+	case len(heads) > 0 && len(unattributed) == 0:
 		// A stored head this read's bases lack names the commit, since no basis names it: another
 		// read may have stored it after this read took its bases, so the bases are read again.
 		return true
@@ -1427,8 +1429,8 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	if failed, asked := c.askedPulls[pair]; asked {
 		// Another issue's read-through of the pair applied what came of it already, and the
 		// stored-heads read above reads what it applied.
-		if len(failed) == 0 && unattributed {
-			failed = []readCause{storedHeadsCause(repo, sha, errStoredHeadIncomplete)}
+		if len(failed) == 0 {
+			failed = unattributed
 		}
 		if len(failed) > 0 {
 			c.discoveryFailed(issue, repo, failed...)
@@ -1445,15 +1447,16 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	}
 	c.askedPulls[pair] = discovered.causes
 	causes := discovered.causes
-	if len(causes) == 0 && (unattributed || discovered.recheck) {
-		_, stillUnattributed, err := c.headStoredAt(ctx, repo, sha, issue)
+	if len(causes) == 0 && (len(unattributed) > 0 || discovered.recheck) {
+		heads, err := c.headStoredAt(ctx, repo, sha, issue)
+		stillUnattributed := unattributedCauses(repo, sha, heads)
 		switch {
 		case err != nil:
 			causes = []readCause{storedHeadsCause(repo, sha, err)}
-		case stillUnattributed:
+		case len(stillUnattributed) > 0:
 			causes = discovered.incomplete
 			if len(causes) == 0 {
-				causes = []readCause{storedHeadsCause(repo, sha, errStoredHeadIncomplete)}
+				causes = stillUnattributed
 			}
 		}
 	}
@@ -1500,7 +1503,8 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 		}
 		return commitDiscovery{learned: true, recheck: true}
 	case delivery.CommitPullFailed:
-		return commitDiscovery{causes: []readCause{{key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}, err: errClaimFailed}}}
+		failed, _ := c.server.commitPulls.FailedBy(repo, sha, now)
+		return commitDiscovery{causes: []readCause{{key: causeKey{dependency: dependencyCommitPulls, repo: repo, commit: sha}, err: earlierReadErr(errClaimFailed, failed)}}}
 	}
 	// A claim in flight, or nothing: a read-only caller's read takes no claim, and a claim that
 	// refused a writer's read can have ended between the two reads of it.
@@ -1555,14 +1559,14 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 			"repo", repo, "commit", sha, "error", storeErr)
 		c.answers.Add(pulls)
 		if len(causes) > 0 {
-			claims.Fail(repo, sha, claimed)
+			claims.Fail(repo, sha, claimed, delivery.ReadIDOf(ctx), causesErr(causes))
 			stored := readCause{key: causeKey{dependency: dependencyStore, repo: repo, commit: sha}, err: storeErr}
 			return commitDiscovery{learned: true, causes: append(causes, stored)}
 		}
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha), incomplete: c.incompleteAt(repo, sha, pulls)}
 	case len(causes) > 0:
-		claims.Fail(repo, sha, claimed)
+		claims.Fail(repo, sha, claimed, delivery.ReadIDOf(ctx), causesErr(causes))
 		return commitDiscovery{learned: written > 0, causes: causes}
 	case written > 0 && !pulls.AtHead:
 		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
@@ -1746,21 +1750,26 @@ func (c *comparisonReader) readThroughRepository(ctx context.Context, result dis
 }
 
 // headStoredAt is delivery.HeadStoredAt of one commit for issueKey's result, with this request's
-// answers laid on, read on the context a test may give it (server.storedHeadsReadOn): whether
-// Dispatch holds an open or merged pull request headed there, and whether such a row is
-// unattributed for the issue. A read that fails is logged here, and its caller reads it as a failed
-// discovery, never as a commit no pull request heads.
+// answers laid on, read on the context a test may give it (server.storedHeadsReadOn): each open or
+// merged pull request row headed there, with whether it is unattributed for the issue and the
+// stamp of the read that left it incomplete. A read that fails is logged here, and its caller
+// reads it as a failed discovery, never as a commit no pull request heads.
 //
 // It reads the caller's request's answers as headBases does: a head a read-only caller's own
 // read-through of another commit learned a moment ago holds it off this commit, as the row that
 // writer's read-through stored holds the writer's off.
-func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
+func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) ([]delivery.StoredHead, error) {
+	heads, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
 	if err != nil {
 		c.log.Warn("dispatch: read the stored pull request heads of a commit",
 			"repo", repo, "commit", sha, "error", err)
 	}
-	return stored, unattributed, err
+	return heads, err
+}
+
+// storedUnattributed is whether head, a row headStoredAt read, is unattributed for the asking issue.
+func storedUnattributed(head delivery.StoredHead) bool {
+	return head.Unattributed
 }
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the

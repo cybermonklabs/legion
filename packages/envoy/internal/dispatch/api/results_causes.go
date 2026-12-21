@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,7 +18,9 @@ import (
 // logger, which names the request's log_id (comparisonReader.log), with the checks the cause
 // served. So each not-known answer names its causes, and a cause is named once per request,
 // whatever the number of checks it serves: two requests at once write two sets of lines, each
-// under its own log_id.
+// under its own log_id. A cause that rests on an earlier read's failure, another request's, another
+// process's or the intake's, also names that read (delivery.EarlierReadError): its id, its moment
+// and its error.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
 const resultsCauseMessage = "dispatch: a results read answers not known for a read that failed"
@@ -44,8 +47,8 @@ const (
 )
 
 // The errors of a cause no read of this request failed with, where an answer it believes says no
-// read could answer: the failure is an earlier read's, whose identity and error that read's own
-// lines name.
+// read could answer: the failure is an earlier read's, which the cause names where the claim, the
+// hold or the stored row it believes holds it (earlierReadErr).
 var (
 	errClaimFailed           = errors.New("another read's ask of GitHub for the commit's pull requests failed within its claim's span")
 	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit has an attribution a read left incomplete")
@@ -69,6 +72,32 @@ type heldAnswer[A any] struct {
 // storedHeadsCause is the cause of the read of the pull request heads stored at sha of repo.
 func storedHeadsCause(repo, sha string, err error) readCause {
 	return readCause{key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha}, err: err}
+}
+
+// unattributedCauses is the cause of each of heads, the rows stored at sha of repo, that is
+// unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number: a row an
+// incomplete write left, naming the read whose write left it so where the row holds that read's
+// stamp. None means no row stored there is unattributed.
+func unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
+	var causes []readCause
+	for _, head := range heads {
+		if head.Unattributed {
+			causes = append(causes, readCause{
+				key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number},
+				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
+			})
+		}
+	}
+	return causes
+}
+
+// earlierReadErr is err, the cause of an answer that rests on read, an earlier read's failure, as
+// the error naming that read (delivery.EarlierReadError), and err alone where nothing names it.
+func earlierReadErr(err error, read delivery.EarlierRead) error {
+	if read == (delivery.EarlierRead{}) {
+		return err
+	}
+	return &delivery.EarlierReadError{Err: err, Read: read}
 }
 
 // checkNotKnown is whether a read answered check not known: its pass unknown, a result's commit
@@ -95,8 +124,20 @@ type readCause struct {
 	err error
 }
 
+// causesErr is the errors of causes as one, which a claim the causes failed keeps as its holder's
+// cause (delivery.CommitPullReads.Fail), for a read its failed mark refuses to name.
+func causesErr(causes []readCause) error {
+	errs := make([]error, len(causes))
+	for index, cause := range causes {
+		errs[index] = cause.err
+	}
+	return errors.Join(errs...)
+}
+
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key
-// field that names the read, the checks it served and the error.
+// field that names the read, the checks it served and the error, and where the error rests on an
+// earlier read's failure (delivery.EarlierReadError), that read: its id where it names one
+// (earlier_log_id), its moment (earlier_at) and its error (earlier_error).
 func (c readCause) attrs(checks []string) []any {
 	attrs := []any{"dependency", c.key.dependency}
 	for _, field := range []struct{ name, value string }{
@@ -109,7 +150,15 @@ func (c readCause) attrs(checks []string) []any {
 	if c.key.number != 0 {
 		attrs = append(attrs, "number", c.key.number)
 	}
-	return append(attrs, "checks", checks, "error", c.err)
+	attrs = append(attrs, "checks", checks, "error", c.err)
+	var earlier *delivery.EarlierReadError
+	if !errors.As(c.err, &earlier) {
+		return attrs
+	}
+	if earlier.Read.By != "" {
+		attrs = append(attrs, "earlier_log_id", earlier.Read.By)
+	}
+	return append(attrs, "earlier_at", earlier.Read.At, "earlier_error", earlier.Read.Cause)
 }
 
 // causeFrame is the causes one capture met (comparisonReader.capture), each once.

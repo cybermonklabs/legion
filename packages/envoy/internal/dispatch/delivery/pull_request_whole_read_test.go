@@ -245,7 +245,7 @@ func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	})
 	t.Run("MarkPullRequestHeadChecked", func(t *testing.T) {
 		releaseBefore("the release before writes #916", historyWrite(916, &issue, sourceTitleBody, "h916", "main", start, nil, false))
-		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 916, start.Add(time.Minute)); err != nil {
+		if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 916, start.Add(time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
 		exec("the release before stamps #916", releaseBeforeStamp, "acme/widgets", 916, start.Add(2*time.Minute))
@@ -359,12 +359,13 @@ func unread(t *testing.T, ctx context.Context, pool *store.Pool, number int) boo
 
 // TestAnIncompleteWriteLeavesAProvenRowAsItIs: an incomplete write at the head and base a whole
 // history read decided a row's credit at leaves the row's attribution, completeness, marker, keys
-// and attribution_history_decided as they stand, and sets its read time as the incomplete write
-// would: unread, or stamped where GitHub refused the read for good, which the rule arm then offers
-// no more. Every other row takes the incomplete write as it always has: incomplete, with no marker,
-// and its keys only where its head and base did not move. A write in the row's own second at
-// another head, and a complete copy of the head a push replaced, keep the keys to the head the row
-// ends with, so the check constraint refuses neither.
+// and attribution_history_decided as they stand, and writes no stamp of its read, since the row
+// stays complete, and sets its read time as the incomplete write would: unread, or stamped where
+// GitHub refused the read for good, which the rule arm then offers no more. Every other row takes
+// the incomplete write as it always has: incomplete, with no marker, and its keys only where its
+// head and base did not move, and with the stamp of the write's read. A write in the row's own
+// second at another head, and a complete copy of the head a push replaced, keep the keys to the
+// head the row ends with, so the check constraint refuses neither.
 func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -406,19 +407,34 @@ func TestAnIncompleteWriteLeavesAProvenRowAsItIs(t *testing.T) {
 
 	t.Run("an incomplete write at the same head and base, then a refresh refused for good", func(t *testing.T) {
 		before := proven(t, 951)
-		write(t, "the incomplete write", incompleteWrite(951, "h1", "main", start.Add(time.Minute), nil))
+		failed := incompleteWrite(951, "h1", "main", start.Add(time.Minute), nil)
+		failed.incomplete = EarlierRead{By: "read-951", At: start.Add(time.Minute), Cause: "status 502 for the comparison"}
+		write(t, "the incomplete write", failed)
 		stands(t, "an incomplete write at the same head and base", readWholeReadRow(t, ctx, pool, 951), before, false)
+		if stamp := readIncompleteStamp(t, ctx, pool, 951); stamp != (EarlierRead{}) {
+			t.Errorf("#951 after an incomplete write at the same head and base names the read %+v, want none: the row stays complete", stamp)
+		}
 		refused := start.Add(2 * time.Minute)
-		write(t, "the refresh refused for good", incompleteWrite(951, "h1", "main", refused, &refused))
+		refusal := incompleteWrite(951, "h1", "main", refused, &refused)
+		refusal.incomplete = EarlierRead{By: "read-951-again", At: refused, Cause: "status 422 for the comparison"}
+		write(t, "the refresh refused for good", refusal)
 		stands(t, "a refresh refused for good", readWholeReadRow(t, ctx, pool, 951), before, true)
+		if stamp := readIncompleteStamp(t, ctx, pool, 951); stamp != (EarlierRead{}) {
+			t.Errorf("#951 after a refresh refused for good names the read %+v, want none: the row stays complete", stamp)
+		}
 		if offered(t, ctx, pool, 951) {
 			t.Error("#951 after a refresh refused for good is offered to the reconcile again")
 		}
 	})
 	t.Run("an incomplete write at a moved head", func(t *testing.T) {
 		proven(t, 952)
-		write(t, "the incomplete write", incompleteWrite(952, "h2", "main", start.Add(time.Minute), nil))
+		failed := incompleteWrite(952, "h2", "main", start.Add(time.Minute), nil)
+		failed.incomplete = EarlierRead{By: "read-952", At: start.Add(time.Minute), Cause: "status 502 for the comparison"}
+		write(t, "the incomplete write", failed)
 		applies(t, "an incomplete write at a moved head", readWholeReadRow(t, ctx, pool, 952), false)
+		if stamp := readIncompleteStamp(t, ctx, pool, 952); !sameRead(stamp, failed.incomplete) {
+			t.Errorf("#952 after an incomplete write at a moved head names the read %+v, want the write's, %+v", stamp, failed.incomplete)
+		}
 	})
 	t.Run("an incomplete write at the same head with a moved base", func(t *testing.T) {
 		proven(t, 953)
@@ -651,7 +667,7 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 				t.Errorf("the first pass offers #%d, a complete row of a safe source, at place %d, before an incomplete row", head.Number, index)
 			}
 			listed[head.Number] = true
-			if err := MarkPullRequestHeadChecked(ctx, pool, head.Repo, head.Number, now); err != nil {
+			if err := MarkPullRequestHeadChecked(ctx, pool, head.Repo, head.Number, now, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

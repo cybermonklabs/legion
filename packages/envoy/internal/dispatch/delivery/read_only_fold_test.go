@@ -213,7 +213,8 @@ func (q foldQuestion) String() string {
 // rolled back once the writer's read has run in it. The read-only form must give the oracle's
 // answer to every question (foldQuestions). The request must hold at most three answers for each
 // run of equal answers (foldAnswerRuns, plan D33). Where a history names the answers HeadStoredAt
-// must give (foldStoredAtWants), both paths must give them.
+// must give (foldStoredAtWants), or the stamp of the read that left a row's attribution incomplete
+// (foldStampWants), both paths must give them.
 //
 // The negative control for the histories "an answer of a merge's own second that says the merged
 // pull request is open" and "an answer of the row's own second at another head" is the read-only
@@ -230,7 +231,7 @@ func (q foldQuestion) String() string {
 // true in "two answers of one request in two cases of one name".
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
-	wants := foldStoredAtWants()
+	wants, stamps := foldStoredAtWants(), foldStampWants()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
@@ -271,6 +272,14 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					}
 				}
 			}
+			for _, stamp := range stamps[history.name] {
+				question := foldQuestion{read: "headForRefresh", args: []string{stamp.repo, fmt.Sprint(stamp.number)}}
+				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
+					if named := "stamp " + describeStamp(stamp.want); !strings.Contains(answers[question.String()], named) {
+						t.Errorf("%s: %s answered %s, want %s", question, path, answers[question.String()], named)
+					}
+				}
+			}
 		})
 	}
 }
@@ -298,6 +307,36 @@ func foldStoredAtWants() map[string][]foldStoredAt {
 		},
 		"two answers of one request in two cases of one name": {
 			{gadgetsRepo, sha("1"), false}, {gadgetsRepo, sha("2"), true},
+		},
+	}
+}
+
+// foldStamp is the stamp a history's row of pull request number of repo must hold on both paths
+// once the request's answers are laid on (headForRefresh): the read that left its attribution
+// incomplete, zero for none.
+type foldStamp struct {
+	repo   string
+	number int
+	want   EarlierRead
+}
+
+// foldStampWants is the stamps the histories that lay a stamped answer must end with, by history.
+func foldStampWants() map[string][]foldStamp {
+	return map[string][]foldStamp{
+		"an incomplete answer at the same head and base over a row a history read decided": {
+			{deliveryRepo, 5, EarlierRead{}},
+		},
+		"a stamped incomplete answer over a complete row": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 6)},
+		},
+		"a run of stamped incomplete answers equal but for their stamps' moments": {
+			{deliveryRepo, 5, foldFailedRead("read-b", 22)},
+		},
+		"an older stamped incomplete answer over a stamped incomplete row": {
+			{deliveryRepo, 5, foldFailedRead("read-a", 3)},
+		},
+		"a complete answer over a stamped incomplete row": {
+			{deliveryRepo, 5, EarlierRead{}},
 		},
 	}
 }
@@ -464,11 +503,36 @@ func foldHistories() []foldHistory {
 		}},
 		// A delivery's write that read the whole history at sha 1 on main, whose commit trailer
 		// decided the credit; the request's read at that head and base fails to read the history.
-		// The writer keeps the row's credit, completeness and proof and leaves it unread
-		// (headLaidRules' keep), and so must the read-only laying.
+		// The writer keeps the row's credit, completeness and proof, writes no stamp of the read,
+		// and leaves it unread (headLaidRules' keep), and so must the read-only laying.
 		{"an incomplete answer at the same head and base over a row a history read decided", []foldStep{
 			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
-			answered(timed(incomplete(head(5, sha("1"))), at(6), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 6), at(6), nil)),
+		}},
+		// The request's read fails a complete row's history at a new head: the row takes the
+		// answer's stamp.
+		{"a stamped incomplete answer over a complete row", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 6), at(6), nil)),
+		}},
+		// Three answers of one read's failures, equal but for their stamps' moments: the request
+		// holds the first and one answer carrying the last moment, which the row ends with.
+		{"a run of stamped incomplete answers equal but for their stamps' moments", []foldStep{
+			delivered(timed(credited(head(5, sha("1")), foldIssue), at(1), read(10))),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 20), at(6), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 21), at(6), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("2"))), "read-b", 22), at(6), nil)),
+		}},
+		// An intake left the row incomplete; the request's answer is older, so the event-time
+		// guard refuses it, and the row keeps the intake's stamp.
+		{"an older stamped incomplete answer over a stamped incomplete row", []foldStep{
+			delivered(timed(stamped(incomplete(credited(head(5, sha("2")), foldIssue)), "read-a", 3), at(3), nil)),
+			answered(timed(stamped(incomplete(head(5, sha("1"))), "read-b", 20), at(2), nil)),
+		}},
+		// A complete answer clears the stamp an intake left.
+		{"a complete answer over a stamped incomplete row", []foldStep{
+			delivered(timed(stamped(incomplete(credited(head(5, sha("2")), foldIssue)), "read-a", 3), at(3), nil)),
+			answered(timed(credited(head(5, sha("2")), foldIssue), at(4), read(20))),
 		}},
 		// The same, but a link decided the credit after the whole read: the keys stay, the credit is
 		// no history's, and the incomplete answer applies.
@@ -652,6 +716,18 @@ func credited(head PullRequestHead, issue string) PullRequestHead {
 // incomplete is head from a read that did not read every attribution source.
 func incomplete(head PullRequestHead) PullRequestHead {
 	head.AttributionComplete = false
+	return head
+}
+
+// foldFailedRead is the read by that failed a history at(minute).
+func foldFailedRead(by string, minute int) EarlierRead {
+	return EarlierRead{By: by, At: at(minute), Cause: "the history read of " + by + " failed"}
+}
+
+// stamped is head from a read whose attribution by's read at(minute) left incomplete
+// (foldFailedRead).
+func stamped(head PullRequestHead, by string, minute int) PullRequestHead {
+	head.incomplete = foldFailedRead(by, minute)
 	return head
 }
 
@@ -854,10 +930,11 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 
 // foldAnswerRuns is how many answers a request that read the answers of steps holds, by the rule
 // HeadAnswers.Add states: for each run of its answers for one pull request, its repository in
-// lower case and its number, equal in every column of HeadAnswers but checked_at, the repository
-// as written among them, the first; then one answer each later repeat replaces the read time of;
-// and a third only where that second answer carries a read time and a repeat carries none, after
-// which each repeat replaces the third's (plan D33).
+// lower case and its number, equal in every column of HeadAnswers but checked_at and its stamp's
+// moment, the repository as written among them, the first; then one answer each later repeat
+// replaces the read time and the stamp's moment of; and a third only where that second answer
+// carries a read time and a repeat carries none, after which each repeat replaces the third's
+// (plan D33).
 func foldAnswerRuns(steps []foldStep) int {
 	type run struct {
 		answer   string
@@ -873,9 +950,10 @@ func foldAnswerRuns(steps []foldStep) int {
 		for _, head := range step.pulls.Heads {
 			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
 			wholeRead, historyRead, historyDecided := head.laidProof()
-			answer := fmt.Sprintf("%s %s %s %s %s %s %t %s %t %t %t", head.Repo, head.HeadSHA, head.BaseRef, head.State,
+			stampedBy, stampedCause, _ := head.laidStamp()
+			answer := fmt.Sprintf("%s %s %s %s %s %s %t %s %t %t %t %s %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
 				foldColumn(head.IssueKey), head.AttributionSource, head.AttributionComplete, foldColumn(head.EventAt),
-				wholeRead, historyRead, historyDecided)
+				wholeRead, historyRead, historyDecided, foldColumn(stampedBy), foldColumn(stampedCause))
 			current, known := runs[pull]
 			switch {
 			case !known || current.answer != answer:
@@ -914,8 +992,13 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		heads, err := attributor.HeadsAttributedTo(ctx, q, args[0], answers)
 		return describeAttributedHeads(heads), err
 	case "HeadStoredAt":
-		stored, unattributed, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
-		return fmt.Sprintf("stored %t, unattributed for %s %t", stored, args[2], unattributed), err
+		heads, err := HeadStoredAt(ctx, q, args[0], args[1], args[2], answers)
+		unattributed := slices.ContainsFunc(heads, func(head StoredHead) bool { return head.Unattributed })
+		rows := make([]string, len(heads))
+		for index, head := range heads {
+			rows[index] = fmt.Sprintf("#%d unattributed %t stamp %s", head.Number, head.Unattributed, describeStamp(head.Incomplete))
+		}
+		return fmt.Sprintf("stored %t, unattributed for %s %t, rows [%s]", len(heads) > 0, args[2], unattributed, strings.Join(rows, "; ")), err
 	case "mergeOfIssueQuery":
 		merged, err := attributor.MergeOfIssue(ctx, q, args[0], answers)
 		return fmt.Sprintf("%+v", merged), err
@@ -948,7 +1031,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 		if err != nil || !found {
 			return fmt.Sprintf("%s, %t", value, found), err
 		}
-		return fmt.Sprintf("%s, %t, proof %+v", value, found, *head.stamp), nil
+		return fmt.Sprintf("%s, %t, proof %+v, stamp %s", value, found, *head.stamp, describeStamp(head.incomplete)), nil
 	case "storedHistoryKeysQuery":
 		return stand.attribute(ctx, q, attributor, answers, question.args)
 	}
@@ -1108,4 +1191,14 @@ func describeFoldTime(moment *time.Time) string {
 		return "-"
 	}
 	return moment.UTC().Format(time.TimeOnly)
+}
+
+// describeStamp is the stamp of the read that left a row's attribution incomplete in short: its
+// id, its cause and its moment in UTC, "-" for none.
+func describeStamp(read EarlierRead) string {
+	at := "-"
+	if !read.At.IsZero() {
+		at = read.At.UTC().Format(time.RFC3339Nano)
+	}
+	return fmt.Sprintf("{by %q, cause %q, at %s}", read.By, read.Cause, at)
 }

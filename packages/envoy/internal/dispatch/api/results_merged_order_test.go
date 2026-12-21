@@ -373,7 +373,7 @@ func TestAMergeGitHubNoLongerAnswersLeavesTheOrderNotKnown(t *testing.T) {
 	rig, issue := newMergeOrderBranchRig(t)
 	writeMergeWithNoTime(t, rig.database, 5, mergeOrderF5, issue)
 	writeMergeWithNoTime(t, rig.database, 6, mergeOrderF6, issue)
-	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.database.Pool, "acme/widgets", 5, time.Now()); err != nil {
+	if err := delivery.MarkPullRequestHeadChecked(context.Background(), rig.database.Pool, "acme/widgets", 5, time.Now(), nil); err != nil {
 		t.Fatalf("stamp #5 at this build's rule: %v", err)
 	}
 	pass := rig.record(t, issue, "a1", "tester", "pass", mergeOrderP)

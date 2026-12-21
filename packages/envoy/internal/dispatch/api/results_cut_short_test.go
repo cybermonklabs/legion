@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -373,7 +374,7 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 		if !served.commitPulls.Claim(repo, sha, again) {
 			t.Fatal("the replacement holder was refused after the first claim lapsed")
 		}
-		served.commitPulls.Fail(repo, sha, again)
+		served.commitPulls.Fail(repo, sha, again, "the replacement holder", errors.New("status 502"))
 	}
 	readResults(t, handler, issue)
 	served.resultsClaimed = nil

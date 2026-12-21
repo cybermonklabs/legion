@@ -21,6 +21,7 @@ go_library(
         "deploy_fan_out.go",
         "deployed.go",
         "deploys.go",
+        "earlier_reads.go",
         "failures.go",
         "github_authority.go",
         "github_pages.go",

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -853,7 +854,8 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	var reader *comparisonReader
 	ciHeads := 0
 	if !atCut {
-		log := s.resultsLog(ctx)
+		var log *slog.Logger
+		ctx, log = s.resultsLog(ctx)
 		if s.deps.GitHub != nil {
 			computation, done, err := s.startResultsComputation(ctx, issueKey, log)
 			if err != nil {
@@ -1502,7 +1504,9 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // the result read exactly as it would have been without the call. Its history reads stop at a
 // deadline of their own (historyDeadline, on the server's clock), so POST /results answers inside
 // the client's bound; a history stopped there leaves its pull request's row incomplete and unread,
-// for the reconcile to read whole.
+// for the reconcile to read whole. Its writes name the request's log_id (accesslog.LogID) as the
+// read that made them (delivery.WithReadID), so a results read that meets a row this one left
+// incomplete names this request.
 func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha string, repo *string) {
 	if repo == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return
@@ -1517,8 +1521,8 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	}
 	stop, release := s.clock().WithTimeoutCause(ctx, s.historyDeadline(), errResultsHistoryDeadline)
 	defer release()
-	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		delivery.WithHistoryDeadline(ctx, stop, nil), s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+	read := delivery.WithReadID(delivery.WithHistoryDeadline(ctx, stop, nil), accesslog.LogID(ctx))
+	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

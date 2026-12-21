@@ -138,8 +138,9 @@ type BranchCarry struct {
 }
 
 // compareHold is what the compare reads of one repository-and-branch pair last did: when one
-// was last refused as unseen, which holds the pair for BranchCommitStaleAfter, and when one was
-// last answered, which a hold arriving late loses to.
+// was last refused as unseen, which holds the pair for BranchCommitStaleAfter, with the id of the
+// read refused and its refusal, which a read the hold answers names (EarlierReadError), and when
+// one was last answered, which a hold arriving late loses to.
 //
 // Both moments are kept because a read that is slow to fail would otherwise hold a pair a
 // faster read has since been answered about. The failing read passes the moment it began, and a
@@ -159,6 +160,7 @@ type BranchCarry struct {
 type compareHold struct {
 	unseenAt   time.Time
 	answeredAt time.Time
+	by, cause  string
 }
 
 // RepositoryRead is what the newest read of a repository's default branch said of Dispatch's
@@ -195,8 +197,9 @@ func (r RepositoryRead) String() string {
 
 // cachedBranch is what this process last learned about one repository's default branch: the
 // newest name GitHub gave for it, what the newest read said of Dispatch's access to the
-// repository, and when that read was made. A read that cannot name the branch holds the name it
-// already had rather than replacing it with nothing: the name is what a stored answer in
+// repository, when that read was made, and the read's id and error where it named no branch, which
+// a read the entry answers names (EarlierReadError). A read that cannot name the branch holds the
+// name it already had rather than replacing it with nothing: the name is what a stored answer in
 // branch_commits is keyed under, so keeping it lets a commit Dispatch has already answered for
 // go on answering while the App cannot be read (ApplyCommitOnBranch), which is what it did
 // before an answer was keyed by a branch at all. The entry is held as long as any other answer,
@@ -204,9 +207,10 @@ func (r RepositoryRead) String() string {
 // believed by the branch steps of a read while it is fresh, the read that met it among them, and
 // never by a later read of the repository (branchOf).
 type cachedBranch struct {
-	branch string
-	read   RepositoryRead
-	readAt time.Time
+	branch    string
+	read      RepositoryRead
+	readAt    time.Time
+	by, cause string
 }
 
 // DefaultBranchOf is the default branch this process last resolved for repoFull, and what the
@@ -229,7 +233,9 @@ type cachedBranch struct {
 // however fresh that failure is: a failure is believed by the branch steps of a read while it is
 // fresh, the read that met it among them (branchOf), and the next read asks the repository again.
 // The error is what GitHub answered a read this call made that did not name the branch, a refusal
-// or a failure, and nil where the call made no read or the read named it (branchOf).
+// or a failure; where the call answered from a held read that named no branch, an EarlierReadError
+// naming that read; and nil where the read named it, or a held read named none for no error, as a
+// process with no GitHub client's does (branchOf).
 func (c *Branches) DefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, repoFull string, now time.Time,
 ) (string, RepositoryRead, error) {
@@ -366,8 +372,9 @@ func (c *Branches) ReadDefaultBranchOf(
 // The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two: what
 // GitHub answered the compare read or the read of the repository this call made, the stored row's
 // read that failed, or, where no read of this call failed, the hold or the failed read of the
-// repository it believed (errRepositoryNotRead, errBranchHeldUnseen). The results read names it
-// as the cause of a result it leaves not known.
+// repository it believed (errRepositoryNotRead, errBranchHeldUnseen), as an EarlierReadError that
+// names the read refused or failed where this process holds it. The results read names it as the
+// cause of a result it leaves not known.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -385,6 +392,10 @@ func (c *Branches) ApplyCommitOnBranch(
 // made before this one, could not name a default branch for (readCommitOnBranch): the read that
 // failed or was refused is the one this answer believes.
 var errRepositoryNotRead = errors.New("the newest read of the repository named no default branch, and no stored answer stands")
+
+// errRepositoryHeld is the cause of an answer about a repository that an earlier read's answer,
+// held for BranchCommitStaleAfter, gave where that read named no default branch (branchOf).
+var errRepositoryHeld = errors.New("an earlier read of the repository named no default branch, and its answer is held")
 
 // errBranchHeldUnseen is the cause of a branch answer a hold answered (unseenHeld): a compare read
 // of the branch made within BranchCommitStaleAfter was refused.
@@ -494,8 +505,10 @@ func (c *Branches) readCommitOnBranch(
 	// caller reached it. It is read once, before the call goes out, so the refusal below is
 	// held on the same terms the hold above was read on.
 	holdable := !c.isDefaultBranch(carry, pair)
-	if holdable && c.unseenHeld(carry, pair, now) {
-		return branchRead{answer: BranchUnseen, err: errBranchHeldUnseen}
+	if holdable {
+		if refused, held := c.unseenHeld(carry, pair, now); held {
+			return branchRead{answer: BranchUnseen, err: heldError(errBranchHeldUnseen, refused)}
+		}
 	}
 	var answer bool
 	if fetched != nil && ctx.Err() == nil {
@@ -509,7 +522,7 @@ func (c *Branches) readCommitOnBranch(
 			return branchRead{answer: BranchUnknown, err: errors.Join(err, storedErr)}
 		}
 		if holdable {
-			c.markUnseen(carry, pair, now)
+			c.markUnseen(carry, pair, now, ReadIDOf(ctx), causeText(err))
 		}
 		return branchRead{answer: BranchUnseen, err: err}
 	}
@@ -554,13 +567,18 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 // its own read where a writer's later steps read the entry the writer's read put.
 //
 // The error is what GitHub answered the read this call made where that read named no branch, the
-// App's refusal or a failure, and nil where the call answered from what it holds or the read
-// named the branch.
+// App's refusal or a failure; where the call answered from a held read that named no branch for an
+// error, an EarlierReadError naming that read (errRepositoryHeld), for a read of another request
+// or another step of its own; and nil where the read named the branch, or the held read named none
+// for no error, as a process with no GitHub client's does.
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead, error) {
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
-		return held.branch, held.read, nil
+		if held.read == RepositoryReadable || held.cause == "" {
+			return held.branch, held.read, nil
+		}
+		return held.branch, held.read, heldError(errRepositoryHeld, EarlierRead{By: held.by, At: held.readAt, Cause: held.cause})
 	}
 	branch, read := "", RepositoryUnseen
 	var readErr error
@@ -576,7 +594,17 @@ func (c *Branches) branchOf(
 			readErr = err
 		}
 	}
-	return c.put(carry, repoFull, branch, read, now), read, readErr
+	return c.put(carry, repoFull, branch, read, now, ReadIDOf(ctx), causeText(readErr)), read, readErr
+}
+
+// heldError is err, the cause of an answer a held read gave, as an EarlierReadError naming that
+// read where the hold names the read's error, and err alone where it names none, as a read-only
+// read's own hold of a pair does (BranchCarry).
+func heldError(err error, read EarlierRead) error {
+	if read.Cause == "" {
+		return err
+	}
+	return &EarlierReadError{Err: err, Read: read}
 }
 
 // get is what this process holds about repo's default branch, exactly as put left it, and
@@ -591,16 +619,16 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 	return held, true
 }
 
-// put records what GitHub said about repo's default branch at now, read, and answers the name
-// held afterwards. A read that could not name the branch leaves the name standing, for the reason
-// cachedBranch gives. A read-only read's answer is recorded in carry, on what heldLocked finds,
-// and this process's cache is left as it was.
-func (c *Branches) put(carry *BranchCarry, repo, branch string, read RepositoryRead, now time.Time) string {
+// put records what GitHub said about repo's default branch at now, read, by the read by whose
+// error was cause ("" where it named the branch), and answers the name held afterwards. A read
+// that could not name the branch leaves the name standing, for the reason cachedBranch gives. A
+// read-only read's answer is recorded in carry, on what heldLocked finds, and this process's cache
+// is left as it was.
+func (c *Branches) put(carry *BranchCarry, repo, branch string, read RepositoryRead, now time.Time, by, cause string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repo)
-	held.readAt = now
-	held.read = read
+	held.readAt, held.read, held.by, held.cause = now, read, by, cause
 	if branch != "" {
 		held.branch = branch
 	}
@@ -662,12 +690,13 @@ func (c *Branches) isDefaultBranch(carry *BranchCarry, pair repoBranch) bool {
 }
 
 // unseenHeld reports whether a compare read of pair was refused as unseen within
-// BranchCommitStaleAfter of now, the span every other answer here is believed for. The refusal
-// is held against the pair and not against the commit that happened to be asked about, because
-// that is what it is about: a branch GitHub cannot compare against answers for no commit, and
-// the next result commit of the same branch would spend the same refused call. A pair the
-// request's carry holds as unseen (markUnseen) is held for the rest of that request, before this
-// process's holds are read.
+// BranchCommitStaleAfter of now, the span every other answer here is believed for, and the read
+// that was refused where this process holds the pair: its id, the moment it began and its refusal.
+// The refusal is held against the pair and not against the commit that happened to be asked
+// about, because that is what it is about: a branch GitHub cannot compare against answers for no
+// commit, and the next result commit of the same branch would spend the same refused call. A pair
+// the request's carry holds as unseen (markUnseen) is held for the rest of that request, before
+// this process's holds are read, and names no read: the request's own.
 //
 // An entry nothing about which still stands is deleted as it is read: the hold has run out, and
 // the pair was last answered longer ago than that same span, so no compare read still in flight
@@ -675,23 +704,23 @@ func (c *Branches) isDefaultBranch(carry *BranchCarry, pair repoBranch) bool {
 // githubapp.RequestTimeout, which is far inside BranchCommitStaleAfter. That is what keeps a
 // branch deleted once from costing an entry for the life of the process, which only a pair
 // nothing reads again now does. A read-only read deletes it as a writer's read does.
-func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time) bool {
+func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time) (EarlierRead, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if carry != nil && carry.unseen[pair] {
-		return true
+		return EarlierRead{}, true
 	}
 	held, found := c.compares[pair]
 	if !found {
-		return false
+		return EarlierRead{}, false
 	}
 	if now.Sub(held.unseenAt) < BranchCommitStaleAfter {
-		return true
+		return EarlierRead{By: held.by, At: held.unseenAt, Cause: held.cause}, true
 	}
 	if now.Sub(held.answeredAt) >= BranchCommitStaleAfter {
 		delete(c.compares, pair)
 	}
-	return false
+	return EarlierRead{}, false
 }
 
 // markUnseen holds pair as one the App cannot see, a compare read begun at readAt having been
@@ -711,8 +740,9 @@ func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time
 //
 // A read-only read's hold, on those same terms, is carried in carry for the rest of its request
 // (unseenHeld), and this process holds nothing, so its request's later steps are answered unseen
-// where a writer's are answered from its hold.
-func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.Time) {
+// where a writer's are answered from its hold. A writer's hold keeps by, the id of the read
+// refused, and cause, its refusal, which a read the hold answers names.
+func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.Time, by, cause string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.compares[pair].answeredAt.After(readAt) {
@@ -729,7 +759,7 @@ func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.T
 		c.compares = map[repoBranch]compareHold{}
 	}
 	held := c.compares[pair]
-	held.unseenAt = readAt
+	held.unseenAt, held.by, held.cause = readAt, by, cause
 	c.compares[pair] = held
 }
 

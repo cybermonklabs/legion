@@ -264,6 +264,7 @@ go_test(
         "pull_request_heads_open_unread_migration_test.go",
         "pull_request_heads_read_order_migration_test.go",
         "pull_request_heads_read_start_migration_test.go",
+        "pull_request_incomplete_stamp_migration_test.go",
         "pull_request_read_migrations_test.go",
         "pull_request_texts_migration_test.go",
         "pull_request_whole_commit_list_migration_test.go",

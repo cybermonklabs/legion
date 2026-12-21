@@ -399,14 +399,14 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 		t.Fatalf("store a head row under GitHub's spelling of the repository: %v", err)
 	}
 
-	stored, _, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, "", HeadAnswers{})
-	if err != nil || !stored {
-		t.Fatalf("HeadStoredAt(acme/widgets) = %v, %v; want true: the row is that repository's, spelt as GitHub spells it",
+	stored, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, "", HeadAnswers{})
+	if err != nil || len(stored) != 1 || stored[0].Number != 41 {
+		t.Fatalf("HeadStoredAt(acme/widgets) = %+v, %v; want #41: the row is that repository's, spelt as GitHub spells it",
 			stored, err)
 	}
-	elsewhere, _, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, "", HeadAnswers{})
-	if err != nil || elsewhere {
-		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
+	elsewhere, err := HeadStoredAt(ctx, pool, "acme/gadgets", sha, "", HeadAnswers{})
+	if err != nil || len(elsewhere) != 0 {
+		t.Fatalf("HeadStoredAt(acme/gadgets) = %+v, %v; want none: another repository's commit is not this one's",
 			elsewhere, err)
 	}
 }
@@ -2793,18 +2793,23 @@ func TestALateRefusalDoesNotHoldAPairAnAnswerOvertook(t *testing.T) {
 // no read still in flight can have begun before that answer — is dropped as it is read, which
 // is what stops a branch deleted once from costing an entry for the life of the process. An
 // answer of a minute ago is kept, since a read in flight may yet have to lose to it
-// (markUnseen), and the entry goes on the first read past its own span.
+// (markUnseen), and the entry goes on the first read past its own span. A hold names the read that
+// was refused: its id, the moment it began and its refusal.
 func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	t.Parallel()
 	branches := &Branches{}
 	pair := repoBranch{repo: "acme/widgets", branch: "integration/138"}
 	asked := time.Now()
 
-	branches.markUnseen(nil, pair, asked)
-	if !branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter/2)) {
+	branches.markUnseen(nil, pair, asked, "read-a", "status 403")
+	refused, held := branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter/2))
+	if !held {
 		t.Fatal("a pair held half the span ago reads unheld, want held")
 	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
+	if want := (EarlierRead{By: "read-a", At: asked, Cause: "status 403"}); refused != want {
+		t.Fatalf("the hold names the read %+v, want the read refused, %+v", refused, want)
+	}
+	if _, held := branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)); held {
 		t.Fatal("a pair held past the span reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 0 {
@@ -2812,13 +2817,13 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	}
 
 	branches.markSeen(nil, pair, asked)
-	if branches.unseenHeld(nil, pair, asked.Add(time.Minute)) {
+	if _, held := branches.unseenHeld(nil, pair, asked.Add(time.Minute)); held {
 		t.Fatal("a pair GitHub answered reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 1 {
 		t.Fatalf("entries after reading a pair answered a minute ago = %d, want the answer kept", got)
 	}
-	if branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)) {
+	if _, held := branches.unseenHeld(nil, pair, asked.Add(BranchCommitStaleAfter+time.Minute)); held {
 		t.Fatal("a pair answered past the span reads held, want unheld")
 	}
 	if got := len(branches.compares); got != 0 {

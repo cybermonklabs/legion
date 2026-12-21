@@ -155,7 +155,8 @@ func mergeInRead() headsStatement {
 var mergeInQuery = `
 	select ` + mergedColumns + `, proven from (
 		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
-			h.merged_at, h.attribution_rule, true as proven
+			h.merged_at, h.attribution_rule, h.attribution_incomplete_by, h.attribution_incomplete_cause,
+			h.attribution_incomplete_at, true as proven
 		from linked_pulls l
 		` + linkedHeadJoin + `
 		where lower(l.repo) = lower($2) and h.state = 'merged'

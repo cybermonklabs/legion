@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -16,7 +18,7 @@ import (
 // the same commit before, during and after that. Whatever the order, B answers as a read alone
 // would: the pull request a read is finding is one of B's heads, and a read refused the claim never
 // answers as though that head were not there. Where A's ask fails, B, refused by A's claim, answers
-// the result not known for read_failed.
+// the result not known for read_failed, and names A's read: its log_id, its moment and its error.
 
 // TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds runs two reads of an issue
 // whose pull request 41 is open at headCommit, where k1 holds a pass and k3 a fail, and whose k1
@@ -35,14 +37,14 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		run  func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string)
+		run  func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string)
 	}{
 		{
 			// B has passed the stored-heads check and waits at its claim while A takes the claim
 			// and waits before its store; B goes on, is refused, and answers, and only then does A
 			// store.
 			name: "B is refused the claim while A holds it, and A stores after B answers",
-			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
+			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
 				aClaimed := gates.hold(raceClaimed, raceA)
 				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
@@ -53,14 +55,14 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), b, "B's read")
 				aClaimed.open()
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
-				wantLearnedHead(t, rig, read, head)
+				wantLearnedHead(t, rig.discoveryRig, read, head)
 			},
 		},
 		{
 			// As above, but A stores and answers before B, still waiting at its claim, goes on and
 			// is refused.
 			name: "B is refused the claim after A has stored",
-			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
+			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				bClaiming := gates.hold(raceClaiming, raceB)
 				aClaimed := gates.hold(raceClaimed, raceA)
 				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
@@ -71,14 +73,14 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
 				bClaiming.open()
 				read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), b, "B's read")
-				wantLearnedHead(t, rig, read, head)
+				wantLearnedHead(t, rig.discoveryRig, read, head)
 			},
 		},
 		{
 			// B has read its bases and waits before the stored-heads check while A claims, stores
 			// and answers; B's check then finds A's head and returns before any claim.
 			name: "B's stored-heads check finds the head A stored after B read its bases",
-			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
+			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				bReading := gates.hold(raceReadingThrough, raceB)
 				bAnswer := rig.start(t, raceRead(t.Context(), raceB), b)
 				testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
@@ -86,7 +88,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
 				bReading.open()
 				read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), b, "B's read")
-				wantLearnedHead(t, rig, read, head)
+				wantLearnedHead(t, rig.discoveryRig, read, head)
 			},
 		},
 		{
@@ -94,7 +96,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			// B is refused the claim while A waits before its store, asks GitHub for the commit
 			// once itself, stores nothing, and answers; A's store then stands.
 			name: "A claims before B's speculative reads, so B asks GitHub itself",
-			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
+			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				aClaimed := gates.hold(raceClaimed, raceA)
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
 				testwait.Receive(t, "A to take the claim of the commit", aClaimed.arrived)
@@ -102,14 +104,14 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				read := rig.finish(t, testwait.Receive(t, "B's answer", rig.start(t, raceRead(t.Context(), raceB), b)), b, "B's read")
 				asked := rig.github.since(before)
 				t.Logf("B, while A held the claim, asked GitHub %v", asked)
-				if stored := learnedHeadRows(t, rig); stored != 0 {
+				if stored := learnedHeadRows(t, rig.discoveryRig); stored != 0 {
 					t.Errorf("while A held the claim, Dispatch stored %d rows of pull request 61, want none: B stores nothing", stored)
 				}
 				aClaimed.open()
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
-				wantLearnedHead(t, rig, read, head)
+				wantLearnedHead(t, rig.discoveryRig, read, head)
 				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
-				if stored := learnedHeadRows(t, rig); stored != 1 {
+				if stored := learnedHeadRows(t, rig.discoveryRig); stored != 1 {
 					t.Errorf("after A's read Dispatch stores %d rows of pull request 61, want A's one", stored)
 				}
 			},
@@ -117,24 +119,37 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 		{
 			// A's ask fails, and A's read answers before B starts, so B waits on nothing: B,
 			// refused by the claim A's failed ask took, asks GitHub nothing and answers the result
-			// not known for read_failed, as each check whose heads that discovery could add to.
+			// not known for read_failed, as each check whose heads that discovery could add to. A's
+			// line names A's failure under A's log_id, and B's line names A's read as the read its
+			// answer rests on: A's log_id, the moment A's claim was granted, and A's error.
 			name: "A's ask fails, and B, refused by A's claim, answers read_failed",
-			run: func(t *testing.T, rig *discoveryRig, gates *raceGates, b discoveryCaller, head string) {
+			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryServerError)
+				mark, aAt := rig.logged.Len(), rig.clock.now()
 				rig.finish(t, testwait.Receive(t, "A's answer", rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)), discoveryWriter, "A's read")
-				read, asked := rig.read(t, b, "B's read")
+				aLines := logtest.JSONLines(t, rig.logged.String()[mark:])
+				aID := rig.logID(t, aLines)
+				pulls := map[string]any{"repo": parityRepo, "commit": unheadedCommit}
+				wantCause(t, aLines, aID, causeWant{dependencyCommitPulls, pulls, "500"})
+				before := rig.github.snapshot()
+				read, bID, bLines := rig.readLogged(t, b, "B's read")
+				asked := rig.github.since(before)
 				rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 				rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
 				wantPass(t, read, "k1", notKnownPass, head+": yes")
 				wantPass(t, read, "k3", notKnownPass, head+": no (fail)")
 				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+				if bID == aID {
+					t.Fatalf("A and B name one log_id %s, want one each", aID)
+				}
+				wantEarlier(t, bLines, bID, causeWant{dependencyCommitPulls, pulls, "claim"}, earlierAt(aID, aAt, "500"))
 			},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, b discoveryCaller) {
-				rig, head := newDiscoveryIssue(t, fixtureAppPEM(t), false)
+				rig, head := newLoggedDiscoveryIssue(t, fixtureAppPEM(t))
 				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 				rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
 				gates := newRaceGates(t)
@@ -143,6 +158,18 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			})
 		})
 	}
+}
+
+// newLoggedDiscoveryIssue is newDiscoveryIssue's issue with its pull request 41 open, on a Dispatch
+// whose lines go to a JSON log of its own (newDiagnosticsRig).
+func newLoggedDiscoveryIssue(t *testing.T, appKey string) (*diagnosticsRig, string) {
+	t.Helper()
+	rig := newDiagnosticsRig(t, appKey, "FDQ", nil)
+	rig.upload(t, siblingChecks)
+	storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+	rig.record(t, passAtHead, "k1", "pass", headCommit)
+	rig.record(t, failAtHead, "k3", "fail", headCommit)
+	return rig, fmt.Sprintf("pull request 41 at %.7s", headCommit)
 }
 
 // wantLearnedHead asserts the oracle of TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds

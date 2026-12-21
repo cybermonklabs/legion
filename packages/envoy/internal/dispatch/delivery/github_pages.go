@@ -51,13 +51,15 @@ type pageClock interface {
 //
 // token is the caller's. Every read of more than two requests asks githubapp for a token before
 // each page, never once for the whole read (ListWorkflowRuns, ListWorkflowRunJobs, the merged-PR
-// search, fetchCommitMessagesWithToken): githubapp.Client.Token hands back a cached token until
-// five minutes (tokenExpirySlack) before it expires, and one page can take githubPageAttempts
-// attempts of githubapp.RequestTimeout (20 s) and the waits between them, about 63 s, so five slow
-// pages can outlast what a cached token has left; a walk whose visit reconciles between its pages
-// can outlast a fresh token's hour too. An ask the cache answers costs no GitHub call. A read of
-// one or two requests (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two
-// requests take at most about two minutes.
+// search, and a pull request's history read, fetchCommitMessagesWithToken, whose commit list, read
+// of the pull request and comparison of up to 40 pages ask for one each): githubapp.Client.Token
+// hands back a cached token until five minutes (tokenExpirySlack) before it expires, and one page
+// can take githubPageAttempts attempts of githubapp.RequestTimeout (20 s) and the waits between
+// them, about 63 s, so five slow pages can outlast what a cached token has left; a walk whose
+// visit reconciles between its pages, or a history of many pages, can outlast a fresh token's
+// hour too. An ask the cache answers costs no GitHub call. A read of one or two requests
+// (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two requests take at most
+// about two minutes.
 //
 // Each try runs in a held scope of the pass's attempt (askGitHubPage), and the wait before each
 // try asked again is on waits, the caller's clock (pageClock).

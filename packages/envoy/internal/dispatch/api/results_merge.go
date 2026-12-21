@@ -90,28 +90,51 @@ type refreshedMerge struct {
 // again. A set holding a row that still has no time after that cannot be ordered, since the row
 // ordered last may have merged last, so no read names an older merge as the newest: the fill
 // stops there and refreshes no row after it, and answers why that row has no time (causes): its
-// refresh failed, or the current rule already read it (errNoMergeTime).
+// refresh failed, or the current rule already read it (errNoMergeTime), naming the earlier read
+// that left the row so where the read did not refresh it itself (noMergeTime).
 func (s *server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows []delivery.MergeTime) (ordered bool, causes []readCause) {
 	if len(rows) < 2 {
 		return true, nil
 	}
 	for index := range rows {
 		row := &rows[index]
+		if row.MergedAt != nil {
+			continue
+		}
 		var cause *readCause
-		if row.MergedAt == nil {
-			if _, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]; refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
-				learned := s.refreshMerge(ctx, fills, row.Repo, row.Number)
-				row.MergedAt, cause = learned.pull.MergedAt, learned.cause
+		_, refreshed := fills.refreshed[mergeRowOf(row.Repo, row.Number)]
+		if refreshed || row.AttributionRule < delivery.AttributionRuleVersion {
+			learned := s.refreshMerge(ctx, fills, row.Repo, row.Number)
+			if row.MergedAt = learned.pull.MergedAt; row.MergedAt != nil {
+				continue
 			}
+			cause, refreshed = learned.cause, true
 		}
-		if row.MergedAt == nil {
-			if cause == nil {
-				cause = &readCause{key: causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}, err: errNoMergeTime}
+		if cause == nil {
+			err := errNoMergeTime
+			if !refreshed {
+				err = s.noMergeTime(ctx, fills, row.Repo, row.Number)
 			}
-			return false, []readCause{*cause}
+			cause = &readCause{key: causeKey{dependency: dependencyMergedPull, repo: row.Repo, number: row.Number}, err: err}
 		}
+		return false, []readCause{*cause}
 	}
 	return true, nil
+}
+
+// noMergeTime is errNoMergeTime for pull request number of repo, a row the current rule already
+// read that this read did not refresh, naming the read that left the row incomplete or stamped it
+// read while GitHub refused it, where the row holds that read's stamp
+// (delivery.MergedPullRequest.Incomplete). A read of the row that fails names none.
+func (s *server) noMergeTime(ctx context.Context, fills *mergeTimeFills, repo string, number int) error {
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
+	if err != nil {
+		fills.logger().Warn("dispatch: read a merged pull request with no time of merge", "repo", repo, "number", number, "error", err)
+	}
+	if err != nil || !found {
+		return errNoMergeTime
+	}
+	return earlierReadErr(errNoMergeTime, pull.Incomplete)
 }
 
 // mergeRowOf is the key of pull request number of repo in mergeTimeFills.

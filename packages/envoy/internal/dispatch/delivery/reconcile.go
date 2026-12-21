@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -230,10 +231,12 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // the runs backfills, which never fail the pass (the client still notes what they meet). It is
 // recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
 // records nothing. Begin also names the read as the caller kind its calls to GitHub are counted
-// under, for the rate reading.
+// under, for the rate reading. The pass carries an id of its own (WithReadID), which its failed
+// reads' lines and the incomplete-read stamps its writes leave name, so a results read that meets
+// such a row names the line that says why (attribution_incomplete_by).
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
+	ctx, attempt := githubreads.Begin(WithReadID(ctx, uuid.NewString()), githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
@@ -686,10 +689,13 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // row costs one call for the pull request and its whole history (fetchAttributionFacts): one call
 // per page of its commit list, 100 commits a page, and, past the 250 commits GitHub lists, a page
 // of its comparison per 250 commits. That is two calls for a pull request under 100 commits, four
-// for one of 250 to 300, and 21 for one of 4,205 (1 + 3 + 17). A row reserves its first step,
-// maxAttributionCalls, before it reads, and the rest of its comparison's pages once page 1 names
-// its total (callBudget.tryReserve), so its calls never pass what it reserved, and the pass's never
-// pass this. At twelve passes an hour that is at most 1,440 calls an hour, under a third of an
+// for one of 201 to 250, six for one of 251 to 500, and 21 for one of 4,205 (1 + 3 + 17); a
+// history the process's memo holds at the pull request's base and head (CommitHistories), as the
+// head-row pass of the same pass may have filled it, costs the pull request's one call alone. A
+// row reserves its first step, maxAttributionCalls, before it reads, and the rest of its
+// comparison's pages once page 1 names its total (callBudget.tryReserve), so its calls never pass
+// what it reserved, and the pass's never pass this. At twelve passes an hour that is at most 1,440
+// calls an hour, under a third of an
 // installation's 5,000, and the rest of each pass (the merged-PR search, partial rows, the
 // workflow runs and their jobs) keeps the remainder. How many passes a backlog takes depends on
 // its pull requests' commit counts: about 58 rows a pass while nearly all are under 100 commits
