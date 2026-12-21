@@ -723,7 +723,7 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS",
 			says: "whose head is in a fork"},
 		{name: "a pull request whose head repository GitHub did not identify", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
-			github: func(g *specGitHub) { g.reportHeadRepositoryID = 0 },
+			github: func(g *specGitHub) { g.reportHeadRepositoryOmitted = true },
 			check:  actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusForbidden, code: "REPOSITORY_NOT_THE_PROJECTS"},
 		{name: "a pull request whose workflow attempt names another head", base: actionsProbeOwnClaims, changes: []func(map[string]any){pullRequest},
 			github: func(g *specGitHub) { g.reportAttemptHead = actionsOtherCommit },
