@@ -96,7 +96,7 @@ func TestAStopWhoseCallerHungUpIsStillCarriedOut(t *testing.T) {
 			instance = "process-of-the-hung-up-release"
 		)
 		token := session(t, id, true)
-		if _, err := rig.deps.registry.SetRoleWithPrevious(testwait.Context(t),
+		if _, _, err := rig.deps.registry.SetRoleWithPrevious(testwait.Context(t),
 			store.RoleClaimRequest{SessionID: id, MachineID: "test-machine", ClientInstanceID: instance, Role: role}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, id, err)
 		}

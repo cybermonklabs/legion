@@ -20,11 +20,12 @@ import (
 
 // Every wake report the listener publishes is a listenerwire.WakeReport, the one shape the Legion
 // daemon decodes and fan-out publishes too, and its payload is the same text the listener wrote
-// before that shape was shared: each kind's fields in the order kind, role, session, topic, at, and
-// no service. Each report is raised on the path the listener raises it on: a role send's report
-// through the reporter, the sweep's keyed role report, an agent send's report through the reporter
-// and the agent delivery's own, a followed-topic report stored under its key as a delivery stores
-// it, and the liveness report at the listener's start.
+// before that shape was shared: each kind's fields in the order kind, role, session, topic, at, then
+// kept where the listener stored the copy before it reported (the sweep's), and no service. Each
+// report is raised on the path the listener raises it on: a role send's report through the
+// reporter, the sweep's keyed role report, an agent send's report through the reporter and the
+// agent delivery's own, a followed-topic report stored under its key as a delivery stores it, and
+// the liveness report at the listener's start.
 func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	t.Parallel()
 	rig := newWakeCopiesRig(t)
@@ -53,7 +54,7 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	// with its at in place of %d.
 	texts := map[string]string{
 		listenerwire.WakeKindRoleMessage + " " + sentRole:   `{"kind":"role_message","role":"` + sentRole + `","at":%d}`,
-		listenerwire.WakeKindRoleMessage + " " + sweptRole:  `{"kind":"role_message","role":"` + sweptRole + `","at":%d}`,
+		listenerwire.WakeKindRoleMessage + " " + sweptRole:  `{"kind":"role_message","role":"` + sweptRole + `","at":%d,"kept":true}`,
 		listenerwire.WakeKindAgentMessage + " " + sentAgent: `{"kind":"agent_message","session":"` + sentAgent + `","at":%d}`,
 		listenerwire.WakeKindAgentMessage + " " + delivered: `{"kind":"agent_message","session":"` + delivered + `","at":%d}`,
 		listenerwire.WakeKindFollowedTopic + " " + follower: `{"kind":"followed_topic","session":"` + follower + `","topic":"` + followTopic + `","at":%d}`,
@@ -70,7 +71,7 @@ func TestTheListenerPublishesItsWakeReportsAsTheSharedType(t *testing.T) {
 	rig.deps.wakes = reporter
 	logger := logging.New("test")
 	now := time.Now()
-	reportRoleWake(rig.deps, logger, sentRole)
+	reportRoleWake(rig.deps, logger, sentRole, false)
 	publishSweptRoleWake(reporting, heldToTheGiveUp(t), client, logger, rig.deps.wakesWithoutProject, sweptRole, now)
 	reportAgentWake(rig.deps, logger, sentAgent, "sent-message", legionEntryRead{})
 	deliveredProject := agentWakeProject(reporting, heldToTheGiveUp(t), rig.deps.handoff, delivered, legionEntryRead{})
