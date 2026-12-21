@@ -1,4 +1,10 @@
-import { hashKey, type QueryClient, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  type QueryClient,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
@@ -8,15 +14,21 @@ import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { pageStateText, primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import {
+  pageStateText,
+  primaryButtonDisabled,
+  successText,
+  textMutedOnCanvas,
+} from "../../theme/classes";
 import {
   dangerText,
-  primaryButtonBg,
   pageMutedText,
   pageQuietText,
+  primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { ApprovalChip } from "../doc/ApprovalChip";
 import {
   approvalDocuments,
   approvalRefusalRead,
@@ -29,7 +41,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { ApprovalChip } from "../doc/ApprovalChip";
 import { reviewReadKeys } from "../doc/review-reads";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
@@ -184,21 +195,47 @@ function ApprovalState({
           waiting ? <RequestAwaits documents={documents} /> : null
         ) : (
           <div className="contents" {...page?.authorText}>
-            <ApprovalChip artifact={artifact} showActions={showActions} showScope={false} variant="header" />
+            <ApprovalChip
+              artifact={artifact}
+              showActions={showActions}
+              showScope={false}
+              variant="header"
+            />
           </div>
         )}
       </div>
-      <ul aria-label={APPROVAL_REQUEST_WORDS.documents} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" hidden={artifact === undefined}>
+      <ul
+        aria-label={APPROVAL_REQUEST_WORDS.documents}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
+        hidden={artifact === undefined}
+      >
         {documents.map(({ document, state }) => {
-          const sameAsChip = state === "approved"
-            ? chipState === "approved" || chipState === "stale"
-            : state === "awaiting" && chipState === "awaiting";
+          const sameAsChip =
+            state === "approved"
+              ? chipState === "approved" || chipState === "stale"
+              : state === "awaiting" && chipState === "awaiting";
           return (
             <li data-request-document={document.artifact_id} key={document.artifact_id}>
-              <span className={`font-medium ${tooltips ? textSecondaryOnCanvas : APPROVAL_ON_PAGE.name}`} {...page?.authorText}>{document.name}</span>{" "}
-              <span className={quiet} {...page?.authorText}>v{document.version}</span>
+              <span
+                className={`font-medium ${tooltips ? textSecondaryOnCanvas : APPROVAL_ON_PAGE.name}`}
+                {...page?.authorText}
+              >
+                {document.name}
+              </span>{" "}
+              <span className={quiet} {...page?.authorText}>
+                v{document.version}
+              </span>
               {state === "pending" || state === "failed" || sameAsChip ? null : (
-                <span className={state === "approved" ? (tooltips ? successText : APPROVAL_ON_PAGE.approved) : quiet} {...page?.pageChrome}>
+                <span
+                  className={
+                    state === "approved"
+                      ? tooltips
+                        ? successText
+                        : APPROVAL_ON_PAGE.approved
+                      : quiet
+                  }
+                  {...page?.pageChrome}
+                >
                   {` · ${state === "approved" ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
                 </span>
               )}
@@ -221,9 +258,10 @@ export function useApprovalCardState(ask: Pick<Ask, "approval" | "kind" | "state
   const documents = useRequestDocuments(approval, artifact !== undefined);
   return {
     approvalAwaits: !requestDocumentsApproved(documents),
-    approvalState: approval === undefined || ask === undefined
-      ? undefined
-      : <ApprovalState artifact={artifact} ask={ask} documents={documents} />,
+    approvalState:
+      approval === undefined || ask === undefined ? undefined : (
+        <ApprovalState artifact={artifact} ask={ask} documents={documents} />
+      ),
   };
 }
 

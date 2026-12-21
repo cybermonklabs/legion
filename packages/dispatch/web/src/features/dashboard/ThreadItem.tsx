@@ -435,7 +435,13 @@ export function ThreadItem({
   switch (row.kind) {
     case "ask":
       thread = (
-        <AskThreadItem issue={issue} issueKey={issueKey} palette={palette} row={row} viewer={viewer} />
+        <AskThreadItem
+          issue={issue}
+          issueKey={issueKey}
+          palette={palette}
+          row={row}
+          viewer={viewer}
+        />
       );
       break;
     case "comment":

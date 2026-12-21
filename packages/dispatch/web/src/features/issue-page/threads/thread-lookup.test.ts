@@ -237,6 +237,25 @@ describe("one route answers with a record of this issue and the other two answer
   });
 });
 
+test("an ask lookup outside the loaded pages keeps its thread and the viewer's snooze", async () => {
+  jest.useFakeTimers();
+  reads = routes();
+  view = lookUp(KEY, ASK_ID);
+  await jump(0);
+  await reads.answer("ask", {
+    body: {
+      ...ASK,
+      mark: { id: ASK_ID, kind: "ask", snoozed_until: "9999-12-31T00:00:00Z" },
+    } satisfies AskRead,
+  });
+  const lookup = view.result.current;
+  if (lookup.kind !== "found" || lookup.record.kind !== "ask") {
+    throw new Error("the ask lookup did not open an ask record");
+  }
+  expect(lookup.record.askRead?.mark?.snoozed_until).toBe("9999-12-31T00:00:00Z");
+  expect(lookup.record.askRead?.replies).toEqual(ASK.replies);
+});
+
 test("a comment reply with a quote is read once more by its reply_to, whose thread gives its record", async () => {
   jest.useFakeTimers();
   reads = routes();

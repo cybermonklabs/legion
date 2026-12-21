@@ -211,9 +211,7 @@ export function registerCardHeadDetailStubTests(): void {
     const head = own.locator("[data-ask-card-head]").first();
     await expect(head.locator("[data-ask-kind]")).toHaveCount(1);
     await expect(head.locator("[data-ask-kind]")).toContainText("Question");
-    await expect(
-      head.locator("[data-ask-head-priority], [data-ask-priority]").first()
-    ).toBeVisible();
+    await expect(head.locator("[data-ask-head-priority], [data-ask-priority]").first()).toBeVisible();
     const issueUnit = scope
       .locator(`[data-issue-unit="${issue}"]`)
       .filter({ visible: true })

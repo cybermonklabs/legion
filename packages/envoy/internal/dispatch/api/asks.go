@@ -1075,7 +1075,12 @@ type issueAskRow struct {
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
 // no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	if refuseThreadPageAtCut(w, r) {
 		return
 	}
 	state, err := parseAskListState(r)
@@ -1091,11 +1096,6 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	page, err := parseThreadPage(r.URL.Query())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	who := actor.Recorded()

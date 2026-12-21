@@ -369,15 +369,11 @@ test.each([
     const writeText = spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     try {
       const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
-      expect(head).not.toBeNull();
+      if (head === null) throw new Error("the decision has no card head");
       expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
-      expect(
-        within(head as HTMLElement).getByRole("link", { name: "CORE-1 Review the spec" })
-      ).toBeDefined();
-      expect(
-        within(head as HTMLElement).getByRole("button", { name: /Priority of CORE-1/ })
-      ).toBeDefined();
-      expect(head?.querySelector("[data-ask-head-urgency]")).toHaveTextContent(label);
+      expect(within(head).getByRole("link", { name: "CORE-1 Review the spec" })).toBeDefined();
+      expect(within(head).getByRole("button", { name: /Priority of CORE-1/ })).toBeDefined();
+      expect(head.querySelector("[data-ask-head-urgency]")).toHaveTextContent(label);
       expect(card.header.getByText("Decision")).toBeDefined();
       expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
@@ -395,11 +391,10 @@ test.each([
       );
       const byline = card.section.querySelector("[data-ask-byline]");
       const question = card.section.querySelector("[data-proof-block-content]");
-      expect(byline).not.toBeNull();
-      expect(question).not.toBeNull();
+      if (byline === null || question === null)
+        throw new Error("the decision lost its byline or question");
       expect(
-        (byline as Element).compareDocumentPosition(question as Node) &
-          Node.DOCUMENT_POSITION_FOLLOWING
+        byline.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
       ).toBeTruthy();
       expect(card.section.querySelectorAll("[data-proof-block-content]")).toHaveLength(1);
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
@@ -1316,9 +1311,9 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
     const provenance = card.section.querySelectorAll("[data-dispatch-ask-asked]");
     expect(provenance).toHaveLength(1);
     const question = card.section.querySelector("[data-proof-block-content]");
-    expect(question).not.toBeNull();
+    if (question === null) throw new Error("the resolved decision lost its question");
     expect(
-      provenance[0].compareDocumentPosition(question as Node) & Node.DOCUMENT_POSITION_FOLLOWING
+      provenance[0].compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
     expect(getAsk).not.toHaveBeenCalled();

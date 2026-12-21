@@ -150,11 +150,11 @@ export async function expectHeadOrder(
     .filter({ visible: true })
     .evaluateAll((elements) =>
       elements.map((element) => {
-      if (element.hasAttribute("data-ask-head-issue")) return "issue";
-      if (element.hasAttribute("data-ask-head-priority")) return "priority";
-      if (element.hasAttribute("data-ask-head-urgency")) return "urgency";
-      if (element.hasAttribute("data-ask-head-status")) return "status";
-      return "kind";
+        if (element.hasAttribute("data-ask-head-issue")) return "issue";
+        if (element.hasAttribute("data-ask-head-priority")) return "priority";
+        if (element.hasAttribute("data-ask-head-urgency")) return "urgency";
+        if (element.hasAttribute("data-ask-head-status")) return "status";
+        return "kind";
       })
     );
   expect(order, `${named}: reading order`).toEqual(

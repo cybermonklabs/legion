@@ -23,7 +23,9 @@ export function useIssueRowAsk(issueKey: string, askId: string | undefined) {
     select: (rows) =>
       askId === undefined
         ? undefined
-        : rows.find((row) => row.id === askId && row.thread != null),
+        : rows.find(
+            (row) => row.id === askId && row.thread != null && typeof row.question === "string"
+          ),
   });
 }
 

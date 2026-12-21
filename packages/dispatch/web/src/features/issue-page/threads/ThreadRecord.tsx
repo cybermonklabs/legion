@@ -3,12 +3,7 @@ import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } 
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import type {
-  CommentWithTrees,
-  IssueAskThreadRow,
-  IssueDetails,
-  MessageWithTrees,
-} from "../../../api/types";
+import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
 import { dsTextAction } from "../../../components/design-controls";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useSending } from "../../../hooks/useSending";
@@ -27,8 +22,8 @@ import { AskCard } from "../../inbox/AskCard";
 import { ApprovalLines } from "../../inbox/ReadingPaneHead";
 import { AskSnoozeWritesProvider } from "../../inbox/useAskSnooze";
 import { isViewer } from "../../refs/actor";
-import { postDeletion } from "../../refs/post-marks";
 import { CachedNaming } from "../../refs/agent-registry";
+import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto } from "../../threads/quote-reply";
@@ -182,10 +177,6 @@ export function OpenedRecord({
     () => new Set(record.kind === "ask" ? record.replies.map((reply) => reply.id) : []),
     [record]
   );
-  const snapshot =
-    record.kind === "ask" && "thread" in record.root
-      ? (record.root as IssueAskThreadRow)
-      : undefined;
   const messageTarget = record.kind === "message" ? messageThread(record, thread) : undefined;
   const link = nodeLink(record, issue.key);
   // A non-ask entry quotes into the record's foot. AskCard owns its own quote targets.
@@ -421,11 +412,7 @@ export function OpenedRecord({
                     },
                     actions: { oneQuestion: true, snoozes: true },
                   }}
-                  initialThread={
-                    snapshot === undefined
-                      ? undefined
-                      : { ask: snapshot, ...snapshot.thread, mark: snapshot.mark }
-                  }
+                  initialThread={record.askRead}
                   marks={textMarks}
                   palette="page"
                   renderText={rowText}

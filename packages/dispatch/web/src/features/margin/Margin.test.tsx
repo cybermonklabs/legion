@@ -639,11 +639,9 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     // The issue's ask list has no hydrated issue title or priority; the card reads the issue.
     const head = needsYou.querySelector<HTMLElement>("[data-ask-card-head]");
-    expect(head).not.toBeNull();
-    expect(
-      within(head as HTMLElement).getByRole("link", { name: "CORE-1 Review the spec" })
-    ).toBeDefined();
-    const priority = within(head as HTMLElement).getByRole("button", { name: /Priority of CORE-1/ });
+    if (head === null) throw new Error("the margin ask has no card head");
+    expect(within(head).getByRole("link", { name: "CORE-1 Review the spec" })).toBeDefined();
+    const priority = within(head).getByRole("button", { name: /Priority of CORE-1/ });
     expect(priority).toHaveTextContent("P1");
     await user.click(priority);
     expect(await screen.findByRole("option", { name: "P0" })).toBeDefined();

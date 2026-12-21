@@ -532,12 +532,12 @@ test("an ask's Pin and Unpin stay in its card head and write its conversation id
     await screen.findByText("Ship it?");
     const turn = view.container.querySelector('[data-turn="ask:ask-1"]');
     if (turn === null) throw new Error("the ask's conversation turn is missing");
-    const head = turn.querySelector("[data-ask-card-head]");
+    const head = turn.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the ask has no card head");
-    await user.click(within(head as HTMLElement).getByRole("button", { name: "Pin" }));
+    await user.click(within(head).getByRole("button", { name: "Pin" }));
     await waitFor(() => expect(saved).toEqual(["pinned_items:ask:ask-1"]));
     view.rerender(tab({ "CORE-1": issueState(saved) }, true, queryClient));
-    await user.click(within(head as HTMLElement).getByRole("button", { name: "Unpin" }));
+    await user.click(within(head).getByRole("button", { name: "Unpin" }));
     await waitFor(() => expect(saved).toEqual([]));
   } finally {
     view.unmount();
@@ -3357,12 +3357,7 @@ const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
 function ConversationUnderReadStates(): ReactNode {
   const state = useQuery(userStateQuery()).data;
   return (
-    <ConversationTab
-      issueArtifacts={NO_ARTIFACTS}
-      issue={issue}
-      state={state}
-      visible
-    />
+    <ConversationTab issue={issue} issueArtifacts={NO_ARTIFACTS} state={state} visible />
   );
 }
 

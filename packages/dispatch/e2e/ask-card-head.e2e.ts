@@ -55,20 +55,30 @@ test("issue ask cards use their list without reading each ask", async ({ page })
     agent
   );
   const ids = new Set([seed.askId, another.id]);
+  const lists: string[] = [];
   const individual: string[] = [];
   page.on("request", (request) => {
-    const { pathname } = new URL(request.url());
+    if (request.method() !== "GET") return;
+    const { pathname, searchParams } = new URL(request.url());
     const match = /^\/api\/v1\/asks\/([^/]+)$/.exec(pathname);
-    if (request.method() === "GET" && match?.[1] && ids.has(match[1])) individual.push(pathname);
+    if (match?.[1] && ids.has(match[1])) individual.push(pathname);
+    if (pathname === `/api/v1/issues/${seed.issueKey}/asks` && searchParams.get("thread") === "1") {
+      lists.push(pathname);
+    }
   });
 
-  for (const surface of ["dashboard", "decisions"] as const) {
-    await openCardHead(page, { block: seed, margin: seed, question: seed }, surface, 1440);
-    const second = page.locator(`[data-ask-card="${another.id}"]`).filter({ visible: true });
-    await expect(second).toContainText("Another question for this issue");
-    await second.scrollIntoViewIfNeeded();
-    await expect(second.locator("[data-ask-option]").first()).toBeVisible();
-    expect(individual, surface).toEqual([]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const route of ["dashboard", "dashboard?issue_page=new", "decisions?issue_page=new"]) {
+    lists.length = 0;
+    await page.goto(`/issues/${seed.issueKey}/${route}`);
+    for (const id of ids) {
+      const card = page.locator(`[data-ask-card="${id}"]`).filter({ visible: true });
+      await expect(card, route).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+      await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
+    }
+    expect(individual, route).toEqual([]);
+    expect(lists, route).toEqual([`/api/v1/issues/${seed.issueKey}/asks`]);
   }
 });
 

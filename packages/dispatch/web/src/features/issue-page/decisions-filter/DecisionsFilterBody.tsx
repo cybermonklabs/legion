@@ -687,8 +687,9 @@ export function DecisionsFilterBody({
     return {
       ...writer,
       answerNode: (node: TreeNode) => {
-        const row = [...(tree.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])]
-          .find((element) => element.dataset.nodeId === node.id);
+        const row = [...(tree.current?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])].find(
+          (element) => element.dataset.nodeId === node.id
+        );
         const answer = row?.querySelector<HTMLElement>("[data-ask-card] [data-ask-answer]");
         if (answer === null || answer === undefined) writer.answerNode(node);
         else answer.focus();
