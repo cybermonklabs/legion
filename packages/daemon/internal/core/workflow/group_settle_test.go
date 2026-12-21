@@ -79,3 +79,104 @@ func TestAReviewerMemberWithAnOpenRoundStaysRunningThroughTheSettle(t *testing.T
 		}
 	}
 }
+
+func TestPassedFinalStepsTakeTheMergeWhenTheAttestationGateOpens(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		joined bool
+	}{{"serial", false}, {"joined", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := attesting()
+			s.PullRequest.Repo = "o/r"
+			s.Tasks[2].PullRepo, s.Tasks[2].PullNumber = "o/r", 12
+			s.PullRequest.MergeState = MergeStateClean
+			s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = "c1", slices.Clone(bothInputs)
+			s.Tasks[2].Line = append(s.Tasks[2].Line,
+				LineStep{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true, Together: tc.joined},
+				LineStep{Phase: Merging, Role: Merger, Claim: cMerger})
+			if tc.joined {
+				s.Runs = append(s.Runs, Run{Task: "c", Place: 2, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true})
+			}
+
+			s, effects := Step(s, NewReport(200, cReport(nil)))
+			c := s.Tasks[2]
+			if tc.joined && (c.At != 1 || !slices.Equal(c.GroupTaken, []int64{1})) || !tc.joined && c.At != 2 {
+				t.Fatalf("after the tester's pass: c at %d, takes %v, effects %s", c.At, c.GroupTaken, encoded(effects))
+			}
+			s.Rows = putRow(s.Rows, Row{Task: "c", Place: 2, Role: Reviewer, Decision: ReviewDecision{
+				State: DecisionApproved, Head: "c1", Person: true}})
+			review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1,
+				Commit: "c1", Verdict: VerdictPass, Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1,
+				Session: "s-reviewer", Read: AttestationRead{Task: "c", Position: 2, Entry: 1, Attempt: 1, Head: "c1", Inputs: bothInputs}}
+			s, effects = Step(s, NewReport(300, review))
+			c = s.Tasks[2]
+			if c.State != TaskRunning || c.At != 2 || c.Wait != WaitAttestation || c.PassedHead != "c1" ||
+				s.Tasks[0].State != TaskDone || s.Tasks[1].State != TaskDone {
+				t.Fatalf("after both passes: tasks %+v, want both inputs done and c waiting for its gate at c1 (effects %s)",
+					s.Tasks, encoded(effects))
+			}
+
+			// The merge handler writes the pull request before the runner loads the settle.
+			s.PullRequest.State, s.Tasks[2].PullState = PullRequestMerged, PullRequestMerged
+			s, effects = Step(s, NewSettle(400))
+			assertTookGateMerge(t, s.Tasks[2], effects)
+		})
+	}
+}
+
+func TestAPullRequestTakeLeavesTheFinalJoinAtTheGateUntilItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		joined bool
+	}{{"serial", false}, {"joined", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := held()
+			s.Attests = true
+			a := &s.Tasks[0]
+			a.Line = append(a.Line[:2:2], LineStep{Phase: Merging, Role: Merger, Claim: cMerger})
+			a.Line[1].Implements, a.Line[1].Together = true, tc.joined
+			if tc.joined {
+				a.At, a.GroupTaken = 1, []int64{1}
+				s.Rows = putRow(s.Rows, Row{Task: "a", Place: 1, Role: Planner, Commit: "h2", Completed: 100})
+			}
+			open := heldPullRequest("h2")
+			a.PullState, a.PullHead, a.PullRepo, a.PullNumber = open.State, open.Head, open.Repo, open.Number
+			s, effects := Step(s, pullRequestAt(300, open, true, false))
+			if a := s.Tasks[0]; !WaitsAtMergeGate(a) || a.At != 2 || len(a.GroupTaken) != 0 {
+				t.Fatalf("after the pull request released the held implementer: task %+v, want it waiting at the gate without a member take (effects %s)",
+					a, encoded(effects))
+			}
+
+			open.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
+			s, merged := Step(s, pullRequestAt(400, open, true, false))
+			if a := s.Tasks[0]; tc.joined && (!WaitsAtMergeGate(a) || len(merged) != 0) {
+				t.Fatalf("the pull-request event at the joined gate changed the task or emitted effects: %+v, %s", a, encoded(merged))
+			}
+			s, effects = Step(s, NewSettle(400))
+			assertTookGateMerge(t, s.Tasks[0], append(merged, effects...))
+		})
+	}
+}
+
+func assertTookGateMerge(t *testing.T, task Task, effects []Effect) {
+	t.Helper()
+	place := int64(len(task.Line))
+	if task.At != place || task.State != TaskVerifying || task.Wait != "" || task.Pass != 0 {
+		t.Errorf("%s at %d in %s, wait %q, returns %d; want verifying at merge place %d without a wait or return",
+			task.ID, task.At, task.State, task.Wait, task.Pass, place)
+	}
+	want := PullRequestKey{Repo: task.PullRepo, Number: task.PullNumber}
+	var takes []Effect
+	for _, e := range effects {
+		if e.Kind == EffectTakeMerge {
+			takes = append(takes, e)
+		}
+	}
+	if len(takes) != 1 || takes[0].Step.Task != task.ID || takes[0].Step.Place != place || takes[0].Merge != want {
+		t.Fatalf("want one take_merge for %v, task %s at %d; effects %s", want, task.ID, place, encoded(effects))
+	}
+}
