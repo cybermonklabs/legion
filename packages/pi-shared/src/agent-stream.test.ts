@@ -3247,6 +3247,52 @@ describe("a row's place in the conversation", () => {
     ]);
   });
 
+  test("a message that supersedes a copy names it on its frames and the ring keeps it alone", () => {
+    const { published, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.noteViewer();
+    const text = [{ text: "An answer.", type: "text" }];
+    const earlier = {
+      content: text,
+      role: "assistant",
+      streamId: "a:native:msg_old",
+      timestamp: 20,
+    };
+    const copy = { content: text, role: "assistant", streamId: "a:native:msg_row", timestamp: 51 };
+    const step = { content: text, role: "assistant", streamId: "a:turn:0", timestamp: 50 };
+    publisher.record(SUBJECT, earlier, false);
+    publisher.record(SUBJECT, copy, false);
+    publisher.record(SUBJECT, step, false);
+    const before = published.length;
+    // Nothing changes for a copy the ring does not hold, or a key that names itself.
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:native:msg_none");
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:turn:0");
+    expect(published.length).toBe(before);
+
+    publisher.supersede(SUBJECT, "m:a:turn:0", "m:a:native:msg_row");
+    const named = published.slice(before);
+    expect(named).toHaveLength(1);
+    expect(named[0]).toMatchObject({
+      message: { id: "a:turn:0" },
+      supersedes: ["a:native:msg_row"],
+    });
+    expect(named[0]?.seq).toBeGreaterThan(published[before - 1]?.seq ?? Number.POSITIVE_INFINITY);
+    // A later snapshot of the step keeps the field; the replay holds no copy.
+    publisher.record(
+      SUBJECT,
+      { ...step, content: [{ text: "An answer, revised.", type: "text" }] },
+      false
+    );
+    expect(published.at(-1)).toMatchObject({ supersedes: ["a:native:msg_row"] });
+    const replay = publisher.replay("s1").frames;
+    expect(replay.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))).toEqual(
+      ["a:native:msg_old", "a:turn:0"]
+    );
+    expect(
+      replay.find((frame) => frame.kind === "message" && frame.message.id === "a:native:msg_old")
+    ).not.toHaveProperty("supersedes");
+  });
+
   test("a row a live frame carried gets no second frame when a catch-up reads it again", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();

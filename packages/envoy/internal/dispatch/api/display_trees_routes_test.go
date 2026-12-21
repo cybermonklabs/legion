@@ -990,6 +990,10 @@ const (
 	// A read of a message by its id alone.
 	noBlockAboveAThreadRead = "the read answers the thread's root whatever message its path names " +
 		"(readableThreadAs, `select id::text from thread where in_reply_to is null`), and a root replies to nothing"
+	// The changes a read of a session's answers after a cursor answers.
+	noAfterInTheWalk = "the walk sends no after, whose value is a cursor only an earlier read answers " +
+		"(listSessionAnswerChanges), so no reading reaches the changes it answers; each changed item is shaped by " +
+		"shapeSessionAnswers, as each item of the full read this walk reads is"
 )
 
 // noTextAtPath is every path of a route that no record of this seed fills, with the reason that
@@ -1004,6 +1008,11 @@ var noTextAtPath = map[string]map[string]string{
 		"items.[].markdown":         noDocumentInAConversation,
 		"items.[].asks.[].answer":   noDocumentInAConversation,
 		"items.[].asks.[].selected": noDocumentInAConversation,
+	},
+	"GET /api/v1/agents/{session_id}/answers": {
+		"changed.[].ask.question": noAfterInTheWalk,
+		"changed.[].selected":     noAfterInTheWalk,
+		"changed.[].text":         noAfterInTheWalk,
 	},
 	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
 	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},

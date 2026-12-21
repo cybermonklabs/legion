@@ -78,9 +78,25 @@ func SessionAnswersWithTrees(items []model.SessionAnswer) []SessionAnswerWithTre
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
 // then by ID. Total counts every item in the window, also when max_chars stopped Items early.
+// Cursor is where a later read takes up from (SessionAnswersChanges): set on a read of the present
+// that names no max_chars, whose Items hold every item of the window, and omitted on every other.
 type SessionAnswersResponse struct {
 	SessionID string                   `json:"session_id"`
 	Since     time.Time                `json:"since"`
 	Total     int                      `json:"total"`
 	Items     []SessionAnswerWithTrees `json:"items"`
+	Cursor    string                   `json:"cursor,omitempty" description:"Where a later read takes up from: ?after= this cursor answers what changed since this read. Opaque. Set on a read of the present that names no max_chars, omitted on every other."`
+}
+
+// SessionAnswersChanges is what changed in one session's answers since the read that returned
+// the cursor the request named (?after=): each item a write since touched that the session's list
+// renders now, at its current words (Changed, in the order of the list), with the trees of its
+// texts as SessionAnswersResponse's items carry them, and each item a write since touched that the
+// session reached and its list no longer renders (Removed). Cursor is where the next read takes up
+// from.
+type SessionAnswersChanges struct {
+	SessionID string                   `json:"session_id"`
+	Cursor    string                   `json:"cursor"`
+	Changed   []SessionAnswerWithTrees `json:"changed"`
+	Removed   []model.SessionAnswerRef `json:"removed"`
 }
