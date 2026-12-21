@@ -151,6 +151,21 @@ func ownedBy(event, row string) string {
 	return "(" + event + ".issue_key = " + row + ".issue_key or " + event + ".artifact_id = " + row + ".artifact_id)"
 }
 
+// commentEvents is the read of the id and the payload of each event that where (a condition on
+// the alias e) selects and that the comment whose row the alias row names owns: an event of its
+// issue or its document (ownedBy), or, for a post of a direct conversation, which has neither, an
+// event of no owner, as a direct message's receipt is (messageDeliveriesShadow). The two are
+// branches of their own, so the first reads through the owner's index, and the second, whose test
+// of the row PostgreSQL makes once before it reads, runs for a comment with no owner alone.
+func commentEvents(row, where string) string {
+	return `select e.id, e.payload from public.events e
+		where ` + where + ` and ` + ownedBy("e", row) + `
+		union all
+		select e.id, e.payload from public.events e
+		where ` + row + `.issue_key is null and ` + row + `.artifact_id is null and ` + where + `
+			and e.issue_key is null and e.artifact_id is null and e.project_key is null and e.seq = 0`
+}
+
 // postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.
@@ -388,6 +403,8 @@ var CutReadTables = map[string]string{
 		"the block index rewrites a message's blocks with no event, so an answer leaves out the text of every other block that a reply names, and whether it is removed.",
 	"message_send_request_keys": "Only the key of a message that the messages shadow gives at the cut, joined to it by the message's id: " +
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
+	"comment_send_request_keys": "Only the key of a comment that the comments shadow gives at the cut, joined to it by the comment's id: " +
+		"the transaction that stores a direct post writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
 	"document_block_texts": "Only the rows of the document's version at the cut, " +

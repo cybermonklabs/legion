@@ -549,7 +549,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",

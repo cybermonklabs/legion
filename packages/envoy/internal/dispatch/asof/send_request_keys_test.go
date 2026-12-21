@@ -75,3 +75,40 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 		})
 	}
 }
+
+// A read at a cut reaches a direct post's request key through the comments shadow, joined to
+// comment_send_request_keys by the comment's id (asof.CutReadTables), as a direct Send's key is
+// reached through the messages shadow: at a cut at or after the post's creating event it gives the
+// key, and at a cut before it no row. The post's events are events of no owner.
+func TestTheAsOfReadOfADirectPostGivesItsSendRequestKey(t *testing.T) {
+	const (
+		id  = "1c7d2e0f-8d65-4c9f-ae07-7a2f3b5d6e81"
+		key = "press-2"
+	)
+	made := when(t, "2026-11-10T09:00:00Z")
+	w := newWorld(t)
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at) values ($1, 's1', $2, 'Where is the dashboard?', $3)`,
+		id, w.encode(alice), made)
+	w.exec(`insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, id, key)
+	w.event(owner{}, "comment.created", alice, map[string]any{"id": id, "body": "Where is the dashboard?"}, made)
+	for _, cut := range []struct {
+		name string
+		at   time.Time
+		want []string
+	}{
+		{"at the post's creating event", made, []string{key}},
+		{"an hour after it", made.Add(time.Hour), []string{key}},
+		{"a microsecond before it", made.Add(-time.Microsecond), []string{}},
+	} {
+		rows, err := w.database.Pool.Query(asof.WithCut(context.Background(), asof.CutAt(cut.at)), `
+			select k.send_request_key from comments c join comment_send_request_keys k on k.comment_id = c.id where c.id = $1
+		`, id)
+		got := []string{}
+		for _, read := range scanAll(t, rows, err) {
+			got = append(got, read["send_request_key"].(string))
+		}
+		if !slices.Equal(got, cut.want) {
+			t.Errorf("the read at a cut %s (%s) gives the keys %q, want %q", cut.name, asof.CutAt(cut.at), got, cut.want)
+		}
+	}
+}

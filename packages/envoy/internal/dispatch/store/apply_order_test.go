@@ -579,6 +579,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
+	"comment_deliveries": {
+		meets: "comment_deliveries_accepted_as_check and comment_deliveries_accepted_check, an accepted attempt and one not accepted; " +
+			"comment_deliveries_urgency_check and comment_deliveries_connected_only_check; " +
+			"comment_deliveries_command_outcome_check",
+		rows: []map[string]string{
+			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'"},
+			{},
+		},
+	},
 	"comment_deliveries.delivery": {meets: "comment_deliveries_delivery_check", literal: "'btw'"},
 	"comment_deliveries.state":    {meets: "comment_deliveries_state_check", literal: "'sent'"},
 	"comment_fallback_copies": {
@@ -587,9 +596,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"comment_mentions.delivery": {meets: "comment_mentions_delivery_check", literal: "'btw'"},
 	"comments": {
-		meets: "comments_one_owner, an issue's comment and an artifact's; comments_turn_value, a turn on a comment of an ask",
+		meets: "comments_one_owner and comments_one_owner_or_session, an issue's comment and an artifact's, each with no session; " +
+			"comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
-			{"artifact_id": "null", "turn": "'human'"},
+			{"artifact_id": "null", "direct_session_id": "null", "turn": "'human'"},
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},

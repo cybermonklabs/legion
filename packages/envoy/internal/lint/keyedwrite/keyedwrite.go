@@ -185,8 +185,9 @@ var WritingSQLFunctions = []string{
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
-	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
-	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
+	"embeddings_enqueue_window", "embeddings_moved_copy", "events_issue_sessions_deleted",
+	"events_issue_sessions_inserted", "events_issue_sessions_truncated",
+	"events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
@@ -212,7 +213,8 @@ var WritingSQLFunctions = []string{
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
 	"search_items_queue_by_id", "sync_route_roster_session_projects",
-	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
+	"user_agent_comment_thread_dismissed_clear", "user_agent_thread_dismissed_clear",
+	"user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
 
