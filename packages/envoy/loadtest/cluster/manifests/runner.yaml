@@ -47,9 +47,10 @@ spec:
               value: /work
             # Every loadgen and browsertype of the runner signs its people in through the copy's
             # stand-in issuer, loadgen stub-identity, which runs here and writes its certificate
-            # there as it starts (loadtest/signin).
+            # there as it starts (loadtest/signin). They reach it on loopback: a pod's connection
+            # to itself through its own Service times out under GKE Dataplane V2.
             - name: LOADTEST_SIGN_IN_ISSUER
-              value: https://stub-identity.__NAMESPACE__.svc:8445
+              value: https://127.0.0.1:8445
             - name: LOADTEST_SIGN_IN_ROOTS
               value: /work/stub-identity/cert.pem
             # The run's database by address and login, which the copy's guard and every loadgen

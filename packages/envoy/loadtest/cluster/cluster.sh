@@ -7042,6 +7042,8 @@ sign_in_issuer_place() {
 # sample's, put into the runner, or the fallback. It makes its signing key and certificate as it
 # starts and keeps them in its memory; its certificate goes into ConfigMap stub-identity-cert,
 # which every Dispatch pod, migrate Job and drive mounts, so up runs it before any of them starts.
+# Its certificate covers its Service's name, which other pods dial, and 127.0.0.1, which the
+# runner's own people dial (manifests/runner.yaml).
 stub_identity_start() {
   local job=stub-identity secrets answer=()
   copy_is_ours "ConfigMap stub-identity-cert" ||
@@ -7049,7 +7051,7 @@ stub_identity_start() {
   runner_exec mkdir -p "$STUB_IDENTITY_DIR" || die "up: mkdir $STUB_IDENTITY_DIR in the runner failed"
   stand_in_answer_args answer stub_identity "" "$RUN_DIR/tmp/identity-sample.json" "$STUB_IDENTITY_DIR/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" \
+  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" -host 127.0.0.1 \
     -client-id "$SIGN_IN_CLIENT_ID" -domain "$SIGN_IN_DOMAIN" -cert-out "$STUB_IDENTITY_DIR/cert.pem" "${answer[@]}" \
     -client-secret-file "$secrets/sign-in-client-secret"
   stand_in_cert stub-identity-cert "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"

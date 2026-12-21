@@ -83,10 +83,16 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 			t.Errorf("stub-identity.yaml's Service does not serve %q: Dispatch dials the issuer's https port, the people the stand-in's own, and the stand-in listens on 8445", port)
 		}
 	}
-	for _, manifest := range []struct{ name, roots string }{{"runner.yaml", "/work/stub-identity/cert.pem"}, {"drive.yaml", "/var/run/stub-identity/cert.pem"}} {
+	// The runner's people reach the stand-in in their own pod on loopback, since a pod's connection
+	// to itself through its own Service times out under GKE Dataplane V2; another pod's reach it at
+	// its Service.
+	for _, manifest := range []struct{ name, issuer, roots string }{
+		{"runner.yaml", "https://127.0.0.1:8445", "/work/stub-identity/cert.pem"},
+		{"drive.yaml", "https://stub-identity.__NAMESPACE__.svc:8445", "/var/run/stub-identity/cert.pem"},
+	} {
 		values := manifestValues(t, manifest.name)
-		if got, want := values[signin.IssuerEnv], "https://stub-identity.__NAMESPACE__.svc:8445"; got != want {
-			t.Errorf("%s sets %s to %q, want %q: its people sign in at the stand-in's Service", manifest.name, signin.IssuerEnv, got, want)
+		if got := values[signin.IssuerEnv]; got != manifest.issuer {
+			t.Errorf("%s sets %s to %q, want %q", manifest.name, signin.IssuerEnv, got, manifest.issuer)
 		}
 		if got := values[signin.RootsEnv]; got != manifest.roots {
 			t.Errorf("%s sets %s to %q, want %q, the certificate the stand-in writes", manifest.name, signin.RootsEnv, got, manifest.roots)

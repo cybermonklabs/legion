@@ -9761,7 +9761,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --identity-sample 
 ((RC == 0)) || fail "up with --identity-sample exited $RC: $(cat "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 start=$(grep '^stub-identity ' "$fake/runner-starts") || fail "up started no loadgen stub-identity in the runner"
-[[ $start == *"/work/loadgen stub-identity -listen 0.0.0.0:8445 -host stub-identity.$ns.svc -client-id dispatch-copy -domain example.com -cert-out /work/stub-identity/cert.pem -sample /work/stub-identity/sample.json -client-secret-file /work/secrets/stub-identity."*"/sign-in-client-secret"* ]] ||
+[[ $start == *"/work/loadgen stub-identity -listen 0.0.0.0:8445 -host stub-identity.$ns.svc -host 127.0.0.1 -client-id dispatch-copy -domain example.com -cert-out /work/stub-identity/cert.pem -sample /work/stub-identity/sample.json -client-secret-file /work/secrets/stub-identity."*"/sign-in-client-secret"* ]] ||
   fail "the sign-in stand-in is not loadgen stub-identity on the run's sample, for the copy's client and domain, with its secret by file: $start"
 secret=$(jq -r .secrets.sign_in_client_secret "$run_dir/state.json")
 [[ $secret =~ ^[0-9a-f]{64}$ ]] || fail "state.json holds no throwaway sign-in client secret: $secret"
@@ -9804,9 +9804,10 @@ grep -qxF "  SIGN_IN_CLIENT_SECRET: $secret" <<<"$(doc_of Secret dispatch-creden
 { grep -A2 -- '- name: stub-identity-cert' <<<"$dispatch" | grep -q 'mountPath: /var/run/stub-identity' &&
   grep -qF '"name": "stub-identity-cert"' "$fake/applied.yaml" && grep -qF 'aWRlbnRpdHk=' "$fake/applied.yaml"; } ||
   fail "the stand-in's certificate did not go into ConfigMap stub-identity-cert, mounted where SSL_CERT_DIR names"
-# The runner's people sign in through the stand-in, at its Service, trusting its certificate.
+# The runner's people sign in through the stand-in in their own pod, on loopback, trusting its
+# certificate.
 runner_doc=$(doc_of Job runner "$fake/created.yaml")
-for want in "- name: LOADTEST_SIGN_IN_ISSUER|  value: https://stub-identity.$ns.svc:8445" '- name: LOADTEST_SIGN_IN_ROOTS|  value: /work/stub-identity/cert.pem'; do
+for want in "- name: LOADTEST_SIGN_IN_ISSUER|  value: https://127.0.0.1:8445" '- name: LOADTEST_SIGN_IN_ROOTS|  value: /work/stub-identity/cert.pem'; do
   grep -A1 -xF -- "            ${want%%|*}" <<<"$runner_doc" | grep -qxF -- "            ${want#*|}" ||
     fail "the runner does not sign its people in with ${want%%|*} ${want#*|}: $(grep -A1 LOADTEST_SIGN_IN <<<"$runner_doc")"
 done
