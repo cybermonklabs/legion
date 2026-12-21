@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The daemon releases obsolete workflow holds during database migration and continues at the saved step. Backlog, removed workflow labels, and project pauses still stop work. Real task dependencies and parent-close checks still apply.
+
+  The architect's `retry_or_escalate` operation is removed. Its former route returns `410 ROUTE_REMOVED` without changing state. An architect can use `escalate` to ask the controller for help, and an operator can use `legion claims retry` to retry a claim at its current step.
+time: 2026-12-21T09:03:23Z
+custom:
+  Issue: obsolete-workflow-holds
