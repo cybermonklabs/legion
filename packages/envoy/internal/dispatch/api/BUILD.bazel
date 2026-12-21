@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load(":test_groups.bzl", "NO_DATABASE")  # keep
 
+# gazelle:build_tags basebuild
+
 go_library(
     name = "api",
     srcs = [
@@ -65,6 +67,7 @@ go_library(
         "comment_queries.go",
         "conditional_reads.go",
         "constraint_routes.go",
+        "context_end_hook.go",
         "coverage.go",
         "covered_repositories.go",
         "credential_requests.go",
@@ -1624,12 +1627,6 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["testdata/asof_corpus_derive.test.sql"],
-    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

@@ -84,6 +84,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
 	// Each request also resolves its caller's viewer once, in the sight gate before its handler
 	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
+	// statement in the batch's last round trip); the first answer only adds the part, which no
+	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
@@ -93,7 +97,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		"cookie-post-comment":        35,
 		expertPressSendName:          37,
 		expertPressBlockAnswer:       50,
-		expertPressBlockAnswerChange: 55,
+		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
