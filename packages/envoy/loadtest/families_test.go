@@ -5,7 +5,6 @@ package main
 import (
 	"cmp"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"net/http"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	_ "github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // Every route the server mounts is in one family: each workload route in exactly one row of the
@@ -172,7 +172,7 @@ func serverMounts(t *testing.T) []dispatchapi.MountedRoute {
 	mounts := dispatchapi.DeclaredRoutes()
 	const process = "../cmd/dispatch/mounted_paths.go"
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, process, nil, parser.SkipObjectResolution)
+	file, err := gosource.ParseFile(fset, process, nil)
 	if err != nil {
 		t.Fatalf("parse %s: %v", process, err)
 	}

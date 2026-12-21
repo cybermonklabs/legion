@@ -15,14 +15,15 @@
 // It stands in for GitHub's cost and time, not for its facts: each answer is the shape the server
 // decodes, built from the request alone. The heads are the exception that matters to the reads
 // the load measures: a pull request is open at the head the copy's heads list for it, or at
-// HeadSHA for one they do not list; a repository's open pull requests are the copy's open heads
-// (Options.Heads), and a search of its merged pull requests finds the copy's merged heads
-// (mergedSearch); a merge the fake is told of (MergesPath) closes its pull request as merged by
-// its author, moves the default branch to its merge commit (MergeCommitSHA), and is found by that
-// search; a comparison of two commits answers from where the heads put them (compare); a head's
-// check runs, and so its GraphQL rollup, are drawn from the sample's check-run counts with the
-// head's sha as the seed (Sample.CheckRunCount), as the copy's seed of heads draws them; and a
-// pull request's reviews are drawn from its head's sha (ReviewCount).
+// HeadSHA for one they do not list, and closed where the copy holds it closed; a repository's open
+// pull requests are the copy's open heads (Options.Heads), and a search of its merged pull requests
+// finds the copy's merged heads (mergedSearch); a merge the fake is told of (MergesPath) closes its
+// pull request as merged by its author, moves the default branch to its merge commit
+// (MergeCommitSHA), and is found by that search; a comparison of two commits answers from where the
+// heads put them (compare); a head's check runs, and so its GraphQL rollup, are drawn from the
+// sample's check-run counts with the head's sha as the seed (Sample.CheckRunCount), as the copy's
+// seed of heads draws them; and a pull request's reviews are drawn from its head's sha
+// (ReviewCount).
 //
 // It shares no code with internal/githubtest, whose server lives and closes with one test.
 package githubfake
@@ -108,10 +109,10 @@ type Options struct {
 	Sample *Sample
 	// Log takes a line for each unhandled request; nil discards them.
 	Log io.Writer
-	// Heads are the copy's open and merged pull request heads, as the copy's database holds them
-	// (ReadHeads): the fake lists each open one among its repository's open pull requests, finds
-	// each merged one in a search of its repository's merged pull requests, and answers each at
-	// its sha.
+	// Heads are the copy's open, closed and merged pull request heads, as the copy's database
+	// holds them (ReadHeads): the fake lists each open one among its repository's open pull
+	// requests, answers each closed one closed, finds each merged one in a search of its
+	// repository's merged pull requests, and answers each at its sha.
 	Heads []Head
 }
 

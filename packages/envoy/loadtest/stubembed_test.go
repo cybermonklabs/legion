@@ -136,27 +136,54 @@ func TestStubEmbedAnswersDispatchsOwnAzureClient(t *testing.T) {
 	t.Logf("the stub logged: %s", strings.TrimSpace(logged.String()))
 }
 
-// TestStubEmbedAnswersAtItsStatedTime: with -latency, each embeddings answer reaches Dispatch's own
-// client no sooner than the stated answer time; the control, the same call to a stub with none,
-// answers well inside it, so the wait is the stub's and not the call's own.
-func TestStubEmbedAnswersAtItsStatedTime(t *testing.T) {
+// TestStubEmbedAnswersEachKindOfCallAtItsOwnTime: a query's embeddings call, the one a meaning
+// search makes and its request line times, reaches Dispatch's own client no sooner than the query's
+// answer time, and a document batch of the embedding queue no sooner than its own stated time,
+// which no meaning search's time stands for: a stub that gives one kind a time answers the other
+// well inside it. Each is counted under its own stand-ins.json key.
+func TestStubEmbedAnswersEachKindOfCallAtItsOwnTime(t *testing.T) {
 	const latency = 400 * time.Millisecond
-	took := func(latency time.Duration) time.Duration {
-		endpoint, client, _ := startStubEmbedWith(t, stubEmbedOptions{key: "stub-key", latency: latency})
+	took := func(opts stubEmbedOptions) (query, document time.Duration, served map[string]standInServed) {
+		opts.key = "stub-key"
+		endpoint, client, _ := startStubEmbedWith(t, opts)
 		azure := azureClientFor(t, endpoint, "stub-key", client)
-		started := time.Now()
-		if _, err := azure.Embed(context.Background(), []string{"a text the queue owes"}, embed.InputDocument); err != nil {
+		call := func(input embed.InputType) time.Duration {
+			started := time.Now()
+			if _, err := azure.Embed(context.Background(), []string{"a text"}, input); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(started)
+		}
+		query, document = call(embed.InputQuery), call(embed.InputDocument)
+		response, err := client.Get(endpoint + standInServedRoute)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return time.Since(started)
+		defer func() { _ = response.Body.Close() }()
+		if err := json.NewDecoder(response.Body).Decode(&served); err != nil {
+			t.Fatal(err)
+		}
+		return query, document, served
 	}
-	if got := took(latency); got < latency {
-		t.Errorf("a stub with an answer time of %s answered in %s", latency, got)
-	} else {
-		t.Logf("answer time %s: answered in %s", latency, got)
+	query, document, served := took(stubEmbedOptions{latency: latency})
+	if query < latency || document >= latency {
+		t.Errorf("a stub whose queries wait %s answered a query in %s and a document batch in %s, want the query alone to wait", latency, query, document)
 	}
-	if got := took(0); got >= latency {
-		t.Errorf("a stub with no answer time took %s, at or past %s, so the stated time is not what the first call measured", got, latency)
+	if want := (standInServed{Alive: true, Answered: 1}); served[stubEmbedKey] != want || served[stubEmbedDocumentsKey] != want {
+		t.Errorf("the stub served %+v, want one answer under %q and one under %q", served, stubEmbedKey, stubEmbedDocumentsKey)
+	}
+	query, document, _ = took(stubEmbedOptions{documentsLatency: latency})
+	if document < latency || query >= latency {
+		t.Errorf("a stub whose document batches wait %s answered a document batch in %s and a query in %s, want the batch alone to wait", latency, document, query)
+	}
+	opts, err := stubEmbedArgs([]string{"-describe", "-latency", "300ms", "-no-record", "no meaning search of the day", "-documents-latency", "2s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	described, _ := json.Marshal(stubEmbedDescription{Embed: opts.answerTime, Documents: opts.documentsAnswerTime})
+	if want := `{"embed":{"answer_time":"fallback","latency":"300ms","why":"no meaning search of the day"},"embed_documents":{"answer_time":"fallback","latency":"2s","why":"` +
+		stubEmbedDocumentsWhy + `"}}`; string(described) != want {
+		t.Errorf("-describe prints %s, want %s", described, want)
 	}
 }
 
@@ -341,6 +368,7 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 		{[]string{"-key-file", keyFile, "-listen", ""}, "-listen is required"},
 		{[]string{"-key-file", keyFile, "-throttle-every", "-1"}, "-throttle-every must be 0 or more"},
 		{[]string{"-key-file", keyFile, "-latency", "-1s"}, "-latency must be 0 or more"},
+		{[]string{"-key-file", keyFile, "-documents-latency", "-1s"}, "-documents-latency must be 0 or more"},
 		{[]string{"-key-file", keyFile, "extra"}, `unexpected argument "extra"`},
 	} {
 		err := runStubEmbed(c.args)

@@ -345,19 +345,12 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	}
 }
 
-// A plan's or a step's write goes to the record under its own issue, and the server takes it: it
-// keeps plans and steps in workflow_nodes (workflowstore), which the copy keeps once, each node
-// part of one issue, so the replay sends the id production named with the key of the issue the
-// copy holds the node under, never a key drawn apart from it, which the server refuses for a plan
-// of another issue or makes a second record of; and as the issue's Legion daemon, the one writer
-// it takes them from, so each write the replay sends answers 2xx.
 func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	database, handler, keys := copyWithIssues(t, 3)
 	ctx := context.Background()
 	daemon := model.Actor{Kind: "session", ID: "legion-daemon:ACME"}
 	project, source, task, role := "ACME", "default", "task", "planner"
 	generation := int64(1)
-	owner := map[string]string{}
 	var plans, steps, retros []string
 	for i, key := range keys {
 		plan := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
@@ -382,8 +375,25 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		owner[plan], owner[step], owner[retro] = key, key, key
 		plans, steps, retros = append(plans, plan), append(steps, step), append(retros, retro)
+	}
+	const copies = 3
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: copies, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	owner := map[string]string{}
+	rows, err := database.Pool.Query(ctx, `select id, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id, issue string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error { owner[id] = issue; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(owner) != copies*len(keys)*3 {
+		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", len(owner), copies*len(keys)*3)
 	}
 	// The mix's key spread is the issues in another order than the records', as production's
 	// request lines count each hole apart.
@@ -397,23 +407,62 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
 		write(http.MethodPut, "/api/v1/issues/{key}/plans/{id}", plans),
 		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}", steps),
-		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", retros),
+		// The day can name a missing run or a non-retro id; the copy's eligible pool must replace it.
+		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", append(slices.Clone(retros), steps[0], "ffffffff-ffff-4fff-8fff-ffffffffffff")),
 	}}
-	rec := copyRecord{Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
+	rec := copyRecord{Multiple: copies, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
 	s := planAsTheRunDoes(t, database, doc, rec)
+	s.opt.phaseCopies = copies
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
-	r := rand.New(rand.NewPCG(5, 11))
 	sent := map[string]int{}
-	for range 200 {
-		req := d.draw(r)
-		segments := strings.Split(req.path, "/")
-		if key, id := segments[4], segments[6]; owner[id] != key {
-			t.Fatalf("%s %s names record %s under %s, and the copy holds it under %q", req.method, req.path, id, key, owner[id])
+	replicas := map[string]bool{}
+	var last mixRequest
+	var stepRequest mixRequest
+	for seed := uint64(1); seed <= 200; seed++ {
+		reqs := d.drawCopies(seed)
+		if len(reqs) != copies {
+			t.Fatalf("%s sent %d requests, want one to each of %d replicas", reqs[0].entry.Name, len(reqs), copies)
 		}
-		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
-			t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+		sourceID := strings.Split(reqs[0].path, "/")[6]
+		for replica, req := range reqs {
+			segments := strings.Split(req.path, "/")
+			key, id := segments[4], segments[6]
+			if owner[id] != key {
+				t.Fatalf("%s %s names record %s under %s, and the copy holds it under %q", req.method, req.path, id, key, owner[id])
+			}
+			if want := copyReplicaID(sourceID, replica); id != want {
+				t.Errorf("copy %d of %s names %s, want source %s's replica %s", replica, req.entry.Name, id, sourceID, want)
+			}
+			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
+				t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
+			}
+			sent[req.entry.Name]++
+			replicas[key] = true
+			last = req
+			if req.entry.Route == "/api/v1/issues/{key}/steps/{id}" {
+				stepRequest = req
+			}
 		}
-		sent[req.entry.Name]++
+	}
+	if len(replicas) != copies*len(keys) {
+		t.Errorf("workflow writes reached %d issues, want all %d source and replica issues", len(replicas), copies*len(keys))
+	}
+	parts := strings.Split(last.path, "/")
+	wrong := "ACME-1"
+	if parts[4] == wrong {
+		wrong = "ACME-2"
+	}
+	parts[4] = wrong
+	last.path = strings.Join(parts, "/")
+	if answer := sendAsTheReplay(t, ctx, handler, last); answer.Code/100 == 2 {
+		t.Fatalf("a workflow write under another issue was accepted: %s", last.path)
+	}
+	missing := stepRequest
+	parts = strings.Split(missing.path, "/")
+	parts[6] = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+	missing.path = strings.Join(parts, "/")
+	if answer := sendAsTheReplay(t, ctx, handler, missing); answer.Code/100 == 2 {
+		t.Fatalf("a workflow write made up a missing node: %s", missing.path)
 	}
 	for _, route := range doc.Routes {
 		if name := mixEntryName(route.Method, route.Route, ""); sent[name] == 0 {

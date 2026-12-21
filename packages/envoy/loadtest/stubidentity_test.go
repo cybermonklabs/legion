@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -328,8 +330,9 @@ func TestTheServersServiceTokenCheckVerifiesAProjectedTokenOfTheStandInsKey(t *t
 
 // TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback: with no sample the stand-in states
 // its one-second fallback; a sample of Dispatch's completed sign-ins of the named day gives each
-// answer's time; a line that is not a completed sign-in, or of another day, is refused by name, and
-// so is a fallback beside a sample, and a run that names no client.
+// answer's time outside Dispatch's database and roster waits; a line that is not a completed
+// sign-in, or of another day, is refused by name, and so is a fallback beside a sample, and a run
+// that names no client.
 func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
 	opts, err := stubIdentityArgs([]string{"-describe"})
 	if err != nil {
@@ -351,22 +354,22 @@ func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
 		}
 		return path
 	}
-	callback := func(at string, status, ms int) string {
-		return "time=" + at + ` level=INFO msg="dispatch: request" method=GET route=/auth/callback path=/auth/callback caller_kind=user caller=a@example.com status=` +
-			itoa(status) + " elapsed_ms=" + itoa(ms) + " bytes=0"
+	callback := func(at string, status, ms, dbMS, dbWaitMS int) string {
+		return "time=" + at + ` msg="dispatch: request" method=GET route=/auth/callback status=` + itoa(status) +
+			" elapsed_ms=" + itoa(ms) + " db_ms=" + itoa(dbMS) + " db_wait_ms=" + itoa(dbWaitMS) + " roster_wait_ms=0"
 	}
-	sample := write("sample.json", callback("2026-12-01T10:00:00Z", 302, 300), callback("2026-12-01T11:00:00Z", 302, 900))
+	sample := write("sample.json", callback("2026-12-01T10:00:00Z", 302, 300, 100, 0), callback("2026-12-01T11:00:00Z", 302, 900, 0, 300))
 	opts, err = stubIdentityArgs([]string{"-sample", sample, "-describe"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := opts.answerTime; a.AnswerTime != "sample" || a.Answers != 2 || a.P50Seconds != 0.3 || a.P95Seconds != 0.9 {
-		t.Errorf("the sample's answer time is %+v, want 2 answers, p50 0.3s and p95 0.9s", a)
+	if a := opts.answerTime; a.AnswerTime != "sample" || a.Answers != 2 || a.P50Seconds != 0.2 || a.P95Seconds != 0.6 {
+		t.Errorf("the sample's answer time is %+v, want 2 answers, p50 0.2s and p95 0.6s: each sign-in's time less its database work", a)
 	}
 	for _, bad := range []struct{ name, line, says string }{
-		{"refused.json", callback("2026-12-01T10:00:00Z", 502, 300), "not a sign-in the server completed"},
-		{"day.json", callback("2026-12-02T10:00:00Z", 302, 300), "not on the sample's day"},
-		{"other.json", `time=2026-12-01T10:00:00Z level=INFO msg="dispatch: model aid run"`, "no request line"},
+		{"refused.json", callback("2026-12-01T10:00:00Z", 502, 300, 0, 0), "not a sign-in the server completed"},
+		{"day.json", callback("2026-12-02T10:00:00Z", 302, 300, 0, 0), "not on the sample's day"},
+		{"other.json", `time=2026-12-01T10:00:00Z msg="dispatch: model aid run"`, "no request line"},
 	} {
 		if _, err := stubIdentityArgs([]string{"-sample", write(bad.name, bad.line), "-describe"}); err == nil || !strings.Contains(err.Error(), bad.says) {
 			t.Errorf("the sample line %q was taken, or refused otherwise than %q: %v", bad.line, bad.says, err)
@@ -377,5 +380,30 @@ func TestStubIdentityAnswersAtTheSamplesTimesOrTheStatedFallback(t *testing.T) {
 	}
 	if _, err := stubIdentityArgs([]string{"-domain", testSignInDomain}); err == nil || !strings.Contains(err.Error(), "-client-id") {
 		t.Errorf("a stand-in naming no client was taken: %v", err)
+	}
+}
+
+// TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned: a token call whose caller leaves during
+// its answer's wait gets no token, and the stand-in counts it abandoned, not answered.
+func TestStubIdentityCountsATokenCallItsCallerLeftAsAbandoned(t *testing.T) {
+	stub := newStubIdentity("https://accounts.example", "client", "secret", testSignInDomain, mustStandInKey(t, jose.RS256))
+	stub.latency = time.Minute
+	stub.refresh["r1"] = "a@" + testSignInDomain
+	server := httptest.NewServer(countStandIn(stub, log.New(io.Discard, "", 0), func(*http.Request) string { return stubIdentityKey }, stubIdentityKey))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"r1"}, "client_id": {"client"}, "client_secret": {"secret"}}
+	request, _ := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+stubIdentityTokenPath, strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if response, err := http.DefaultClient.Do(request); err == nil {
+		_ = response.Body.Close()
+		t.Fatalf("the token call was answered %d before its caller left", response.StatusCode)
+	}
+	want := standInServed{Alive: true, Abandoned: 1}
+	for deadline := time.Now().Add(5 * time.Second); standInServedAt(t, server.URL)[stubIdentityKey] != want; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the stand-in served %+v, want the token call abandoned", standInServedAt(t, server.URL)[stubIdentityKey])
+		}
 	}
 }

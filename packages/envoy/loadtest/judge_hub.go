@@ -53,6 +53,10 @@ func hubMeasures(in judgeInput) []measure {
 	}
 	unacked := atMostMeasure(measureHubMergesUnacked, float64(in.Merges.Unacked), 0, unitCount)
 	unacked.Reason = fmt.Sprintf("%d merges, %d envelopes, %d acknowledged", in.Merges.Merges, in.Merges.Envelopes, in.Merges.Acked)
+	if in.Merges.Envelopes == 0 {
+		unacked.Value, unacked.State = nil, measureUnmeasured
+		unacked.Reason = fmt.Sprintf("the run published no envelope (%d merges), so no acknowledgement was asked of the stream", in.Merges.Merges)
+	}
 	views := diagnostic(measureHubViews, float64(in.Merges.Views), unitCount)
 	views.Reason = fmt.Sprintf("%d of them answered with a snapshot", in.Merges.ViewsAnswered)
 	return append(out, unacked, views, hubGitHubPerChangedHead(in.GitHubFake, in.Merges))

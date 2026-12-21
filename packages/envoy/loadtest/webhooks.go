@@ -19,8 +19,11 @@ package main
 // a merge-state read (mergestate.Listener.Observe) owe it at the named day's shares: a
 // pull_request delivery of an action that owes a read names a subscribed pull request at the
 // day's share of those that named one, and a push names the base at the day's share of pushes to
-// a base, which owes a read of each subscribed pull request on it, every replica's, so the phase
-// sends it once.
+// a base, which owes a read of each subscribed pull request on it. The phase sends each such push
+// M times too, as every other delivery: the intakes count each copy, and the merge-state records
+// it owes are each pull request's one record, whichever copy owed it.
+//
+// The rates are of the mix's named day (-mix): rates of any other window are refused.
 //
 // webhookBodies and webhookLeftOut class every event the listener's GitHub route takes;
 // webhooks_test.go derives those events from the route's code (contracts' githubEventKinds and
@@ -268,7 +271,8 @@ var webhookLeftOut = map[string]string{
 
 // webhookRates is a day's deliveries to the listener by event and action, each a count for each
 // UTC hour of the day (loadgen webhook-rates), and where they were read. Split, where set, is the
-// day whose shares of each event and action split this day's volume, which Source read.
+// day whose shares of each event and action split this day's volume, which Source read, and why
+// this day's own lines could not give them.
 type webhookRates struct {
 	From       time.Time     `json:"from"`
 	To         time.Time     `json:"to"`
@@ -279,12 +283,14 @@ type webhookRates struct {
 }
 
 // webhookSplit is the day whose deliveries by event and action split another day's volume: its
-// bounds, where its lines were read and how many there were.
+// bounds, where its lines were read and how many there were, and why the named day's own lines
+// give no shares, which the report states beside them.
 type webhookSplit struct {
 	From   time.Time `json:"from"`
 	To     time.Time `json:"to"`
 	Source string    `json:"source"`
 	Lines  int       `json:"lines"`
+	Why    string    `json:"why"`
 }
 
 // webhookRate is one event and action's deliveries of the day: in all and in each UTC hour.
@@ -295,7 +301,8 @@ type webhookRate struct {
 	Hours  mixHours `json:"hours"`
 }
 
-// readWebhookRates reads -rates, refusing a file that names no day, no source or no delivery.
+// readWebhookRates reads -rates, refusing a file that names no day, no source or no delivery, and
+// one split by another day's shares that says no reason.
 func readWebhookRates(path string) (webhookRates, error) {
 	var rates webhookRates
 	b, err := os.ReadFile(path)
@@ -312,8 +319,22 @@ func readWebhookRates(path string) (webhookRates, error) {
 		return rates, fmt.Errorf("-rates %s names no source of its deliveries", path)
 	case len(rates.Deliveries) == 0:
 		return rates, fmt.Errorf("-rates %s holds no delivery", path)
+	case rates.Split != nil && strings.TrimSpace(rates.Split.Why) == "":
+		return rates, fmt.Errorf("-rates %s is split by the shares of %s to %s and says no reason the named day's own lines give none", path,
+			rates.Split.From.UTC().Format(time.RFC3339), rates.Split.To.UTC().Format(time.RFC3339))
 	}
 	return rates, nil
+}
+
+// ratesOfTheMixsDay refuses rates of another window than the named day of the mix doc, [From, To)
+// as mix-fetch read it: the sender stands for that day's deliveries.
+func ratesOfTheMixsDay(rates webhookRates, doc mixDocument) error {
+	if rates.From.Equal(doc.Source.From) && rates.To.Equal(doc.Source.To) {
+		return nil
+	}
+	return fmt.Errorf("-rates holds the deliveries of %s to %s, and -mix's named day runs %s to %s: the sender sends the mix's day",
+		rates.From.UTC().Format(time.RFC3339), rates.To.UTC().Format(time.RFC3339),
+		doc.Source.From.UTC().Format(time.RFC3339), doc.Source.To.UTC().Format(time.RFC3339))
 }
 
 // webhookPlan is what a run sends: each event and action's rate a second at the run's hour and
@@ -641,9 +662,10 @@ func (s *webhookSubscriptions) place(r *rand.Rand, planned webhookPlanned, j int
 
 // send sends the deliveries whose arrivals fall in [from, to), each arrival's copies together at
 // its offset, and records each answer in rec. An arrival whose copies would pass the in-flight
-// cap is dropped whole, so no arrival reaches some replicas and not others. A push to the base is
-// sent once: every replica's pull requests are on the one base of the repository, so the one push
-// owes the reads of all of them, as a copy for each replica would owe each of them again.
+// cap is dropped whole, so no arrival reaches some replicas and not others. The copies of a push
+// to the base go one after another: each owes a read of every subscribed pull request on the one
+// base, so copies at once would race one another for the same merge-state records, which no
+// day's single push does.
 func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksRecord) {
 	r := rand.New(rand.NewPCG(w.seed, w.seed^0x9e3779b97f4a7c15))
 	arrivals := mergeArrivals(r, w.plan.total*86400, from, to)
@@ -661,30 +683,38 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		if !w.sleep(ctx, at) {
 			return
 		}
-		copies := w.copies
-		if base {
-			copies = 1
-		}
-		if inflight.Load()+int64(copies) > w.inflight {
+		if inflight.Load()+int64(w.copies) > w.inflight {
 			rec.mu.Lock()
-			rec.Dropped += copies
+			rec.Dropped += w.copies
 			rec.mu.Unlock()
-			seq += int64(copies)
+			seq += int64(w.copies)
 			continue
 		}
 		if rec.MergeState != nil && (subscribed || base) {
 			rec.mu.Lock()
 			if subscribed {
-				rec.MergeState.SubscribedTriggers += copies
+				rec.MergeState.SubscribedTriggers += w.copies
 			} else {
-				rec.MergeState.BasePushes += copies
+				rec.MergeState.BasePushes += w.copies
 			}
 			rec.mu.Unlock()
 		}
-		for k := range copies {
-			d := webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
+		draws := make([]webhookDraw, w.copies)
+		for k := range draws {
+			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
 			seq++
-			inflight.Add(1)
+		}
+		inflight.Add(int64(len(draws)))
+		if base {
+			wg.Go(func() {
+				for _, d := range draws {
+					rec.add(d.event, d.action, w.poster.post(ctx, d), d.at)
+					inflight.Add(-1)
+				}
+			})
+			continue
+		}
+		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
 				rec.add(d.event, d.action, w.poster.post(ctx, d), d.at)
@@ -698,6 +728,7 @@ func runWebhooks(args []string) error {
 	listener := fs.String("listener", "", "the copy's listener's GitHub route, http://<listener>/webhook/github (required)")
 	secretFile := fs.String("secret-file", "", "file holding the copy's GitHub webhook secret, the listener's ENVOY_GITHUB_WEBHOOK_SECRET, with which each delivery is signed (required)")
 	ratesPath := fs.String("rates", "", "the named day's deliveries to production's listener by event and action, loadgen webhook-rates' file (required)")
+	mixPath := fs.String("mix", "", "the run's saved mix, whose named day -rates must be of (required)")
 	headsPath := fs.String("heads", "", "seeded-heads.json of loadgen pr-heads: the copy's pull request heads each delivery names (required)")
 	copyPath := fs.String("copy", "", "the copy's copy.json, whose project spans place each head on its replica (required)")
 	hour := fs.String("hour", "", "the hour of the day whose rates are sent: day (the day's mean), peak (its busiest hour) or a UTC hour 00 to 23 (required)")
@@ -708,9 +739,9 @@ func runWebhooks(args []string) error {
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] -out <file>")
-		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the named day's rate of each")
-		_, _ = fmt.Fprintln(fs.Output(), "event and action, each naming an open pull request head the copy holds, and writes")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r>] [-subscribed <pr-subscribers.json>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
+		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
 		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
@@ -727,8 +758,8 @@ func runWebhooks(args []string) error {
 		return errors.New("-listener is required: the copy's listener's GitHub route")
 	case *secretFile == "":
 		return errors.New("-secret-file is required: the copy's GitHub webhook secret, with which each delivery is signed")
-	case *ratesPath == "" || *headsPath == "" || *copyPath == "":
-		return errors.New("-rates, -heads and -copy are required: the day's deliveries, the heads they name and the replicas of the copy")
+	case *ratesPath == "" || *mixPath == "" || *headsPath == "" || *copyPath == "":
+		return errors.New("-rates, -mix, -heads and -copy are required: the day's deliveries, the mix whose day they must be of, the heads they name and the replicas of the copy")
 	case *hour == "":
 		return errors.New("-hour is required: day, peak or a UTC hour")
 	case *duration <= 0:
@@ -747,6 +778,13 @@ func runWebhooks(args []string) error {
 	}
 	rates, err := readWebhookRates(*ratesPath)
 	if err != nil {
+		return err
+	}
+	doc, _, err := readMixFile(*mixPath)
+	if err != nil {
+		return err
+	}
+	if err := ratesOfTheMixsDay(rates, doc); err != nil {
 		return err
 	}
 	plan, err := planWebhooks(rates, *hour, *rateMultiple)

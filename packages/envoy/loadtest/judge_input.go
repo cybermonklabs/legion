@@ -49,13 +49,15 @@ import (
 //                            compaction sweep passes, which it reads for the passes in the window
 //                            (background.compaction_sweep), so the Job need not ship these logs to
 //                            the issue pod.
-//   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove
-//                            and the routes of more than 1,000 requests a day in its source day.
+//   - the mix document       the mix the run drove (mix-<day>.json, -mix): the families it drove,
+//                            the routes of more than 1,000 requests a day in its source day, and
+//                            that day, which each stand-in's sample is held to (mix_day).
 //   - pg-statements.json     the window's ranked statements, statements_partial and the lock waits
 //                            (pgStatementsOut); the count of lock waits is lock_waits.
 //   - pods-window-start.json the run's pods as the Kubernetes API listed them at the window's start
 //     pods-window-end.json   and at its end, before a Dispatch process was stopped: the restarts
-//                            of each container in the window (podRestartsOf).
+//                            of each container in the window (podRestartsOf), unread where the
+//                            step holds one of the two alone.
 //   - disturbed-pods.json    each pod of the run the cluster preempted, evicted or lost, as
 //                            cluster.sh read the run's pods and their events before they could go
 //                            (disturbedPodsRecord), each placed before the window, in it or after it
@@ -78,25 +80,30 @@ import (
 //                            no copy.
 //   - layout.json            the copy's Dispatch Deployments, their roles, replicas, pod size and
 //                            pool settings, and each pod's Deployment (stepLayout); absent for a run
-//                            on no cluster copy, whose report skips its Layout and Sizing sections.
+//                            on no cluster copy, whose report skips its Layout and Sizing sections
+//                            (its layout part).
 //   - background-start.json  loadgen background's counts of each background loop's owed work at
 //     background-end.json    the window's start and end (backgroundFile); each absent for a run
-//                            that counted none.
+//                            that counted none (its background part).
 //   - phase.json             the pre-window phase (prewindowRecord), with background-before.json,
 //     background-drain.json  -drain.json and -held.json, its counts at steps 0 to 2, phase/, its
 //     background-held.json   writes (meta.json, summary.json, merges.json, webhooks.json), and
 //     background-base.json   optionally the multiple-1 run's start counts (readStepPrewindow);
-//                            absent for a run with no phase.
-//   - webhooks.json          the window's webhook sender's record; absent for a run with none.
+//                            absent for a run with no phase (its phase part).
+//   - webhooks.json          the window's webhook sender's record; absent for a run with none (its
+//                            webhooks part).
 //   - pr-subscribers.json    loadgen pr-subscribers' record (prSubscribersRecord): its sessions,
 //                            which the live-sessions lines leave out of the listener's count
 //                            (prSubscribersHeld); absent for a run with none (its pr_subscribers
 //                            part).
 //   - rollout.json           the rollout's migrate Job and each pod's build and times
-//                            (stepRollout); absent for a run that rolled no build.
-//   - stand-ins.json         each stand-in's answer time, drawn from a sample of production's
-//                            answers on a named day or the stated fallback (stepStandIns); absent
-//                            for a run that states none, whose report says so.
+//                            (stepRollout); absent for a run that rolled no build (its rollout
+//                            part).
+//   - stand-ins.json         by each stand-in's key, its answer time, drawn from a sample of
+//                            production's answers on a named day or the stated fallback, and what
+//                            it served in the window (stepStandIns), each judged on a line of its
+//                            own (standInMeasures); absent for a run that states none (its
+//                            stand_ins part).
 //   - hub-store.json         each hub pod's claim and its peak use from up to the window's end, as
 //                            the cluster copy's store watch read them (hubStoreRecord), the
 //                            hub_store part's file.
@@ -168,8 +175,8 @@ func runJudgeInput(args []string) error {
 	return nil
 }
 
-// assembleJudgeInput reads the step's files into a judgeInputJSON. A file it needs but cannot read
-// is an error naming it.
+// Optional evidence is judged by name even when it cannot be decoded; a broken run identity or
+// request-series input still prevents assembling a report.
 func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	meta, err := readStepMeta(step)
 	if err != nil {
@@ -200,13 +207,22 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	families, routeDaily := plannedFamiliesAndRouteDaily(sum.Mix)
 
+	unread := make(map[string]string)
+	recordUnread := func(part string, err error) {
+		if err != nil {
+			unread[part] = err.Error()
+		}
+	}
+
 	stmts, partial, lockWaits, err := readStepStatements(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partPGStatements, err)
+		stmts, partial, lockWaits = nil, false, nil
 	}
-	restarts, err := readStepPodRestarts(step)
+	restarts, err := readStepPodRestarts(step, ws, we)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partPodRestarts, err)
+		restarts = nil
 	}
 	shorts, err := shortEntriesOf(sum.Mix)
 	if err != nil {
@@ -214,11 +230,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	probe, err := readStepProbe(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partProbe, err)
+		probe = nil
 	}
 	effects, err := readStepEffects(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partEffects, err)
+		effects = nil
 	}
 	requestLineP95, artifactsLargest, compactionSweep, err := readStepPodLogs(step, ws, we)
 	if err != nil {
@@ -230,11 +248,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	githubFake, found, err := readStepFile[githubFakeWindow](filepath.Join(step, githubFakeFile), "GitHub fake's counts", "a GitHub fake counts file", true)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partGitHubFake, err)
+		githubFake, found = githubFakeWindow{}, false
 	}
 	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(step, mergesFile), "merges", "a merges record", true)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partMerges, err)
+		merges, mergesFound = mergesRecord{}, false
 	}
 	copyFacts, err := readStepCopyFacts(step)
 	if err != nil {
@@ -242,39 +262,57 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	layout, err := readStepLayout(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partLayout, err)
+		layout = nil
 	}
 	bgStart, err := readBackgroundFile(step, backgroundStartFile)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partBackground, err)
+		bgStart = nil
 	}
 	bgEnd, err := readBackgroundFile(step, backgroundEndFile)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partBackground, err)
+		bgEnd = nil
+	}
+	if bgStart != nil && len(bgStart.Loops) == 0 {
+		unread[partBackground] = backgroundStartFile + " holds no loop count"
+	}
+	if bgEnd != nil && len(bgEnd.Loops) == 0 {
+		unread[partBackground] = backgroundEndFile + " holds no loop count"
 	}
 	prewindow, err := readStepPrewindow(step, procs, window, ws, we)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partPhase, err)
+		prewindow = nil
 	}
 	windowWebhooks, err := readStepWebhooks(filepath.Join(step, webhooksFile))
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partWebhooks, err)
+		windowWebhooks = nil
+	}
+	if windowWebhooks != nil && (windowWebhooks.Started.IsZero() || windowWebhooks.Ended.IsZero()) {
+		unread[partWebhooks] = webhooksFile + " holds no sender start or end"
 	}
 	rollout, err := readStepRollout(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partRollout, err)
+		rollout = nil
 	}
 	standIns, err := readStepStandIns(step)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partStandIns, err)
+		standIns = nil
 	}
 	hubStore, hubStoreFound, err := readStepFile[hubStoreRecord](filepath.Join(step, hubStoreFile), "hub store", "a hub store record", true)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partHubStore, err)
+		hubStore, hubStoreFound = hubStoreRecord{}, false
 	}
 	subscribers, subscribersFound, err := readStepFile[prSubscribersRecord](filepath.Join(step, prSubscribersFile), "pull request subscribers", "loadgen pr-subscribers' record", true)
 	if err != nil {
-		return judgeInputJSON{}, err
+		recordUnread(partPRSubscribers, err)
+		subscribers, subscribersFound = prSubscribersRecord{}, false
 	}
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
 	if err != nil {
@@ -284,7 +322,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if load != nil && subscribersFound {
 		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
 	}
-	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, restarts)
+	counted := restarts
+	if restarts != nil && restarts.Unread != "" {
+		counted = nil
+	}
+	sizing, err := sizingReadingsOf(step, layout, procs, sum, ws, we, counted)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -317,13 +359,15 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Rollout:               rollout,
 		Minutes:               sum.Minutes,
 		StandIns:              standIns,
+		MixDay:                mixDayOf(mixDoc),
 		Sizing:                sizing,
 		DisturbedPods:         disturbed,
+		FixturePreparation:    readStepFixturePreparation(step),
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
 	u := sum.UngrantedLocks
-	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS}
+	j.DeployLock = &deployLockReading{Samples: u.Samples, Errors: u.Errors, LongestS: u.DeployLockLongestWaitS, IntervalS: u.IntervalS}
 	if found {
 		j.GitHubFake = &githubFake
 	}
@@ -333,12 +377,21 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if hubStoreFound {
 		j.HubStore = &hubStore
 	}
-	for _, part := range sum.Parts {
-		missing := unwrittenFiles(step, part)
-		if len(missing) == 0 {
-			continue
+	parts := slices.Clone(sum.Parts)
+	for _, part := range sortedKeys(unread) {
+		if !slices.Contains(parts, part) {
+			parts = append(parts, part)
 		}
-		reason := fmt.Sprintf("the run ran its %s part and the step holds no %s", part, strings.Join(missing, " and no "))
+	}
+	for _, part := range parts {
+		missing := unwrittenFiles(step, part)
+		reason := unread[part]
+		if reason == "" {
+			if len(missing) == 0 {
+				continue
+			}
+			reason = fmt.Sprintf("the run ran its %s part and the step holds no %s", part, strings.Join(missing, " and no "))
+		}
 		if part == partGitHubFake {
 			j.GitHubFake = &githubFakeWindow{Error: reason}
 			continue
@@ -349,9 +402,20 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 			}
 			continue
 		}
+		if part == partPodRestarts && j.Restarts != nil {
+			continue
+		}
 		j.Unwritten = append(j.Unwritten, unwrittenPartLines(part, reason)...)
 	}
 	return j, nil
+}
+
+// mixDayOf is the day the mix document was read over, nil for one that names none.
+func mixDayOf(doc mixDocument) *reportWindow {
+	if doc.Source.From.IsZero() || doc.Source.To.IsZero() {
+		return nil
+	}
+	return &reportWindow{From: doc.Source.From, To: doc.Source.To}
 }
 
 // shortEntriesOf are the planned entries rec names as sent under mixUnmeasuredBelow of their offer
@@ -710,18 +774,46 @@ func readStepFile[T any](path, readNoun, parseNoun string, optional bool) (v T, 
 // step may take none, and for a run that ran its pg_statements part the judge's lines say the file
 // is missing (unwrittenPartLines).
 func readStepStatements(step string) ([]rankedStatement, bool, *int, error) {
-	f, found, err := readStepFile[pgStatementsOut](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
+	f, found, err := readStepFile[struct {
+		Statements        *[]rankedStatement `json:"statements"`
+		StatementsPartial bool               `json:"statements_partial"`
+		LockWaits         *[]pgLockWaitGroup `json:"lock_waits"`
+	}](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
 	if err != nil || !found {
 		return nil, false, nil, err
 	}
-	return f.Statements, f.StatementsPartial, new(len(f.LockWaits)), nil
+	if f.Statements == nil || f.LockWaits == nil {
+		return nil, false, nil, fmt.Errorf("%s lacks its statements or lock_waits array", pgStatementsFileName)
+	}
+	return *f.Statements, f.StatementsPartial, new(len(*f.LockWaits)), nil
 }
 
 // readStepProbe reads probe.json's gated measures. An absent file is a run without -probe, which
 // has no probe line.
 func readStepProbe(step string) ([]measure, error) {
-	probe, _, err := readStepFile[[]measure](filepath.Join(step, probeFile), "probe lines", "a probe-line array", true)
-	return probe, err
+	probe, found, err := readStepFile[[]measure](filepath.Join(step, probeFile), "probe lines", "a probe-line array", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	byID := make(map[string]measure, len(probe))
+	for _, m := range probe {
+		byID[m.ID] = m
+	}
+	var complete []measure
+	for _, family := range probeFamilies() {
+		id := fmt.Sprintf(measureProbeIDFormat, family)
+		m, held := byID[id]
+		if !held {
+			limit := 0.0
+			m = measure{ID: id, Unit: unitCount, Limit: &limit, Comparison: compareAtMost,
+				State: measureUnmeasured, Reason: probeFile + " holds no line for this family"}
+		} else if m.State == measurePass && m.Value == nil {
+			m.State, m.Reason = measureUnmeasured, probeFile+" gives a passing line with no reading"
+		}
+		m.Gated = true
+		complete = append(complete, m)
+	}
+	return complete, nil
 }
 
 // readStepEffects reads effects.json's record (effectsInput) and returns Part D's six effects

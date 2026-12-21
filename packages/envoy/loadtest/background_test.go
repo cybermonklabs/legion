@@ -106,6 +106,40 @@ func (c backgroundCopy) file(phase, multiple string) string {
 	return filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
 }
 
+// phaseRecord writes what a pre-window phase at multiple leaves for its start count, phase.json
+// with one pod found gone 40 s after the phase's writes, and their meta.json, under c.dir; it
+// answers phase.json's path.
+func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
+	t.Helper()
+	dir := filepath.Join(c.dir, "phase-"+strconv.Itoa(multiple))
+	from := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	to := from.Add(10 * time.Minute)
+	path := filepath.Join(dir, prewindowFile)
+	for file, v := range map[string]any{
+		path: prewindowRecord{Multiple: multiple, Duration: "10m", EmbedPending: 1500,
+			Pods: []prewindowPod{{Pod: "dispatch-a", Deployment: "dispatch", ScaledAt: to.Add(20 * time.Second), GoneAt: to.Add(40 * time.Second)}}},
+		filepath.Join(dir, prewindowWritesDir, "meta.json"): metaFile{Step: "phase", WindowStart: from, WindowEnd: to},
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIndentedJSON(file, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+// copyFile writes a copy.json of a copy at multiple and answers its path.
+func copyFile(t *testing.T, multiple int) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "copy.json")
+	if err := writeIndentedJSON(path, copyRecord{Schema: copySchema, Multiple: multiple, ProjectSpans: []copyProjectSpan{{Project: "BGW", Issues: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR: on a Dispatch database that owes 3
 // embeddings, 5 events to the keyword fill and 5 to the suggestion sweep, 2 queued search items, 2
 // mention excerpts and a check states settle of 1 of its 4 issues with check states, loadgen
@@ -196,7 +230,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	}
 	outbox := one["outbox publisher"].Owed
 
-	c.run(t, backgroundPhaseBefore, "3")
+	c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))
 	c.exec(t, `update embeddings set embedded_hash = content_hash where id = 'owed-1'`)
 	held := map[string]int64{}
 	for loop, owed := range before {
@@ -205,9 +239,15 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	held["embedding queue"] = 2
 	c.run(t, backgroundPhaseHeld, "3")
 
-	threeFile, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"))
+	threeFile, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"), "-phase-record", c.phaseRecord(t, 3))
 	if threeFile.Multiple != 3 {
 		t.Errorf("the file of -multiple 3 records multiple %g", threeFile.Multiple)
+	}
+	if p := threeFile.Prewindow; p == nil || p.Duration != "10m" || len(p.Pods) != 1 || p.Pods[0].Pod != "dispatch-a" || p.Pods[0].SecondsAfterLastWrite != 40 {
+		t.Errorf("the start file of a pre-window phase records %+v, want its T of 10m and its pod's stop 40 s after the last write", p)
+	}
+	if oneFile.Prewindow != nil {
+		t.Errorf("the start file of a run with no pre-window phase records one: %+v", oneFile.Prewindow)
 	}
 	for loop, b := range before {
 		want := 3 * max(b, held[loop])
@@ -263,10 +303,10 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 		from generate_series(1, 2) g`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'owed-1', 'owed text', 'o1')`)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = 0`)
-	c.run(t, backgroundPhaseBefore, "5")
+	c.run(t, backgroundPhaseBefore, "5", "-copy", copyFile(t, 10))
 	c.run(t, backgroundPhaseHeld, "5")
 	err := runBackground([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", backgroundPhaseStart, "-multiple", "5",
-		"-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"), "-out", filepath.Join(c.dir, "start-5.json")})
+		"-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"), "-phase-record", c.phaseRecord(t, 5), "-out", filepath.Join(c.dir, "start-5.json")})
 	if err == nil || !strings.HasPrefix(err.Error(), "embedding queue:") {
 		t.Fatalf("loadgen background -multiple 5 on 2 embedded rows: %v, want a refusal naming the embedding queue", err)
 	}
@@ -277,7 +317,7 @@ func TestBackgroundStopsARaiseTheCopyHoldsTooLittleDoneWorkFor(t *testing.T) {
 	if owed != 1 {
 		t.Errorf("after the refused raise the queue owes %d rows, want its 1: a raise that cannot finish marks nothing", owed)
 	}
-	_, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"))
+	_, three := c.run(t, backgroundPhaseStart, "3", "-before", c.file(backgroundPhaseBefore, "5"), "-held", c.file(backgroundPhaseHeld, "5"), "-phase-record", c.phaseRecord(t, 3))
 	if got := three["embedding queue"].Owed; got != 3 {
 		t.Errorf("at multiple 3 the queue owes %d, want 3 × max(1, 1) = 3 (%s)", got, three["embedding queue"].How)
 	}
@@ -295,7 +335,7 @@ func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
 	c.exec(t, `insert into search_text_versions_fill (id, event_id, event_at, reach, rules) select 1, max(id), now(), now(), 1 from events
 		on conflict (id) do update set event_id = excluded.event_id`)
 	c.exec(t, `update suggestion_outcome_cursor set event_id = null`)
-	_, before := c.run(t, backgroundPhaseBefore, "3")
+	_, before := c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))
 	if sweep := before["suggestion outcome sweep"]; sweep.Unmeasured == "" {
 		t.Errorf("with its cursor null the sweep is counted %d %s (%s), want it unmeasured", sweep.Owed, sweep.Unit, sweep.How)
 	}
@@ -304,7 +344,7 @@ func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
 	}
 	c.run(t, backgroundPhaseHeld, "3")
 	err := runBackground([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", backgroundPhaseStart, "-multiple", "3",
-		"-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"), "-out", filepath.Join(c.dir, "start-null.json")})
+		"-before", c.file(backgroundPhaseBefore, "3"), "-held", c.file(backgroundPhaseHeld, "3"), "-phase-record", c.phaseRecord(t, 3), "-out", filepath.Join(c.dir, "start-null.json")})
 	if err == nil || !strings.Contains(err.Error(), "suggestion outcome sweep") {
 		t.Errorf("a raise from an unmeasured sweep: %v, want a refusal naming the sweep", err)
 	}
@@ -546,11 +586,14 @@ func TestBackgroundCountsTheMergeStateRecordsWhoseReadIsDue(t *testing.T) {
 
 // TestBackgroundRefusesWhatItCannotCount: a phase it does not know, a multiple below 1, no database
 // or output, a raise above multiple 1 with no counts of a pre-window phase, one of the two counts
-// alone, and counts at a phase that raises nothing are refused before it connects to anything.
+// alone, the counts with no record of the phase, counts at a phase that raises nothing, and a
+// pre-window phase above multiple 1 with no copy record, or above its copy's multiple, are refused
+// before it connects to anything, naming the multiples.
 func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
 	pgFile := credentialFileAt(t, "pg-url", "postgres://loadgen@127.0.0.1:1/dispatch\n")
 	out := filepath.Join(t.TempDir(), "background.json")
 	nats := "nats://127.0.0.1:1"
+	sevenFold := copyFile(t, 7)
 	for _, c := range []struct {
 		args []string
 		want string
@@ -560,8 +603,12 @@ func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "0.5", "-out", out}, "-multiple must be a number of at least 1"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-out", out}, "-multiple above 1 at -phase start needs -before and -held"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", out, "-out", out}, "-before and -held come together"},
-		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "end", "-before", out, "-held", out, "-out", out}, "-before and -held belong to -phase start"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", out, "-held", out, "-out", out}, "-before and -held come with -phase-record"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "end", "-before", out, "-held", out, "-out", out}, "belong to -phase start"},
 		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start"}, "-out is required"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "before", "-multiple", "10", "-out", out}, "-phase before at -multiple 10 needs -copy"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "held", "-multiple", "10", "-copy", sevenFold, "-out", out}, "-copy belongs to -phase before"},
+		{[]string{"-pg-file", pgFile, "-nats", nats, "-phase", "before", "-multiple", "10", "-copy", sevenFold, "-out", out}, "-multiple 10 is above the copy's multiple 7"},
 	} {
 		if err := runBackground(c.args); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("loadgen background %q: %v, want %q", c.args, err, c.want)
@@ -571,7 +618,7 @@ func TestBackgroundRefusesWhatItCannotCount(t *testing.T) {
 	if err := writeIndentedJSON(before, backgroundFile{Phase: backgroundPhaseHeld}); err != nil {
 		t.Fatal(err)
 	}
-	err := runBackground([]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", before, "-held", before, "-out", out})
+	err := runBackground([]string{"-pg-file", pgFile, "-nats", nats, "-phase", "start", "-multiple", "10", "-before", before, "-held", before, "-phase-record", out, "-out", out})
 	if err == nil || !strings.Contains(err.Error(), `holds the counts of phase "held", not before`) {
 		t.Errorf("loadgen background with a held file as -before: %v, want it refused", err)
 	}

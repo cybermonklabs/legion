@@ -81,11 +81,13 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}
 	writeStepJSON(t, filepath.Join(step, backgroundDrainFile), backgroundFile{Phase: backgroundPhaseDrain, Multiple: 10, At: writesStart,
 		Drained: []backgroundDrained{{Loop: "outbox", How: "waits for the publisher", BoundSeconds: 120, WaitedSeconds: 12, OwedAtStart: 30},
-			{Loop: "compaction sweep", How: "one read of each live owed document", BoundSeconds: 300, WaitedSeconds: 140, OwedAtStart: 40, Read: 40, ReadFailed: 12,
+			{Loop: "compaction sweep", How: "one read of each live owed document", BoundSeconds: 300, WaitedSeconds: 140, OwedAtStart: 40, Read: 40, ReadFailed: 12, Unread: 2,
 				Refused: refusedAtDrain, OwedDeleted: &deletedAtDrain, OwedNoRow: &noRowAtDrain, SetApartCount: 12, SetApart: setApartAtDrain},
 			{Loop: "search coverage counts", How: "a fold takes every delta row", BoundSeconds: 120, WaitedSeconds: 10, OwedAtStart: 2, Mark: &mark, WrittenDuring: &written}}})
 	writeStepJSON(t, filepath.Join(step, backgroundHeldFile), loops(backgroundPhaseHeld, 10, 1600, 0))
-	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), loops(backgroundPhaseStart, 1, 1650, 200))
+	base := loops(backgroundPhaseStart, 1, 1650, 200)
+	base.Prewindow = &backgroundPrewindow{Duration: "10m", LastWrite: writesEnd.Add(-time.Hour), Pods: []reportPrewindowPod{{Pod: "dispatch-c", Deployment: "dispatch", SecondsAfterLastWrite: 50}}}
+	writeStepJSON(t, filepath.Join(step, backgroundBaseFile), base)
 	start := loops(backgroundPhaseStart, 10, 16100, 2000)
 	start.EmbeddingAtRaise = &backgroundEmbedding{Pending: 1700, Embedded: 20000}
 	writes := filepath.Join(step, prewindowWritesDir)
@@ -95,8 +97,9 @@ func prewindowStep(t *testing.T) (string, time.Time, *backgroundFile) {
 	}}})
 	writeStepJSON(t, filepath.Join(writes, webhooksFile), webhooksSummary{
 		Source: "relay's access lines", Split: &webhookSplit{Source: "listener's identity lines", Lines: 4000},
-		Hour: "peak", Copies: 10, Started: writesStart, Ended: writesEnd, LastSent: &lastSent, Deliveries: 120,
-		Sent: []webhooksSent{{Event: "check_run", Action: "completed", Sent: 120, Answered: map[string]int{"200": 120}}},
+		Hour: "peak", Copies: 10, Started: writesStart, Ended: writesEnd, LastSent: &lastSent, Deliveries: 120, Dropped: 30,
+		LeftOut: []webhookLeft{{Event: "deployment_status", Deliveries: 14, Why: "no covered loop reads it"}},
+		Sent:    []webhooksSent{{Event: "check_run", Action: "completed", Sent: 120, Answered: map[string]int{"200": 120}}},
 	})
 	return step, ws, &start
 }
@@ -159,13 +162,16 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"Step 0 waited for the embedding queue to come down to 1500 pending rows. The stub embedder's answer time, as state.json records it: drawn from a sample, p50 0.21 s, p95 0.48 s, of 4000 answers on 2026-11-30, from Cloud Logging, Dispatch's embeddings calls.",
 		"Embedding queue at step 0: 1500 pending, 20000 embedded.",
 		"Embedding queue at step 5, before the raise: 1700 pending, 20000 embedded.",
-		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1.",
+		"Each loop's base is " + backgroundBaseFile + ", the start counts of the phase at multiple 1, counted after a phase of T 10m.",
 		"| embedding queue | covered, re-marked | 1500 | 1600 | 16100 | — | 1650 | 9.76 |",
 		"| outbox | covered, by the pre-window phase | 30 | 0 | 2000 | — | 200 | 10.00 |",
 		"| outbox | 30 | 0 | 12 s | 120 s | waits for the publisher |",
 		"| dispatch-a | dispatch | 2026-12-20T10:10:40Z | 35 |",
 		"| dispatch-b | dispatch | 2026-12-20T10:11:15Z | 70 |",
 		"Step 3's webhook sender (loadgen webhooks): 120 deliveries each delivery 10 times",
+		"It dropped 30 deliveries at its cap of 256 in flight. It left out these events of the day's record: deployment_status (14 deliveries that day: no covered loop reads it).",
+		"It dropped 0 deliveries at its cap of 256 in flight. It left out no event of the day's record.",
+		"compaction sweep at step 1: 2 of its owed documents were not read by its bound.",
 		"Rates: relay's access lines",
 		"Split by event and action: listener's identity lines",
 		"The window's webhook sender (loadgen webhooks): 1200 deliveries at 10 times the day's rate",
@@ -285,21 +291,6 @@ func TestTheReportSaysWhenTheWindowHoldsNoWholeCountOfThoseDeliveries(t *testing
 	want := "Live deliveries of events committed before the process that delivered them started: unmeasured, since a process at 10.0.0.1 had no scrape."
 	if !strings.Contains(b.String(), want) || strings.Contains(b.String(), "on the bus path") {
 		t.Errorf("the section lacks %q, or gives a count:\n%s", want, b.String())
-	}
-}
-
-// TestTheReportSaysWhenNoPhaseRan: a run with no phase.json says nothing was raised before its
-// window, and names no reading from events before it.
-func TestTheReportSaysWhenNoPhaseRan(t *testing.T) {
-	step := t.TempDir()
-	p, err := readStepPrewindow(step, nil, windowSeries{}, time.Now(), time.Now())
-	if err != nil || p != nil {
-		t.Fatalf("a step with no %s read as %+v, %v, want none", prewindowFile, p, err)
-	}
-	var b strings.Builder
-	renderBackgroundMarkdown(&b, reportBackground{Start: &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1}})
-	if !strings.Contains(b.String(), "Not run: the step holds no "+prewindowFile) || strings.Contains(b.String(), "committed before") {
-		t.Errorf("the section of a run with no phase is:\n%s", b.String())
 	}
 }
 

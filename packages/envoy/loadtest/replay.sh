@@ -359,7 +359,9 @@ restore_replay_seed() {
   shift
   local restored=$REPLAY_DIR/seed-restored.json want
   want=$(jq -er .seed.dump_sha256 "$manifest")
-  if [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$want" ] && db_exists "$REPLAY_SEED_DB"; then
+  if [ -f "$restored" ] &&
+    jq -e --arg sha "$want" '.seed_dump_sha256 == $sha and .dump_checksum_verified == true' "$restored" >/dev/null &&
+    db_exists "$REPLAY_SEED_DB"; then
     note "seed dump $want is already restored into $REPLAY_SEED_DB; kept"
     return 0
   fi
@@ -375,6 +377,9 @@ restore_replay_seed() {
   local dump=$ROOT/tmp/replay-seed.dump log=$LOGS/replay-restore.log started=$SECONDS
   mkdir -p -- "$ROOT/tmp"
   cat -- "$@" >"$dump"
+  local got
+  got=$(sha256_of "$dump") || die "reading the joined replay seed dump checksum failed"
+  [ "$got" = "$want" ] || die "replay seed dump checksum $got differs from the manifest's $want"
   note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
   env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
@@ -391,7 +396,7 @@ restore_replay_seed() {
     --arg pg "$("$PGBIN/postgres" --version)" --arg at "$(date -u +%FT%TZ)" \
     --argjson passed "$(jq '.seed.check.passed == true' "$manifest")" \
     --arg commit "$(jq -r .seed.dispatch_commit "$manifest")" \
-    '{seed_dump_sha256: $sha, migration: $migration, restore_seconds: $seconds, postgres_version: $pg,
+    '{seed_dump_sha256: $sha, dump_checksum_verified: true, migration: $migration, restore_seconds: $seconds, postgres_version: $pg,
       restored_at: $at, check_passed: $passed, dispatch_commit: $commit}' >"$restored"
   note "restored the replay seed into $REPLAY_SEED_DB in $seconds s (migration $migration)"
 }
@@ -481,12 +486,22 @@ cmd_replay_prepare() {
   local seed_migration seed_sha
   seed_migration=$(jq -er .migration "$restored")
   seed_sha=$(jq -er .seed_dump_sha256 "$restored")
+  [ "$(jq -r '.dump_checksum_verified == true' "$restored")" = true ] ||
+    die "the restored seed has no verified dump checksum; run stack.sh replay-get first"
   ((BUILD_MIGRATION >= seed_migration)) ||
     die "this build (envoy-dispatch from $BUILD_COMMIT) has newest migration $BUILD_MIGRATION, older than the replay seed's $seed_migration; build a newer Dispatch (LOADTEST_DISPATCH_COMMIT=<rev> stack.sh setup)"
   [ "$(jq -r .check_passed "$restored")" = true ] ||
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
+  local creator_sql fixture_preparation
+  [ -x "$BIN/loadgen" ] || die "no $BIN/loadgen; run stack.sh setup first"
+  creator_sql=$(loadgen replay-creator-sql -seed-dump-sha256 "$seed_sha") ||
+    die "the restored replay seed is not a source fixture that replay-prepare may change"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
-  if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+  if [ -f "$rec" ] && db_exists "$db" &&
+    jq -e --arg sha "$seed_sha" '.seed_dump_sha256 == $sha and
+      .fixture_preparation.ran == true and .fixture_preparation.seed_dump_sha256 == $sha and
+      .fixture_preparation.events_changed == 1 and .fixture_preparation.project == "LINUX" and
+      .fixture_preparation.person == "person-seed"' "$rec" >/dev/null; then
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
@@ -500,6 +515,15 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
+  # The fixture's creator gives the migration's fill a signed-in person to choose. Keep this
+  # before the first migrate step: a refusal of that step must stop preparation, not trigger repair.
+  fixture_preparation=$(psql_db "$db" -qAt -c "$creator_sql") ||
+    die "preparing the verified replay fixture failed before its migrate step"
+  jq -e --arg sha "$seed_sha" '.ran == true and .seed_dump_sha256 == $sha and
+    .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
+    <<<"$fixture_preparation" >/dev/null ||
+    die "replay fixture preparation returned no valid preparation record"
+  note "replay fixture preparation ran: $fixture_preparation"
   stop_one nats
   start_nats
   start_listener
@@ -539,8 +563,9 @@ cmd_replay_prepare() {
     --argjson before "$seed_migration" --argjson after "$migration_after" \
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
+    --argjson fixture_preparation "$fixture_preparation" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
-      migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
+      migration_before: $before, migration_after: $after, fixture_preparation: $fixture_preparation, prepare_seconds: $seconds,
       backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared

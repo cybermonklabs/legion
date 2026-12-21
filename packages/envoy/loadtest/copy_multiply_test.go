@@ -784,7 +784,7 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	writeResumeCopySource(t, database)
 	ctx := context.Background()
 	before := map[string]int64{}
-	for _, kind := range copyTestKinds {
+	for _, kind := range append(slices.Clone(copyTestKinds), copyKindWorkflowNodes, copyKindWorkflowTuples) {
 		before[kind] = countTable(t, ctx, database.Pool, kind)
 	}
 	opts := copyOptions{CopyID: "resume-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, StopAfterSteps: 40, RecoveryPoint: time.Now().UTC()}

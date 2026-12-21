@@ -275,8 +275,9 @@ func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, de
 // them killed for memory, from restarts, the run's pod listings; a run that read none leaves both
 // nil, named in the role's gaps.
 func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []layoutPod) {
-	if restarts == nil {
-		role.Gaps = append(role.Gaps, "the run read no pod listing at the window's start and end, so its restarts and OOM kills are not known")
+	role.Restarts, role.OOMKills = nil, nil
+	if restarts == nil || restarts.Unread != "" {
+		role.Gaps = append(role.Gaps, "the run holds no complete pod listing at the window's start and end, so its restarts and OOM kills are not known")
 		return
 	}
 	n, oom := 0, 0
@@ -288,6 +289,12 @@ func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []lay
 		if c.Reason == oomKilledReason {
 			oom += c.Restarts
 		}
+	}
+	if n == 0 && slices.ContainsFunc(restarts.Gone, func(gone string) bool {
+		return slices.ContainsFunc(pods, func(p layoutPod) bool { return p.Pod == gone && p.Deployment == role.Deployment })
+	}) {
+		role.Gaps = append(role.Gaps, "a pod of this role was gone before its final status was read, so its restarts and OOM kills in the window are not known")
+		return
 	}
 	role.Restarts, role.OOMKills = new(n), new(oom)
 }
@@ -686,7 +693,7 @@ func sizeMemory(r *reportSizingRole) {
 	r.MemoryShare = new(*r.MemoryBytesMax / limit)
 	switch {
 	case r.Restarts == nil:
-		r.MemoryWhy = "the run read no pod listing, so whether a container was killed for memory or restarted in the window is not known"
+		r.MemoryWhy = "the run holds no complete restart evidence for this role, so whether a container was killed for memory or restarted in the window is not known"
 	case *r.OOMKills > 0:
 		r.MemoryFits = new(false)
 		r.MemoryWhy = fmt.Sprintf("%d of its containers' runs ended killed for memory (%s) in the window, so its need is above its limit of %s, "+

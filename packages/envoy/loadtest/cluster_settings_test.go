@@ -2,27 +2,16 @@ package main
 
 import (
 	"fmt"
-	"go/ast"
-	"go/constant"
-	"go/parser"
-	"go/token"
-	gotypes "go/types"
 	"maps"
-	"math/big"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/topology"
 )
 
 // copySettingExceptions are the settings production's Dispatch renders that no run of the copy
@@ -32,7 +21,7 @@ var copySettingExceptions = map[string]string{
 	// Who a caller is: production's people sign in with Google (DISPATCH_SIGNIN_*, which the copy
 	// sets, cluster_signin_test.go), and these are the identity settings production's render can
 	// set that its stack does not.
-	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (agent-infra dispatch/Pulumi.prod.yaml at 5c695ab4: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
+	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
 	"DISPATCH_SIGNIN_OUTSIDE":             "production's stack sets no signInOutside, so production renders none",
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
 	"DISPATCH_SIGNIN_PASSKEY":             "production's stack sets no signInPasskey, so production renders none",
@@ -44,8 +33,6 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":   "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_OIDC_ISSUER":                "a stated difference: production's stack sets no oidcAudience (agent-infra dispatch/main.go at 5c695ab4), so production renders neither and no request of its day presents a cluster's projected token; TestTheServersServiceTokenCheckVerifiesAProjectedTokenOfTheStandInsKey shows the server's check of one verifying a stand-in key's token",
-	"DISPATCH_OIDC_AUDIENCE":              "a stated difference: production's stack sets no oidcAudience (agent-infra dispatch/main.go at 5c695ab4), so production renders neither and no request of its day presents a cluster's projected token; TestTheServersServiceTokenCheckVerifiesAProjectedTokenOfTheStandInsKey shows the server's check of one verifying a stand-in key's token",
 	// Production's services, which no copy may reach.
 	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
 	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
@@ -59,8 +46,8 @@ var copySettingExceptions = map[string]string{
 	"NATS_SERVICE_TOKEN_FILE": "the copy's NATS runs without auth",
 	"NATS_NKEY_SEED_FILE":     "the copy's NATS runs without auth",
 	"ENVOY_NATS_SOCKS5_PROXY": "the copy's NATS is a Service of its own namespace, reached through no proxy",
-	// Production's stack gives none of these inputs (agent-infra dispatch/Pulumi.prod.yaml at
-	// d20bd5f8), so production renders none.
+	// Production's stack gives none of these inputs (agentInfra's dispatch/Pulumi.prod.yaml), so
+	// production renders none.
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "production's stack sets no queue cap, so production renders none",
 	"DISPATCH_MERGE_BOT_STACKS":        "production's stack proves no stack route, so production renders none",
 	"DISPATCH_PARENT_STATUS_RULE":      "production's stack sets no parentStatusRule, so production renders none",
@@ -196,222 +183,6 @@ func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
 			t.Errorf("%s's Service does not serve %q:\n%s", manifest, port, service)
 		}
 	}
-}
-
-// envExpansions are the entries of production's app env that name no setting where they stand,
-// each by the functions whose settings it holds.
-var envExpansions = map[string][]string{
-	"nats.env":  {"natsTokenCredential", "natsSeedEnv"},
-	"brokerEnv": {"dispatchBroker.pod"},
-}
-
-// infraCode is the parsed non-test Go of infra/gcp and of the packages its constants come from.
-type infraCode struct {
-	t    *testing.T
-	fset *token.FileSet
-	pkgs map[string][]*ast.File
-}
-
-func (c *infraCode) dirOf(importPath string) string {
-	if rest, ok := strings.CutPrefix(importPath, "github.com/sjawhar/envoy/"); ok {
-		return filepath.Join("..", rest)
-	}
-	c.t.Fatalf("the constant's package %s is outside this module", importPath)
-	return ""
-}
-
-func (c *infraCode) pkg(dir string) []*ast.File {
-	if files, ok := c.pkgs[dir]; ok {
-		return files
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
-	if err != nil || len(paths) == 0 {
-		c.t.Fatalf("no Go in %s: %v", dir, err)
-	}
-	var files []*ast.File
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(c.fset, path, nil, 0)
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		files = append(files, file)
-	}
-	c.pkgs[dir] = files
-	return files
-}
-
-// str is the string constant expr names in file, which lies in dir.
-func (c *infraCode) str(expr ast.Expr, file *ast.File, dir string) string {
-	switch e := expr.(type) {
-	case *ast.BasicLit:
-		s, err := strconv.Unquote(e.Value)
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		return s
-	case *ast.Ident:
-		return c.constant(dir, e.Name)
-	case *ast.SelectorExpr:
-		if x, ok := e.X.(*ast.Ident); ok {
-			for _, spec := range file.Imports {
-				path, _ := strconv.Unquote(spec.Path.Value)
-				if (spec.Name != nil && spec.Name.Name == x.Name) || (spec.Name == nil && filepath.Base(path) == x.Name) {
-					return c.constant(c.dirOf(path), e.Sel.Name)
-				}
-			}
-		}
-	}
-	c.t.Fatalf("a setting's name at %s is no constant this test reads", c.fset.Position(expr.Pos()))
-	return ""
-}
-
-func (c *infraCode) constant(dir, name string) string {
-	for _, file := range c.pkg(dir) {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				vs := spec.(*ast.ValueSpec)
-				for i, n := range vs.Names {
-					if n.Name == name && i < len(vs.Values) {
-						return c.str(vs.Values[i], file, dir)
-					}
-				}
-			}
-		}
-	}
-	c.t.Fatalf("no constant %s in %s", name, dir)
-	return ""
-}
-
-// names adds to into the setting each env entry expr names, from file in dir.
-func (c *infraCode) names(expr ast.Expr, file *ast.File, dir string, into map[string]bool) {
-	switch e := expr.(type) {
-	case *ast.UnaryExpr:
-		c.names(e.X, file, dir, into)
-	case *ast.CallExpr:
-		if fn, ok := e.Fun.(*ast.Ident); ok && (fn.Name == "valueEnv" || fn.Name == "secretEnv") {
-			into[c.str(e.Args[0], file, dir)] = true
-			return
-		}
-		c.t.Errorf("production's app env takes %s at %s, whose setting this test does not read", types(e), c.fset.Position(e.Pos()))
-	case *ast.CompositeLit:
-		for _, elt := range e.Elts {
-			if kv, ok := elt.(*ast.KeyValueExpr); ok {
-				if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Name" {
-					if call, ok := kv.Value.(*ast.CallExpr); ok && len(call.Args) == 1 {
-						into[c.str(call.Args[0], file, dir)] = true
-						return
-					}
-				}
-			}
-		}
-		c.t.Errorf("production's app env takes an EnvVarArgs at %s whose Name this test does not read", c.fset.Position(e.Pos()))
-	default:
-		text := types(expr)
-		funcs, ok := envExpansions[text]
-		if !ok {
-			c.t.Errorf("production's app env takes %s at %s, whose settings this test does not read: name the functions that make it in envExpansions", text, c.fset.Position(expr.Pos()))
-			return
-		}
-		for _, name := range funcs {
-			fn, fnFile := c.function(dir, name)
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				switch n := n.(type) {
-				case *ast.CallExpr:
-					if id, ok := n.Fun.(*ast.Ident); ok && (id.Name == "valueEnv" || id.Name == "secretEnv") {
-						c.names(n, fnFile, dir, into)
-						return false
-					}
-				case *ast.CompositeLit:
-					if sel, ok := n.Type.(*ast.SelectorExpr); ok && sel.Sel.Name == "EnvVarArgs" {
-						c.names(n, fnFile, dir, into)
-						return false
-					}
-				}
-				return true
-			})
-		}
-	}
-}
-
-// function is the function or method ("Type.method") name of dir's package.
-func (c *infraCode) function(dir, name string) (*ast.FuncDecl, *ast.File) {
-	recv, method, isMethod := strings.Cut(name, ".")
-	for _, file := range c.pkg(dir) {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			if !isMethod && fn.Recv == nil && fn.Name.Name == name {
-				return fn, file
-			}
-			if isMethod && fn.Recv != nil && fn.Name.Name == method && types(fn.Recv.List[0].Type) == recv {
-				return fn, file
-			}
-		}
-	}
-	c.t.Fatalf("no function %s in %s", name, dir)
-	return nil, nil
-}
-
-// types is expr's source text, for the few shapes an env entry takes.
-func types(expr ast.Expr) string {
-	switch e := expr.(type) {
-	case *ast.Ident:
-		return e.Name
-	case *ast.SelectorExpr:
-		return types(e.X) + "." + e.Sel.Name
-	case *ast.StarExpr:
-		return types(e.X)
-	case *ast.CallExpr:
-		return types(e.Fun) + "(...)"
-	}
-	return "an expression"
-}
-
-// productionDispatchSettings is every setting production's Dispatch container can be rendered
-// with: each entry infra/gcp appends to the app container's env (appEnv), whatever input renders it.
-func productionDispatchSettings(t *testing.T) map[string]bool {
-	c := &infraCode{t: t, fset: token.NewFileSet(), pkgs: map[string][]*ast.File{}}
-	dir := filepath.Join("..", "infra", "gcp")
-	settings := map[string]bool{}
-	found := false
-	for _, file := range c.pkg(dir) {
-		ast.Inspect(file, func(n ast.Node) bool {
-			assign, ok := n.(*ast.AssignStmt)
-			if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
-				return true
-			}
-			if id, ok := assign.Lhs[0].(*ast.Ident); !ok || id.Name != "appEnv" {
-				return true
-			}
-			found = true
-			switch rhs := assign.Rhs[0].(type) {
-			case *ast.CompositeLit:
-				for _, elt := range rhs.Elts {
-					c.names(elt, file, dir, settings)
-				}
-			case *ast.CallExpr:
-				if fn, ok := rhs.Fun.(*ast.Ident); ok && fn.Name == "append" {
-					for _, arg := range rhs.Args[1:] {
-						c.names(arg, file, dir, settings)
-					}
-				}
-			}
-			return true
-		})
-	}
-	if !found {
-		t.Fatal("infra/gcp builds no appEnv, the app container's env this test reads")
-	}
-	return settings
 }
 
 var manifestEnvName = regexp.MustCompile(`(?m)^\s+- \{?name: ([A-Z][A-Z0-9_]*)\b`)
@@ -709,61 +480,6 @@ func TestEachConditionalSettingIsOneARunSetsUnderItsCondition(t *testing.T) {
 	}
 }
 
-// serverSettings is every setting the Dispatch server reads, from its source: the Name of each row
-// of the setting groups cmd/dispatch declares (declareSettingGroup in its settings_<feature>.go
-// files), and NAME_FILE beside each row whose File is true.
-func serverSettings(t *testing.T) map[string]bool {
-	c := &infraCode{t: t, fset: token.NewFileSet(), pkgs: map[string][]*ast.File{}}
-	dir := filepath.Join("..", "cmd", "dispatch")
-	settings := map[string]bool{}
-	for _, file := range c.pkg(dir) {
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || types(call.Fun) != "declareSettingGroup" {
-				return true
-			}
-			group, ok := call.Args[0].(*ast.CompositeLit)
-			if !ok {
-				t.Fatalf("declareSettingGroup at %s takes no settingGroup literal, whose rows this test reads", c.fset.Position(call.Pos()))
-			}
-			for _, field := range group.Elts {
-				kv, ok := field.(*ast.KeyValueExpr)
-				if !ok || types(kv.Key) != "Settings" {
-					continue
-				}
-				rows, ok := kv.Value.(*ast.CompositeLit)
-				if !ok {
-					t.Fatalf("the settings group at %s holds no literal list of rows", c.fset.Position(kv.Pos()))
-				}
-				for _, row := range rows.Elts {
-					name, withFile := "", false
-					for _, element := range row.(*ast.CompositeLit).Elts {
-						kv := element.(*ast.KeyValueExpr)
-						switch types(kv.Key) {
-						case "Name":
-							name = c.str(kv.Value, file, dir)
-						case "File":
-							withFile = types(kv.Value) == "true"
-						}
-					}
-					if name == "" {
-						t.Fatalf("the setting row at %s names no setting", c.fset.Position(row.Pos()))
-					}
-					settings[name] = true
-					if withFile {
-						settings[name+"_FILE"] = true
-					}
-				}
-			}
-			return false
-		})
-	}
-	if len(settings) == 0 {
-		t.Fatalf("read no setting row in %s", dir)
-	}
-	return settings
-}
-
 // TestEveryServerSettingIsClassifiedForTheCopy: each setting the server reads (serverSettings) is
 // in exactly one class: (a) production's infra/gcp render sets it (productionDispatchSettings,
 // which TestTheCopysDispatchSetsEachSettingProductionRenders holds the copy to); (b) another of
@@ -836,12 +552,15 @@ func TestTheCopySetsTheSettingsOutsideProductionsInfraGCPRenderAsClassified(t *t
 // test; "" as the copy's value means the copy leaves the setting unset.
 type otherRendered struct{ production, source, copy, why string }
 
-// agentInfra is where production's values of the copy's Dispatch and listener are read:
-// agent-infra at d20bd5f8, its main of 2026-12-19. Its Dispatch program's stackTransforms
-// (dispatch/main.go:2022-2137) add each setting of copyOtherRenderedSettings to the app container
-// infra/gcp renders, where infra/gcp has no input for it, and its stack file
+// agentInfraCommit is the one commit of agent-infra at which production's values are read: its
+// main of 2026-12-19. productionListenerFile is the listener's render at it.
+const agentInfraCommit = "d20bd5f8"
+
+// agentInfra is where production's values of the copy's Dispatch are read. Its Dispatch program's
+// stackTransforms (dispatch/main.go:2022-2137) add each setting of copyOtherRenderedSettings to the
+// app container infra/gcp renders, where infra/gcp has no input for it, and its stack file
 // (dispatch/Pulumi.prod.yaml) gives infra/gcp's inputs.
-const agentInfra = "theorem-labs/agent-infra@d20bd5f8 "
+const agentInfra = "theorem-labs/agent-infra@" + agentInfraCommit + " "
 
 // infraGCP is where production's Dispatch is rendered from its inputs: this module's infra/gcp,
 // which agent-infra's Dispatch program runs.
@@ -869,15 +588,19 @@ var copyProductionSettings = map[string]otherRendered{
 		"the run's throwaway client, which loadgen stub-identity signs the run's people in for"},
 	"DISPATCH_SIGNIN_DOMAIN": {"production's Workspace domain (value at source)", infraGCP + "942 (signInDomain)", "example.com",
 		"the domain loadgen stub-identity signs the run's people in for"},
+	"DISPATCH_OIDC_ISSUER": {"unset: production sets no oidcAudience", agentInfra + "dispatch/main.go; " + infraGCP + "1023-1036", "http://oidc-issuer.__NAMESPACE__.svc:8080",
+		"the copy's issuer signs the replay service caller's projected token, which Dispatch verifies through its normal bearer path rather than an identity-header bypass"},
+	"DISPATCH_OIDC_AUDIENCE": {"unset: production sets no oidcAudience", agentInfra + "dispatch/main.go; " + infraGCP + "1035-1036", "envoy-listener-loadtest",
+		"the audience of the copy's replay service token, minted for system:serviceaccount:__NAMESPACE__:loadgen-replay; the copy verifies this caller kind even though production's stack renders no service-token verifier"},
 	"DISPATCH_LEGION_STATE_TOKEN_DIR": {"/var/run/secrets/legion-state-tokens", infraGCP + "349,1138 (legionStateTokens)", "/var/run/secrets/legion-state",
 		"the run's throwaway bearer of each project the Legion sample names, a file of Secret stub-legion-tokens (copyStandInSettings); with no sample the directory holds none and no binding names it"},
 	"DISPATCH_LEGION_STATE_TOKEN_URLS": {"each project's key bound to its Legion daemon's state URL (value at source)", infraGCP + "1139 (legionStateTokens)",
 		"LGA=http://stub-legion.__NAMESPACE__.svc:8782", "each project of the run's --legion-sample bound to loadgen stub-legion's Service alone (copyStandInSettings)"},
-	"DISPATCH_MERGE_GROUP_CANCELS": {"cybermonklabs/legion/ci.yaml", "theorem-labs/agent-infra@d853f370 dispatch/Pulumi.prod.yaml:394-395 (mergeGroupCancels); " + infraGCP + "1059-1062",
+	"DISPATCH_MERGE_GROUP_CANCELS": {"cybermonklabs/legion/ci.yaml", agentInfra + "dispatch/Pulumi.prod.yaml:392-393 (mergeGroupCancels); " + infraGCP + "1059-1062",
 		"cybermonklabs/legion/ci.yaml", "production's entries whose repository the GitHub fake serves (cluster.sh MERGE_GROUP_CANCELS_PRODUCTION), here all"},
 	"DISPATCH_CANCEL_APP_CLIENT_ID": {"production's cancel App's client id (value at source)", infraGCP + "1071 (mergeGroupCancel's app client id)",
 		"secretKeyRef dispatch-credentials/DISPATCH_CANCEL_APP_CLIENT_ID", "the run's throwaway cancel App, which the GitHub fake serves and counts apart"},
-	"DISPATCH_CANCEL_APP_ID": {"production's cancelAppId, 5341240", "theorem-labs/agent-infra@d853f370 dispatch/Pulumi.prod.yaml:396 (cancelAppId); " + infraGCP + "1065",
+	"DISPATCH_CANCEL_APP_ID": {"production's cancelAppId, 5341240", agentInfra + "dispatch/Pulumi.prod.yaml:394 (cancelAppId); " + infraGCP + "1065",
 		"5341240", "production's cancelAppId, as manifests/dispatch.yaml names it, under which the fake counts the cancel's calls apart"},
 	"DISPATCH_CANCEL_APP_PEM_B64": {"production's cancel App key, from a synced Secret", infraGCP + "1065-1066",
 		"secretKeyRef dispatch-credentials/DISPATCH_CANCEL_APP_PEM_B64", "the run's throwaway cancel App key, which the GitHub fake checks no signature of"},
@@ -997,11 +720,11 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
 	"DISPATCH_PORT":                                {"", whyDefault},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},
-	"DISPATCH_REDELIVERY_HOOK":                     {"", "production sets none: agent-infra's program renders it only for an App other than production's (dispatch/Pulumi.prod.yaml:388, dispatch/main.go:2042-2046, dispatch/oldappsweep.go:59,158-165 at d20bd5f8)"},
+	"DISPATCH_REDELIVERY_HOOK":                     {"", "production sets none: agent-infra's program renders it only for an App other than production's (" + agentInfra + "dispatch/Pulumi.prod.yaml:388, dispatch/main.go:2042-2046, dispatch/oldappsweep.go:59,158-165)"},
 	"DISPATCH_REVIEWER_RULES":                      {"", whyDefault},
 	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":    {"", "production sets none, and an anthropic group refuses one"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":          {"", "production sets none, and an anthropic group refuses one"},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                  {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (dispatch/main.go:2050-2052,2766-2778 at d20bd5f8)"},
+	"DISPATCH_SEARCH_HEDGE_AFTER":                  {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
 	"DISPATCH_SIGNIN_GROUP":                        {"", whyDefault},
 	"DISPATCH_SPEC_ROOTS":                          {"", whyDefault},
 	"DISPATCH_TEXT_TREE_FILL":                      {"", whyDefault},
@@ -1072,278 +795,4 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_SETTLE_DELAY":                       {"", whyTest},
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":             {"", whyTest},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL":                {"", whyTest},
-}
-
-// copyHubSizeExceptions are the copy hub's sizes that do not follow production's rule (infra/gcp
-// hubSizing), by production's input, each with its reason. maxFileStoreGb follows the rule
-// (TestTheCopysHubFileStoreHoldsTheTopologysStreams), so it is no exception.
-var copyHubSizeExceptions = map[string]string{
-	"diskSizeGb": "the copy's claims hold the run's own writes, not production's retention, for which production's claim is ⌈maxFileStoreGb / 0.9⌉. " +
-		"At multiple 1 the topology's measured loads write revision 84.73/s × 11,652 B, workflow_job 27.01/s × 10,615 B and workflow_run 3.10/s × 24,963 B, 1,351,454 B/s rounded up; " +
-		"a run writes them at --background-multiple M over its pre-window phase T and at --rate-multiple R over the window's 30 s warm-up and its --duration W, " +
-		"so cluster.sh sizes each claim ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, " +
-		"never below 20 GiB for NATS's own state, the KV buckets and the Raft logs; up alone makes the 114 GiB default (R = M = 10, T = W = 1 h: 91.0 GiB of writes); " +
-		"tenfold sizes the claims from its own inputs, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
-		"and replay-mix refuses a run its copy's claims cannot hold. " +
-		"With max_file_store above the claim the disk can fill before a stream's limit holds, so the store watch stops the run, naming the pod, its use and its claim, once a claim passes 80%",
-}
-
-// copyHubRunMultiple and copyHubRunSeconds are the run the default hub claim, the claim of up alone,
-// holds: tenfold at --rate-multiple 10 and --background-multiple 10, over a pre-window phase of an
-// hour, the window's 30 s warm-up and a window of an hour.
-const (
-	copyHubRunMultiple = 10
-	copyHubRunSeconds  = 3600 + 30 + 3600
-)
-
-// copyHubStopShare is the store watch's stop line, the share of a claim past which it stops the run
-// (cluster.sh's HUB_STORE_STOP_PCT).
-var copyHubStopShare = big.NewRat(4, 5)
-
-var (
-	hubMaxFileStore = regexp.MustCompile(`(?m)^\s+"max_file_store": ([0-9]+)Gi,$`)
-	hubReplicas     = regexp.MustCompile(`(?m)^kind: StatefulSet\n(?:.*\n)*?  replicas: ([0-9]+)$`)
-)
-
-// clusterShInt is cluster.sh's whole-number setting NAME, as its own line `NAME=N` sets it.
-func clusterShInt(t *testing.T, script []byte, name string) int64 {
-	t.Helper()
-	m := regexp.MustCompile(`(?m)^` + name + `=([0-9]+)$`).FindSubmatch(script)
-	if m == nil {
-		t.Fatalf("cluster.sh sets no %s=N", name)
-	}
-	n, err := strconv.ParseInt(string(m[1]), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// copyHub is the copy hub as manifests/nats.yaml renders it, JetStream's max_file_store in GiB and
-// its pods, and the default claim cluster.sh fills each pod's claim with (HUB_CLAIM_DEFAULT_GI),
-// since the render leaves the claim to cluster.sh (__NATS_CLAIM__).
-func copyHub(t *testing.T) (store, claim, pods int64) {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join("cluster", "manifests", "nats.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range []struct {
-		re   *regexp.Regexp
-		into *int64
-		what string
-	}{{hubMaxFileStore, &store, "a max_file_store in Gi"}, {hubReplicas, &pods, "a StatefulSet's replicas"}} {
-		m := v.re.FindSubmatch(body)
-		if m == nil {
-			t.Fatalf("manifests/nats.yaml renders no %s", v.what)
-		}
-		if *v.into, err = strconv.ParseInt(string(m[1]), 10, 64); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !regexp.MustCompile(`(?m)^\s+storage: __NATS_CLAIM__$`).Match(body) {
-		t.Fatal("manifests/nats.yaml renders no claim of __NATS_CLAIM__, which cluster.sh fills with each run's hub claim")
-	}
-	script, err := os.ReadFile(filepath.Join("cluster", "cluster.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return store, clusterShInt(t, script, "HUB_CLAIM_DEFAULT_GI"), pods
-}
-
-// productionHubStoreRule is production's file store rule (infra/gcp clusteredHubStoreBytes): a
-// stream of byte limit L takes L, the Raft log's headroom on L and the KV buckets' budget. It reads
-// the headroom and the budget from infra/gcp, so a change of either there moves the copy's need.
-func productionHubStoreRule(t *testing.T) (headroom, kv *big.Rat) {
-	t.Helper()
-	path := filepath.Join("..", "infra", "gcp", "clusteredhub.go")
-	src, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	values := map[string]*big.Rat{}
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range gen.Specs {
-			vs := spec.(*ast.ValueSpec)
-			for i, name := range vs.Names {
-				if (name.Name == "clusteredHubRaftHeadroom" || name.Name == "clusteredHubKVBytes") && i < len(vs.Values) {
-					values[name.Name] = ratOf(t, fset, src, vs.Values[i])
-				}
-			}
-		}
-	}
-	headroom, kv = values["clusteredHubRaftHeadroom"], values["clusteredHubKVBytes"]
-	if headroom == nil || kv == nil {
-		t.Fatalf("%s declares no clusteredHubRaftHeadroom or no clusteredHubKVBytes, the two numbers of production's file store rule", path)
-	}
-	return headroom, kv
-}
-
-// ratOf is the big.Rat expr makes, big.NewRat(a, b) or new(big.Rat).SetInt64(n), each argument a
-// constant expression.
-func ratOf(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) *big.Rat {
-	t.Helper()
-	if call, ok := expr.(*ast.CallExpr); ok {
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-			switch {
-			case sel.Sel.Name == "NewRat" && len(call.Args) == 2:
-				return big.NewRat(constantInt(t, fset, src, call.Args[0]), constantInt(t, fset, src, call.Args[1]))
-			case sel.Sel.Name == "SetInt64" && len(call.Args) == 1:
-				return new(big.Rat).SetInt64(constantInt(t, fset, src, call.Args[0]))
-			}
-		}
-	}
-	t.Fatalf("%s is neither big.NewRat nor SetInt64 of constants, which is all this test reads", fset.Position(expr.Pos()))
-	return nil
-}
-
-// constantInt is the integer constant expression expr, as Go evaluates it.
-func constantInt(t *testing.T, fset *token.FileSet, src []byte, expr ast.Expr) int64 {
-	t.Helper()
-	text := string(src[fset.Position(expr.Pos()).Offset:fset.Position(expr.End()).Offset])
-	tv, err := gotypes.Eval(fset, nil, token.NoPos, text)
-	if err != nil || tv.Value == nil || tv.Value.Kind() != constant.Int {
-		t.Fatalf("%s, %q, is no integer constant: %v", fset.Position(expr.Pos()), text, err)
-	}
-	n, exact := constant.Int64Val(tv.Value)
-	if !exact {
-		t.Fatalf("%s, %q, is past an int64", fset.Position(expr.Pos()), text)
-	}
-	return n
-}
-
-// topologyFileLimits is L, the byte limits of the topology's rows on file storage summed: each
-// stream's and each bucket's that has one. A bucket with none sits in the KV buckets' budget; a
-// stream with none is refused, since no file store holds it to a limit.
-func topologyFileLimits(t *testing.T) *big.Rat {
-	t.Helper()
-	total := new(big.Rat)
-	for _, s := range topology.Declared() {
-		c := s.Config()
-		if c.Storage != natsgo.FileStorage {
-			continue
-		}
-		switch {
-		case c.MaxBytes > 0:
-			total.Add(total, new(big.Rat).SetInt64(c.MaxBytes))
-		case s.Stream != nil:
-			t.Errorf("the topology's stream %s has no byte limit, so no file store holds it to production's rule", s.Name())
-		}
-	}
-	return total
-}
-
-var gibibyte = big.NewRat(1<<30, 1)
-
-// ceilGi is bytes in whole GiB, rounded up.
-func ceilGi(bytes *big.Rat) int64 {
-	q := new(big.Rat).Quo(bytes, gibibyte)
-	n := new(big.Int).Quo(q.Num(), q.Denom())
-	if new(big.Rat).SetInt(n).Cmp(q) < 0 {
-		n.Add(n, big.NewInt(1))
-	}
-	return n.Int64()
-}
-
-// TestTheCopysHubFileStoreHoldsTheTopologysStreams: the copy hub's max_file_store is at least what
-// production's rule gives the topology's streams on file storage at their byte limits, the streams
-// the copy's listener and Dispatch make: S = L + the Raft log's headroom on L + the KV buckets'
-// budget. JetStream reserves each stream's limit on every replica against max_file_store, so a
-// store below S refuses a stream's placement for want of storage, which production's does not.
-func TestTheCopysHubFileStoreHoldsTheTopologysStreams(t *testing.T) {
-	headroom, kv := productionHubStoreRule(t)
-	limits := topologyFileLimits(t)
-	need := new(big.Rat).Mul(limits, new(big.Rat).Add(big.NewRat(1, 1), headroom))
-	need.Add(need, kv)
-	needGi := ceilGi(need)
-	store, _, _ := copyHub(t)
-	if store < needGi {
-		t.Errorf("manifests/nats.yaml's max_file_store is %dGi, %dGi short of the %dGi production's rule gives the topology's streams on file storage: "+
-			"%s GiB of byte limits, the Raft log's %s of them and the KV buckets' %s GiB; set config.jetstream.fileStore.maxSize in cluster/nats-values.yaml and render it again (render-nats.sh)",
-			store, needGi-store, needGi, new(big.Rat).Quo(limits, gibibyte).FloatString(2), headroom.FloatString(2), new(big.Rat).Quo(kv, gibibyte).FloatString(2))
-	}
-}
-
-// TestTheCopysHubClaimsHoldARunAtTenTimes: cluster.sh sizes each run's hub claims, a named exception
-// (copyHubSizeExceptions), from the topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND,
-// each load's rate times its size, rounded up) and the window's warm-up (HUB_WARMUP_SECONDS, the
-// -warmup replay-mix gives loadgen run); its default claim, up alone's, holds the run of
-// copyHubRunMultiple over copyHubRunSeconds under the store watch's stop line; and that default is
-// not production's ⌈max_file_store / 0.9⌉, or the exception names nothing.
-func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
-	perSecond := new(big.Rat)
-	for _, s := range topology.Declared() {
-		if s.Limit == nil {
-			continue
-		}
-		for _, l := range s.Limit.Loads {
-			rate, rateOK := new(big.Rat).SetString(l.Rate.Value)
-			size, sizeOK := new(big.Rat).SetString(l.Size.Value)
-			if !rateOK || !sizeOK {
-				t.Fatalf("%s's load %s has a rate %q or a size %q that is no number", s.Name(), l.Kind, l.Rate.Value, l.Size.Value)
-			}
-			perSecond.Add(perSecond, rate.Mul(rate, size))
-		}
-	}
-	script, err := os.ReadFile(filepath.Join("cluster", "cluster.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ceilPerSecond := new(big.Int).Quo(perSecond.Num(), perSecond.Denom())
-	if new(big.Rat).SetInt(ceilPerSecond).Cmp(perSecond) < 0 {
-		ceilPerSecond.Add(ceilPerSecond, big.NewInt(1))
-	}
-	if got := clusterShInt(t, script, "HUB_WRITE_BYTES_PER_SECOND"); got != ceilPerSecond.Int64() {
-		t.Errorf("cluster.sh's HUB_WRITE_BYTES_PER_SECOND is %d, not the topology's measured loads at multiple 1, %s B/s rounded up, %d", got, perSecond.FloatString(2), ceilPerSecond)
-	}
-	if warm := clusterShInt(t, script, "HUB_WARMUP_SECONDS"); !strings.Contains(string(script), fmt.Sprintf(`-duration "$duration" -warmup %ds -grace 20s`, warm)) {
-		t.Errorf("cluster.sh's HUB_WARMUP_SECONDS is %d, and replay-mix's loadgen run takes no -warmup %ds", warm, warm)
-	}
-	writes := new(big.Rat).Mul(perSecond, big.NewRat(copyHubRunMultiple*copyHubRunSeconds, 1))
-	needGi := ceilGi(new(big.Rat).Quo(writes, copyHubStopShare))
-	store, claim, _ := copyHub(t)
-	if claim < needGi {
-		t.Errorf("cluster.sh's default hub claim is %dGi, %dGi short of the %dGi a run writes at %d times (%s B/s at multiple 1 over %d s, %s GiB) under the store watch's %s stop line: raise HUB_CLAIM_DEFAULT_GI",
-			claim, needGi-claim, needGi, copyHubRunMultiple, perSecond.FloatString(0), copyHubRunSeconds, new(big.Rat).Quo(writes, gibibyte).FloatString(2), copyHubStopShare.FloatString(2))
-	}
-	if _, ok := copyHubSizeExceptions["diskSizeGb"]; !ok {
-		t.Error("copyHubSizeExceptions names no diskSizeGb, the hub claim the copy sizes apart from production's rule")
-	}
-	if production := (store*10 + 8) / 9; claim == production {
-		t.Errorf("the default hub claim is production's %dGi, ⌈max_file_store / 0.9⌉, so copyHubSizeExceptions names a size the copy does not set apart", production)
-	}
-}
-
-// TestTheStoreWatchReadsEachHubPodAtTheClaimsStopLine: cluster.sh's store watch reads each pod of
-// the hub manifests/nats.yaml renders, the pods the judge's hub_store lines name, and stops the run
-// past the stop line the claims are sized under.
-func TestTheStoreWatchReadsEachHubPodAtTheClaimsStopLine(t *testing.T) {
-	script, err := os.ReadFile(filepath.Join("cluster", "cluster.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, pods := copyHub(t)
-	want := make([]string, pods)
-	for i := range want {
-		want[i] = fmt.Sprintf("nats-%d", i)
-	}
-	if got := regexp.MustCompile(`(?m)^HUB_PODS=\((.*)\)$`).FindSubmatch(script); got == nil || string(got[1]) != strings.Join(want, " ") {
-		t.Errorf("cluster.sh's HUB_PODS is %q, not the %d pods of manifests/nats.yaml's StatefulSet, %v", got, pods, want)
-	}
-	if !slices.Equal(hubStorePods, want) {
-		t.Errorf("the judge's hub_store lines name %v, not the %d pods of manifests/nats.yaml's StatefulSet, %v", hubStorePods, pods, want)
-	}
-	pct := new(big.Rat).Mul(copyHubStopShare, big.NewRat(100, 1))
-	if got := regexp.MustCompile(`(?m)^HUB_STORE_STOP_PCT=([0-9]+)$`).FindSubmatch(script); got == nil || string(got[1]) != pct.RatString() {
-		t.Errorf("cluster.sh's HUB_STORE_STOP_PCT is %q, not the %s%% stop line the hub claims are sized under", got, pct.RatString())
-	}
 }

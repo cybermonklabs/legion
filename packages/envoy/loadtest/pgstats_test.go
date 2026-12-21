@@ -34,13 +34,14 @@ type fakePGStats struct {
 	// The failures a test asks for.
 	startReadErr, endReadErr, deallocErr, lockErr, sizeErr error
 
-	// What the collector did.
+	// What the collector did, and when it read the window's start edge.
 	windowReads  int
 	deallocReads int
 	lockReads    int
 	sizeReads    int
 	closed       bool
 	waitstartOn  bool
+	startReadAt  time.Time
 }
 
 func (f *fakePGStats) database(context.Context) (string, error)      { return f.name, nil }
@@ -68,6 +69,7 @@ func (f *fakePGStats) windowStatements(context.Context) ([]pgStatementReading, e
 	i := f.windowReads
 	f.windowReads++
 	if i == 0 {
+		f.startReadAt = time.Now()
 		if f.startReadErr != nil {
 			return nil, f.startReadErr
 		}
@@ -243,6 +245,42 @@ func TestPGStatementsWritesTheStepsStatementsAndItsLockWaits(t *testing.T) {
 	}
 	if f.WindowS <= 0 || f.EndedAt.Before(f.StartedAt) {
 		t.Errorf("the file's window is %g s from %s to %s", f.WindowS, f.StartedAt, f.EndedAt)
+	}
+}
+
+// TestPGStatementsReadsItsStartEdgeAtTheWindowsStart: with -meta, the start edge is read once the
+// run's meta.json names the window's start and that time has come, so the warm-up's statements are
+// out: here the run writes meta.json after the watcher starts, naming a start after that. A step
+// that ends before its run names a start is refused, so no file reads as the window's statements.
+func TestPGStatementsReadsItsStartEdgeAtTheWindowsStart(t *testing.T) {
+	db := newFakePGStats()
+	meta := filepath.Join(t.TempDir(), "meta.json")
+	windowStart := time.Now().Add(300 * time.Millisecond).UTC()
+	b, err := json.Marshal(metaFile{WindowStart: windowStart, WindowEnd: windowStart.Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		written <- os.WriteFile(meta, b, 0o600)
+	}()
+	_, f, _, err := runPGStatementsAgainst(t, db, "-meta", meta)
+	if err != nil {
+		t.Fatalf("pg-statements: %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if db.startReadAt.Before(windowStart) || f.StartedAt.Before(windowStart) {
+		t.Errorf("the start edge was read at %s and the file starts at %s, before the window's start at %s", db.startReadAt.UTC(), f.StartedAt, windowStart)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	never := func() (time.Time, bool) { return time.Time{}, false }
+	if _, err := collectPGStatements(ctx, newFakePGStats(), pgStatementsOptions{top: 10, interval: 10 * time.Millisecond, windowStart: never}); err == nil || !strings.Contains(err.Error(), "window's start") {
+		t.Errorf("a step that ended before its run named the window's start answered %v, want a refusal naming the start", err)
 	}
 }
 

@@ -22,8 +22,8 @@ import (
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// replaySeedActorID is the session the seed's own synthetic writes act as: the project, the
-// placeholders, documents, files and history edits, whose authors the bundle does not carry.
+// replaySeedActorID is the session the seed's own synthetic writes act as: the placeholders,
+// documents, files and history edits, whose authors the bundle does not carry.
 const replaySeedActorID = "ses-replay-seed"
 
 // placeholderTitle is a placeholder issue's title: an issue that keeps the numbering and nothing else.

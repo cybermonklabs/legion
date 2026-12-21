@@ -78,8 +78,9 @@ func TestTheMeasuresOfAnEntryTheReplaySentShortAreUnmeasured(t *testing.T) {
 // TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured: a run whose summary.json names its parts and
 // whose step holds none of their files gives each part's lines unmeasured, naming the file: the
 // probe's, the merges driver's, the effects', the pod restarts', the GitHub fake's and the lock
-// waits'. A run that names none of them, with no such file, has no line of theirs, and so no
-// pods.restarts read as 0.
+// waits', and the one line each of the layout, the rollout, the background counts, the pre-window
+// phase, the webhook sender and the stand-ins has for its file. A run that names none of them, with
+// no such file, has no line of theirs, and so no pods.restarts read as 0.
 func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 	dir := judgeInputFixture(t)
 	for _, f := range []string{probeFile, pgStatementsFileName, podsWindowStartFile, podsWindowEndFile} {
@@ -88,7 +89,8 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 		}
 	}
 	writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}},
-		Parts: []string{partProbe, partMerges, partEffects, partPodRestarts, partGitHubFake, partPGStatements}})
+		Parts: []string{partProbe, partMerges, partEffects, partPodRestarts, partGitHubFake, partPGStatements,
+			partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns}})
 	readAssembledInput(t, dir)
 	in, _, err := readJudgeInput(dir)
 	if err != nil {
@@ -102,6 +104,12 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 		measurePodsRestarts:   podsWindowStartFile,
 		measureFakeUnhandled:  githubFakeFile,
 		measureDBLockWaits:    pgStatementsFileName,
+		"part.layout":         layoutFileName,
+		"part.rollout":        rolloutFileName,
+		"part.background":     backgroundEndFile,
+		"part.phase":          prewindowFile,
+		"part.webhooks":       webhooksFile,
+		"part.stand_ins":      standInsFileName,
 	} {
 		m := measureByID(t, ms, id)
 		if m.State != measureUnmeasured || !strings.Contains(m.Reason, file) {
@@ -134,7 +142,8 @@ func TestAPartTheRunRanWhoseFileIsMissingIsUnmeasured(t *testing.T) {
 // TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings: a container whose restart
 // count rose between the window's start and end restarted in the window, with its last run's
 // reason; one that held its count did not; a pod that started in the window counts its whole count;
-// a pod of the start gone by the end is named, not counted.
+// a pod of the start gone by the end is named, not counted, and leaves the line unmeasured where no
+// container restarted, since its restarts after the start are not read.
 func TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings(t *testing.T) {
 	var start, end kubePodList
 	if err := json.Unmarshal([]byte(`{"items":[
@@ -156,6 +165,43 @@ func TestTheRestartsOfTheWindowAreEachContainersRiseBetweenTheTwoListings(t *tes
 	}
 	if m := r.measure(); m.State != measureFail || !strings.Contains(m.Reason, "OOMKilled") || !strings.Contains(m.Reason, "old") {
 		t.Errorf("pods.restarts %+v, want a fail naming the OOM kill and the gone pod", m)
+	}
+	kept := kubePodList{Items: start.Items[:2]}
+	gone := podRestartsOf(start, kept)
+	if m := gone.measure(); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "old") {
+		t.Errorf("pods.restarts of no restart beside the gone pod old is %+v, want unmeasured naming it", m)
+	}
+	if m := podRestartsOf(start, start).measure(); m.State != measurePass || m.Value == nil || *m.Value != 0 {
+		t.Errorf("pods.restarts of two equal listings is %+v, want a pass at 0", m)
+	}
+}
+
+// TestOnePodListingAloneLeavesTheRestartsUnmeasured: a step that holds the pods at one end of the
+// window and not the other is judged, its pods.restarts one line, unmeasured, naming the listing it
+// lacks, whether or not the run named its pod_restarts part.
+func TestOnePodListingAloneLeavesTheRestartsUnmeasured(t *testing.T) {
+	for _, missing := range []string{podsWindowStartFile, podsWindowEndFile} {
+		for _, parts := range [][]string{nil, {partPodRestarts}} {
+			dir := judgeInputFixture(t)
+			if err := os.Remove(filepath.Join(dir, missing)); err != nil {
+				t.Fatal(err)
+			}
+			writeJudgeStepJSON(t, dir, "summary.json", summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: parts})
+			readAssembledInput(t, dir)
+			in, _, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lines []measure
+			for _, m := range runJudgeMeasures(in) {
+				if m.ID == measurePodsRestarts {
+					lines = append(lines, m)
+				}
+			}
+			if len(lines) != 1 || lines[0].State != measureUnmeasured || !lines[0].Gated || !strings.Contains(lines[0].Reason, missing) {
+				t.Errorf("a step without %s (parts %v) has the pods.restarts lines %+v, want one gated line unmeasured naming it", missing, parts, lines)
+			}
+		}
 	}
 }
 
@@ -381,6 +427,67 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 		m := measureByID(t, ms, "nats.store."+pod+".peak")
 		if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, hubStoreFile) {
 			t.Errorf("with no %s, %s's line is %+v, want reported unmeasured naming the file", hubStoreFile, pod, m)
+		}
+	}
+}
+
+func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
+	for _, c := range []struct {
+		part, file, id, raw string
+	}{
+		{partPodRestarts, podsWindowEndFile, measurePodsRestarts, `{"items":`},
+		{partPGStatements, pgStatementsFileName, measureDBLockWaits, `{"statements":[]}`},
+		{partProbe, probeFile, "probe.events.leaks", `[]`},
+		{partEffects, effectsInputFile, measureEffectsLost, `{"broken":`},
+		{partMerges, mergesFile, measureHubMergesUnacked, `{"broken":`},
+		{partGitHubFake, githubFakeFile, measureFakeUnhandled, `{"broken":`},
+		{partLayout, layoutFileName, "part.layout", `{"broken":`},
+		{partRollout, rolloutFileName, "part.rollout", `{}`},
+		{partBackground, backgroundStartFile, "part.background", `{"phase":"start","multiple":1,"loops":[]}`},
+		{partWebhooks, webhooksFile, "part.webhooks", `{}`},
+		{partRollout, rolloutFileName, "part.rollout", `{"broken":`},
+		{partBackground, backgroundStartFile, "part.background", `{"broken":`},
+		{partPhase, prewindowFile, "part.phase", `{"broken":`},
+		{partWebhooks, webhooksFile, "part.webhooks", `{"broken":`},
+		{partStandIns, standInsFileName, "part.stand_ins", `{"broken":`},
+	} {
+		t.Run(c.part, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			if err := os.WriteFile(filepath.Join(dir, c.file), []byte(c.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeJudgeStepJSON(t, dir, summaryFileName, summary{Parts: []string{c.part}})
+			readAssembledInput(t, dir)
+			in, _, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := measureByID(t, runJudgeMeasures(in), c.id)
+			if m.State != measureUnmeasured || !strings.Contains(m.Reason, c.file) {
+				t.Errorf("%s from %s is %+v, want unmeasured naming the unread file", c.id, c.file, m)
+			}
+		})
+	}
+}
+
+func TestAnUnreadStandInDoesNotHideOtherStandIns(t *testing.T) {
+	for _, broken := range []string{
+		`"not a stand-in"`,
+		`{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":5,"refused":0}}`,
+		`{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":"five","refused":0,"abandoned":0,"failed_publishes":0}}`,
+	} {
+		dir := judgeInputFixture(t)
+		raw := `{"unread":` + broken + `,"other":{"answer_time":"fallback","latency":"1s","why":"no sample","served":{"alive":true,"answered":5,"refused":0,"abandoned":0,"failed_publishes":0}}}`
+		if err := os.WriteFile(filepath.Join(dir, standInsFileName), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		j := readAssembledInput(t, dir)
+		ms := standInMeasures(judgeInput{StandIns: j.StandIns})
+		if m := measureByID(t, ms, "standin.unread.served"); m.State != measureUnmeasured {
+			t.Errorf("the unread stand-in is %+v, want unmeasured", m)
+		}
+		if m := measureByID(t, ms, "standin.other.served"); m.State != measurePass {
+			t.Errorf("the other stand-in is %+v, want pass", m)
 		}
 	}
 }

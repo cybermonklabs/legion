@@ -486,7 +486,7 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 			break
 		}
 	}
-	if done, err := database.SearchItemsFillDone(ctx); err != nil {
+	if done, err := store.SearchItemsFillDone(ctx, database.Pool); err != nil {
 		t.Fatalf("read the source fill's done: %v", err)
 	} else if !done {
 		t.Fatal("the source's search-items fill is not recorded done")

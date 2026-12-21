@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -181,17 +182,21 @@ func foreignItems(body []byte, nonce string) int {
 // rankInversions is the number of PROBEA search results a PROBEB result ranks above in body's
 // ordered results (model.SearchResponse): each PROBEA result the ranking places below a PROBEB
 // result is one reversed rank, the sign that PROBEB's documents moved a PROBEA result down. The
-// results are read in rank order without decoding each into the server's type.
-func rankInversions(body []byte, nonce string) int {
+// results are read in rank order without decoding each into the server's type. An answer that holds
+// no results array is an error: it ranks nothing to count.
+func rankInversions(body []byte, nonce string) (int, error) {
 	var resp struct {
-		Results []json.RawMessage `json:"results"`
+		Results *[]json.RawMessage `json:"results"`
 	}
 	if json.Unmarshal(body, &resp) != nil {
-		return 0
+		return 0, errors.New("answered no JSON object")
+	}
+	if resp.Results == nil {
+		return 0, errors.New("answered no results array")
 	}
 	seenB := false
 	inversions := 0
-	for _, raw := range resp.Results {
+	for _, raw := range *resp.Results {
 		isB := foreignItems(raw, nonce) > 0
 		isA := !isB && bytes.Contains(raw, []byte(probeProjectA+"-"))
 		switch {
@@ -201,7 +206,7 @@ func rankInversions(body []byte, nonce string) int {
 			inversions++
 		}
 	}
-	return inversions
+	return inversions, nil
 }
 
 // probeFamilyResult is what the probe saw for one family over its reads: the reads it made, the
@@ -243,9 +248,9 @@ func (r *probeResults) get(f routeFamily) *probeFamilyResult {
 
 // measures is the probe's report: one gated probe.<family>.leaks measure per family, limit 0
 // (count), the family's leaks its value, with a reason carrying the reads, items, counts, ranks
-// and events seen (no answer body). A family whose control read failed is unmeasured, with its
-// value nil and the control named. The judge appends these to its measures and fails a run with
-// any gated leak (reportExit).
+// and events seen (no answer body). A family whose control read failed, or that the probe read
+// nothing of, is unmeasured, with its value nil and why named. The judge appends these to its
+// measures and fails a run with any gated leak (reportExit).
 func (r *probeResults) measures() []measure {
 	limit := 0.0
 	var out []measure
@@ -259,9 +264,13 @@ func (r *probeResults) measures() []measure {
 			Gated:      true,
 		}
 		detail := fmt.Sprintf("reads=%d items=%d counts=%d ranks=%d events=%d", res.Reads, res.Items, res.Counts, res.Ranks, res.Events)
-		if res.Unmeasured != "" {
+		why := res.Unmeasured
+		if why == "" && res.Reads == 0 {
+			why = "the probe read nothing of the family"
+		}
+		if why != "" {
 			m.State = measureUnmeasured
-			m.Reason = res.Unmeasured + "; " + detail
+			m.Reason = why + "; " + detail
 		} else {
 			v := float64(res.Leaks)
 			m.Value = &v
@@ -277,9 +286,8 @@ func (r *probeResults) measures() []measure {
 	return out
 }
 
-// fieldValue reads a dotted field (for example work_under_no_priority.count) from a decoded JSON
-// object as an integer, and whether it was a number. linked_from is the length of the answer's
-// linked_from array (the count of references).
+// linked_from is an array length; every other count must be a nonnegative integer rather than a
+// fractional or overflowing JSON number.
 func fieldValue(doc map[string]any, field string) (int64, bool) {
 	if field == "linked_from" {
 		arr, ok := doc["linked_from"].([]any)
@@ -298,7 +306,7 @@ func fieldValue(doc map[string]any, field string) (int64, bool) {
 		cur = obj[part]
 		if i == len(parts)-1 {
 			f, ok := cur.(float64)
-			if !ok {
+			if !ok || f < 0 || f >= 1<<63 || f != float64(int64(f)) {
 				return 0, false
 			}
 			return int64(f), true

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -105,7 +106,14 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		publicKeep  = "PublicKeep7159Bravo"
 		// privateRepo is PRIVDB's repository: a private project's repository name is its text.
 		privateRepo = "privrepo-" + markerLower + "/" + markerLower + "-app"
+		// proseDigits is a whole number a person wrote, which a private node's attribute holds.
+		proseDigits = "715971597159715971"
+		proseUUID   = "e4a19d62-7c83-4d0b-9f15-6a2b30c7d891"
 	)
+	// proseHex is a token of 40 hex digits a person wrote, which a private JSON prose field and a
+	// private node's prose attribute hold as their whole value.
+	proseSum := sha1.Sum([]byte("prose " + marker))
+	proseHex := hex.EncodeToString(proseSum[:])
 
 	// Create three projects:
 	//  - PUB: public (holds both normal public text that must survive, and one author-visibility row)
@@ -321,6 +329,16 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		{`insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, refuse_score, nudge_score, issue_key) values ('PRIVDB', 'user', 'alice', 'passed', false, $1, 'sha', 0, 0, $2)`, []any{planted, privDBIssue.Key}},
 		{`insert into related_checks (project_key, source_kind, source_artifact_id, source_block_id, actor_kind, actor_id, outcome, search, total_ms) values ('PRIVDB', 'decision_block', $1::uuid, 'b-priv-1', 'user', 'alice', 'none', 'keywords_only', 1)`, []any{privArtID}},
 		{`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, []any{privDBIssue.Key, privFlgIssue.Key}},
+		// Values of a form a reader parses, standing where prose stands: a suggestion's text, and
+		// an author-only interaction's words, its declared prose attribute, in its row and its
+		// value tuple.
+		{`update comments set suggestion = suggestion || jsonb_build_object('replace_with', $2::text) where id = $1::uuid`, []any{commentResp.ID, proseHex}},
+		{`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ('interaction', '3d1f6c2a-7b4e-4f0a-9c8d-2e5b6a7f8091', 'interaction', 'author', 'live',
+				jsonb_build_object('words', $1::text, 'ends_at', '2026-12-01T10:20:30.123456789Z', 'source', 'going_requests'),
+				now(), '{"kind":"user","id":"alice"}', 0, 'PRIVDB')`, []any{proseHex}},
+		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('interaction', '3d1f6c2a-7b4e-4f0a-9c8d-2e5b6a7f8091', 'words', 'value', $1, now(), '{"kind":"user","id":"alice"}', 0, true)`, []any{proseHex}},
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 			t.Fatalf("plant private marker (%s): %v", stmt.sql, err)
@@ -344,6 +362,21 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 	if err := retro.Commit(ctx); err != nil {
 		t.Fatal(err)
+	}
+	// Unknown attributes are prose even when their whole values look like a number or a UUID.
+	for _, stmt := range []string{
+		`update workflow_nodes set attributes = attributes || jsonb_build_object('planted_digits', $2::text, 'planted_uuid', $3::text) where id = $1`,
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select n.kind, n.id, v.kind, 'value', v.value, now(), n.made_by, 0, true from workflow_nodes n
+			cross join (values ('planted_digits', $2::text), ('planted_uuid', $3::text)) v(kind, value) where n.id = $1`,
+	} {
+		want := int64(1)
+		if strings.HasPrefix(stmt, "insert") {
+			want = 2
+		}
+		if tag, err := database.Pool.Exec(ctx, stmt, "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f", proseDigits, proseUUID); err != nil || tag.RowsAffected() != want {
+			t.Fatalf("plant shaped prose in the retro's node (%s): %v, %d rows", stmt, err, tag.RowsAffected())
+		}
 	}
 
 	// Every table a project owns, read from the schema rather than listed here: each of its
@@ -506,33 +539,32 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 
 	// 6. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
-	// every hex-decoded bytea literal, for the marker and for each private project's key.
+	// every hex-decoded bytea literal, for the marker, for each private project's key and for the
+	// values of a form a reader parses that private prose held.
 	dumpText := dumpDataAsCopy(t, ctx, database)
-	keyRE := regexp.MustCompile(copyPlantedKeyRE(privateKeys))
-	var keyHits []string
-	curCopy := ""
-	for _, line := range strings.Split(dumpText, "\n") {
-		if strings.HasPrefix(line, "COPY ") {
-			curCopy = line
-		}
-		if keyRE.MatchString(line) {
-			keyHits = append(keyHits, curCopy+" => "+line)
-		}
-	}
-	if len(keyHits) > 0 {
-		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(keyHits), strings.Join(keyHits, "\n"))
-	}
-	if strings.Contains(strings.ToLower(dumpText), markerLower) {
-		var curCopy string
+	linesHolding := func(holds func(line string) bool) []string {
 		var hits []string
+		curCopy := ""
 		for _, line := range strings.Split(dumpText, "\n") {
 			if strings.HasPrefix(line, "COPY ") {
 				curCopy = line
 			}
-			if strings.Contains(strings.ToLower(line), markerLower) {
+			if holds(line) {
 				hits = append(hits, curCopy+" => "+line)
 			}
 		}
+		return hits
+	}
+	keyRE := regexp.MustCompile(copyPlantedKeyRE(privateKeys))
+	if hits := linesHolding(keyRE.MatchString); len(hits) > 0 {
+		t.Errorf("the data-only dump still names a private project by its key (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
+	}
+	for _, token := range []string{proseHex, proseDigits, proseUUID} {
+		if hits := linesHolding(func(line string) bool { return strings.Contains(line, token) }); len(hits) > 0 {
+			t.Errorf("the data-only dump still holds %s, which private prose held as its whole value (%d lines):\n%s", token, len(hits), strings.Join(hits, "\n"))
+		}
+	}
+	if hits := linesHolding(func(line string) bool { return strings.Contains(strings.ToLower(line), markerLower) }); len(hits) > 0 {
 		t.Fatalf("the data-only dump still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
 	}
 	for _, m := range pgDumpHexByteaRE.FindAllStringSubmatch(dumpText, -1) {

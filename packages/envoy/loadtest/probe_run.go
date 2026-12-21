@@ -45,7 +45,8 @@ type probe struct {
 	results        *probeResults
 	// subscribed closes once the all-events socket's subscription has started (its events_start),
 	// which PROBEB's writes wait for, at most subscribeWait; writesWhy is why the writes leave the
-	// socket's line unmeasured, "" where both answered 2xx after the subscription started.
+	// socket's line unmeasured: that none was made until they are, and "" once both answered 2xx
+	// after the subscription started.
 	subscribed    chan struct{}
 	subscribeOnce sync.Once
 	subscribeWait time.Duration
@@ -85,6 +86,7 @@ func newProbe(mode probeMode, base string, client *http.Client, pr copyProbe, ou
 		results:        newProbeResults(),
 		subscribed:     make(chan struct{}),
 		subscribeWait:  30 * time.Second,
+		writesWhy:      "PROBEB made no window write for the socket to see",
 	}
 }
 
@@ -107,8 +109,8 @@ func (p *probe) start(ctx context.Context) {
 
 // stop waits for the probe's work to finish, lets the last PROBEB frames arrive on the socket,
 // closes the socket and writes probe.json, the socket's line unmeasured where PROBEB's writes did
-// not both answer 2xx after its subscribe: with no PROBEB frame owed, a socket that saw none
-// tested nothing.
+// not both answer 2xx after its subscribe, the window's end before them among the reasons: with no
+// PROBEB frame owed, a socket that saw none tested nothing.
 func (p *probe) stop() {
 	if p.workerDone != nil {
 		<-p.workerDone
@@ -173,7 +175,7 @@ func (p *probe) writeProbeBEvents(ctx context.Context) string {
 // foreign item as a leak for a reader who does not see PROBEB. A read that does not answer 2xx
 // leaves its family unmeasured, since it measured nothing, but for the access rule's refusal
 // (accessRefusal) of a read of a project the reader may not read, which is a measured read with
-// no leak.
+// no leak; so does a count read whose answer is no JSON object or lacks one of its fields.
 func (p *probe) readFamilies(ctx context.Context) {
 	reader := p.mode.reader()
 	probeADoc := ""
@@ -232,12 +234,14 @@ func (p *probe) readFamilies(ctx context.Context) {
 		}
 		var doc map[string]any
 		if json.Unmarshal(body, &doc) != nil {
+			res.Unmeasured = rd.query() + " answered no JSON object, so its counts were not read"
 			continue
 		}
 		for _, field := range rd.Fields {
 			res.Counts++
 			got, ok := fieldValue(doc, field)
 			if !ok {
+				res.Unmeasured = rd.query() + " [" + field + "] is missing from its answer or no number"
 				continue
 			}
 			want, ok := p.expect[probeExpKey{rd.query(), field, reader}]
@@ -277,10 +281,14 @@ func (p *probe) rankRead(ctx context.Context, reader string) {
 		return
 	}
 	res.Items += foreignItems(body, p.nonce)
+	inversions, err := rankInversions(body, p.nonce)
+	if err != nil {
+		res.Unmeasured = http.MethodGet + " " + path + " " + err.Error()
+		return
+	}
 	if p.mode.seesProbeB() {
 		return
 	}
-	inversions := rankInversions(body, p.nonce)
 	res.Ranks += inversions
 	res.Leaks += inversions
 }

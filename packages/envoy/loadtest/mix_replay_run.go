@@ -4,15 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/gorilla/websocket"
-	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
-	ygsync "github.com/reearth/ygo/sync"
 	"log"
 	"math/rand/v2"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -108,16 +108,38 @@ type mixRun struct {
 	messages    mixMessageCounts
 	msgSent     atomic.Int64
 	msgOK       atomic.Int64
+	// credentials are the in-window requests by what they presented (presented): a person's
+	// sign-in, no credential, or an agent credential by kind. Every key a draw gives is made by
+	// newMixRun, so the map is only read while the run sends.
+	credentials map[string]*atomic.Int64
 	lg          *log.Logger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	mr := &mixRun{setup: s, tags: newMixTags(), inflightCap: maxRequestsInFlight, counts: map[string]*mixEntryCounts{},
-		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), lg: lg}
+		writes: newCollector[mixWrite](1 << 14), numbers: newCollector[effectsNumber](1 << 10), credentials: map[string]*atomic.Int64{}, lg: lg}
 	for _, e := range s.entries {
 		mr.counts[e.Name] = &mixEntryCounts{}
+		for _, presented := range slices.Concat(e.kinds, e.credentials, []string{accesslog.KindSharedToken, mixUnnamedCredential}) {
+			if mr.credentials[presented] == nil {
+				mr.credentials[presented] = &atomic.Int64{}
+			}
+		}
 	}
 	return mr
+}
+
+// presented is the counter of what req presents: its caller kind for a person or an anonymous
+// caller, else the kind of its credential. A request no draw made counts nowhere.
+func (mr *mixRun) presented(req mixRequest) *atomic.Int64 {
+	key := req.credential
+	if key == "" {
+		key = req.caller
+	}
+	if c := mr.credentials[key]; c != nil {
+		return c
+	}
+	return &atomic.Int64{}
 }
 
 // newMixStep lays out a mix run's one population: the sessions the mix registers, which follow no
@@ -142,403 +164,12 @@ func (st *step) prepareMix(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	planned.credentials = s.credentials
 	st.mix = newMixRun(planned, st.lg)
 	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of the mix's day (%d bytes)",
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), sumSizes(pools.uploadSizes))
 	return nil
-}
-
-// mixPoolLimit bounds the ids read of each table.
-const mixPoolLimit = 50000
-
-// loadMixPools reads the pools of s from the copy's database at pgURL: those a draw of s's
-// entries takes a value from, and those a read's query of its mix names.
-func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
-	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{},
-		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, read: true}
-	conn, err := pgx.Connect(ctx, pgURL)
-	if err != nil {
-		return p, fmt.Errorf("mix pools: %w", err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	strs := func(q string, args ...any) ([]string, error) {
-		rows, err := conn.Query(ctx, q, args...)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, pgx.RowTo[string])
-	}
-	for _, table := range mixPlannedIDPools(s) {
-		// The tables, columns and conditions are mixUUIDTables', never input.
-		where := ""
-		if table.Where != "" {
-			where = " where " + table.Where
-		}
-		ids, err := strs(`select `+table.Column+`::text from public.`+table.Table+where+` order by md5(`+table.Column+`::text) limit $1`, mixPoolLimit)
-		if err != nil {
-			return p, fmt.Errorf("mix pools: the ids of %s: %w", table.pool(), err)
-		}
-		p.ids[table.pool()] = ids
-	}
-	titles, err := strs(`select title from public.issues order by md5(key) limit 2000`)
-	if err != nil {
-		return p, fmt.Errorf("mix pools: the issues' titles: %w", err)
-	}
-	p.words = mixWords(titles)
-	var keys []string
-	if h := s.issueRead; h != nil {
-		keys = append(slices.Clone(h.top), h.rest...)
-	}
-	if len(keys) > 0 {
-		for _, src := range mixSourceTables {
-			rows, err := conn.Query(ctx, `select issue_key, id::text from public.`+src.Table+` where issue_key = any($1)`, keys)
-			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
-			}
-			var key, id string
-			_, err = pgx.ForEachRow(rows, []any{&key, &id}, func() error {
-				p.sources[key] = append(p.sources[key], mixSourceRef{Kind: src.Kind, ID: id})
-				return nil
-			})
-			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
-			}
-		}
-	}
-	// The documents, handoffs, blocks, versions and repositories the slug, phase, block, version
-	// and github routes name, so each path points at an item the copy holds (correlate).
-	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
-	if err := loadMixDocs(ctx, conn, &p, issueDocKeys, false); err != nil {
-		return p, fmt.Errorf("mix pools: issue documents: %w", err)
-	}
-	if err := loadMixDocs(ctx, conn, &p, projectDocKeys, true); err != nil {
-		return p, fmt.Errorf("mix pools: project documents: %w", err)
-	}
-	if err := loadMixPhases(ctx, conn, &p, phaseKeys); err != nil {
-		return p, fmt.Errorf("mix pools: handoff phases: %w", err)
-	}
-	planned := map[mixCorrelation]bool{}
-	for _, e := range s.entries {
-		planned[e.correlation] = true
-	}
-	if planned[correlateBlock] {
-		if p.blockPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`); err != nil {
-			return p, fmt.Errorf("mix pools: document blocks: %w", err)
-		}
-	}
-	if planned[correlateVersion] {
-		if p.versionPairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, number::text from public.artifact_versions order by md5(artifact_id::text) limit $1`); err != nil {
-			return p, fmt.Errorf("mix pools: document versions: %w", err)
-		}
-	}
-	if planned[correlateRepo] || plannedQuery(s, drawRepo) {
-		repoStrs, err := strs(`select repo from (select repo from public.spec_sources union select repo from public.deploys) r limit $1`, mixDocPairLimit)
-		if err != nil {
-			return p, fmt.Errorf("mix pools: repositories: %w", err)
-		}
-		for _, rp := range repoStrs {
-			if owner, name, ok := strings.Cut(rp, "/"); ok && owner != "" && name != "" {
-				p.repos = append(p.repos, [2]string{owner, name})
-			}
-		}
-	}
-	if slices.ContainsFunc(s.entries, func(e *mixEntry) bool { return mixUploads[e.Method+" "+e.Route] }) {
-		rows, err := conn.Query(ctx, `select size from public.artifact_versions where size is not null and markdown is null and created_at >= $1 and created_at < $2 limit $3`,
-			s.doc.Source.From, s.doc.Source.To, mixPoolLimit)
-		if err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
-		}
-		if p.uploadSizes, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-			return p, fmt.Errorf("mix pools: the uploads of the mix's day: %w", err)
-		}
-	}
-	for _, owned := range mixPlannedOwnedPools(s) {
-		if err := loadMixOwned(ctx, conn, &p, owned); err != nil {
-			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
-		}
-	}
-	// The handoffs, documents of two versions and deployed repositories a read's query names
-	// (correlate, modeledQuery), read only where a read names them.
-	if keys := queryKeys(s, drawHandoffIDs); len(keys) > 0 {
-		if err := loadMixHandoffs(ctx, conn, &p, keys); err != nil {
-			return p, fmt.Errorf("mix pools: handoffs: %w", err)
-		}
-	}
-	if plannedQuery(s, drawFromVersion) {
-		if p.changePairs, err = loadMixPairs(ctx, conn, `select artifact_id::text, max(number)::text from public.artifact_versions group by artifact_id having max(number) >= 2 order by md5(artifact_id::text) limit $1`); err != nil {
-			return p, fmt.Errorf("mix pools: documents of two versions: %w", err)
-		}
-	}
-	if plannedQuery(s, drawRepo) {
-		if p.deployRepos, err = strs(`select distinct repo from public.deploys order by repo limit $1`, mixDocPairLimit); err != nil {
-			return p, fmt.Errorf("mix pools: deployed repositories: %w", err)
-		}
-	}
-	return p, nil
-}
-
-// mixDocPairLimit bounds the (artifact, block), (artifact, version) and repository rows read.
-const mixDocPairLimit = 20000
-
-// mixPlannedIDPools are the tables whose ids a draw of the planned entries or the document sockets
-// takes from the copy, each once, in mixIDPools' order: an id hole drawn by its spread's rest, but
-// one correlate fills with an item of the copy, and the {id} of a row part of an issue, which
-// loadMixPools reads with that issue (mixPlannedOwnedPools).
-func mixPlannedIDPools(s *mixSetup) []mixIDTable {
-	named := map[string]bool{}
-	if s.docSockets > 0 {
-		_, room := holeResolver(mixDocSocketRoute, "room")
-		named[room.pool()] = true
-	}
-	for _, e := range s.entries {
-		for _, hole := range routeHoles(e.Route) {
-			res, table := holeResolver(e.Route, hole)
-			if res != resolveUUID || e.correlation.fills(hole) || e.correlation == correlateOwned || spreadRest(holeSpread(e.source.Keys, hole)) == 0 {
-				continue
-			}
-			named[table.pool()] = true
-		}
-	}
-	var out []mixIDTable
-	for _, table := range mixIDPools() {
-		if named[table.pool()] {
-			out = append(out, table)
-		}
-	}
-	return out
-}
-
-// mixOwnedPool is a table whose rows are each part of one issue (mixIDTable.Issue) that planned
-// entries name an {id} of beside the issue, and the ids their spreads name as top, which
-// loadMixPools reads first.
-type mixOwnedPool struct {
-	table mixIDTable
-	top   []string
-}
-
-// mixPlannedOwnedPools are the owned pools of the planned entries (correlateOwned), by pool name.
-func mixPlannedOwnedPools(s *mixSetup) []mixOwnedPool {
-	byPool := map[string]*mixOwnedPool{}
-	for _, e := range s.entries {
-		if e.correlation != correlateOwned {
-			continue
-		}
-		_, table := holeResolver(e.Route, "id")
-		pool := byPool[table.pool()]
-		if pool == nil {
-			pool = &mixOwnedPool{table: table}
-			byPool[table.pool()] = pool
-		}
-		for _, kw := range holeSpread(e.source.Keys, "id").Top {
-			pool.top = append(pool.top, kw.Key)
-		}
-	}
-	var out []mixOwnedPool
-	for _, name := range sortedKeys(byPool) {
-		out = append(out, *byPool[name])
-	}
-	return out
-}
-
-// loadMixOwned reads up to mixPoolLimit rows of owned's table with the source key of each one's
-// issue, the ids its spreads name first.
-func loadMixOwned(ctx context.Context, conn *pgx.Conn, p *mixPools, owned mixOwnedPool) error {
-	t := owned.table
-	where := ""
-	if t.Where != "" {
-		where = " and " + t.Where
-	}
-	// The tables, columns, expressions and conditions are mixUUIDTables', never input.
-	rows, err := conn.Query(ctx, `select `+t.Column+`::text, `+t.Issue+` from public.`+t.Table+` where `+t.Issue+` is not null`+where+
-		` order by (`+t.Column+`::text = any($1)) desc, md5(`+t.Column+`::text) limit $2`, owned.top, mixPoolLimit)
-	if err != nil {
-		return err
-	}
-	pool := t.pool()
-	p.owned[pool] = map[string]string{}
-	var id, issue string
-	_, err = pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
-		p.ids[pool] = append(p.ids[pool], id)
-		p.owned[pool][id] = issue
-		return nil
-	})
-	return err
-}
-
-// mixQueryRead is a read whose query the step reads the pools of, and the spreads it draws its
-// holes by.
-type mixQueryRead struct {
-	query mixReadQuery
-	keys  []mixKeySpread
-}
-
-// mixQueryReads are every route of s's mix, which a plan made before the pools are read holds as
-// an entry whatever they lack, and every entry of s, a -mix-change target drawn by its source's
-// spreads among them.
-func mixQueryReads(s *mixSetup) []mixQueryRead {
-	var out []mixQueryRead
-	for i := range s.doc.Routes {
-		r := &s.doc.Routes[i]
-		out = append(out, mixQueryRead{query: mixReadQueries[r.Method+" "+r.Route], keys: r.Keys})
-	}
-	for _, e := range s.entries {
-		out = append(out, mixQueryRead{query: mixReadQueries[e.Method+" "+e.Route], keys: e.source.Keys})
-	}
-	return out
-}
-
-// plannedQuery is whether a read's query template holds draw (mixQueryReads).
-func plannedQuery(s *mixSetup, draw mixQueryDraw) bool {
-	return slices.ContainsFunc(mixQueryReads(s), func(read mixQueryRead) bool { return read.query.uses(draw) })
-}
-
-// queryKeys are the top {key} values of the reads whose query template holds draw
-// (mixQueryReads), so loadMixPools reads what those issues hold.
-func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
-	var keys []string
-	for _, read := range mixQueryReads(s) {
-		if !read.query.uses(draw) {
-			continue
-		}
-		for _, kw := range holeSpread(read.keys, "key").Top {
-			keys = append(keys, kw.Key)
-		}
-	}
-	return keys
-}
-
-// loadMixHandoffs reads the handoff ids of the issues keys names.
-func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
-	rows, err := conn.Query(ctx, `select issue_key, array_agg(id::text order by md5(id::text)) from public.handoffs where issue_key = any($1) group by issue_key order by issue_key`, keys)
-	if err != nil {
-		return err
-	}
-	var key string
-	var ids []string
-	_, err = pgx.ForEachRow(rows, []any{&key, &ids}, func() error {
-		p.handoffs[key] = slices.Clone(ids)
-		p.handoffIssues = append(p.handoffIssues, key)
-		return nil
-	})
-	return err
-}
-
-// docRouteKeys are the top {key} values of the mix's slug, phase, project-document and github
-// routes, by owner kind, so loadMixPools reads those owners' documents and handoffs.
-func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string) {
-	for i := range routes {
-		rt := &routes[i]
-		holes := routeHoles(rt.Route)
-		slug := slices.Contains(holes, "slug")
-		phase := slices.Contains(holes, "phase")
-		if !slug && !phase {
-			continue
-		}
-		res, _ := holeResolver(rt.Route, "key")
-		for _, k := range rt.Keys {
-			if k.Hole != "key" {
-				continue
-			}
-			for _, kw := range k.Top {
-				switch {
-				case phase:
-					phaseKeys = append(phaseKeys, kw.Key)
-				case res == resolveProject:
-					projectKeys = append(projectKeys, kw.Key)
-				default:
-					issueKeys = append(issueKeys, kw.Key)
-				}
-			}
-		}
-	}
-	return
-}
-
-// loadMixDocs reads the documents (their slug and version numbers) of the owners keys names: an
-// issue by issue_key, or a project by project_key with no issue.
-func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string, project bool) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	owner, cond := "issue_key", "a.issue_key = any($1)"
-	if project {
-		owner, cond = "project_key", "a.project_key = any($1) and a.issue_key is null"
-	}
-	rows, err := conn.Query(ctx, `select a.`+owner+`, a.slug,
-		coalesce(array_agg(av.number::text order by av.number) filter (where av.number is not null), '{}')
-		from public.artifacts a left join public.artifact_versions av on av.artifact_id = a.id
-		where a.kind = 'doc' and `+cond+`
-		group by a.id, a.`+owner+`, a.slug`, keys)
-	if err != nil {
-		return err
-	}
-	var own, slug string
-	var versions []string
-	_, err = pgx.ForEachRow(rows, []any{&own, &slug, &versions}, func() error {
-		if _, ok := p.docs[own]; !ok {
-			if project {
-				p.docProjects = append(p.docProjects, own)
-			} else {
-				p.docIssues = append(p.docIssues, own)
-			}
-		}
-		p.docs[own] = append(p.docs[own], mixDoc{slug: slug, versions: slices.Clone(versions)})
-		return nil
-	})
-	return err
-}
-
-// loadMixPhases reads each issue's handoff phases.
-func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	rows, err := conn.Query(ctx, `select issue_key, array_agg(distinct phase) from public.handoffs where issue_key = any($1) group by issue_key`, keys)
-	if err != nil {
-		return err
-	}
-	var key string
-	var phases []string
-	_, err = pgx.ForEachRow(rows, []any{&key, &phases}, func() error {
-		p.phases[key] = slices.Clone(phases)
-		p.phaseIssues = append(p.phaseIssues, key)
-		return nil
-	})
-	return err
-}
-
-// loadMixPairs reads q's two text columns into pairs, bounded by mixDocPairLimit.
-func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
-	rows, err := conn.Query(ctx, q, mixDocPairLimit)
-	if err != nil {
-		return nil, err
-	}
-	var a, b string
-	var out [][2]string
-	_, err = pgx.ForEachRow(rows, []any{&a, &b}, func() error {
-		out = append(out, [2]string{a, b})
-		return nil
-	})
-	return out, err
-}
-
-var mixWordShape = regexp.MustCompile(`[A-Za-z]{4,}`)
-
-// mixWords are the distinct words of four letters or more of texts, lower case, in order.
-func mixWords(texts []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, t := range texts {
-		for _, w := range mixWordShape.FindAllString(t, -1) {
-			w = strings.ToLower(w)
-			if !seen[w] && len(out) < 5000 {
-				seen[w] = true
-				out = append(out, w)
-			}
-		}
-	}
-	return out
 }
 
 // runMix sends the replay's requests open loop at the entries' rates together, each arrival
@@ -589,7 +220,11 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 // send sends one request with its reader's validator, keeps what its answer tells the next, and
 // records it when it is in the window.
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
-	opts := sendOptions{anonymous: req.anonymous}
+	credentialKey := req.credential
+	if req.daemonProject != "" {
+		credentialKey = daemonCredentialKey(req.daemonProject)
+	}
+	opts := sendOptions{anonymous: req.anonymous, credential: mr.setup.credentials[credentialKey]}
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path)
 	}
@@ -618,6 +253,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		return
 	}
 	mr.remapped.Add(int64(req.remapped))
+	mr.presented(req).Add(1)
 	recs.add(reqRec{
 		route: req.entry.Name, status: res.status, code: res.code, connFailure: res.connFailure,
 		transport: res.err != nil,
@@ -948,7 +584,7 @@ type mixMessageCounts struct {
 
 // mixRecord is summary.json's mix: the base mix, the copy, the multiples and the changes, and per
 // entry what was offered, sent, answered and dropped, with the replay's 304 share beside the
-// mix's. The judge (Part D) marks the run unmeasured when an entry sent less than
+// mix's. The judge marks the run unmeasured when an entry sent less than
 // mixUnmeasuredBelow of what it was offered (Unmeasured). The planned entries and Sockets, the
 // socket routes the run held sockets of, are what judge-input judges the families and the routes
 // over routeDailyJudged a day by.
@@ -970,6 +606,9 @@ type mixRecord struct {
 	// Remapped counts the in-window requests' keys the copy does not hold, drawn again from their
 	// project.
 	Remapped int64 `json:"remapped"`
+	// Presented are the in-window requests by what each presented: user for a person's sign-in,
+	// anonymous for none, else the kind of the agent credential (mix_credentials.go).
+	Presented map[string]int64 `json:"presented"`
 	// Uploads are the run's uploads beside the copy's uploads of the mix's day, whose sizes they
 	// were drawn from.
 	Uploads        mixUploadCounts `json:"uploads"`
@@ -994,7 +633,7 @@ type mixRecord struct {
 // should get each such event once (Expected, the events times the sockets), Got those that came
 // in the window, Missed the difference, and OutOfOrder those whose id was not above the previous
 // frame's of the same owner on the same connection. The run re-expresses Missed and OutOfOrder as
-// effects.json's subscribers (framesSubscribers), from which Part D's effects.missed_frames and
+// effects.json's subscribers (framesSubscribers), from which effects.missed_frames and
 // effects.out_of_order are judged.
 type mixFrames struct {
 	Events     int `json:"events"`
@@ -1042,7 +681,12 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		LiveSockets: live,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
-		LeftOut:     s.leftOut}
+		LeftOut:     s.leftOut, Presented: map[string]int64{}}
+	for presented, n := range mr.credentials {
+		if n.Load() > 0 {
+			out.Presented[presented] = n.Load()
+		}
+	}
 	type tally struct {
 		answered, ok, notModified int64
 		ms                        []float64

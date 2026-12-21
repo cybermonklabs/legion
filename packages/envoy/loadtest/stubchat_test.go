@@ -138,9 +138,14 @@ func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 	if steps == "" {
 		t.Fatal("the answerer logged no line of its steps")
 	}
-	runs, answerTime, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, steps)})
+	if _, _, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, steps)}); err == nil ||
+		!strings.Contains(err.Error(), "which the stand-in does not read") {
+		t.Errorf("the stand-in took the answerer's line as logged, or refused it otherwise: %v", err)
+	}
+	kept := keepSampleLine(t, steps, stubChatSampleFields)
+	runs, answerTime, err := stubChatSample(stubSample{Day: time.Now().UTC().Format(time.DateOnly), Source: "the test's answerer", Lines: mustRaw(t, kept)})
 	if err != nil {
-		t.Fatalf("the stand-in does not read the answerer's own line %q: %v", steps, err)
+		t.Fatalf("the stand-in does not read the answerer's own line, holding only the fields it reads, %q: %v", kept, err)
 	}
 	if len(runs) != 1 || len(runs[0]) != 1 || runs[0][0].spent != going.SpentTokens(usage) || answerTime.Answers != 1 {
 		t.Errorf("the answerer's line read as %+v (%+v), want one run of one call that spent %d", runs, answerTime, going.SpentTokens(usage))
@@ -157,8 +162,8 @@ func TestStubChatAnswersTheServersOwnAnswerer(t *testing.T) {
 // call alone: it waits that call's time, spends its tokens, takes the stand-in's answer and
 // searches only its own seeding search; the sample's answer time counts both calls.
 func TestStubChatPlaysASampledRun(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="model 0-80 drew 900 spent 1200; ` +
-		`search_dispatch 80-90; model 90-150 drew 1500 spent 1700" total_ms=150 calls=2 reads=1 drew=2400 spent=2900 asked_again=false ended=answered code=""`
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-80 drew 900 spent 1200; ` +
+		`search_dispatch 80-90; model 90-150 drew 1500 spent 1700"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "Cloud Logging, Dispatch's container, read by a test", line)})
 	if err != nil {
 		t.Fatal(err)
@@ -190,8 +195,8 @@ func TestStubChatPlaysASampledRun(t *testing.T) {
 // after its first call, the card makes two model calls and asks again once, as production's run
 // did, rather than ending at the stand-in's first answer, and spends both calls' tokens.
 func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="model 0-30 drew 900 spent 1000; ` +
-		`model 30-60 drew 900 spent 1100 asked again" calls=2 ended=answered`
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="model 0-30 drew 900 spent 1000; ` +
+		`model 30-60 drew 900 spent 1100 asked again"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "a test", line)})
 	if err != nil {
 		t.Fatal(err)
@@ -219,10 +224,14 @@ func TestStubChatMakesTheSampledRunsCalls(t *testing.T) {
 // search, a wait of its pacer, a read its model asked for and a model call that left no reply makes
 // none of them a call of the card's: the card makes the two calls that left a reply, the second,
 // which asks again, waiting the no-reply call's time too, so the run takes the sampled calls'
-// whole time.
+// whole time; a no-reply call after a run's last reply adds its time to that last call.
 func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
-	line := `time=2026-12-01T10:00:00.123Z level=INFO msg="going: the short answer's steps" steps="search 0-0; model 0-30 drew 900 spent 1000; pacer 30-45; ` +
-		`search_dispatch 45-50; model 50-90 drew 900 asked again no reply; model 90-120 drew 900 spent 1100" calls=3 ended=answered`
+	trailing, err := stubChatSteps("model 0-30 drew 900 spent 1000; model 30-80 drew 900 no reply")
+	if err != nil || len(trailing) != 1 || trailing[0].took != 80*time.Millisecond {
+		t.Errorf("a run whose last call left no reply read as %+v (%v), want one call taking its own 30ms and the no-reply call's 50ms", trailing, err)
+	}
+	line := `time=2026-12-01T10:00:00.123Z msg="going: the short answer's steps" steps="search 0-0; model 0-30 drew 900 spent 1000; pacer 30-45; ` +
+		`search_dispatch 45-50; model 50-90 drew 900 asked again no reply; model 90-120 drew 900 spent 1100"`
 	opts, err := stubChatArgs([]string{"-describe", "-sample", writeStubSample(t, "2026-12-01", "a test", line)})
 	if err != nil {
 		t.Fatal(err)
@@ -248,12 +257,12 @@ func TestStubChatMakesNoCallOfGoingsOwnSteps(t *testing.T) {
 // day, steps with no times, and a sample whose model calls left no reply are each refused.
 func TestStubChatRefusesASampleItCannotRead(t *testing.T) {
 	steps := func(at, s string) string {
-		return `time=` + at + ` level=INFO msg="going: the short answer's steps" steps="` + s + `" calls=1`
+		return `time=` + at + ` msg="going: the short answer's steps" steps="` + s + `"`
 	}
 	for _, tc := range []struct {
 		line, want string
 	}{
-		{`time=2026-12-01T10:00:00Z level=INFO msg="dispatch: roles" roles=all`, `says "dispatch: roles"`},
+		{`time=2026-12-01T10:00:00Z msg="dispatch: roles"`, `says "dispatch: roles"`},
 		{steps("2026-12-02T10:00:00Z", "model 0-10 drew 5 spent 5"), "logged on 2026-12-02"},
 		{steps("2026-12-01T10:00:00Z", "model soon drew 5 spent 5"), "no start-end"},
 		{steps("2026-12-01T10:00:00Z", "model 0-10 drew 5 no reply"), "no line holds a model call that left a reply"},
@@ -297,7 +306,7 @@ func TestStubChatArgs(t *testing.T) {
 	if _, err := stubChatArgs([]string{"-describe"}); err != nil {
 		t.Errorf("-describe with no token was refused: %v", err)
 	}
-	sample := writeStubSample(t, "2026-12-01", "a test", `time=2026-12-01T10:00:00Z level=INFO msg="going: the short answer's steps" steps="model 0-10 drew 5 spent 5"`)
+	sample := writeStubSample(t, "2026-12-01", "a test", `time=2026-12-01T10:00:00Z msg="going: the short answer's steps" steps="model 0-10 drew 5 spent 5"`)
 	gatewaySample := writeStubSample(t, "2026-12-01", "a test", stubGatewayRunLine(t, "2026-12-01T10:00:00Z", "define", 10, 10, 0))
 	for _, args := range [][]string{nil, {"-token", "x"}, {"-token-file", tokenFile, "-sample", sample, "-latency", "2s"}, {"-token-file", tokenFile, "extra"}, {"-token-file", tokenFile, "-latency", "-1s"},
 		{"-token-file", tokenFile, "-gateway-sample", gatewaySample, "-gateway-latency", "2s"}, {"-token-file", tokenFile, "-gateway-latency", "-1s"}} {
@@ -384,8 +393,9 @@ func TestStubChatServesHTTPSOnItsCertificate(t *testing.T) {
 }
 
 // stubGatewayRunLine is the line the server logs as a run of aid ends (modelrun.Log), through
-// slog's text handler as Dispatch's server logs, at at: its first text, its whole answer and its
-// refine stored firstMS, wholeMS and refinedMS after it began; a run that stored no words failed.
+// slog's text handler as Dispatch's server logs, at at, holding the fields the stand-in reads, as a
+// sample does: its first text, its whole answer and its refine stored firstMS, wholeMS and refinedMS
+// after it began; a run that stored no words failed.
 func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedMS int) string {
 	t.Helper()
 	when, err := time.Parse(time.RFC3339, at)
@@ -406,7 +416,7 @@ func stubGatewayRunLine(t *testing.T, at, aid string, firstMS, wholeMS, refinedM
 	}
 	modelrun.Log(logger, modelrun.Record{Aid: aid, Run: "run-1", Outcome: outcome, Build: "abc123", Started: when.Add(-ms(max(wholeMS, refinedMS))),
 		FirstText: ms(firstMS), Whole: ms(wholeMS), Refined: ms(refinedMS), InputTokens: 900, OutputTokens: 120})
-	return strings.TrimSuffix(logged.String(), "\n")
+	return keepSampleLine(t, strings.TrimSuffix(logged.String(), "\n"), stubGatewaySampleFields)
 }
 
 // stubGatewayModel is Rewrite and Define's model as cmd/dispatch builds an anthropic group's
@@ -636,7 +646,7 @@ func TestStubChatRefusesAGatewaySampleItCannotRead(t *testing.T) {
 		line any
 		want string
 	}{
-		{`time=2026-12-01T10:00:00Z level=INFO msg="dispatch: roles" roles=all`, `says "dispatch: roles"`},
+		{`time=2026-12-01T10:00:00Z msg="dispatch: roles"`, `says "dispatch: roles"`},
 		{stubGatewayRunLine(t, "2026-12-02T10:00:00Z", "rewrite", 10, 10, 0), "logged on 2026-12-02"},
 		{stubGatewayRunLine(t, at, "bar-card", 10, 10, 0), `aid "bar-card"`},
 		{strings.Replace(stubGatewayRunLine(t, at, "define", 10, 10, 0), "whole_ms=10", "whole_ms=soon", 1), `whole_ms="soon" is no whole number of milliseconds`},

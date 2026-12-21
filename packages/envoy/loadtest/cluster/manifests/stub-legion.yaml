@@ -3,8 +3,9 @@
 # DISPATCH_LEGION_STATE_TOKEN_URLS binds each project's bearer to, http://stub-legion.<namespace>.svc:8782):
 # loadgen stub-legion, which replay-mix starts in the runner pod with the run's bearers and up's
 # --legion-sample, since Dispatch's whole reads and its Legion state intake are in production's day
-# and production's daemons are not the copy's to call. cluster.sh fills every placeholder from
-# validated values.
+# and production's daemons are not the copy's to call. The phase holds publishing before the worker
+# stops, publishes its multiple-1 messages M times during step 3, then holds until step 7; otherwise
+# the intake's starting debt would depend on how long the worker was stopped.
 apiVersion: v1
 kind: Service
 metadata:

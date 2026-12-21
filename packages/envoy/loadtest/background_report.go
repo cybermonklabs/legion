@@ -46,7 +46,8 @@ type prewindowPod struct {
 
 // webhooksSummary is what the report gives of a loadgen webhooks record: the sender, the day and
 // source of its rates, the day and source of their split by event and action where it is another
-// day's, the multiple or copies it sent at, and its deliveries and their answers.
+// day's, the multiple or copies it sent at, its deliveries and their answers, the arrivals it
+// dropped at its in-flight cap, and each event of the day it sent none of, with why.
 type webhooksSummary struct {
 	From         time.Time      `json:"from"`
 	To           time.Time      `json:"to"`
@@ -60,8 +61,19 @@ type webhooksSummary struct {
 	LastSent     *time.Time     `json:"last_sent,omitempty"`
 	Sent         []webhooksSent `json:"sent"`
 	Dropped      int            `json:"dropped"`
+	LeftOut      []webhookLeft  `json:"left_out,omitempty"`
 	Deliveries   int            `json:"deliveries"`
 	Answered     map[string]int `json:"answered"`
+}
+
+// backgroundPrewindow is what the start file of a pre-window phase records of it: its stated T, its
+// last write (phaseWrites) and each pod step 4 stopped, with its stop's seconds after that write.
+// A base made of the file carries them, so the judge holds a run to a base of the same T and
+// compares the two runs' latest stops.
+type backgroundPrewindow struct {
+	Duration  string               `json:"duration"`
+	LastWrite time.Time            `json:"last_write"`
+	Pods      []reportPrewindowPod `json:"pods"`
 }
 
 // reportPrewindow is the report's pre-window phase: phase.json's multiple, T, pending target and
@@ -124,6 +136,73 @@ func readStepWebhooks(path string) (*webhooksSummary, error) {
 	return &w, nil
 }
 
+// readPhaseRun reads the pre-window phase's record at path, phase.json, and its step 3 writes'
+// directory beside it, for the start file of a run at multiple: a record of another multiple or of
+// no T, and a pod with no time it was found gone, are refused by name.
+func readPhaseRun(path string, multiple float64) (*backgroundPrewindow, error) {
+	rec, _, err := readStepFile[prewindowRecord](path, "-phase-record", "a pre-window phase file", false)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case float64(rec.Multiple) != multiple:
+		return nil, fmt.Errorf("-phase-record %s records the phase at multiple %d, and -multiple is %g", path, rec.Multiple, multiple)
+	case rec.Duration == "":
+		return nil, fmt.Errorf("-phase-record %s records no T, the time of the phase's writes", path)
+	}
+	writes, err := readPhaseWrites(filepath.Join(filepath.Dir(path), prewindowWritesDir))
+	if err != nil {
+		return nil, err
+	}
+	pods, err := podStops(path, rec.Pods, writes.last)
+	if err != nil {
+		return nil, err
+	}
+	return &backgroundPrewindow{Duration: rec.Duration, LastWrite: writes.last, Pods: pods}, nil
+}
+
+// phaseWrites is what step 3's directory records of the phase's writes: when their arrivals began
+// and ended, the webhook sender's record, nil where it holds none, and the phase's last write, the
+// later of the arrivals' end and the sender's last delivery: no later than the phase's last write,
+// so each pod's time from it is no shorter than its own.
+type phaseWrites struct {
+	from, to, last time.Time
+	sender         *webhooksSummary
+}
+
+// readPhaseWrites reads step 3's directory, writes.
+func readPhaseWrites(writes string) (phaseWrites, error) {
+	meta, err := readStepMeta(writes)
+	if err != nil {
+		return phaseWrites{}, fmt.Errorf("the pre-window phase's writes: %w", err)
+	}
+	var w phaseWrites
+	if w.from, w.to, err = stepWindow(meta); err != nil {
+		return phaseWrites{}, fmt.Errorf("the pre-window phase's writes: %w", err)
+	}
+	if w.sender, err = readStepWebhooks(filepath.Join(writes, webhooksFile)); err != nil {
+		return phaseWrites{}, err
+	}
+	w.last = w.to
+	if w.sender != nil && w.sender.LastSent != nil && w.sender.LastSent.After(w.last) {
+		w.last = *w.sender.LastSent
+	}
+	return w, nil
+}
+
+// podStops is each pod of path's record step 4 stopped, with its stop's seconds after last; a pod
+// with no time it was found gone is refused by name.
+func podStops(path string, pods []prewindowPod, last time.Time) ([]reportPrewindowPod, error) {
+	out := make([]reportPrewindowPod, 0, len(pods))
+	for _, pod := range pods {
+		if pod.GoneAt.IsZero() {
+			return nil, fmt.Errorf("%s records the pod %s with no time it was found gone", path, pod.Pod)
+		}
+		out = append(out, reportPrewindowPod{Pod: pod.Pod, Deployment: pod.Deployment, GoneAt: pod.GoneAt, SecondsAfterLastWrite: pod.GoneAt.Sub(last).Seconds()})
+	}
+	return out, nil
+}
+
 // readStepPrewindow reads the pre-window phase's record of a step: nil for a step without
 // phase.json, a run with no phase. A step with phase.json must hold the phase's counts at steps 0,
 // 1 and 2 and its writes' meta.json and summary.json, each refused by name when missing; a base file
@@ -170,44 +249,30 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 		}
 		*f.into = got
 	}
-	writes := filepath.Join(step, prewindowWritesDir)
-	meta, err := readStepMeta(writes)
+	writesDir := filepath.Join(step, prewindowWritesDir)
+	writes, err := readPhaseWrites(writesDir)
+	if err != nil {
+		return nil, err
+	}
+	sum, err := readStepSummary(writesDir)
 	if err != nil {
 		return nil, fmt.Errorf("the pre-window phase's writes: %w", err)
 	}
-	from, to, err := stepWindow(meta)
-	if err != nil {
-		return nil, fmt.Errorf("the pre-window phase's writes: %w", err)
-	}
-	sum, err := readStepSummary(writes)
-	if err != nil {
-		return nil, fmt.Errorf("the pre-window phase's writes: %w", err)
-	}
-	p.WritesSeconds = to.Sub(from).Seconds()
+	p.WritesSeconds = writes.to.Sub(writes.from).Seconds()
 	for _, e := range replayEntries(sum) {
 		p.Writes += e.Offered
 	}
 	p.WritesPerSecond = float64(p.Writes) / p.WritesSeconds
-	p.LastWrite = to
-	if p.Webhooks, err = readStepWebhooks(filepath.Join(writes, webhooksFile)); err != nil {
-		return nil, err
-	}
-	if p.Webhooks != nil && p.Webhooks.LastSent != nil && p.Webhooks.LastSent.After(p.LastWrite) {
-		p.LastWrite = *p.Webhooks.LastSent
-	}
-	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(writes, mergesFile), "pre-window phase's merges", "a merges record", true)
+	p.LastWrite, p.Webhooks = writes.last, writes.sender
+	merges, mergesFound, err := readStepFile[mergesRecord](filepath.Join(writesDir, mergesFile), "pre-window phase's merges", "a merges record", true)
 	if err != nil {
 		return nil, err
 	}
 	if mergesFound {
 		p.Merges = &merges
 	}
-	p.Pods = make([]reportPrewindowPod, 0, len(rec.Pods))
-	for _, pod := range rec.Pods {
-		if pod.GoneAt.IsZero() {
-			return nil, fmt.Errorf("%s records the pod %s with no time it was found gone", path, pod.Pod)
-		}
-		p.Pods = append(p.Pods, reportPrewindowPod{Pod: pod.Pod, Deployment: pod.Deployment, GoneAt: pod.GoneAt, SecondsAfterLastWrite: pod.GoneAt.Sub(p.LastWrite).Seconds()})
+	if p.Pods, err = podStops(path, rec.Pods, p.LastWrite); err != nil {
+		return nil, err
 	}
 	p.Readings = readingsBeforeWindow(procs, window, ws, we)
 	return p, nil
@@ -335,13 +400,13 @@ func setApartReadsText(count int, kept []setApartRead) string {
 // queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts
 // with its base and its start over its base, step 1's drains with each mark, the owed documents set
 // apart and the reads Dispatch refused, each pod's stop after the phase's last write, and the
-// readings of events committed before the window; or, with no phase, that the run raised nothing
-// before its window.
+// readings of events committed before the window; or, with no phase record, why those readings
+// are unmeasured.
 func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
 	if p == nil {
-		fmt.Fprintf(b, "Not run: the step holds no %s, so nothing was drained, fed or raised before the window, and the counts above are the copy's own.\n", prewindowFile)
+		fmt.Fprintf(b, "Unmeasured: the step holds no %s. Whether work was drained, fed or raised before the window is unknown.\n", prewindowFile)
 		renderWebhooksMarkdown(b, "The window's webhook sender", bg.Webhooks)
 		return
 	}
@@ -357,14 +422,14 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	if bg.Start != nil && bg.Start.EmbeddingAtRaise != nil {
 		fmt.Fprintf(b, "Embedding queue at step 5, before the raise: %d pending, %d embedded.\n", bg.Start.EmbeddingAtRaise.Pending, bg.Start.EmbeddingAtRaise.Embedded)
 	}
-	base, baseFrom := p.Base, backgroundBaseFile+", the start counts of the phase at multiple 1"
-	if base == nil && p.Multiple == 1 {
-		base, baseFrom = bg.Start, "this run's own start counts, at multiple 1"
-	}
-	if base == nil {
+	base, baseFrom := prewindowBase(bg)
+	switch {
+	case base == nil:
 		fmt.Fprintf(b, "\nNo base: the step holds no %s, the start counts of the same phase at multiple 1.\n", backgroundBaseFile)
-	} else {
-		fmt.Fprintf(b, "\nEach loop's base is %s.\n", baseFrom)
+	case base.Prewindow == nil:
+		fmt.Fprintf(b, "\nEach loop's base is %s, which records no T.\n", baseFrom)
+	default:
+		fmt.Fprintf(b, "\nEach loop's base is %s, counted after a phase of T %s.\n", baseFrom, base.Prewindow.Duration)
 	}
 	fmt.Fprintln(b, "\n| loop | class | B (step 0) | R (step 2) | start (step 6) | end | base | start ÷ base |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- |")
@@ -378,6 +443,7 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		}
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", l, classOf(bg, p, l), countOf(p.Before, l), countOf(p.Held, l), start, countOf(bg.End, l), countOf(base, l), ratio)
 	}
+	renderBackgroundPartsMarkdown(b, bg, p, base)
 	if p.Drain != nil && len(p.Drain.Drained) > 0 {
 		fmt.Fprintln(b, "\nStep 1's drains:\n\n| loop | owed at its start | left | waited | bound | how |")
 		fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- |")
@@ -396,6 +462,9 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 			}
 			if d.ReadFailed > 0 {
 				fmt.Fprintf(b, "\n%s at step 1: of its reads, %s.\n", d.Loop, refusals(d.ReadFailed, d.Refused))
+			}
+			if d.Unread > 0 {
+				fmt.Fprintf(b, "\n%s at step 1: %d of its owed documents were not read by its bound.\n", d.Loop, d.Unread)
 			}
 		}
 	}
@@ -432,6 +501,40 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	}
 }
 
+func renderBackgroundPartsMarkdown(b *strings.Builder, bg reportBackground, p *reportPrewindow, base *backgroundFile) {
+	printed := false
+	for _, name := range bg.loopsInOrder(p) {
+		parts := map[string]string{}
+		for _, file := range []*backgroundFile{p.Before, p.Held, base, bg.Start, bg.End} {
+			if loop := loopOf(file, name); loop != nil {
+				for _, part := range loop.Parts {
+					parts[part.Name] = part.Unit
+				}
+			}
+		}
+		for _, part := range sortedKeys(parts) {
+			if !printed {
+				fmt.Fprintln(b, "\nInput-debt components are counted separately, not as distinct issue recomputations. A workflow issue whose plan and run both changed is counted once.")
+				fmt.Fprintln(b, "\n| loop | input debt | unit | B | R | base | start | end |")
+				fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- |")
+				printed = true
+			}
+			cell := func(file *backgroundFile) string {
+				if loop := loopOf(file, name); loop != nil && loop.Unmeasured == "" {
+					for _, count := range loop.Parts {
+						if count.Name == part {
+							return fmt.Sprint(count.Owed)
+						}
+					}
+				}
+				return "—"
+			}
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", name, part, parts[part],
+				cell(p.Before), cell(p.Held), cell(base), cell(bg.Start), cell(bg.End))
+		}
+	}
+}
+
 // stubEmbedSentence is the stub embedder's answer time as state.json recorded it for the phase.
 func stubEmbedSentence(in *standIn) string {
 	switch {
@@ -460,6 +563,16 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 	if w.Split != nil {
 		fmt.Fprintf(b, " Split by event and action: %s, %s to %s, %d lines.", w.Split.Source, w.Split.From.UTC().Format(time.RFC3339), w.Split.To.UTC().Format(time.RFC3339), w.Split.Lines)
 	}
+	fmt.Fprintf(b, " It dropped %d deliveries at its cap of %d in flight.", w.Dropped, webhookInflight)
+	if len(w.LeftOut) == 0 {
+		fmt.Fprint(b, " It left out no event of the day's record.")
+	} else {
+		left := make([]string, len(w.LeftOut))
+		for i, l := range w.LeftOut {
+			left[i] = fmt.Sprintf("%s (%d deliveries that day: %s)", l.Event, l.Deliveries, l.Why)
+		}
+		fmt.Fprintf(b, " It left out these events of the day's record: %s.", strings.Join(left, "; "))
+	}
 	fmt.Fprintln(b, "\n\n| event | action | sent | answered |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- |")
 	for _, s := range w.Sent {
@@ -469,6 +582,22 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 		}
 		fmt.Fprintf(b, "| %s | %s | %d | %s |\n", s.Event, s.Action, s.Sent, strings.Join(answers, ", "))
 	}
+}
+
+// prewindowBase is the counts each loop's start is held to and where they came from: the base file,
+// the start counts of the same phase at multiple 1, or a run's own start counts at multiple 1 where
+// the step holds no base file; nil where a run above multiple 1 has none.
+func prewindowBase(bg reportBackground) (*backgroundFile, string) {
+	p := bg.Prewindow
+	switch {
+	case p == nil:
+		return nil, ""
+	case p.Base != nil:
+		return p.Base, backgroundBaseFile + ", the start counts of the phase at multiple 1"
+	case p.Multiple == 1 && bg.Start != nil:
+		return bg.Start, "this run's own start counts, at multiple 1"
+	}
+	return nil, ""
 }
 
 // loopsInOrder is every loop the phase's files and the window's count, in the order the step-0 file

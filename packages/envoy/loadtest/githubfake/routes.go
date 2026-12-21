@@ -190,14 +190,14 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/rules/branches/{branch...}", answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/pulls/{number}", sample: pullRequestClass, answer: func(c *call) answer {
-		return c.pullRequest("open")
+		return c.pullRequest("")
 	}},
 	{method: "PATCH", pattern: "/repos/{owner}/{repo}/pulls/{number}", answer: func(c *call) answer {
 		var change struct {
 			State string `json:"state"`
 		}
 		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&change)
-		return c.pullRequest(cmp.Or(change.State, "open"))
+		return c.pullRequest(change.State)
 	}},
 	// A merge, at once or in the background: the merge commit is the one a merged head's read
 	// answers (pullRequest), and a background merge has merged when it is read.
@@ -565,9 +565,10 @@ func (c *call) checkRuns() answer {
 	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs[from:to]}), link)
 }
 
-// pullRequest is the pull request the call names, in state, at its head (pullOf); one the fake
-// knows merged is closed and merged at its merge time, by its author and with its labels where the
-// fake was told of the merge, whatever state.
+// pullRequest is the pull request the call names, in state, at its head (pullOf); where state is
+// "", in the state the fake holds it in: closed for a closed head of the copy, else open. One the
+// fake knows merged is closed and merged at its merge time, by its author and with its labels where
+// the fake was told of the merge, whatever state.
 func (c *call) pullRequest(state string) answer {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
@@ -575,6 +576,12 @@ func (c *call) pullRequest(state string) answer {
 	}
 	full := c.repository()
 	facts := c.fake.pullOf(full, number)
+	if state == "" {
+		state = "open"
+		if facts.closed {
+			state = "closed"
+		}
+	}
 	created, updated, merged, mergedAt, mergeCommit, author, labels := recorded, recorded, false, any(nil), any(nil), appSlug, []any{}
 	if facts.merged != nil {
 		at := facts.merged.at

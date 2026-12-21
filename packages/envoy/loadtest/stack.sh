@@ -82,9 +82,10 @@
 #                           Postgres running when the manifest names a seed.
 #   stack.sh replay-prepare this build's replay template dispatch_replay_<key> (key: the first 16 hex
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
-#                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
-#                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept.
+#                           dispatch_replay_seed, its project given the creation replay-seed writes
+#                           (loadgen replay-creator-sql), migrated by this build's Dispatch, its
+#                           block-index backfill done, quiet, vacuumed (replay/prepared/<key>.json).
+#                           Reused once made; the 3 most recently used are kept.
 #
 # Replay files under $LOADTEST_ROOT/replay:
 #   bundle.unpacked.json: tar_zst_sha256 and bundle_meta_sha256. replay-get skips unpacking

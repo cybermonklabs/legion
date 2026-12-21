@@ -247,13 +247,13 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 }
 
 // reseedDocuments gives each document of ids a room of one update made from its newest version's
-// markdown, as a private document is reseeded: the document rooms (copyDocumentRoomTables) hold
-// Yjs state, which no text rule can rewrite.
+// markdown, the empty one where it has no version: the document rooms (copyDocumentRoomTables)
+// hold Yjs state, which no text rule can rewrite.
 func reseedDocuments(ctx context.Context, database *store.Store, ids []string) error {
 	persist := docs.NewPgVersioned(database)
 	for _, id := range ids {
 		var markdown string
-		if err := database.Pool.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`, id).Scan(&markdown); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select markdown from artifact_versions where artifact_id = $1::uuid order by number desc limit 1), '')`, id).Scan(&markdown); err != nil {
 			return fmt.Errorf("read the newest version of document %s: %w", id, err)
 		}
 		seedUpdate, err := docs.CopySeedUpdate(markdown)

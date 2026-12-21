@@ -34,13 +34,14 @@ type report struct {
 	// Layout, Background, Rollout, Minutes, StandIns and DisturbedPods are a cluster copy's run's
 	// sections (report_sections.go), and Sizing its sizing (sizing.go): each nil or empty for a run
 	// that wrote none, whose REPORT.md says so in the section's place.
-	Layout        *stepLayout          `json:"layout,omitempty"`
-	Background    reportBackground     `json:"background"`
-	Rollout       *stepRollout         `json:"rollout,omitempty"`
-	Minutes       []minuteFailures     `json:"minutes,omitempty"`
-	StandIns      *stepStandIns        `json:"stand_ins,omitempty"`
-	DisturbedPods *reportDisturbedPods `json:"disturbed_pods,omitempty"`
-	Sizing        *reportSizing        `json:"sizing,omitempty"`
+	Layout             *stepLayout          `json:"layout,omitempty"`
+	Background         reportBackground     `json:"background"`
+	Rollout            *stepRollout         `json:"rollout,omitempty"`
+	Minutes            []minuteFailures     `json:"minutes,omitempty"`
+	StandIns           *stepStandIns        `json:"stand_ins,omitempty"`
+	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
+	Sizing             *reportSizing        `json:"sizing,omitempty"`
+	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 }
 
 // reportCPU is the source of the report's database CPU lines: the source (pod or cloudsql), the

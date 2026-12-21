@@ -20,8 +20,8 @@ import (
 )
 
 // The driver tells the fake of each merge before it publishes either of the merge's envelopes,
-// with the merge's head, author, labels and time; a merge the fake refuses is not published, and
-// its two envelopes count as unacknowledged, naming the refusal.
+// with the merge's head, author, labels and time; a merge the fake refuses is not published and
+// is no merge of the record, and its two envelopes count as unacknowledged, naming the refusal.
 func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T) {
 	var order []string
 	var told []githubfake.Merge
@@ -49,8 +49,8 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml", heads: mergeTestHeads, authors: authors, tell: tell, publish: publish, ackWait: time.Second}
 	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	rec := driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
-	if rec.Merges < 4 || len(told) != rec.Merges {
-		t.Fatalf("%d merges told the fake %d times; want at least 4 merges, each told once", rec.Merges, len(told))
+	if rec.Merges < 4 || len(told) != rec.Merges+1 {
+		t.Fatalf("the fake was told %d times and the record counts %d merges; want at least 4 merges published beside the one refused", len(told), rec.Merges)
 	}
 	var want []string
 	for n, m := range told {
@@ -67,8 +67,8 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 	if !slices.Equal(order, want) {
 		t.Errorf("the driver told and published in the order %q; want each merge told before its two envelopes, and the refused one not published: %q", order, want)
 	}
-	if rec.Unacked != 2 || rec.FirstError != "the fake refused it" || len(*msgs) != 2*(rec.Merges-1) || rec.Envelopes != 2*rec.Merges {
-		t.Errorf("the record is %+v with %d publishes; want the refused merge's two envelopes unacknowledged, naming the refusal, and every other merge's published", rec, len(*msgs))
+	if rec.Unacked != 2 || rec.FirstError != "the fake refused it" || len(*msgs) != 2*rec.Merges || rec.Envelopes != 2*len(told) {
+		t.Errorf("the record is %+v with %d publishes; want the refused merge's two envelopes unacknowledged, naming the refusal, and every other merge's published and counted", rec, len(*msgs))
 	}
 }
 

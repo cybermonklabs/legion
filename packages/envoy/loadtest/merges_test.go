@@ -85,6 +85,60 @@ func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	}
 }
 
+// silentFuture is a publish the stream never answers.
+type silentFuture struct{ msg *nats.Msg }
+
+func (f silentFuture) Ok() <-chan *nats.PubAck { return nil }
+func (f silentFuture) Err() <-chan error       { return nil }
+func (f silentFuture) Msg() *nats.Msg          { return f.msg }
+
+// An envelope the stream never answers counts as unacknowledged once the wait after the last merge
+// passes, each one of them, and the driver returns; and a run whose context ends returns at once,
+// counting each envelope still unanswered.
+func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
+	_, acked := capturedPublishes()
+	silent := 0
+	publish := func(msg *nats.Msg) (nats.PubAckFuture, error) {
+		if silent < 2 {
+			silent++
+			return silentFuture{msg: msg}, nil
+		}
+		return acked(msg)
+	}
+	driver := &mergesDriver{perDay: 86_400 * 60, seed: 7, workflowPath: ".github/workflows/deploy.yml",
+		heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, publish: publish, ackWait: 50 * time.Millisecond}
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	done := make(chan mergesRecord, 1)
+	go func() {
+		done <- driver.run(context.Background(), from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	var rec mergesRecord
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver still waits on envelopes the stream never answers, a minute past its 50 ms wait")
+	}
+	if rec.Unacked != 2 || rec.Acked != rec.Envelopes-2 || !strings.Contains(rec.FirstError, "no acknowledgement within") {
+		t.Errorf("the record is %+v; want the two envelopes the stream never answered unacknowledged and every other acknowledged", rec)
+	}
+
+	silent = 0
+	driver.ackWait = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	go func() {
+		done <- driver.run(ctx, from, from.Add(5*time.Second), func(context.Context, time.Time) bool { return true })
+	}()
+	select {
+	case rec = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("the driver waits on the stream past the end of its run")
+	}
+	if rec.Unacked != 2 || !strings.Contains(rec.FirstError, "before the run ended") {
+		t.Errorf("the record of a run that ended is %+v; want the two envelopes still unanswered counted", rec)
+	}
+}
+
 // mergePayload is the payload of a published merge envelope, as Dispatch's intake reads it.
 func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]string) {
 	t.Helper()

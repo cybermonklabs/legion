@@ -155,14 +155,8 @@ func (s *stubBroker) handler() http.Handler {
 			if s.draws != nil {
 				wait = s.draws.draw(route)
 			}
-			if status != http.StatusUnauthorized && wait > 0 {
-				timer := time.NewTimer(wait)
-				select {
-				case <-timer.C:
-				case <-r.Context().Done():
-					timer.Stop()
-					return
-				}
+			if status != http.StatusUnauthorized && !standInWait(r, wait) {
+				return
 			}
 			s.lg.Printf("%s %s: HTTP %d after %s", r.Method, r.URL.Path, status, wait)
 			w.Header().Set("Content-Type", "application/json")
@@ -215,9 +209,6 @@ func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, er
 	return draws, answerTime, err
 }
 
-// stubBrokerKey is the secrets broker's key in stand-ins.json.
-const stubBrokerKey = "secrets_broker"
-
 // stubBrokerOptions is what `loadgen stub-broker` was given.
 type stubBrokerOptions struct {
 	listen         string
@@ -238,7 +229,7 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 	tokenFile := fs.String("token-file", "", "file holding the bearer every call must carry, the token DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE holds (required, but with -describe)")
 	tokenGiven.register(fs, "token", "-token-file")
 	introspectionsFile := fs.String("introspections", "", "JSON object of token to the RFC 7662 answer the broker gives it (oauthwire.Introspection); any other token is answered inactive")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the broker, answered 2xx",
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of one of Dispatch's \"dispatch: request\" lines of a route that calls the broker, answered 2xx, holding only "+strings.Join(stubRequestLineFields, ", "),
 		stubBrokerLatencyDefault, "the default is the one fallback every stand-in states")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
@@ -309,7 +300,7 @@ func runStubBroker(args []string) error {
 	}
 	broker := &stubBroker{token: opts.token, introspections: opts.introspections, latency: opts.latency, draws: opts.draws, lg: lg}
 	server := &http.Server{Handler: broker.handler(), ReadHeaderTimeout: 10 * time.Second}
-	lg.Printf("serving http://%s, the secrets broker's %d routes Dispatch calls, holding no record; %s", ln.Addr(), len(stubBrokerRoutes), opts.answerTime.says())
+	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the secrets broker's %d routes Dispatch calls, holding no record; %s", len(stubBrokerRoutes), opts.answerTime.says()))
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

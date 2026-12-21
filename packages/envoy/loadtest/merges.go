@@ -72,10 +72,11 @@ var mergeLabels = []string{"non-task"}
 
 // mergesRecord is merges.json: the rate, the deploy repository and workflow the merges named, the
 // open heads they closed, the views the run held and how many of them were answered, the merges
-// of the window, and the envelopes the stream acknowledged among those published. A merge
-// publishes two envelopes. Unacked counts each envelope the stream did not acknowledge: one it
-// refused, one whose publish failed, one of a merge the fake could not be told of, which is not
-// published, and one whose acknowledgement had not come within mergeAckWait.
+// the fake was told of and their envelopes published, and the envelopes the stream acknowledged
+// among those. A merge publishes two envelopes. Unacked counts each envelope the stream did not
+// acknowledge: one it refused, one whose publish failed, one of a merge the fake could not be told
+// of, which is not published and no merge of Merges, and one whose acknowledgement had not come
+// within mergeAckWait of the last merge, or before the run ended.
 type mergesRecord struct {
 	PerDay        float64 `json:"merges_per_day"`
 	Seed          uint64  `json:"seed"`
@@ -259,7 +260,6 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 			break
 		}
 		for _, merge := range d.mergesOf(n, at, from.Unix()) {
-			rec.Merges++
 			envelopes := mergeEnvelopes(merge)
 			if err := d.tell(ctx, merge.told()); err != nil {
 				for range envelopes {
@@ -268,6 +268,7 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 				}
 				continue
 			}
+			rec.Merges++
 			for _, m := range envelopes {
 				rec.Envelopes++
 				msg, err := m.natsMsg()
@@ -286,7 +287,22 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 	}
 	deadline := time.NewTimer(d.ackWait)
 	defer deadline.Stop()
+	var late error
 	for _, f := range futures {
+		if late != nil {
+			select {
+			case ack := <-f.Ok():
+				rec.Acked++
+				if ack.Duplicate {
+					rec.Duplicates++
+				}
+			case err := <-f.Err():
+				fail(err)
+			default:
+				fail(late)
+			}
+			continue
+		}
 		select {
 		case ack := <-f.Ok():
 			rec.Acked++
@@ -296,7 +312,11 @@ func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(c
 		case err := <-f.Err():
 			fail(err)
 		case <-deadline.C:
-			fail(fmt.Errorf("no acknowledgement within %s", d.ackWait))
+			late = fmt.Errorf("no acknowledgement within %s", d.ackWait)
+			fail(late)
+		case <-ctx.Done():
+			late = fmt.Errorf("no acknowledgement before the run ended: %w", ctx.Err())
+			fail(late)
 		}
 	}
 	return rec

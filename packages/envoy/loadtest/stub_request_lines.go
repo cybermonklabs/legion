@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
@@ -17,19 +16,23 @@ type stubRequestTime struct {
 	outside time.Duration
 }
 
+// stubRequestLineFields are the fields of Dispatch's request line a stand-in reads: what names the
+// line and its route, its status, and its times. A sample's request line holds these alone, so it
+// names no caller, address, peer, user agent, host or path of production's.
+var stubRequestLineFields = []string{"time", "msg", "method", "route", "status", "elapsed_ms", "db_ms", "db_wait_ms", "roster_wait_ms"}
+
 // stubRequestLines reads sample's lines as Dispatch's request lines (each the textPayload of a
 // `msg="dispatch: request"` line), of the sample's day, each with its time outside Dispatch's waits.
-// A line that is not a request line, or is of another day, is refused by its number.
-func stubRequestLines(sample stubSample) ([]stubRequestTime, error) {
+// Each line holds only stubRequestLineFields and the fields of also, which the stand-in reads too.
+// A line that is not a request line, holds another field, or is of another day, is refused by its
+// number.
+func stubRequestLines(sample stubSample, also ...string) ([]stubRequestTime, error) {
+	read := append(append([]string{}, stubRequestLineFields...), also...)
 	out := make([]stubRequestTime, 0, len(sample.Lines))
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, fmt.Errorf("line %d is no text line: %w", i+1, err)
-		}
-		fields, err := parseLineFields(text)
+	for i := range sample.Lines {
+		fields, err := sample.textLine(i, "Dispatch's log", read)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, err
 		}
 		line, err := requestLineOf(time.Time{}, fields)
 		if err != nil {
@@ -39,6 +42,9 @@ func stubRequestLines(sample stubSample) ([]stubRequestTime, error) {
 			return nil, err
 		}
 		outside := time.Duration(line.ElapsedMS) * time.Millisecond
+		if outside < 0 {
+			return nil, fmt.Errorf("line %d: elapsed_ms %d is no time a request took", i+1, line.ElapsedMS)
+		}
 		for _, field := range fields {
 			switch field.Key {
 			case "db_ms", "db_wait_ms", "roster_wait_ms":

@@ -1,6 +1,14 @@
 package main
 
 //ci:reads packages/envoy/internal/dispatch/api/route_*.go TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction parses the routes whose read queues a document's compaction
+//ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/cireconcile/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/delivery/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/docs/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/embedqueue/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/legionfacts/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/dispatch/mergewindow/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
+//ci:reads packages/envoy/internal/mergestate/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
 
 import (
 	"context"
@@ -8,7 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
+	"go/constant"
 	"go/token"
 	"maps"
 	"net/http"
@@ -26,29 +34,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/mergestate"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
-
-// serverPeriods are the periods of the server's loops that drain a phase loop, where the server
-// exports one: each drain's bound must cover its loop's period.
-var serverPeriods = map[string]time.Duration{
-	"settlement resumption":   docs.SettlementResumeInterval,
-	"term statistics refresh": dispatchapi.SearchTermStatsInterval,
-	"Legion facts":            legionfacts.Freshness,
-	"deploy fan-out":          delivery.DeployFanOutScan,
-	"merge window reconcile":  delivery.WindowReconcileInterval,
-	"merge window":            mergewindow.PassInterval,
-	"maintenance sweep":       dispatchapi.MaintenanceSweepInterval,
-	"CI verify":               cireconcile.VerifyInterval,
-	"merge-state reader":      mergestate.PassInterval,
-}
 
 // openBackgroundConn is a connection to c's database, as loadgen background opens one.
 func openBackgroundConn(t *testing.T, c backgroundCopy) *pgx.Conn {
@@ -65,31 +54,165 @@ func openBackgroundConn(t *testing.T, c backgroundCopy) *pgx.Conn {
 	return conn
 }
 
+// drainDefs are backgroundLoops, each drain's bound set to bound.
+func drainDefs(bound time.Duration) []backgroundLoopDef {
+	defs := slices.Clone(backgroundLoops)
+	for i := range defs {
+		if defs[i].drain != nil {
+			d := *defs[i].drain
+			d.bound = bound
+			defs[i].drain = &d
+		}
+	}
+	return defs
+}
+
+// withBound is defs with loop's drain bound set to bound.
+func withBound(defs []backgroundLoopDef, loop string, bound time.Duration) []backgroundLoopDef {
+	defs = slices.Clone(defs)
+	for i := range defs {
+		if defs[i].name == loop {
+			d := *defs[i].drain
+			d.bound = bound
+			defs[i].drain = &d
+		}
+	}
+	return defs
+}
+
+// loopDef is backgroundLoops' loop of name.
+func loopDef(t *testing.T, name string) backgroundLoopDef {
+	t.Helper()
+	i := slices.IndexFunc(backgroundLoops, func(def backgroundLoopDef) bool { return def.name == name })
+	if i < 0 {
+		t.Fatalf("backgroundLoops counts no %s", name)
+	}
+	return backgroundLoops[i]
+}
+
+// timeUnits are the time package's units a duration constant of the server is written in.
+var timeUnits = map[string]time.Duration{"Nanosecond": time.Nanosecond, "Microsecond": time.Microsecond, "Millisecond": time.Millisecond,
+	"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
+
+// serverDuration is the value of the server's duration constant ref, <package path under the
+// module>.<name>, read from the package's non-test source: a constant written with numbers, time's
+// units, the package's other constants, conversions to time.Duration and arithmetic.
+func serverDuration(ref string) (time.Duration, error) {
+	cut := strings.LastIndex(ref, ".")
+	if cut < 0 {
+		return 0, fmt.Errorf("%q names no package and constant", ref)
+	}
+	dir, name := filepath.Join("..", ref[:cut]), ref[cut+1:]
+	files, err := gosource.ParseDir(token.NewFileSet(), dir, gosource.AllNonTest)
+	if err != nil {
+		return 0, err
+	}
+	consts := map[string]ast.Expr{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
+				for _, spec := range gen.Specs {
+					for i, id := range spec.(*ast.ValueSpec).Names {
+						if values := spec.(*ast.ValueSpec).Values; i < len(values) {
+							consts[id.Name] = values[i]
+						}
+					}
+				}
+			}
+		}
+	}
+	var eval func(expr ast.Expr, seen []string) (constant.Value, error)
+	eval = func(expr ast.Expr, seen []string) (constant.Value, error) {
+		switch e := expr.(type) {
+		case *ast.BasicLit:
+			return constant.MakeFromLiteral(e.Value, e.Kind, 0), nil
+		case *ast.ParenExpr:
+			return eval(e.X, seen)
+		case *ast.Ident:
+			value, ok := consts[e.Name]
+			if !ok || slices.Contains(seen, e.Name) {
+				return nil, fmt.Errorf("%s declares no constant %s with a value", dir, e.Name)
+			}
+			return eval(value, append(seen, e.Name))
+		case *ast.SelectorExpr:
+			if pkg, ok := e.X.(*ast.Ident); ok && pkg.Name == "time" {
+				if unit, ok := timeUnits[e.Sel.Name]; ok {
+					return constant.MakeInt64(int64(unit)), nil
+				}
+			}
+		case *ast.CallExpr:
+			if sel, ok := e.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Duration" && len(e.Args) == 1 {
+				return eval(e.Args[0], seen)
+			}
+		case *ast.UnaryExpr:
+			x, err := eval(e.X, seen)
+			if err != nil {
+				return nil, err
+			}
+			return constant.UnaryOp(e.Op, x, 0), nil
+		case *ast.BinaryExpr:
+			x, err := eval(e.X, seen)
+			if err != nil {
+				return nil, err
+			}
+			y, err := eval(e.Y, seen)
+			if err != nil {
+				return nil, err
+			}
+			return constant.BinaryOp(x, e.Op, y), nil
+		}
+		return nil, fmt.Errorf("%s: %s is written as %T, which this reading does not evaluate", ref, name, expr)
+	}
+	value, err := eval(&ast.Ident{Name: name}, nil)
+	if err != nil {
+		return 0, err
+	}
+	nanos, exact := constant.Int64Val(constant.ToInt(value))
+	if !exact {
+		return 0, fmt.Errorf("%s is %s, no whole number of nanoseconds", ref, value)
+	}
+	return time.Duration(nanos), nil
+}
+
+// Each loop the phase feeds has a drain, and no other loop has one; each drain says what drains
+// it, waits no longer than step 1's bound, and, where the server paces the loop that drains it,
+// longer than that period, read from the server's source.
 func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
-	phase := map[string]bool{}
-	for _, name := range phaseLoops() {
-		phase[name] = true
-		drain, ok := phaseDrains[name]
+	if len(phaseLoops()) == 0 {
+		t.Fatal("backgroundLoops names no loop the pre-window phase feeds")
+	}
+	paced := 0
+	for _, def := range backgroundLoops {
+		drain := def.drain
 		switch {
-		case !ok:
-			t.Errorf("the pre-window phase feeds %s, and step 1 has no drain of it (phaseDrains)", name)
+		case def.class.drained() && drain == nil:
+			t.Errorf("the pre-window phase feeds %s, and step 1 has no drain of it", def.name)
+			continue
+		case !def.class.drained() && drain != nil:
+			t.Errorf("step 1 drains %s, which is no loop the pre-window phase feeds", def.name)
+			continue
+		case drain == nil:
 			continue
 		case strings.TrimSpace(drain.how) == "":
-			t.Errorf("step 1's drain of %s says nothing of what drains it", name)
+			t.Errorf("step 1's drain of %s says nothing of what drains it", def.name)
 		case drain.bound <= 0 || drain.bound > phaseDrainBound:
-			t.Errorf("step 1's drain of %s waits %s, outside (0, %s]", name, drain.bound, phaseDrainBound)
+			t.Errorf("step 1's drain of %s waits %s, outside (0, %s]", def.name, drain.bound, phaseDrainBound)
 		}
-		if period, ok := serverPeriods[name]; ok && drain.bound <= period {
-			t.Errorf("step 1 waits %s for %s, which the server drains every %s", drain.bound, name, period)
+		if drain.period == "" {
+			continue
+		}
+		period, err := serverDuration(drain.period)
+		switch {
+		case err != nil:
+			t.Errorf("step 1's drain of %s is paced by %s: %v", def.name, drain.period, err)
+		case drain.bound <= period:
+			t.Errorf("step 1 waits %s for %s, which the server drains every %s (%s)", drain.bound, def.name, period, drain.period)
+		default:
+			paced++
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(phaseDrains)) {
-		if !phase[name] {
-			t.Errorf("step 1 drains %s, which is no loop the pre-window phase feeds", name)
-		}
-	}
-	if len(phase) == 0 {
-		t.Fatal("backgroundLoops names no loop the pre-window phase feeds")
+	if paced == 0 {
+		t.Error("no drain names the server's period of the loop that drains it")
 	}
 }
 
@@ -107,7 +230,7 @@ func documentCompactionReads(t *testing.T) []string {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
+		file, err := gosource.ParseFile(fset, path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,7 +294,7 @@ func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t
 	if !slices.Contains(patterns, phaseDocumentRead) {
 		t.Errorf("step 1 reads each owed document at GET %s, which is no route whose read queues the document's compaction (%v)", phaseDocumentRead, patterns)
 	}
-	if !phaseDrains["compaction sweep"].readDocuments {
+	if drain := loopDef(t, "compaction sweep").drain; drain == nil || !drain.readDocuments {
 		t.Error("step 1 does not read the compaction sweep's documents, so the copy's owed documents wait for the hourly sweep")
 	}
 }
@@ -249,6 +372,7 @@ func sortedSetApart(d []setApartRead) []setApartRead {
 func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
 	owedDocs := c.documents(t, "CMP", 3)
 	hidden, gone := c.documents(t, "HID", 1)[0], c.documents(t, "CMP", 1)[0]
 	for _, id := range append(slices.Clone(owedDocs), hidden, gone) {
@@ -277,11 +401,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	}
 	var listed atomic.Int64
 	seen := seesAllBut(&listed, "HID")
-	drains := map[string]phaseDrain{}
-	for name, d := range phaseDrains {
-		d.bound = 300 * time.Millisecond
-		drains[name] = d
-	}
+	drains := drainDefs(300 * time.Millisecond)
 	byLoop := func(drained []backgroundDrained) map[string]backgroundDrained {
 		out := map[string]backgroundDrained{}
 		for _, d := range drained {
@@ -297,7 +417,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	}
 	setApart := []setApartRead{{ID: hidden, Answer: http.StatusNotFound, Project: "HID"}, {ID: gone, Answer: http.StatusGone, Project: "CMP"}}
 	setApart = sortedSetApart(setApart)
-	drained, err := drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, seen, sleepFor)
+	drained, err := drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)
 	if err == nil || !strings.Contains(err.Error(), "outbox publisher (2 events left") {
 		t.Fatalf("step 1 with two unpublished events and no server to publish them answered %v, want a stop naming the outbox publisher and what it left", err)
 	}
@@ -326,7 +446,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	c.exec(t, `insert into issue_facts_cursor (name, position) values ('events', (select max(id) from events))
 		on conflict (name) do update set position = excluded.position`)
 	read = nil
-	drained, err = drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, seen, sleepFor)
+	drained, err = drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)
 	if err != nil {
 		t.Errorf("step 1 on a copy owing no live document a read can queue answered %v", err)
 	}
@@ -339,7 +459,7 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	refused, missing := c.documents(t, "CMP", 1)[0], c.documents(t, "CMP", 1)[0]
 	answers[refused], answers[missing] = http.StatusServiceUnavailable, http.StatusNotFound
 	c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1), ($2)`, refused, missing)
-	drained, err = drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, seen, sleepFor)
+	drained, err = drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)
 	if err == nil || !strings.Contains(err.Error(), "compaction sweep (2 documents left") || !strings.Contains(err.Error(), refused+": answered 503") ||
 		!strings.Contains(err.Error(), missing+": answered 404 in project CMP, which the reader sees") {
 		t.Errorf("step 1 whose reads of two live owed documents were refused answered %v, want a stop naming the compaction sweep, %s's 503 and %s's 404 in a project the reader sees", err, refused, missing)
@@ -349,8 +469,52 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	}
 	// Step 1 stops when it cannot read which projects the reader sees, naming that read.
 	unread := func(context.Context, []string) (map[string]bool, error) { return nil, errors.New("answered 500") }
-	if _, err := drainPhaseLoops(ctx, conn, js, drains, 50*time.Millisecond, reader, unread, sleepFor); err == nil || !strings.Contains(err.Error(), "read which projects the reader sees: answered 500") {
+	if _, err := drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, unread, wait); err == nil || !strings.Contains(err.Error(), "read which projects the reader sees: answered 500") {
 		t.Errorf("step 1 whose read of the projects the reader sees failed answered %v, want a stop naming that read", err)
+	}
+}
+
+// Step 1 runs within its total of its start, and each drain's document reads within the drain's
+// bound: reads Dispatch has not answered by the bound are cut, and the stop names the documents
+// left unread; and a step whose total passes before its loops' bounds stops at the total, naming
+// each loop still owing.
+func TestStepOneReadsAndWaitsWithinItsBounds(t *testing.T) {
+	c := openBackgroundCopy(t)
+	ctx := context.Background()
+	wait := func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) }
+	owed := c.documents(t, "CMP", phaseDrainReaders+4)
+	c.exec(t, `insert into doc_compaction_owed (artifact_id) select unnest($1::uuid[])`, owed)
+	conn := openBackgroundConn(t, c)
+	// A Dispatch that answers no read before its caller gives up.
+	stalled := func(ctx context.Context, _ string) (int, error) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(20 * time.Second):
+			return http.StatusOK, nil
+		}
+	}
+	began := time.Now()
+	drained, err := drainPhaseLoops(ctx, conn, c.js, drainDefs(300*time.Millisecond), time.Minute, 50*time.Millisecond, stalled, seesAllBut(new(atomic.Int64)), wait)
+	if took := time.Since(began); took > 10*time.Second || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("compaction sweep (%d documents left after 300ms", len(owed))) ||
+		!strings.Contains(err.Error(), "of its owed documents were not read by its bound") {
+		t.Errorf("step 1 whose reads Dispatch does not answer took %s and answered %v, want a stop within the compaction sweep's bound of 300ms naming it and its documents left unread", took, err)
+	}
+	for _, d := range drained {
+		if d.Loop == "compaction sweep" && (d.Unread == 0 || d.Read+d.Unread != len(owed) || d.ReadFailed != d.Read) {
+			t.Errorf("step 1's drain of the compaction sweep read %d (%d refused) and left %d unread, want each of its %d documents read and cut at its bound, or left unread, and some unread",
+				d.Read, d.ReadFailed, d.Unread, len(owed))
+		}
+	}
+
+	c.exec(t, `delete from doc_compaction_owed`)
+	c.exec(t, `insert into events (seq, type, actor, payload, notify)
+		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
+	began = time.Now()
+	_, err = drainPhaseLoops(ctx, conn, c.js, drainDefs(time.Minute), 2*time.Second, 50*time.Millisecond, stalled, seesAllBut(new(atomic.Int64)), wait)
+	if took := time.Since(began); took > 15*time.Second || err == nil || !strings.Contains(err.Error(), "step 1 passed its bound of 2s") ||
+		!strings.Contains(err.Error(), "outbox publisher (2 events left") {
+		t.Errorf("step 1 of a total of 2s, its loops bound at a minute and two events unpublished, took %s and answered %v, want a stop at its total naming the outbox publisher", took, err)
 	}
 }
 
@@ -402,12 +566,7 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 		}
 		return true
 	}
-	drains := map[string]phaseDrain{}
-	for name, d := range phaseDrains {
-		d.bound = 300 * time.Millisecond
-		drains[name] = d
-	}
-	drained, err := drainPhaseLoops(ctx, conn, c.js, drains, 50*time.Millisecond, func(context.Context, string) (int, error) { return http.StatusOK, nil }, seesAllBut(new(atomic.Int64)), foldAndWrite)
+	drained, err := drainPhaseLoops(ctx, conn, c.js, drainDefs(300*time.Millisecond), time.Minute, 50*time.Millisecond, func(context.Context, string) (int, error) { return http.StatusOK, nil }, seesAllBut(new(atomic.Int64)), foldAndWrite)
 	if err != nil {
 		t.Fatalf("step 1 with the embedder writing a delta row at each poll answered %v, want the rows of its start drained", err)
 	}
@@ -474,11 +633,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		}
 		return debts
 	}
-	drains := map[string]phaseDrain{}
-	for name, d := range phaseDrains {
-		d.bound = 2 * time.Minute
-		drains[name] = d
-	}
+	drains := drainDefs(2 * time.Minute)
 	// The server's loops, on a clock of the test's: every poll moves the clock 5 s, then does the
 	// loops' work of that poll.
 	sleeps := 0
@@ -524,7 +679,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 12, Read: 12, OwedDeleted: &one, OwedNoRow: &one, SetApartCount: 2,
 			SetApart:          sortedSetApart([]setApartRead{{ID: hidden, Answer: http.StatusNotFound, Project: "HID"}, {ID: gone, Answer: http.StatusGone, Project: "CMP"}}),
 			DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
-		{Loop: "Legion facts", Unit: "events", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
+		{Loop: "Legion facts", Unit: "input debts", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 	}
 	if debts = sortSetApart(debts); !reflect.DeepEqual(debts, want) || reads.Load() != 12 || listed.Load() != 1 {
 		t.Errorf("the wait recorded %+v after %d reads and %d reads of the projects the reader sees, want %+v after 12 and 1", debts, reads.Load(), listed.Load(), want)
@@ -532,10 +687,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 
 	// A loop whose step 1 bound is longer than the time its first minute's rate gives its work
 	// keeps its step 1 bound.
-	slow := maps.Clone(drains)
-	sweep := slow["compaction sweep"]
-	sweep.bound = 5 * time.Minute
-	slow["compaction sweep"] = sweep
+	slow := withBound(drains, "compaction sweep", 5*time.Minute)
 	owe(10)
 	now, sleep = clocked(func(ctx context.Context, poll int) error {
 		if poll%2 == 0 && (poll <= 12 || poll > 40) {
@@ -617,7 +769,7 @@ func TestStepZeroReadsBWithTheEmbeddingQueueAtItsTarget(t *testing.T) {
 	}
 	c.exec(t, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.1::real, array[1536])::vector where id in ('owed-1', 'owed-2')`)
 	_, _ = c.run(t, backgroundPhaseHeld, "1")
-	start, loops := c.run(t, backgroundPhaseStart, "2", "-before", c.file(backgroundPhaseBefore, "1"), "-held", c.file(backgroundPhaseHeld, "1"))
+	start, loops := c.run(t, backgroundPhaseStart, "2", "-before", c.file(backgroundPhaseBefore, "1"), "-held", c.file(backgroundPhaseHeld, "1"), "-phase-record", c.phaseRecord(t, 2))
 	if start.EmbeddingAtRaise == nil || *start.EmbeddingAtRaise != (backgroundEmbedding{Pending: 1498, Embedded: 2002}) {
 		t.Errorf("the start file holds the queue before the raise at %+v, want 1,498 pending and 2,002 embedded (step 5)", start.EmbeddingAtRaise)
 	}
@@ -772,7 +924,7 @@ func TestAShortRaiseRaisesNoLoop(t *testing.T) {
 	}
 	before, held := counts(backgroundPhaseBefore, 10, 50), counts(backgroundPhaseHeld, 10, 50)
 	err := runBackground([]string{"-pg-file", c.pgFile, "-nats", c.natsURL, "-phase", backgroundPhaseStart, "-multiple", "2",
-		"-before", before, "-held", held, "-out", filepath.Join(c.dir, "start.json")})
+		"-before", before, "-held", held, "-phase-record", c.phaseRecord(t, 2), "-out", filepath.Join(c.dir, "start.json")})
 	if err == nil || !strings.Contains(err.Error(), "check states settler") || !strings.Contains(err.Error(), "no loop was raised") {
 		t.Fatalf("a raise the copy holds too few check states for answered %v, want a stop naming the check states settler", err)
 	}

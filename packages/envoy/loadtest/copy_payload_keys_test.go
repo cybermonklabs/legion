@@ -3,8 +3,6 @@ package main
 import (
 	"fmt"
 	"go/ast"
-	"go/build"
-	"go/parser"
 	"go/token"
 	"io/fs"
 	"maps"
@@ -18,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // payloadEventWord is what the server names an event's id by: events.id is an event's, refs and
@@ -86,26 +85,13 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 		rel := queue[0]
 		queue = queue[1:]
 		dir := filepath.Join("..", filepath.FromSlash(rel))
-		entries, err := os.ReadDir(dir)
+		parsed, err := gosource.ParseDir(fset, dir, gosource.BuildSelected)
 		if err != nil {
-			t.Fatalf("read %s, a package of the server: %v", rel, err)
+			t.Fatal(err)
 		}
-		files := 0
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			if built, err := build.Default.MatchFile(dir, name); err != nil {
-				t.Fatalf("read the build constraints of %s/%s: %v", rel, name, err)
-			} else if !built {
-				continue
-			}
-			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatalf("parse %s/%s: %v", rel, name, err)
-			}
-			files++
+		files := len(parsed)
+		for _, file := range parsed {
+			name := filepath.Base(fset.Position(file.Package).Filename)
 			imports := map[string]string{}
 			for _, spec := range file.Imports {
 				path, _ := strconv.Unquote(spec.Path.Value)

@@ -133,7 +133,8 @@ type stubChatRuns [][]stubChatCall
 // after the check refused a reply marked "asked again". It keeps the model calls that spent
 // tokens, and marks the call whose answer the run asked again after. A model call that left no
 // reply adds its time to the next call that left one, as production's run waited it before that
-// reply.
+// reply, or, after the run's last reply, to that last call, as production's run waited it before it
+// ended.
 func stubChatSteps(steps string) ([]stubChatCall, error) {
 	var calls []stubChatCall
 	var unanswered time.Duration
@@ -171,28 +172,32 @@ func stubChatSteps(steps string) ([]stubChatCall, error) {
 			unanswered = 0
 		}
 	}
+	if len(calls) > 0 {
+		calls[len(calls)-1].took += unanswered
+	}
 	return calls, nil
 }
 
+// The fields of the answerer's steps line and of a run of Rewrite or Define's line that the
+// stand-in reads, and so all a sample's line of either holds.
+var (
+	stubChatSampleFields    = []string{"time", "msg", "steps"}
+	stubGatewaySampleFields = []string{"time", "msg", "aid", "first_text_ms", "whole_ms", "refined_ms"}
+)
+
 // stubChatSample reads the answerer's runs from sample: every line must be the answerer's line
-// of a run's steps, as its text handler wrote it, of the sample's day. A run whose model calls
-// left no reply adds no run; the sample must hold one call with a reply at least.
+// of a run's steps, as its text handler wrote it, of the sample's day, holding only the fields the
+// stand-in reads (time, msg and steps). A run whose model calls left no reply adds no run; the
+// sample must hold one call with a reply at least.
 func stubChatSample(sample stubSample) (stubChatRuns, standIn, error) {
 	var runs stubChatRuns
 	var took []time.Duration
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d is no text line of the answerer's log: %w", i+1, err)
-		}
-		fields, err := parseLineFields(text)
+	for i := range sample.Lines {
+		fields, err := sample.textLine(i, "the answerer's log", stubChatSampleFields)
 		if err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, err
 		}
-		values := map[string]string{}
-		for _, field := range fields {
-			values[field.Key] = field.Value
-		}
+		values := lineValues(fields)
 		if values["msg"] != stubChatStepsMessage {
 			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the answerer's line of a run's steps", i+1, values["msg"])
 		}
@@ -226,9 +231,9 @@ type stubMessagesTime struct {
 
 // stubGatewaySample reads the answer times of Rewrite and Define from sample: every line must be
 // the line a run of either logs as it ends, as the server's text handler wrote it, of the sample's
-// day, with whole milliseconds, its first text no later than its whole answer and a refine after
-// it. A run that stored no words (whole_ms 0) holds no answer time; the sample must hold one run
-// that did at least.
+// day, holding only the fields the stand-in reads (time, msg, aid and the three times), with whole
+// milliseconds, its first text no later than its whole answer and a refine after it. A run that
+// stored no words (whole_ms 0) holds no answer time; the sample must hold one run that did at least.
 func stubGatewaySample(sample stubSample) (*stubDraws[stubMessagesTime], standIn, error) {
 	times := newStubDraws[stubMessagesTime]()
 	var wholes []time.Duration
@@ -236,19 +241,12 @@ func stubGatewaySample(sample stubSample) (*stubDraws[stubMessagesTime], standIn
 		times.add(call, at)
 		wholes = append(wholes, at.whole)
 	}
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d is no text line of Dispatch's log: %w", i+1, err)
-		}
-		fields, err := parseLineFields(text)
+	for i := range sample.Lines {
+		fields, err := sample.textLine(i, "Dispatch's log", stubGatewaySampleFields)
 		if err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d: %w", i+1, err)
+			return nil, standIn{}, err
 		}
-		values := map[string]string{}
-		for _, field := range fields {
-			values[field.Key] = field.Value
-		}
+		values := lineValues(fields)
 		if values["msg"] != stubGatewayRunMessage {
 			return nil, standIn{}, fmt.Errorf("line %d says %q, which is not the line a run of Rewrite or Define logs as it ends", i+1, values["msg"])
 		}
@@ -423,21 +421,6 @@ func (s *stubChat) read(w http.ResponseWriter, r *http.Request) (stubMessagesReq
 	return req, raw, true
 }
 
-// stubWait waits d, and reports false where r ends first.
-func stubWait(r *http.Request, d time.Duration) bool {
-	if d <= 0 {
-		return true
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-r.Context().Done():
-		return false
-	}
-}
-
 // serveChat answers a call of the command bar's card with its turn, all of its text at the end of
 // the turn's wait.
 func (s *stubChat) serveChat(w http.ResponseWriter, r *http.Request) {
@@ -484,7 +467,7 @@ func stubMessagesAnswer(w http.ResponseWriter, r *http.Request, req stubMessages
 		stubMessagesStream(w, r, req.Model, text, usage, at, logged)
 		return
 	}
-	if !stubWait(r, at.whole) {
+	if !standInWait(r, at.whole) {
 		return
 	}
 	logged()
@@ -568,8 +551,10 @@ func stubBetween(s, open, close string) (string, bool) {
 
 // stubMessagesStream writes text as a streamed Messages reply, as Anthropic's API streams one: the
 // message's start at once, a frame of its text at at.first, then at at.whole the rest of it and its
-// end, with usage. logged runs before the end is written.
+// end, with usage. The call is counted answered as its end is written, after logged runs; a caller
+// that leaves before then abandoned it (standInStream).
 func stubMessagesStream(w http.ResponseWriter, r *http.Request, model, text string, usage stubMessagesUsage, at stubMessagesTime, logged func()) {
+	standInStream(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -587,7 +572,7 @@ func stubMessagesStream(w http.ResponseWriter, r *http.Request, model, text stri
 		"stop_reason": nil, "stop_sequence": nil, "usage": stubMessagesUsage{InputTokens: usage.InputTokens},
 	}})
 	_ = control.Flush()
-	if !stubWait(r, at.first) {
+	if !standInWait(r, at.first) {
 		return
 	}
 	runes := []rune(text)
@@ -595,10 +580,11 @@ func stubMessagesStream(w http.ResponseWriter, r *http.Request, model, text stri
 	event("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 	delta(string(runes[:first]))
 	_ = control.Flush()
-	if !stubWait(r, at.whole-at.first) {
+	if !standInWait(r, at.whole-at.first) {
 		return
 	}
 	logged()
+	standInAnswer(w)
 	for start := first; start < len(runes); start += stubChatChunk {
 		delta(string(runes[start:min(start+stubChatChunk, len(runes))]))
 	}
@@ -702,9 +688,9 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, which Dispatch trusts (default $LOADTEST_ROOT/stub-chat.pem)")
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of the answerer's \"going: the short answer's steps\" line, whose model calls also give each call's tokens",
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of the answerer's \"going: the short answer's steps\" line, whose model calls also give each call's tokens, holding only "+strings.Join(stubChatSampleFields, ", "),
 		stubChatLatencyDefault, "the default is chosen, a short model call")
-	gateway := addStandInAnswerFlags(fs, "gateway-", "each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define",
+	gateway := addStandInAnswerFlags(fs, "gateway-", "each line the textPayload of Dispatch's \"dispatch: model aid run\" line of aid rewrite or define, holding only "+strings.Join(stubGatewaySampleFields, ", "),
 		stubGatewayLatencyDefault, "the default is chosen, about one reply of a few hundred words from a model that does not think first")
 	describe := fs.Bool("describe", false, "print each route's answer time, under the key stand-ins.json names it by, and exit")
 	fs.Usage = func() {
@@ -760,13 +746,6 @@ func stubChatArgs(args []string) (stubChatOptions, error) {
 	return opts, nil
 }
 
-// The keys stand-ins.json names stub-chat's two stand-ins by: the command bar's model, and the
-// model gateway Rewrite and Define call.
-const (
-	stubChatKey    = "chat"
-	stubGatewayKey = "model_gateway"
-)
-
 // stubChatKeyOf is the stand-in a request of stub-chat's is served by.
 func stubChatKeyOf(r *http.Request) string {
 	if r.URL.Path == stubGatewayRoute {
@@ -809,8 +788,8 @@ func runStubChat(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg.Printf("serving https://%s: the command bar's card at %s, Rewrite and Define at %s; certificate %s; card %s; Rewrite and Define %s",
-		stub.ln.Addr(), stubChatRoute, stubGatewayRoute, opts.certOut, opts.answerTime.says(), opts.gatewayAnswerTime.says())
+	standInServing(opts.lg, "https", stub.ln.Addr(), fmt.Sprintf("the command bar's card at %s, Rewrite and Define at %s; certificate %s; card %s; Rewrite and Define %s",
+		stubChatRoute, stubGatewayRoute, opts.certOut, opts.answerTime.says(), opts.gatewayAnswerTime.says()))
 	if err := stub.server.ServeTLS(stub.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

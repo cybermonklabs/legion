@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"log"
 	"reflect"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -262,7 +262,7 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 // statement that drops the marker fails here rather than leave the sampler blind to the lock.
 func TestTheDeployLockMarkerIsTheStatementOfTheDeliveryPackage(t *testing.T) {
 	const source = "../internal/dispatch/delivery/deploys.go"
-	file, err := parser.ParseFile(token.NewFileSet(), source, nil, parser.SkipObjectResolution)
+	file, err := gosource.ParseFile(token.NewFileSet(), source, nil)
 	if err != nil {
 		t.Fatalf("parse %s: %v", source, err)
 	}

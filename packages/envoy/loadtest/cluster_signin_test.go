@@ -13,7 +13,7 @@ import (
 )
 
 // copySignInSettings are production's sign-in settings, which infra/gcp's render sets for
-// production's stack (agent-infra dispatch/Pulumi.prod.yaml at 5c695ab4: signIn, signInClientId,
+// production's stack (agent-infra dispatch/Pulumi.prod.yaml at d20bd5f8: signIn, signInClientId,
 // signInDomain), each with the value the copy's Dispatch and its migrate Job set and why: Google's
 // issuer as production's, and the run's own client, secret and domain, which loadgen stub-identity
 // signs people in for.

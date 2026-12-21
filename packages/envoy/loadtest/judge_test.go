@@ -875,6 +875,14 @@ func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
 	if h := aggregateHistogram(got.Delta, httpDurationMetric, keepRoute("GET", resultsV1)); h.Count != 60 {
 		t.Errorf("the request count is %g, want 60, from the final log", h.Count)
 	}
+	githubRequests(final, "results", 9)
+	replaced := sampleWindow(winStart, []dispatchProcess{{
+		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
+		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
+	}}, judgeScrapeInterval)
+	if replaced.Delta[key] != 7 {
+		t.Errorf("the final GitHub counter's delta is %g, want 7 from its final value instead of its last scrape", replaced.Delta[key])
+	}
 }
 
 // deployWindow is 100 deploy writes, 50 on each route: 95 at 0.5 s (the p95 limit), 4 at 2 s (the
@@ -950,7 +958,7 @@ func openChecks(multiple int, source, copied int64) *copyFacts {
 // unmeasured. The judge reads the counts from copy.json's multiple_rule in C2's shape.
 func TestTheDeployOpenChecksBelowTheMultipleFailTheRun(t *testing.T) {
 	in := judgeInput{Window: windowSeries{Delta: deployWindow()}, DeployMix: true,
-		DeployLock: &deployLockReading{Samples: 3600, LongestS: 1}}
+		DeployLock: &deployLockReading{Samples: 3600, LongestS: 1, IntervalS: 1}}
 	pass := in
 	pass.Copy = openChecks(10, 120, 1200)
 	m := measureByID(t, runJudgeMeasures(pass), measureDeployOpenChecks)
@@ -1020,8 +1028,9 @@ func recomputeTimes(delta map[string]float64, seconds ...float64) {
 // The hub's measures: the dirty age's p99 passes at 3 s and fails above it, a series with a p99
 // of 4 s and a mean of 0.4 s among them; the recompute's p95 and p99 pass at 0.3 s and 1 s and fail
 // one observation above them; each is unmeasured under 100 observations, naming the count;
-// hub.merges.unacked fails at 1; the GitHub requests of each changed head are reported ungated;
-// and a run that published no merge has no hub line.
+// hub.merges.unacked fails at 1, and is unmeasured for a record of no merge, whose stream was asked
+// to acknowledge nothing; the GitHub requests of each changed head are reported ungated; and a run
+// that published no merge has no hub line.
 func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservations(t *testing.T) {
 	merges := &mergesRecord{Merges: 60, Envelopes: 120, Acked: 120, Views: 200, ViewsAnswered: 200}
 	window := func(dirty, recompute []float64) judgeInput {
@@ -1074,6 +1083,11 @@ func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservatio
 	}
 	if code, named := reportExit(ms); code != exitFailed || !slices.Contains(named, measureHubMergesUnacked) {
 		t.Errorf("one unacknowledged envelope exits %d naming %v, want 1 naming %s", code, named, measureHubMergesUnacked)
+	}
+	none := window(atDirty, atRecompute)
+	none.Merges = &mergesRecord{Views: 200}
+	if m := measureByID(t, runJudgeMeasures(none), measureHubMergesUnacked); m.State != measureUnmeasured || !m.Gated || m.Value != nil {
+		t.Errorf("a merges record of no merge: %+v, want a gated unmeasured line with no value", m)
 	}
 
 	jobs := "GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs"

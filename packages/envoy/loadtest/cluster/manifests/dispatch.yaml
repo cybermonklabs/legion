@@ -187,6 +187,11 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
+            # Service callers verify against the copy's issuer; no identity header bypasses auth.
+            - name: DISPATCH_OIDC_ISSUER
+              value: __OIDC_ISSUER__
+            - name: DISPATCH_OIDC_AUDIENCE
+              value: envoy-listener-loadtest
             # People sign in with Google, as production's do (its DISPATCH_SIGNIN_* settings, which
             # infra/gcp's dispatch_kube.go renders for agent-infra dispatch/Pulumi.prod.yaml's
             # signIn, signInClientId and signInDomain): production's issuer, whose host this pod
@@ -211,9 +216,8 @@ spec:
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
-            # replay-mix sampler follows and the judge reads; production sets this nowhere
-            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
+            # retains the last observations of processes that exit between scrapes.
             - name: DISPATCH_FINAL_METRICS_LOG
               value: "1"
             - name: NATS_URLS

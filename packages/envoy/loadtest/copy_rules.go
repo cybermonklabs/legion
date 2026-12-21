@@ -205,19 +205,35 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "global broadcast records referenced by messages.broadcast_id",
 	},
+	// A private node of a store package's own (workflowstore, prioritystore) and its tuples are
+	// private rows (privateNodeWhere): the value rule replaces the prose of its attributes and
+	// value tuples (scrubPrivateValueTuples) and the id rule each private word left in these
+	// columns.
 	"priority_nodes": {
-		Table: copyRuleGlobal,
-		Why:   "priorities are fixed per deployment rather than multiplied (cmd/dispatch-seed/sizes.go)",
+		Table:        copyRuleGlobal,
+		IDCols:       []string{"id"},
+		MetaTextCols: []string{"kind", "supertag", "visibility", "state", "attributes", "made_by"},
+		Why:          "priorities are fixed per deployment rather than multiplied (cmd/dispatch-seed/sizes.go)",
 	},
 	"workflow_nodes": {
-		Table: copyRuleGlobal,
-		Why:   "workflow definition nodes, global per deployment",
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"id"},
+		IDCols:       []string{"attributes", "made_by"},
+		MetaTextCols: []string{"kind", "supertag", "visibility", "state"},
+		EventIDCols:  []string{"source_event"},
+		PKCols:       []string{"kind", "id"},
+		ReplicaWhere: copyWorkflowReplicaWhere("t.kind", "t.id"),
+		Why:          "each issue's plans, step runs and attestations belong to that issue's replica; nodes with no asserted part_of relation to a copied issue stay once",
 	},
 	"workflow_tuples": {
-		Table:         copyRuleGlobal,
+		Table:         copyRuleReplicate,
+		IDCols:        []string{"from_id", "to_id", "who"},
+		MetaTextCols:  []string{"from_kind", "kind", "to_kind"},
+		EventIDCols:   []string{"source_event"},
 		PKCols:        []string{"seq"},
 		ValueTuplesOf: "workflow_nodes",
-		Why:           "workflow definition tuples, global per deployment",
+		ReplicaWhere:  copyWorkflowReplicaWhere("t.from_kind", "t.from_id"),
+		Why:           "the complete tuple history of each replicated workflow node, with its issue and identifiers remapped consistently; tuples of global nodes stay once",
 	},
 
 	// -------------------------------------------------------------------------

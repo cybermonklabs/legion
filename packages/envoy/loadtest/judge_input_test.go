@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/parser"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/gosource"
 )
 
 // judgeInputFixture writes a whole step directory loadgen judge-input can assemble: a measured
@@ -78,9 +79,11 @@ func judgeInputFixture(t *testing.T) string {
 	write(podsWindowStartFile, listing)
 	write(podsWindowEndFile, listing)
 
-	leaks := 0.0
-	limit := 0.0
-	write(probeFile, []measure{{ID: "probe.events.leaks", Value: &leaks, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true, State: measurePass}})
+	probe := newProbeResults()
+	for _, family := range probeFamilies() {
+		probe.get(family).Reads = 1
+	}
+	write(probeFile, probe.measures())
 
 	logLine := `time=2026-11-30T12:00:04.498Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues/{key} path=/api/v1/issues/FIXT-1 caller_kind=shared-token caller="" host=h:8766 address=192.0.2.1 peer=192.0.2.1 user_agent="x" status=200 elapsed_ms=%d bytes=10954 db_ms=21 db_calls=13 db_wait_ms=0 roster_wait_ms=0`
 	var log strings.Builder
@@ -137,8 +140,8 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	if j.Restarts == nil || j.Restarts.Restarts != 0 {
 		t.Errorf("restarts = %+v, want 0 from two listings of the same restart count", j.Restarts)
 	}
-	if len(j.Probe) != 1 || j.Probe[0].ID != "probe.events.leaks" {
-		t.Errorf("probe = %+v, want the one probe line", j.Probe)
+	if len(j.Probe) != len(probeFamilies()) {
+		t.Errorf("probe = %+v, want one line per probe family", j.Probe)
 	}
 	if len(j.Statements) != 1 || j.Statements[0].QueryID != 1003 || !j.StatementsPartial {
 		t.Errorf("statements = %+v, partial = %t, want the one statement and partial true", j.Statements, j.StatementsPartial)
@@ -294,7 +297,7 @@ func TestJudgeInputReadsTheCompactionSweepsPassesInTheWindow(t *testing.T) {
 // compaction sweep from is the one the server's pass logs, with the message and counts it names.
 func TestTheSweepReadingReadsTheLineTheServersSweepLogs(t *testing.T) {
 	path := filepath.Join("..", "internal", "dispatch", "docs", "compaction_sweep.go")
-	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	file, err := gosource.ParseFile(token.NewFileSet(), path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,9 +486,10 @@ func TestJudgeInputCarriesTheGitHubFakesCountsToTheJudge(t *testing.T) {
 // through judge-input.json, and REPORT.md renders each from them: the Deployment and the pod with
 // their roles, each loop's owed work at the window's start and at its end ("unmeasured", never a
 // count, for a loop no count measured) and each loop out of R20 with its reason, each minute's 5xx
-// and resets, the rollout's migrate Job and pods, and each stand-in's answer time. A step without
-// those files renders each section with the reason it has none, naming the file it lacks, and
-// judge-input refuses a stand-in whose answer time states no time a run applied, naming it.
+// and resets, the rollout's migrate Job and pods, and the answer time of each stand-in under any key
+// stand-ins.json names, with its line's verdict. A step without those files renders each section
+// with the reason it has none, naming the file it lacks. A stand-in whose answer time is unreadable
+// has an unmeasured line, without losing the other sections.
 func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	dir := judgeInputFixture(t)
 	write := func(name string, v any) {
@@ -520,22 +524,31 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 		{Minute: start, Requests: 41},
 		{Minute: start.Add(time.Minute), Requests: 40, FiveXX: 3, Resets: 2, Aborted: 1},
 	}})
+	mixFrom := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
+	from, to := mixFrom.Format(time.RFC3339), mixFrom.Add(24*time.Hour).Format(time.RFC3339)
+	write("mix-2026-11-30.json", mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Source: mixSource{From: mixFrom, To: mixFrom.Add(24 * time.Hour)},
+		Routes: []mixRoute{{Method: "GET", Route: "/api/v1/issues/{key}", Family: familyIssueRead, Kind: kindRead, RequestsPerDay: 5000}}})
 	write(standInsFileName, stepStandIns{
-		MergeWindow: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the merge-window worker's request lines", Answers: 1204, P50Seconds: 0.84, P95Seconds: 2.1,
+		"merge_window": &standIn{AnswerTime: standInSample, Day: "2026-11-30", From: from, To: to, Source: "the merge-window worker's request lines", Answers: 1204, P50Seconds: 0.84, P95Seconds: 2.1,
 			Served: &standInServed{Alive: true, Answered: 310}},
-		Identity: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "Dispatch's /auth/callback request lines", Answers: 37, P50Seconds: 0.31, P95Seconds: 0.62,
+		"identity": &standIn{AnswerTime: standInSample, Day: "2026-11-30", From: from, To: to, Source: "Dispatch's /auth/callback request lines", Answers: 37, P50Seconds: 0.31, P95Seconds: 0.62,
 			Served: &standInServed{Alive: true, Answered: 37}},
-		Embed: &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "no record of production's embedding calls holds the day",
+		"embed": &standIn{AnswerTime: standInFallback, Latency: "300ms", Why: "no record of production's embedding calls holds the day",
 			Served: &standInServed{Alive: true, Answered: 40, Refused: 2}},
-		SecretsBroker: &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the broker's log holds no line of the day",
+		"embed_documents": &standIn{AnswerTime: standInFallback, Latency: "250ms", Why: "production logs no line for each embedding call",
+			Served: &standInServed{Alive: true, Answered: 12}},
+		"secrets_broker": &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the broker's log holds no line of the day",
 			Served: &standInServed{Alive: false}},
-		Chat: &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the answerer's log holds no line of the day"},
+		"chat": &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "the answerer's log holds no line of the day"},
 	})
 
 	readAssembledInput(t, dir)
 	in, run, err := readJudgeInput(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if in.MixDay == nil || !in.MixDay.From.Equal(mixFrom) || !in.MixDay.To.Equal(mixFrom.Add(24*time.Hour)) {
+		t.Errorf("the judge's input holds the mix's day %+v, want %s to the next day's 04:00Z", in.MixDay, from)
 	}
 	md := renderReportMarkdown(reportOf(in, run, runJudgeMeasures(in)))
 	section := func(md, heading string) string {
@@ -558,13 +571,12 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 			"Not counted, as out of R20:", "| registry prune | it deletes rows of processes that ended, which the copy's load does not make |"},
 		"5xx and resets by minute": {"| 2026-12-01T12:00:00Z | 41 | 0 | 0 | 0 |", "| 2026-12-01T12:01:00Z | 40 | 3 | 2 | 1 |"},
 		"Rollout":                  {"Migrate Job migrate-dispatch-loadtest completed at 2026-12-01T12:15:00Z.", "| dispatch-8a1b-fghij | dispatch | tobuild | 2026-12-01T12:15:10Z | 2026-12-01T12:15:40Z | — |"},
-		"Stand-ins": {"| merge window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-12-01, from the merge-window worker's request lines | 310 answers, no refusal |",
-			"| chat | the fallback, 1s | the answerer's log holds no line of the day | unmeasured: the step read nothing it served |",
-			"| model gateway | not run | — | — |",
-			"| Google sign-in | drawn from a sample: p50 0.31 s, p95 0.62 s | 37 answers of 2026-12-01, from Dispatch's /auth/callback request lines | 37 answers, no refusal |",
-			"| embed | the fallback, 300ms | no record of production's embedding calls holds the day | unmeasured: it refused 2 requests, beside 40 answers |",
-			"| secrets broker | the fallback, 1s | the broker's log holds no line of the day | unmeasured: the stand-in did not answer at the window's start or end |",
-			"| Legion daemons | not run | — | — |"},
+		"Stand-ins": {"| merge_window | drawn from a sample: p50 0.84 s, p95 2.1 s | 1204 answers of 2026-11-30, from the merge-window worker's request lines | pass: ",
+			"| chat | the fallback, 1s | the answerer's log holds no line of the day | unmeasured: ",
+			"| identity | drawn from a sample: p50 0.31 s, p95 0.62 s | 37 answers of 2026-11-30, from Dispatch's /auth/callback request lines | pass: ",
+			"| embed | the fallback, 300ms | no record of production's embedding calls holds the day | unmeasured: ",
+			"| embed_documents | the fallback, 250ms | production logs no line for each embedding call | pass: ",
+			"| secrets_broker | the fallback, 1s | the broker's log holds no line of the day | unmeasured: "},
 	} {
 		got := section(md, heading)
 		for _, row := range rows {
@@ -590,14 +602,16 @@ func TestJudgeInputCarriesTheCopysSectionsIntoTheReport(t *testing.T) {
 	}
 
 	for name, bad := range map[string]stepStandIns{
-		"an answer time that is neither kind": {Chat: &standIn{AnswerTime: "measured", Latency: "1s", Why: "x"}},
-		"a sample with no answers":            {Chat: &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the access log", P50Seconds: 1, P95Seconds: 2}},
-		"a fallback with no reason":           {Chat: &standIn{AnswerTime: standInFallback, Latency: "1s"}},
+		"an answer time that is neither kind": {"chat": &standIn{AnswerTime: "measured", Latency: "1s", Why: "x"}},
+		"a sample with no answers":            {"chat": &standIn{AnswerTime: standInSample, Day: "2026-12-01", Source: "the access log", P50Seconds: 1, P95Seconds: 2}},
+		"a fallback with no reason":           {"chat": &standIn{AnswerTime: standInFallback, Latency: "1s"}},
 	} {
 		dir = judgeInputFixture(t)
 		write(standInsFileName, bad)
-		if err := runJudgeInput([]string{"-step", dir}); err == nil || !strings.Contains(err.Error(), standInsFileName) || !strings.Contains(err.Error(), "chat") {
-			t.Errorf("%s: judge-input answered %v; want a refusal naming %s and the stand-in chat", name, err, standInsFileName)
+		j := readAssembledInput(t, dir)
+		m := measureByID(t, standInMeasures(judgeInput{StandIns: j.StandIns, MixDay: j.MixDay}), "standin.chat.served")
+		if m.State != measureUnmeasured || !strings.Contains(m.Reason, standInsFileName) {
+			t.Errorf("%s: the stand-in chat has line %+v; want unmeasured naming %s", name, m, standInsFileName)
 		}
 	}
 }

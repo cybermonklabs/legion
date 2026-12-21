@@ -3,10 +3,7 @@ package githubfake_test
 import (
 	"fmt"
 	"go/ast"
-	"go/build"
-	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp/syntax"
@@ -16,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/gosource"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
@@ -243,7 +241,7 @@ func readServerCode() (*serverCode, error) {
 		rel := queue[0]
 		queue = queue[1:]
 		dir := filepath.Join("..", "..", filepath.FromSlash(rel))
-		entries, err := os.ReadDir(dir)
+		files, err := gosource.ParseDir(code.fset, dir, gosource.BuildSelected)
 		if err != nil {
 			return nil, fmt.Errorf("read %s, a package of the server: %w", rel, err)
 		}
@@ -251,22 +249,7 @@ func readServerCode() (*serverCode, error) {
 			path: module + "/" + rel, rel: rel,
 			values: map[string]valueDecl{}, types: map[string]typeDecl{}, funcs: map[string]*codeFunc{},
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			built, err := build.Default.MatchFile(dir, name)
-			if err != nil {
-				return nil, fmt.Errorf("read the build constraints of %s/%s: %w", rel, name, err)
-			}
-			if !built {
-				continue
-			}
-			parsed, err := parser.ParseFile(code.fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
-			if err != nil {
-				return nil, fmt.Errorf("parse %s/%s: %w", rel, name, err)
-			}
+		for _, parsed := range files {
 			pkg.name = parsed.Name.Name
 			file := &codeFile{pkg: pkg, file: parsed, imports: map[string]string{}}
 			for _, spec := range parsed.Imports {

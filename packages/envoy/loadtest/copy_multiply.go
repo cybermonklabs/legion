@@ -241,6 +241,8 @@ var copyWrittenAfter = map[string][]string{
 	"user_threads":                  {"asks", "comments", "messages"},
 	"session_titles":                {"events"},
 	"priority_tuples":               {"issues"},
+	"workflow_nodes":                {"issues"},
+	"workflow_tuples":               {"workflow_nodes"},
 	"embeddings":                    {"artifact_versions", "artifacts", "asks", "comments", "embedding_issue_sources", "issues", "messages"},
 	"ask_block_state":               {"asks", "comments", "messages"},
 	"comment_block_state":           {"asks", "comments", "messages"},
@@ -687,6 +689,17 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.uuid_set select %s from %s on conflict do nothing`,
 					quoteIdent(meta.PK[0]), quoteIdent(table))); err != nil {
 					return fmt.Errorf("uuid set of %s: %w", table, err)
+				}
+			}
+			if table == "workflow_nodes" {
+				// Workflow UUIDs are text in a composite key, so the native-UUID primary-key
+				// inventory above cannot register the IDs their tuples and attributes name.
+				if _, err := tx.Exec(ctx, `insert into loadtest_copy.uuid_set
+					select distinct n.id::uuid from workflow_nodes n
+					where n.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+					  and `+copyWorkflowReplicaWhere("n.kind", "n.id")+`
+					on conflict do nothing`, 1); err != nil {
+					return fmt.Errorf("uuid set of workflow_nodes: %w", err)
 				}
 			}
 			// events' replicas read loadtest_copy.event_map, never a src_events table, so skip it.

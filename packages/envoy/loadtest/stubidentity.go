@@ -24,9 +24,10 @@ package main
 //
 // Each answer of the token endpoint waits a time drawn from a sample of production's sign-ins on
 // one named day (-sample): the request lines of Dispatch's /auth/callback that completed a sign-in,
-// each with its elapsed_ms, which holds the code exchange at Google's token endpoint beside the
-// server's own work, so a sampled time is an upper bound of Google's. Where that record lacks the
-// day (-no-record WHY), each answer waits -latency, the fallback, and the stand-in says why.
+// each read for its time outside Dispatch's database and roster waits (stubRequestLines), which
+// holds the code exchange at Google's token endpoint beside the server's own work, so a sampled time
+// is an upper bound of Google's. Where that record lacks the day (-no-record WHY), each answer waits
+// -latency, the fallback, and the stand-in says why.
 
 import (
 	"crypto"
@@ -279,7 +280,9 @@ func (s *stubIdentity) token(w http.ResponseWriter, r *http.Request) {
 		stubIdentityOAuthError(w, http.StatusBadRequest, "unsupported_grant_type")
 		return
 	}
-	s.wait(r)
+	if !s.wait(r) {
+		return
+	}
 	now := time.Now()
 	claims := map[string]any{
 		"iss": s.issuer, "aud": s.clientID, "azp": s.clientID, "sub": stubIdentitySubject(email),
@@ -326,21 +329,14 @@ func (s *stubIdentity) revoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// wait holds a token endpoint's answer for its answer time, or until its caller hangs up.
-func (s *stubIdentity) wait(r *http.Request) {
+// wait holds a token endpoint's answer for its answer time, and reports false where its caller
+// hangs up first (standInWait).
+func (s *stubIdentity) wait(r *http.Request) bool {
 	took := s.latency
 	if s.delays != nil {
 		took = s.delays.draw(stubIdentityKey)
 	}
-	if took <= 0 {
-		return
-	}
-	timer := time.NewTimer(took)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-	case <-r.Context().Done():
-	}
+	return standInWait(r, took)
 }
 
 // stubIdentitySubject is the Google account's subject of email: the same at every sign-in of it,
@@ -361,33 +357,21 @@ func stubIdentityOAuthError(w http.ResponseWriter, status int, code string) {
 	stubIdentityJSON(w, status, map[string]string{"error": code})
 }
 
-// stubIdentityKey is the sign-in's key in stand-ins.json.
-const stubIdentityKey = "identity"
-
 // stubIdentitySample reads the sign-ins' times from sample: every line must be Dispatch's request
-// line of a /auth/callback that redirected, of the sample's day, its elapsed_ms the time.
+// line of a /auth/callback that redirected, of the sample's day, its time outside Dispatch's waits
+// (stubRequestLines) the time.
 func stubIdentitySample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
+	lines, err := stubRequestLines(sample)
+	if err != nil {
+		return nil, standIn{}, err
+	}
 	delays := newStubDraws[time.Duration]()
-	for i, raw := range sample.Lines {
-		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
-			return nil, standIn{}, fmt.Errorf("line %d is no text line of Dispatch's log: %w", i+1, err)
-		}
-		line, ok := parseRequestLine(time.Time{}, text)
-		if !ok {
-			return nil, standIn{}, fmt.Errorf("line %d is no request line of Dispatch's (msg=%q with its method, route, status and time)", i+1, "dispatch: request")
-		}
-		if line.Route != stubIdentityCallbackRoute || line.Status != http.StatusFound {
+	for i, line := range lines {
+		if line.line.Route != stubIdentityCallbackRoute || line.line.Status != http.StatusFound {
 			return nil, standIn{}, fmt.Errorf("line %d is %s %s answered %d, not a sign-in the server completed (%s answered %d)",
-				i+1, line.Method, line.Route, line.Status, stubIdentityCallbackRoute, http.StatusFound)
+				i+1, line.line.Method, line.line.Route, line.line.Status, stubIdentityCallbackRoute, http.StatusFound)
 		}
-		if err := sample.onDay(i, line.At); err != nil {
-			return nil, standIn{}, err
-		}
-		if line.ElapsedMS < 0 {
-			return nil, standIn{}, fmt.Errorf("line %d: elapsed_ms %d is no time a sign-in took", i+1, line.ElapsedMS)
-		}
-		delays.add(stubIdentityKey, time.Duration(line.ElapsedMS)*time.Millisecond)
+		delays.add(stubIdentityKey, line.outside)
 	}
 	answerTime, err := standInSampled(sample, delays.all)
 	return delays, answerTime, err
@@ -416,7 +400,7 @@ func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 	certOut := fs.String("cert-out", "", "where the certificate is written as PEM, the root Dispatch's SSL_CERT_DIR and the load generator's LOADTEST_SIGN_IN_ROOTS trust (default $LOADTEST_ROOT/stub-identity.pem)")
 	var hosts standInHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers beside the issuer's host, such as the stand-in's Service; repeatable")
-	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of Dispatch's request line of a /auth/callback that answered 302",
+	answer := addStandInAnswerFlags(fs, "", "each line the textPayload of Dispatch's request line of a /auth/callback that answered 302, holding only "+strings.Join(stubRequestLineFields, ", "),
 		stubIdentityLatencyDefault, "the default is the stated one second")
 	describe := fs.Bool("describe", false, "print the answer time the stand-in applies, as stand-ins.json names it, and exit")
 	fs.Usage = func() {
@@ -485,8 +469,8 @@ func runStubIdentity(args []string) error {
 	stub.latency, stub.delays = opts.latency, opts.delays
 	server := &http.Server{Handler: countStandIn(stub, lg, func(*http.Request) string { return stubIdentityKey }, stubIdentityKey),
 		ReadHeaderTimeout: 10 * time.Second, TLSConfig: config}
-	lg.Printf("serving %s's sign-in on https://%s for client %s of %s, key %s; certificate %s for %s; %s",
-		opts.issuer, ln.Addr(), opts.clientID, opts.domain, key.id, opts.certOut, strings.Join(opts.hosts, ", "), opts.answerTime.says())
+	standInServing(lg, "https", ln.Addr(), fmt.Sprintf("%s's sign-in for client %s of %s, key %s; certificate %s for %s; %s",
+		opts.issuer, opts.clientID, opts.domain, key.id, opts.certOut, strings.Join(opts.hosts, ", "), opts.answerTime.says()))
 	if err := server.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

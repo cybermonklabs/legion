@@ -102,6 +102,11 @@ spec:
                 secretKeyRef:
                   name: dispatch-credentials
                   key: DISPATCH_SIGNING_KEY
+            # Keep identity verification identical to the copy's serving processes.
+            - name: DISPATCH_OIDC_ISSUER
+              value: __OIDC_ISSUER__
+            - name: DISPATCH_OIDC_AUDIENCE
+              value: envoy-listener-loadtest
             # Production's Google sign-in, as dispatch.yaml gives it. The migrate step signs nobody
             # in, so this pod has no host alias of the issuer's.
             - name: DISPATCH_SIGNIN_CLIENT_SECRET
@@ -121,9 +126,8 @@ spec:
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
-            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
-            # replay-mix sampler follows and the judge reads; production sets this nowhere
-            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
+            # retains the last observations of processes that exit between scrapes.
             - name: DISPATCH_FINAL_METRICS_LOG
               value: "1"
             - name: NATS_URLS

@@ -56,6 +56,29 @@ func TestSizingRuleGivesTheCountsOfItsReadings(t *testing.T) {
 	}
 }
 
+func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
+	pods := []layoutPod{{Pod: "api-a", Deployment: "dispatch"}, {Pod: "worker-a", Deployment: "dispatch-worker"}}
+	reading := func(deployment string, restarts *podRestarts) sizingRoleReading {
+		role := sizingRoleReading{Deployment: deployment, MemoryBytesMax: new(float64(1 << 30)), MemoryLimitBytes: new(float64(4 << 30))}
+		readRoleRestarts(&role, restarts, pods)
+		return role
+	}
+	unread := &podRestarts{Gone: []string{"api-a"}}
+	api := reading("dispatch", unread)
+	worker := reading("dispatch-worker", unread)
+	if api.Restarts != nil || api.OOMKills != nil || len(api.Gaps) == 0 || sizeRole(api).MemoryFits != nil {
+		t.Errorf("the gone API pod gives a measured memory fit: %+v", api)
+	}
+	if worker.Restarts == nil || *worker.Restarts != 0 || worker.OOMKills == nil || *worker.OOMKills != 0 || sizeRole(worker).MemoryFits == nil || !*sizeRole(worker).MemoryFits {
+		t.Errorf("the unaffected worker lost its measured zero restarts: %+v", worker)
+	}
+	unread.Containers = []containerRestart{{Pod: "api-a", Container: cgroupDispatchContainer, Restarts: 1, Reason: oomKilledReason}}
+	failed := sizeRole(reading("dispatch", unread))
+	if failed.MemoryFits == nil || *failed.MemoryFits || failed.Restarts == nil || *failed.Restarts != 1 {
+		t.Errorf("the observed API restart did not preserve the memory failure: %+v", failed)
+	}
+}
+
 // shown is *p for a test's message, nil for nil.
 func shown[T any](p *T) any {
 	if p == nil {

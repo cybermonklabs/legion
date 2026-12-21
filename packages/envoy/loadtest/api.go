@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
-// api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
-// actor in a write's body; a person's request names the person as the server takes one
-// (setPerson): in the trusted identity header (DISPATCH_IDENTITY=header:X-Dispatch-User), or by
-// the cookies of the person's sign-in.
+// api is a Dispatch HTTP client: agent requests use the stack's shared bearer, or the credential
+// their send names, and name a session actor in a write's body; a person's request names the
+// person as the server takes one (setPerson): in the trusted identity header
+// (DISPATCH_IDENTITY=header:X-Dispatch-User), or by the cookies of the person's sign-in.
 type api struct {
 	base   string
 	token  string
@@ -295,11 +295,13 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 }
 
 // sendOptions are what a request of the mix replay sends beside the rest: the validator of its
-// reader's last 2xx answer (If-None-Match, "" for none), and no credential at all for a caller the
-// request line names anonymous.
+// reader's last 2xx answer (If-None-Match, "" for none), no credential at all for a caller the
+// request line names anonymous, and the agent credential it presents in the shared bearer's place
+// (nil for the shared bearer).
 type sendOptions struct {
 	ifNoneMatch string
 	anonymous   bool
+	credential  *callerCredential
 }
 
 // callMix sends one request of the mix replay with a JSON body (none when body is nil) under opts.
@@ -347,6 +349,10 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	case opts.anonymous:
 	case w.person != "":
 		if err := setPerson(ctx, req.Header, a.base, w.person, isWrite(method)); err != nil {
+			return callResult{err: err}
+		}
+	case opts.credential != nil:
+		if err := opts.credential.present(req.Header, method, a.base+path); err != nil {
 			return callResult{err: err}
 		}
 	default:

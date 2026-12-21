@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -94,63 +96,78 @@ func readStepRollout(step string) (*stepRollout, error) {
 	if err != nil || !found {
 		return nil, err
 	}
+	if len(r.Pods) == 0 {
+		return nil, fmt.Errorf("%s holds no rollout pod", rolloutFileName)
+	}
 	return &r, nil
 }
 
-// stepStandIns is stand-ins.json: the answer time of each stand-in the copy runs in place of a
-// service production calls, and what it served in the window, so the report shows what each
-// answered at; nil for a stand-in the run did not start.
-type stepStandIns struct {
-	MergeWindow   *standIn `json:"merge_window,omitempty"`
-	Chat          *standIn `json:"chat,omitempty"`
-	ModelGateway  *standIn `json:"model_gateway,omitempty"`
-	Identity      *standIn `json:"identity,omitempty"`
-	Embed         *standIn `json:"embed,omitempty"`
-	SecretsBroker *standIn `json:"secrets_broker,omitempty"`
-	Legion        *standIn `json:"legion,omitempty"`
-	FileStore     *standIn `json:"file_store,omitempty"`
-}
+// stepStandIns is stand-ins.json: by each stand-in's key, the answer time of each stand-in the copy
+// runs in place of a service production calls, and what it served in the window, so the report
+// shows what each answered at; a stand-in the run did not start is absent.
+type stepStandIns map[string]*standIn
 
-// namedStandIn is a stand-in of stand-ins.json with its key there and its name in the report.
-type namedStandIn struct {
-	key, name string
-	in        *standIn
-}
-
-// inOrder is each stand-in of s, in the report's order.
-func (s stepStandIns) inOrder() []namedStandIn {
-	return []namedStandIn{{"merge_window", "merge window", s.MergeWindow}, {"chat", "chat", s.Chat},
-		{"model_gateway", "model gateway", s.ModelGateway}, {"identity", "Google sign-in", s.Identity}, {"embed", "embed", s.Embed},
-		{"secrets_broker", "secrets broker", s.SecretsBroker},
-		{"legion", "Legion daemons", s.Legion},
-		{"file_store", "file store", s.FileStore}}
-}
-
-// readStepStandIns reads stand-ins.json, nil for a step without it. It refuses a stand-in whose
-// answer time is neither kind or lacks what its kind states, naming it, since the report would
-// otherwise give an answer time no run applied.
+// Decode each key separately so one unread stand-in does not hide the others.
 func readStepStandIns(step string) (*stepStandIns, error) {
 	path := filepath.Join(step, standInsFileName)
-	s, found, err := readStepFile[stepStandIns](path, "stand-ins", "a stand-ins file", true)
+	records, found, err := readStepFile[map[string]json.RawMessage](path, "stand-ins", "a stand-ins file", true)
 	if err != nil || !found {
 		return nil, err
 	}
-	for _, named := range s.inOrder() {
-		if named.in == nil {
+	if len(records) == 0 {
+		return nil, fmt.Errorf("%s holds no stand-in record", path)
+	}
+	s := make(stepStandIns, len(records))
+	for key, raw := range records {
+		var in standIn
+		if err := json.Unmarshal(raw, &in); err != nil {
+			s[key] = nil
 			continue
 		}
-		if why := named.in.refusal(); why != "" {
-			return nil, fmt.Errorf("%s: the stand-in %s %s", path, named.key, why)
+		if in.Served != nil {
+			var fields struct {
+				Served map[string]json.RawMessage `json:"served"`
+			}
+			_ = json.Unmarshal(raw, &fields)
+			complete := true
+			for _, field := range []string{"alive", "answered", "refused", "abandoned", "failed_publishes"} {
+				value, held := fields.Served[field]
+				if !held || string(value) == "null" {
+					complete = false
+				}
+			}
+			if !complete {
+				in.Served = nil
+			}
 		}
+		s[key] = &in
 	}
 	return &s, nil
 }
 
+// stubChatModelChange is main's change that made Define and the command bar answer sooner, their
+// model calls no longer thinking before they answer, and stubChatModelChangeLanded the day it
+// landed on main: a sample of stub-chat's from an earlier day draws the times production's calls
+// took before it.
+const (
+	stubChatModelChange       = "9e8fc3b87f"
+	stubChatModelChangeLanded = "2026-12-20"
+)
+
+// stubChatKeys are the keys stand-ins.json names stub-chat's two answer times by: those of its own
+// record (-describe).
+func stubChatKeys() []string {
+	b, _ := json.Marshal(stubChatDescription{})
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(b, &keys)
+	return slices.Sorted(maps.Keys(keys))
+}
+
 // renderStandInsMarkdown appends the Stand-ins section: each stand-in's answer time and where it
-// came from, and what it served in the window, "not run" for one the file leaves out; or the reason
-// there is none. A stand-in that refused a request, or was not alive at the window's start and end,
-// is unmeasured: the routes that called it were not timed against the service it stands for.
-func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns) {
+// came from, and what it served in the window, as its line in measures judged it
+// (standInMeasure); the samples of stub-chat that predate stubChatModelChange; or the reason there
+// is none.
+func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []measure) {
 	fmt.Fprint(b, "\n## Stand-ins\n\n")
 	if s == nil {
 		fmt.Fprintf(b, "Skipped: the step holds no %s, so the run states no stand-in's answer time.\n", standInsFileName)
@@ -158,28 +175,36 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns) {
 	}
 	fmt.Fprintln(b, "| stand-in | answer time | from | served in the window |")
 	fmt.Fprintln(b, "| --- | --- | --- | --- |")
-	for _, named := range s.inOrder() {
-		in := named.in
+	var before []string
+	chatKeys := stubChatKeys()
+	for _, key := range slices.Sorted(maps.Keys(*s)) {
+		in := (*s)[key]
 		if in == nil {
-			fmt.Fprintf(b, "| %s | not run | — | — |\n", named.name)
+			fmt.Fprintf(b, "| %s | unmeasured | %s holds no readable record | unmeasured |\n", key, standInsFileName)
 			continue
 		}
-		answer, from := fmt.Sprintf("the fallback, %s", in.Latency), in.Why
-		if in.AnswerTime == standInSample {
-			answer = fmt.Sprintf("drawn from a sample: p50 %g s, p95 %g s", in.P50Seconds, in.P95Seconds)
-			from = fmt.Sprintf("%d answers of %s, from %s", in.Answers, in.Day, in.Source)
+		why := in.refusal()
+		answer, from := "unmeasured", "stand-ins.json: "+why
+		if why == "" {
+			answer, from = fmt.Sprintf("the fallback, %s", in.Latency), in.Why
+			if in.AnswerTime == standInSample {
+				answer = fmt.Sprintf("drawn from a sample: p50 %g s, p95 %g s", in.P50Seconds, in.P95Seconds)
+				from = fmt.Sprintf("%d answers of %s, from %s", in.Answers, in.Day, in.Source)
+				if slices.Contains(chatKeys, key) && in.Day < stubChatModelChangeLanded {
+					before = append(before, fmt.Sprintf("%s (%s)", key, in.Day))
+				}
+			}
 		}
-		served := "unmeasured: the step read nothing it served"
-		switch count := in.Served; {
-		case count == nil:
-		case !count.Alive:
-			served = "unmeasured: the stand-in did not answer at the window's start or end"
-		case count.Refused > 0:
-			served = fmt.Sprintf("unmeasured: it refused %d requests, beside %d answers", count.Refused, count.Answered)
-		default:
-			served = fmt.Sprintf("%d answers, no refusal", count.Answered)
+		served := "unmeasured: the judge holds no line of it"
+		id := fmt.Sprintf(measureStandInFormat, key)
+		if i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == id }); i >= 0 {
+			served = fmt.Sprintf("%s: %s", measures[i].State, measures[i].Reason)
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", named.name, answer, strings.ReplaceAll(from, "|", "\\|"), served)
+		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", key, answer, strings.ReplaceAll(from, "|", "\\|"), strings.ReplaceAll(served, "|", "\\|"))
+	}
+	if len(before) > 0 {
+		fmt.Fprintf(b, "\nMain's %s, which landed on %s, made Define and the command bar answer sooner: the samples of %s are of a day before it, so these stand-ins answer at the slower times production's calls took then.\n",
+			stubChatModelChange, stubChatModelChangeLanded, strings.Join(before, " and "))
 	}
 }
 

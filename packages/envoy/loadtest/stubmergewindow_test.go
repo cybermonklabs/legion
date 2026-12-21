@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,10 +133,11 @@ func writeStubSample(t *testing.T, day, source string, lines ...any) string {
 }
 
 // TestStubMergeWindowReadsTheWorkersOwnLines: the real worker's handler, logging through the
-// logging package's Cloud handler as cmd/merge-window does, writes the lines a sample holds; the
-// stand-in reads their durations by route, gives the answer time its count, p50 and p95, draws a
-// request's time from its own route's durations, or from all where its route has none, and waits
-// it before it answers the server's client.
+// logging package's Cloud handler as cmd/merge-window does, writes the lines a sample holds, once
+// each keeps only the fields the stand-in reads (the worker names the repository, which the
+// stand-in refuses); the stand-in reads their durations by route, gives the answer time its count,
+// p50 and p95, draws a request's time from its own route's durations, or from all where its route
+// has none, and waits it before it answers the server's client.
 func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 	var logged bytes.Buffer
 	logtest.SetDefault(t, logging.NewCloudHandler(&logged))
@@ -144,21 +147,27 @@ func TestStubMergeWindowReadsTheWorkersOwnLines(t *testing.T) {
 		Repo: "acme/widgets", FetchToken: "token", Base: stubMergeWindowSHA(15),
 		Questions: []conflicts.Question{{Head: stubMergeWindowSHA(1), Protected: stubMergeWindowSHA(2)}},
 	})
-	var lines []any
+	var lines, kept []any
 	for _, text := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var line map[string]any
+		var line, keptLine map[string]any
 		if err := json.Unmarshal([]byte(text), &line); err != nil {
 			t.Fatalf("the worker logged %q, which is no JSON line: %v", text, err)
 		}
+		_ = json.Unmarshal([]byte(text), &keptLine)
 		if line["message"] == "merge window: answered conflict questions" {
-			lines = append(lines, line)
+			maps.DeleteFunc(keptLine, func(key string, _ any) bool { return !slices.Contains(stubMergeWindowSampleFields, key) })
+			lines, kept = append(lines, line), append(kept, keptLine)
 		}
 	}
 	if len(lines) != 1 {
 		t.Fatalf("the worker logged %d lines of an answered request, want 1: %s", len(lines), logged.String())
 	}
 	today := time.Now().UTC().Format(time.DateOnly)
-	if _, _, err := stubMergeWindowSample(stubSample{Day: today, Source: "the test's worker", Lines: mustRaw(t, lines...)}); err != nil {
+	if _, _, err := stubMergeWindowSample(stubSample{Day: today, Source: "the test's worker", Lines: mustRaw(t, lines...)}); err == nil ||
+		!strings.Contains(err.Error(), "which the stand-in does not read") {
+		t.Errorf("the stand-in took the worker's line as logged, naming its repository, or refused it otherwise: %v", err)
+	}
+	if _, _, err := stubMergeWindowSample(stubSample{Day: today, Source: "the test's worker", Lines: mustRaw(t, kept...)}); err != nil {
 		t.Fatalf("the stand-in does not read the worker's own line: %v", err)
 	}
 
