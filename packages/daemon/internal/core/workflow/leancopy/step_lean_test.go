@@ -5382,7 +5382,7 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 		{"default", false, false, false, false, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
 		{"owner_one", true, false, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
 		{"owner_several", true, true, false, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
-		{"own_merged", false, false, true, false, false, false, workflow.TaskRunning, workflow.TaskRunning},
+		{"own_merged", false, false, true, false, true, false, workflow.TaskRunning, workflow.TaskRunning},
 		{"stacked_merge", false, false, false, true, false, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
 		{"live_child", false, false, false, false, true, false, workflow.TaskAwaitingChildren, workflow.TaskAwaitingChildren},
 		{"owner_live_child", true, false, false, false, true, false, workflow.TaskRunning, workflow.TaskRunning},
@@ -5445,6 +5445,46 @@ func TestChildBoundariesAgreeWithLean(t *testing.T) {
 	}
 }
 
+func TestLegacyChildHoldAfterOwnMerge(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, phase := range []workflow.Phase{workflow.Retro, workflow.Merging} {
+		t.Run(string(phase), func(t *testing.T) {
+			s := caseAt(4, false)
+			s.PullRequest.State = workflow.PullRequestMerged
+			s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}}
+			s.Beneath = []string{"LEG-8"}
+			s.Tasks[0].At, s.Tasks[0].State = 5, workflow.TaskHeldForChildren
+			if phase == workflow.Merging {
+				s.Tasks[0].Line = append(s.Tasks[0].Line[:4:4], workflow.LineStep{
+					Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger),
+				})
+			}
+			events := []workflow.Event{workflow.NewSettle(300)}
+			next, effects := workflow.Step(s, events[0])
+			wantKinds(t, "legacy hold while a child is open", effects, workflow.EffectNotice)
+			if next.Tasks[0].State != workflow.TaskHeldForChildren || next.ChildrenWait.Start != "" ||
+				effects[0].Notice.Kind != workflow.NoticeRetroHeld {
+				t.Fatalf("the unconverted legacy hold was released or replaced: task=%+v wait=%+v effects=%+v",
+					next.Tasks[0], next.ChildrenWait, effects)
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+			}
+			// Apply the actual-merge exception to the legacy reader as well. Restore the child inputs
+			// in the result so the comparator can disagree only on what the settle did.
+			fault := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+				open, beneath := s.OpenChildren, s.Beneath
+				s.OpenChildren, s.Beneath = nil, nil
+				next, effects := workflow.Step(s, e)
+				next.OpenChildren, next.Beneath = open, beneath
+				return next, effects
+			}
+			verifyChildPlant(t, fault, s, events, workflow.TaskRunning)
+		})
+	}
+}
+
 func TestTerminalChildWaitKeepsFinalReviewReport(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
@@ -5501,6 +5541,8 @@ func verifyChildBoundary(t *testing.T, s workflow.State, events []workflow.Event
 				t.Fatalf("the terminal wait marked earlier runs: before=%+v after=%+v", s.Runs, next.Runs)
 			}
 		}
+	} else if next.ChildrenWait.Start != s.ChildrenWait.Start {
+		t.Fatalf("a move that can start created a child wait: %+v", next.ChildrenWait)
 	}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
 		t.Fatalf("copy comparison: difference=%v error=%v", d, err)
@@ -5512,10 +5554,11 @@ func verifyChildPlant(t *testing.T, fault goCore, s workflow.State, events []wor
 	if next, _ := fault(s, events[0]); next.Tasks[0].State != want {
 		t.Fatalf("planted step left task a %s, want %s", next.Tasks[0].State, want)
 	}
-	if d, err := compareWithLean(leancopy.Copy, fault, s, events, nil); err != nil || d == nil ||
-		d.event != 0 || d.field == "the copy's encoding" {
-		t.Fatalf("plant must disagree on the report's decoded result: difference=%v error=%v", d, err)
+	d, err := compareWithLean(leancopy.Copy, fault, s, events, nil)
+	if err != nil || d == nil || d.event != 0 || d.field == "the copy's encoding" {
+		t.Fatalf("plant must disagree on the first event's decoded result: difference=%v error=%v", d, err)
 	}
+	t.Logf("plant detected: %v", d)
 }
 
 func TestChildWaitOwnerDoesNotReserveAgent(t *testing.T) {
@@ -5556,10 +5599,11 @@ func TestChildWaitOwnerDoesNotReserveAgent(t *testing.T) {
 	if next.Tasks[0].Wait != workflow.WaitAgent {
 		t.Fatalf("planted start left a waiting for %q; want %q", next.Tasks[0].Wait, workflow.WaitAgent)
 	}
-	if d, err := compareWithLean(leancopy.Copy, fault, s, events, nil); err != nil || d == nil ||
-		d.event != 0 || d.field == "the copy's encoding" {
+	d, err := compareWithLean(leancopy.Copy, fault, s, events, nil)
+	if err != nil || d == nil || d.event != 0 || d.field == "the copy's encoding" {
 		t.Fatalf("reservation plant must disagree on the hand-off: difference=%v error=%v", d, err)
 	}
+	t.Logf("reservation plant detected: %v", d)
 }
 
 func TestStepAgreesWithLean(t *testing.T) {

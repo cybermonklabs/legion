@@ -343,7 +343,7 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
 theorem WriteShape.awaitChildren {st q : Stepping} {ti : Nat} {t : Task} (h : WriteShape st q ti t)
     (mb : Bool) (c : Handoff) (ended : Notice) (kids : List OpenChild) :
     WriteShape st (Workflow.awaitChildren q ti t mb c ended kids) ti t := by
-  unfold awaitChildren
+  unfold Workflow.awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
@@ -355,15 +355,17 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
 
 theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
     WriteShape st (holdsStart st t mb c ended).2 (taskIndex st.s.tasks t.id).1 t := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
-    | exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c ended _
-    | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split
+      all_goals write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact awaitChildren_shape _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact holdRetro_shape _ _ _ _ _
+    · exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c ended _
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
 place and line. -/

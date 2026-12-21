@@ -225,6 +225,8 @@ or no plan gives false. The loader reads the stored source, not the number of ta
 [`TestLoadReadsExplicitPlanFromSelectedSource`](https://github.com/cybermonklabs/legion/blob/99a31a50d3fe59b12fadcbd2682363cc0a1103b8/packages/daemon/internal/corerun/workflowcore/child_plan_load_test.go)
 checks all three cases. Open children can hold the default integration task's ordinary start or its first
 terminal start until the issue's own pull request merges. A merge into another issue's branch does not count.
+An existing legacy `TaskHeldForChildren` row still waits for its child work even after the issue's own
+pull request merges. A new wait or a sign-off uses the actual merge status.
 A terminal wait saves the default task's start without marking any earlier run as preceding the wait. The
 final review report can still arrive for that exact task and run. A resting root holds the retro separately.
 A parked waiter of the child wait's owner does not reserve its agent.

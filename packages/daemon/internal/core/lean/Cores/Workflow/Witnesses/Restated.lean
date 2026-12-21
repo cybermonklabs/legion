@@ -168,8 +168,8 @@ owner is told: nothing is owed. -/
 theorem busy_retro_start_holds_for_open_child :
     let next := step (busyRetroFreed [{ (default : OpenChild) with key := "L-9", status := "todo" }]) agentFree
     next.2.any (fun e => e.kind == EffectOweTask && e.owe.task == "a") = false ∧
-    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeRetroHeld) = true ∧
-    (next.1.tasks.getD 0 default).state = TaskHeldForChildren := by
+    next.2.any (fun e => e.kind == EffectNotice && e.notice.kind == NoticeAwaitingChildren) = true ∧
+    (next.1.tasks.getD 0 default).state = TaskAwaitingChildren ∧ next.1.childrenWait.start = Retro := by
   decide +kernel
 
 /-- info: 'Workflow.Witnesses.live_hold_keeps_record_and_obligations' depends on axioms: [propext, Classical.choice, Quot.sound] -/

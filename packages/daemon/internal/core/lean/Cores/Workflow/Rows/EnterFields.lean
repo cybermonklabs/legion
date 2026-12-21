@@ -59,9 +59,9 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     split
     · unfold awaitChildren
       simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-      split
+      repeat' split
       all_goals
-        simp only [emit_tasks]
+        try simp only [Id.run_pure, emit_tasks]
         rw [putTask_getD_same (by simpa [forgetRunningAgent_tasks] using hkl)]
         exact ⟨rfl, Or.inr rfl, Or.inl rfl⟩
     · rw [forgetRunningAgent_tasks, hget]; exact Entered.refl t
