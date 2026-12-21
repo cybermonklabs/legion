@@ -70,8 +70,19 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 			t.Fatalf("%s %s has no attempt row", s.Role, entry.table)
 		}
 		out.obs.Tables[entry.table] = rows
-		receipts := captureR4TableRows(t, s.Pool, "events", []string{"id"}, columnsOf("events"),
-			"type = $1 AND payload->>$2 = $3 AND id > $4", entry.receiptType, entry.idColumn, entry.id, after)
+		// The outbox writes a receipt's publish columns after the attempt settles, so the receipts
+		// are read once a window's end would find them settled (r4SettleRules), or the two sides'
+		// copies can differ only by when each was read.
+		eventColumns := columnsOf("events")
+		publication := r4SettleRules["events"][slices.IndexFunc(r4SettleRules["events"], func(rule r4SettleRule) bool { return rule.held == r4HeldPublication })]
+		var receipts []r4TableRow
+		r4NativeWaitUntil(t, r4WindowSettleBound, s.Role+" "+entry.receiptType+" receipts published", func() bool {
+			receipts = captureR4TableRows(t, s.Pool, "events", []string{"id"}, eventColumns,
+				"type = $1 AND payload->>$2 = $3 AND id > $4", entry.receiptType, entry.idColumn, entry.id, after)
+			return r4HeldOf(s.Pool)&publication.held != 0 || !slices.ContainsFunc(receipts, func(row r4TableRow) bool {
+				return publication.unsettled(row.Columns, identifierEffectSnapshot{})
+			})
+		})
 		for i := range receipts {
 			receipts[i].Key = fmt.Sprintf("receipt=%d", i+1)
 		}
