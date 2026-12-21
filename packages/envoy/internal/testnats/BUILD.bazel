@@ -175,6 +175,7 @@ go_test(
         "reply_test.go",
         "responsetimer_test.go",
         "routes_settled_test.go",
+        "server_version_image_test.go",
         "server_version_test.go",
         "silent_websocket_test.go",
         "socket_buffer_test.go",

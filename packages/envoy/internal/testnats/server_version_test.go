@@ -23,29 +23,48 @@ const natsServerModule = "github.com/nats-io/nats-server/v2"
 
 // Production's clustered hub runs HubImage. A test linking another nats-server version tests
 // behaviour production does not run. Keep both modules' requirements and the linked server at
-// the version that HubImage's upstream tag names in .github/ci-images.yaml.
+// the version HubImage's row in .github/ci-images.yaml records.
 func TestTheTestsRunTheClusteredHubsServerVersion(t *testing.T) {
 	t.Parallel()
-	upstream, hub := hubServerVersion(t)
+	hub := hubServer(t)
 	for _, file := range []string{envoyGoModFile, infraGoModFile} {
 		required, err := requiredVersion(file, natsServerModule)
 		if err != nil {
 			t.Errorf("read the version %s requires of %s: %v", repoPath(file), natsServerModule, err)
 			continue
 		}
-		if required != "v"+hub {
+		if required != "v"+hub.Version {
 			t.Errorf("%s requires %s %s, and the clustered hub runs nats-server %s (HubImage, whose %s row is %s): require v%s, then run go work sync at the repository root",
-				repoPath(file), natsServerModule, required, hub, repoPath(ciImagesFile), upstream, hub)
+				repoPath(file), natsServerModule, required, hub.Version, repoPath(ciImagesFile), hub.Row, hub.Version)
 		}
 	}
-	if natsserver.VERSION != hub {
+	if natsserver.VERSION != hub.Version {
 		t.Errorf("this test binary links nats-server %s (%s/server.VERSION), and the clustered hub runs nats-server %s (HubImage, whose %s row is %s)",
-			natsserver.VERSION, natsServerModule, hub, repoPath(ciImagesFile), upstream)
+			natsserver.VERSION, natsServerModule, hub.Version, repoPath(ciImagesFile), hub.Row)
 	}
 }
 
-// hubServerVersion reads the unique upstream row matching HubImage's digest.
-func hubServerVersion(t *testing.T) (upstream, version string) {
+// hubRow is what HubImage's row of .github/ci-images.yaml says the image's server announces.
+type hubRow struct {
+	// Row names the row in a message, by its upstream or by the Dockerfile it is built from.
+	Row string
+	// Version is the version the server announces: the row's `version` for a row this repository
+	// builds, which names no upstream release, and for a copied row the release its tag names.
+	Version string
+	// GitCommit is a built row's `git_commit`, the short commit its build stamps into the server.
+	// A copied row records none: its server announces upstream's own.
+	GitCommit string
+}
+
+// A built row's version is a whole nats-server version, and its git_commit the seven hex
+// characters `git rev-parse --short=7` gives, as the nats-hub image's build stamps them.
+var (
+	rowVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	rowCommit  = regexp.MustCompile(`^[0-9a-f]{7}$`)
+)
+
+// hubServer reads the unique row whose digest is HubImage's.
+func hubServer(t *testing.T) hubRow {
 	t.Helper()
 	_, digest, ok := strings.Cut(HubImage, "@")
 	if !ok {
@@ -57,26 +76,46 @@ func hubServerVersion(t *testing.T) (upstream, version string) {
 	}
 	var images struct {
 		Images []struct {
-			Upstream string `yaml:"upstream"`
+			Upstream  string `yaml:"upstream"`
+			Built     string `yaml:"built"`
+			Digest    string `yaml:"digest"`
+			Version   string `yaml:"version"`
+			GitCommit string `yaml:"git_commit"`
 		} `yaml:"images"`
 	}
 	if err := yaml.Unmarshal(data, &images); err != nil {
 		t.Fatalf("parse %s: %v", repoPath(ciImagesFile), err)
 	}
-	var rows []string
-	for _, image := range images.Images {
-		if _, rowDigest, ok := strings.Cut(image.Upstream, "@"); ok && rowDigest == digest {
-			rows = append(rows, image.Upstream)
+	var rows []int
+	for i, image := range images.Images {
+		if image.Digest == digest {
+			rows = append(rows, i)
 		}
 	}
 	if len(rows) != 1 {
-		t.Fatalf("%s holds %d rows whose upstream digest is HubImage's %s, want exactly one: %q", repoPath(ciImagesFile), len(rows), digest, rows)
+		t.Fatalf("%s holds %d rows whose digest is HubImage's %s, want exactly one", repoPath(ciImagesFile), len(rows), digest)
 	}
-	version, err = natsImageVersion(rows[0])
-	if err != nil {
-		t.Fatalf("the %s row of HubImage: %v", repoPath(ciImagesFile), err)
+	row := images.Images[rows[0]]
+	switch {
+	case row.Built != "" && row.Upstream == "":
+		name := "built: " + row.Built
+		if !rowVersion.MatchString(row.Version) {
+			t.Fatalf("HubImage's %s row (%s) records version %q, want the nats-server version its image's server announces, as 2.15.4", repoPath(ciImagesFile), name, row.Version)
+		}
+		if !rowCommit.MatchString(row.GitCommit) {
+			t.Fatalf("HubImage's %s row (%s) records git_commit %q, want the 7 hex characters its image's server announces", repoPath(ciImagesFile), name, row.GitCommit)
+		}
+		return hubRow{Row: name, Version: row.Version, GitCommit: row.GitCommit}
+	case row.Upstream != "" && row.Built == "":
+		version, err := natsImageVersion(row.Upstream)
+		if err != nil {
+			t.Fatalf("the %s row of HubImage: %v", repoPath(ciImagesFile), err)
+		}
+		return hubRow{Row: "upstream: " + row.Upstream, Version: version}
+	default:
+		t.Fatalf("HubImage's %s row carries upstream %q and built %q, want exactly one of them", repoPath(ciImagesFile), row.Upstream, row.Built)
+		return hubRow{}
 	}
-	return rows[0], version
 }
 
 // An official nats image tag names the server version before its optional variant suffix.
