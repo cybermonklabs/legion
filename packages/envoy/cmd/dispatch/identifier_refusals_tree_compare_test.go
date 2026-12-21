@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -1105,6 +1106,7 @@ var identifierTreeOwnerRequestTimes = []identifierTreeGenerated{
 func identifierTreeOwnerConfig(test string, b, h identifierTreeSide) identifierTreeCompareConfig {
 	binder := newIdentifierIDBinder()
 	windows := [2]identifierTimeWindow{identifierTreeWindow(b.Dump), identifierTreeWindow(h.Dump)}
+	refusalGuard := identifierTreeRefusalGuard(b, h)
 	cfg := identifierTreeCompareConfig{
 		Binder:        binder,
 		Generated:     identifierTreeOwnerGenerated,
@@ -1113,7 +1115,7 @@ func identifierTreeOwnerConfig(test string, b, h identifierTreeSide) identifierT
 		LoneCRColumns: slices.Concat(identifierTreeOwnerLoneCRColumns, identifierTreeOwnerCopies),
 		PairPermissions: func(table, leftKey string, left, right map[string]any) []r4TablePermission {
 			if table != "search_coverage_issues" {
-				return nil
+				return refusalGuard(table, leftKey, left, right)
 			}
 			if l, r := left["inputs"], right["inputs"]; l == nil || r == nil || jsonEqualExact(l, r) {
 				return nil
@@ -1166,6 +1168,136 @@ func identifierTreeSearchInputs(left, right any, binder *identifierIDBinder, win
 	}
 	if !slices.Equal(lp[1:2], rp[1:2]) || !slices.Equal(lp[3:], rp[3:]) {
 		return fmt.Errorf("inputs %q and %q differ beyond created_at and xmin", ls, rs)
+	}
+	return nil
+}
+
+// identifierTreeRefusalCalls is the table in which the RefuseMerge tree test
+// (identifierTreeRefusalGuardTest) records each call it makes: the journal row, the refusal the
+// test stored on it (stored_reason, stored_kind), the call's kind and reason, and its answer, ""
+// for nil.
+const identifierTreeRefusalCalls = "identifier_tree_refuse_merge_calls"
+
+// identifierTreeRefusalGuardTest is the RefuseMerge tree test (mergebot/mergebotstore/lone_cr_test.go).
+const identifierTreeRefusalGuardTest = "TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw"
+
+// identifierTreeRefusalGuardRule is R4's permission for RefuseMerge's guard over a stored refusal
+// that differs from a call's only in a lone CR against an LF: the second difference of spec v14
+// line 38, where code without H's guard cannot record what H's records, which Verification v18
+// line 146 permits as "a RefuseMerge call's recorded refusal, of the row's kind or of any kind on a
+// row whose kind is empty, where B cannot record it", and line 180 names among "the guards' first
+// converting write and match or skip".
+const identifierTreeRefusalGuardRule = "R4 the guards' first converting write and match or skip: a RefuseMerge call's recorded refusal where B cannot record it"
+
+// identifierTreeRefusalCall is one row of identifierTreeRefusalCalls; merge is its journal row's id.
+type identifierTreeRefusalCall struct {
+	merge, storedReason, storedKind, kind, reason, answer string
+}
+
+func identifierTreeRefusalCallOf(row map[string]any) identifierTreeRefusalCall {
+	text := func(column string) string { s, _ := row[column].(string); return s }
+	return identifierTreeRefusalCall{merge: identifierTreeScalar(row["merge_id"]), storedReason: text("stored_reason"), storedKind: text("stored_kind"),
+		kind: text("kind"), reason: text("reason"), answer: text("answer")}
+}
+
+// guarded is whether the call's own inputs, the refusal the test stored on the row and the call's
+// kind and reason, show the precondition under which B's guard refuses what H's takes: the two
+// reasons differ as stored and are equal once each lone CR becomes LF, and the call's kind is the
+// row's or the row's kind is empty. It reads no answer and no row the call left.
+func (c identifierTreeRefusalCall) guarded() bool {
+	return c.storedReason != c.reason && r4StringLoneCRToLF(c.storedReason) == r4StringLoneCRToLF(c.reason) &&
+		(c.kind == c.storedKind || c.storedKind == "")
+}
+
+// identifierTreeCannotRecord is RefuseMerge's answer where its update takes no row
+// (mergebot/mergebotstore/landing.go:117).
+func identifierTreeCannotRecord(merge string) string {
+	return "merge " + merge + " cannot record this refusal"
+}
+
+// identifierTreeRefusalCallsOf is side's recorded calls by their journal row's id, in call order.
+func identifierTreeRefusalCallsOf(side identifierTreeSide) map[string][]identifierTreeRefusalCall {
+	out := map[string][]identifierTreeRefusalCall{}
+	for _, raw := range side.Dump.Tables[identifierTreeRefusalCalls].Rows {
+		decoded, _ := decodeStrictJSON(raw)
+		if row, ok := decoded.(map[string]any); ok {
+			call := identifierTreeRefusalCallOf(row)
+			out[call.merge] = append(out[call.merge], call)
+		}
+	}
+	return out
+}
+
+// identifierTreeRefusalGuard is identifierTreeRefusalGuardRule's permissions of a pair of rows,
+// given only where the call's inputs are guarded. Of a recorded call: B's answer, that its row
+// cannot record the refusal, against H's nil. Of a journal row with such calls: B's refused_kind
+// against H's, where B's row holds the refusal the test stored and H's the calls' reason with each
+// lone CR a line feed and the calls' kind (identifierTreeRefusalGuardRow). Every other column of
+// the two rows compares as before: refused_reason through the lone-CR rule, refused_at through its
+// clock binding, the rest exactly.
+func identifierTreeRefusalGuard(b, h identifierTreeSide) func(table, leftKey string, left, right map[string]any) []r4TablePermission {
+	calls := [2]map[string][]identifierTreeRefusalCall{identifierTreeRefusalCallsOf(b), identifierTreeRefusalCallsOf(h)}
+	return func(table, leftKey string, left, right map[string]any) []r4TablePermission {
+		switch table {
+		case identifierTreeRefusalCalls:
+			call := identifierTreeRefusalCallOf(left)
+			if !call.guarded() || jsonEqualExact(left["answer"], right["answer"]) {
+				return nil
+			}
+			return []r4TablePermission{{RuleID: identifierTreeRefusalGuardRule, Location: r4TableLocation(table, leftKey, "answer"), Check: func(l, r any) error {
+				if want := identifierTreeCannotRecord(call.merge); l != want || r != "" {
+					return fmt.Errorf("B answers %q and H %q; the rule takes B's %q against H's nil", l, r, want)
+				}
+				return nil
+			}}}
+		case "merge_bot_merges":
+			if jsonEqualExact(left["refused_kind"], right["refused_kind"]) {
+				return nil
+			}
+			bCalls, hCalls := calls[0][identifierTreeScalar(left["id"])], calls[1][identifierTreeScalar(right["id"])]
+			if !slices.ContainsFunc(bCalls, identifierTreeRefusalCall.guarded) {
+				return nil
+			}
+			return []r4TablePermission{{RuleID: identifierTreeRefusalGuardRule, Location: r4TableLocation(table, leftKey, "refused_kind"), Check: func(any, any) error {
+				return identifierTreeRefusalGuardRow(bCalls, hCalls, left, right)
+			}}}
+		}
+		return nil
+	}
+}
+
+// identifierTreeRefusalGuardRow holds a journal row's pair to the rule's outcome, from bCalls and
+// hCalls, each side's calls on the row in order: each side made the same calls, every guarded
+// call answered on B that the row cannot record it and on H nil, all of them with one stored
+// refusal, kind and reason; B's row holds the stored refusal and kind, and H's the reason with
+// each lone CR a line feed and the kind.
+func identifierTreeRefusalGuardRow(bCalls, hCalls []identifierTreeRefusalCall, left, right map[string]any) error {
+	if len(bCalls) != len(hCalls) {
+		return fmt.Errorf("B made %d calls on the row and H %d", len(bCalls), len(hCalls))
+	}
+	var first *identifierTreeRefusalCall
+	for i, call := range bCalls {
+		other := hCalls[i]
+		if call.storedReason != other.storedReason || call.storedKind != other.storedKind || call.kind != other.kind || call.reason != other.reason {
+			return fmt.Errorf("call %d on the row differs: B %+v, H %+v", i+1, call, other)
+		}
+		if !call.guarded() {
+			continue
+		}
+		if first == nil {
+			first = &bCalls[i]
+		} else if call.storedReason != first.storedReason || call.storedKind != first.storedKind || call.kind != first.kind || call.reason != first.reason {
+			return fmt.Errorf("the row's guarded calls %+v and %+v differ", *first, call)
+		}
+		if want := identifierTreeCannotRecord(call.merge); call.answer != want || other.answer != "" {
+			return fmt.Errorf("guarded call %d answers %q on B and %q on H; the rule takes B's %q against H's nil", i+1, call.answer, other.answer, want)
+		}
+	}
+	if left["refused_reason"] != first.storedReason || left["refused_kind"] != first.storedKind {
+		return fmt.Errorf("B's row holds the refusal %q of kind %q, not the stored %q of kind %q", left["refused_reason"], left["refused_kind"], first.storedReason, first.storedKind)
+	}
+	if want := r4StringLoneCRToLF(first.reason); right["refused_reason"] != want || right["refused_kind"] != first.kind {
+		return fmt.Errorf("H's row holds the refusal %q of kind %q, not the call's %q of kind %q", right["refused_reason"], right["refused_kind"], want, first.kind)
 	}
 	return nil
 }
@@ -1301,12 +1433,14 @@ func identifierTreeStoredCauses(side identifierTreeSide) map[string]any {
 
 // identifierTreeControl is a change of a side's dump the comparison must refuse, with the words its
 // difference must hold; apply reports whether the sides held what the change needs. A control with
-// only set changes the owner test whose name ends so alone.
+// only set changes the owner test whose name ends so alone; one with configure changes the
+// comparison instead of, or beside, the dumps.
 type identifierTreeControl struct {
-	name  string
-	want  string
-	only  string
-	apply func(b, h *identifierTreeSide) bool
+	name      string
+	want      string
+	only      string
+	apply     func(b, h *identifierTreeSide) bool
+	configure func(cfg *identifierTreeCompareConfig)
 }
 
 var identifierTreeControls = []identifierTreeControl{
@@ -1317,6 +1451,15 @@ var identifierTreeControls = []identifierTreeControl{
 	{name: "a run cause's time outside H's run window", want: "do not lie in their windows", apply: identifierTreeRunCauseOutsideWindow},
 	{name: "a second B write in the guard row", want: "and the guard's write explains one", only: identifierTreeGuardSkipRow, apply: identifierTreeSecondGuardWrite},
 	{name: "a B write of another value in the guard row", want: "where the guard's write may hold only B's new cause", only: identifierTreeGuardSkipRow, apply: identifierTreeOtherGuardWrite},
+	// identifierTreeRefusalGuardRule taken out, B's guarded row changed in another column, and the
+	// guarded calls' reason made to differ from the stored one beyond its line endings while every
+	// row they left stays as it is.
+	{name: "the refusal guard's permission removed", want: ".refused_kind value mismatch", only: identifierTreeRefusalGuardTest,
+		apply: identifierTreeHoldsGuardedRefusal, configure: identifierTreeWithoutRule(identifierTreeRefusalGuardRule)},
+	{name: "a B row changed in another column under a guarded call", want: ".action value mismatch", only: identifierTreeRefusalGuardTest,
+		apply: identifierTreeGuardedRowChanged},
+	{name: "a call whose reason differs from the stored one beyond its line endings", want: ".refused_kind value mismatch", only: identifierTreeRefusalGuardTest,
+		apply: identifierTreeUnguardedCalls},
 }
 
 // identifierTreeLastVersion is the facts_versions row of the highest sequence among rows.
@@ -1527,6 +1670,9 @@ func runIdentifierTreeControlList(t *testing.T, controls []identifierTreeControl
 				}
 				cfg := identifierTreeOwnerConfig(name, b, h)
 				cfg.Control = true
+				if control.configure != nil {
+					control.configure(&cfg)
+				}
 				res := compareIdentifierTreeDumps(b, h, cfg)
 				t.Logf("control on %s: equal=%t differences:\n  %s", name, res.Equal, strings.Join(res.Differences, "\n  "))
 				if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, control.want) }) {
@@ -1562,6 +1708,75 @@ func TestIdentifierTreeComparisonControls(t *testing.T) {
 	runIdentifierTreeControls(t, names, func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
 	runIdentifierTreeControlList(t, identifierTreeMergeJournalControls, []string{identifierTreeSyntheticMergeJournal},
 		func(name string) ([2]identifierTreeSide, error) { return pairs[name], nil })
+}
+
+// identifierTreeSyntheticRefusalGuard names the synthetic pair of the RefuseMerge tree test: a row
+// whose empty-kind refusal stored with a lone CR B's guard refuses to take a call's same reason with
+// a line feed, twice, where H's takes it once and again, and a row whose refusal stored the same
+// way both take as given, each call recorded beside its rows.
+const identifierTreeSyntheticRefusalGuard = "synthetic/" + identifierTreeRefusalGuardTest
+
+// identifierTreeGuardedEmptyKind is whether call is guarded on a row whose kind is empty, where H's
+// row takes the call's kind and B's keeps none.
+func identifierTreeGuardedEmptyKind(call identifierTreeRefusalCall) bool {
+	return call.guarded() && call.storedKind == "" && call.kind != ""
+}
+
+// identifierTreeHoldsGuardedRefusal is whether b recorded a guarded call on a row whose kind is
+// empty.
+func identifierTreeHoldsGuardedRefusal(b, _ *identifierTreeSide) bool {
+	for _, calls := range identifierTreeRefusalCallsOf(*b) {
+		if slices.ContainsFunc(calls, identifierTreeGuardedEmptyKind) {
+			return true
+		}
+	}
+	return false
+}
+
+// identifierTreeWithoutRule takes the pair permissions of rule out of a comparison.
+func identifierTreeWithoutRule(rule string) func(*identifierTreeCompareConfig) {
+	return func(cfg *identifierTreeCompareConfig) {
+		pairs := cfg.PairPermissions
+		cfg.PairPermissions = func(table, leftKey string, left, right map[string]any) []r4TablePermission {
+			return slices.DeleteFunc(pairs(table, leftKey, left, right), func(p r4TablePermission) bool { return p.RuleID == rule })
+		}
+	}
+}
+
+// identifierTreeGuardedRowChanged changes the action of a merge_bot_merges row of B's with a
+// guarded call on it whose kind was empty.
+func identifierTreeGuardedRowChanged(b, _ *identifierTreeSide) bool {
+	calls := identifierTreeRefusalCallsOf(*b)
+	return identifierTreeEditRows(b, "merge_bot_merges", func(rows []map[string]any) ([]map[string]any, bool) {
+		for _, row := range rows {
+			if action, ok := row["action"].(string); ok && slices.ContainsFunc(calls[identifierTreeScalar(row["id"])], identifierTreeGuardedEmptyKind) {
+				row["action"] = action + " (changed)"
+				return rows, true
+			}
+		}
+		return rows, false
+	})
+}
+
+// identifierTreeUnguardedCalls gives each guarded call of either side a reason with more words
+// than the stored one, so its inputs no longer hold the precondition, and leaves every other row.
+func identifierTreeUnguardedCalls(b, h *identifierTreeSide) bool {
+	changed := 0
+	for _, side := range []*identifierTreeSide{b, h} {
+		if identifierTreeEditRows(side, identifierTreeRefusalCalls, func(rows []map[string]any) ([]map[string]any, bool) {
+			edited := false
+			for _, row := range rows {
+				if identifierTreeRefusalCallOf(row).guarded() {
+					row["reason"] = row["reason"].(string) + " Read its run."
+					edited = true
+				}
+			}
+			return rows, edited
+		}) {
+			changed++
+		}
+	}
+	return changed == 2
 }
 
 // identifierTreeSyntheticMergeJournal names the synthetic pair of the merge journal: a merge the
@@ -1626,11 +1841,12 @@ func identifierTreeLandedAt(edit func(h *identifierTreeSide, layer map[string]an
 	}
 }
 
-// identifierTreeSyntheticPairs are B's and H's dumps of three owner tests, B's run an hour before
+// identifierTreeSyntheticPairs are B's and H's dumps of four owner tests, B's run an hour before
 // H's, each pair equal under the owner comparison: one whose rows and stand-in exchanges hold run
 // times, a token mint and its expiry, and a stored text whose lone CR H keeps as a line feed; the
-// window head repair's guard row, where B writes #44's facts once more than H; and the merge
-// journal, whose refusal, failure post and layer landing times each run mints.
+// window head repair's guard row, where B writes #44's facts once more than H; the merge journal,
+// whose refusal, failure post and layer landing times each run mints; and the RefuseMerge tree
+// test's guarded row (identifierTreeSyntheticRefusalGuard).
 func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide {
 	t.Helper()
 	text := storetest.DatabaseColumn{Type: "text"}
@@ -1732,9 +1948,39 @@ func identifierTreeSyntheticPairs(t *testing.T) map[string][2]identifierTreeSide
 		}
 	}
 
+	refusalGuard := func(role string) identifierTreeSide {
+		stored := "GitHub refused the merge of #7: status 405: Required status check \"pr-title\"\ris failing."
+		retry := r4StringLoneCRToLF(stored)
+		kind, reason, answer, given := "", stored, identifierTreeCannotRecord("1"), stored
+		if role == "H" {
+			kind, reason, answer, given = mergebot.RefusedByGitHub, retry, "", retry
+		}
+		call := func(n, merge int, storedKind, kind, reason, answer string) map[string]any {
+			return map[string]any{"call": n, "merge_id": merge, "stored_reason": stored, "stored_kind": storedKind, "kind": kind, "reason": reason, "answer": answer}
+		}
+		return identifierTreeSide{
+			Role: role,
+			Dump: dump(role, map[string]storetest.DatabaseTable{
+				"merge_bot_merges": table([]string{"id"},
+					map[string]storetest.DatabaseColumn{"id": {Type: "bigint", Identity: "a"}, "action": text, "refused_kind": text, "refused_reason": text, "refused_at": timestamptz},
+					map[string]any{"id": 1, "action": "success_posted", "refused_kind": kind, "refused_reason": reason, "refused_at": nil},
+					map[string]any{"id": 2, "action": "success_posted", "refused_kind": mergebot.RefusedByGitHub, "refused_reason": given, "refused_at": nil},
+				),
+				identifierTreeRefusalCalls: table([]string{"call"},
+					map[string]storetest.DatabaseColumn{"call": {Type: "bigint", Identity: "a"}, "merge_id": {Type: "bigint", References: "merge_bot_merges.id"},
+						"stored_reason": text, "stored_kind": text, "kind": text, "reason": text, "answer": text},
+					call(1, 1, "", mergebot.RefusedByGitHub, retry, answer),
+					call(2, 1, "", mergebot.RefusedByGitHub, retry, answer),
+					call(3, 2, mergebot.RefusedByGitHub, mergebot.RefusedByGitHub, stored, ""),
+				),
+			}),
+		}
+	}
+
 	return map[string][2]identifierTreeSide{
 		"synthetic/owner-rows": {ownerRows("B"), ownerRows("H")},
 		"synthetic/TestWindowReconcileRecordsAndLogsEachUnreadCause" + identifierTreeGuardSkipRow: {guardRow("B"), guardRow("H")},
 		identifierTreeSyntheticMergeJournal: {mergeJournal("B"), mergeJournal("H")},
+		identifierTreeSyntheticRefusalGuard: {refusalGuard("B"), refusalGuard("H")},
 	}
 }

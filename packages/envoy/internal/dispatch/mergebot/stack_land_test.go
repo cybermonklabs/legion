@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -70,7 +71,8 @@ func (stackGrants) Grant(_ context.Context, profile string) (brokertokens.Grant,
 type stackGitHub struct {
 	t *testing.T
 	g *landingGitHub
-	// base is the stand-in's address, which the App client's error of an answer names.
+	// base is the address the App client sends the stand-in's requests to (standInBase), which the
+	// client's error of an answer names.
 	base string
 
 	mu     sync.Mutex
@@ -234,14 +236,25 @@ func (h *stackGitHub) record() (writes []string, bodies []map[string]any, atCall
 	return slices.Clone(h.writes), slices.Clone(h.bodies), slices.Clone(h.atCall)
 }
 
+// standInBase is the address the App client sends stackGitHub's requests to, whatever port the
+// stand-in listens on, so a text that names it, such as a stored error of a stack merge call, is
+// the same in every run and the tree comparison pairs B's rows with H's.
+const standInBase = "http://github.stand-in.invalid"
+
 // newStandInGitHub is stackGitHub in front of g, over HTTP, and the App client cmd/dispatch builds
-// the bot's reads and writes with, sending to it.
+// the bot's reads and writes with, sending to it at standInBase.
 func newStandInGitHub(t *testing.T, g *landingGitHub) (*stackGitHub, *githubapp.Client) {
 	t.Helper()
-	h := &stackGitHub{t: t, g: g}
-	h.base = githubtest.Server(t, githubtest.Spec{Handle: h.serve})
+	h := &stackGitHub{t: t, g: g, base: standInBase}
+	listening := githubtest.Serve(t, githubtest.Spec{Handle: h.serve}).Listener.Addr().String()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, listening)
+	}
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, h.base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, h.base,
+		githubapp.WithHTTPClient(&http.Client{Transport: transport}))
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
