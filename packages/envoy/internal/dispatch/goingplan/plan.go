@@ -37,12 +37,12 @@ type Observation struct {
 
 // Row is one waiting change. Needs names zero-based earlier rows, not issue IDs.
 type Row struct {
-	Number    int                  `json:"row"`
-	Tool      string               `json:"tool"`
+	Number    int                   `json:"row"`
+	Tool      string                `json:"tool"`
 	Class     goingtools.WriteClass `json:"class"`
-	State     string               `json:"state"`
-	Arguments json.RawMessage      `json:"arguments"`
-	Needs     []int                `json:"needs"`
+	State     string                `json:"state"`
+	Arguments json.RawMessage       `json:"arguments"`
+	Needs     []int                 `json:"needs"`
 	Observation
 }
 

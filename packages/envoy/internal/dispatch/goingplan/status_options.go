@@ -12,7 +12,7 @@ import (
 
 // StatusOptions names the ordinary status plan to read as the person.
 type StatusOptions struct {
-	Issue, Status                                 string
+	Issue, Status                                  string
 	IncludeChildren, UnlinkChildren, IncludeParent bool
 }
 
