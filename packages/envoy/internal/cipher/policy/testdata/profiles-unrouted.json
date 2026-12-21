@@ -1,27 +1,114 @@
 {
   "namespaces": ["alpha", "beta"],
   "profiles": [
-    {"name": "SAMPLE_APP", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"}, "value": "installations"}},
-    {"name": "SAMPLE_PERSON_APP", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"}, "value": "installations"}},
-    {"name": "SAMPLE_ADMIN_APP", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org"], "permissions": {"administration": "write", "metadata": "read"}, "value": "token"}},
-    {"name": "SAMPLE_APP_READ", "source": "SAMPLE_APP", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "read", "metadata": "read"}, "value": "installations"}},
-    {"name": "SAMPLE_APP_VARIABLES", "source": "SAMPLE_APP", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org"], "repositories": ["sample-org/sample-repo"], "permissions": {"actions_variables": "write", "metadata": "read"}, "value": "token"}},
-    {"name": "GITHUB_SAMPLE_IMPLEMENTER", "source": "SAMPLE_APP", "tier": "agent", "requesters": ["person@example.com"],
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "write", "metadata": "read"}, "value": "installations"}},
-    {"name": "GITHUB_SAMPLE_SCRATCH", "source": "SAMPLE_APP", "tier": "agent", "requesters": ["person@example.com"], "maxGrant": "1h",
-     "github": {"accounts": ["sample-org"], "repositories": ["sample-org/sample-repo"], "permissions": {"contents": "write", "metadata": "read"}, "value": "token"}},
-    {"name": "GITHUB_SAMPLE_READ", "source": "SAMPLE_APP", "tier": "agent", "requesters": ["person@example.com", "group:team@example.com"],
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"},
-     "proxy": {"hosts": ["api.github.com", "github.com", "uploads.github.com"], "headers": ["Authorization"]}},
-    {"name": "GITHUB_SAMPLE_AGENT", "source": "SAMPLE_PERSON_APP",
-     "github": {"accounts": ["sample-org", "sample-user"], "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"}, "value": "token"},
-     "proxy": {"hosts": ["api.github.com", "github.com", "uploads.github.com"], "headers": ["Authorization"]}},
-    {"name": "SAMPLE_PROBE", "proxy": {"hosts": ["api.github.com"]}},
-    {"name": "SAMPLE_API_KEY", "proxy": {"hosts": ["api.example.com"], "headers": ["Authorization"], "allow": [{"method": "GET", "pathPrefix": "/v1/things/"}]}}
+    {
+      "name": "SAMPLE_APP",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "write", "metadata": "read", "pull_requests": "write" },
+        "value": "installations"
+      }
+    },
+    {
+      "name": "SAMPLE_PERSON_APP",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "write", "metadata": "read", "pull_requests": "write" },
+        "value": "installations"
+      }
+    },
+    {
+      "name": "SAMPLE_ADMIN_APP",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org"],
+        "permissions": { "administration": "write", "metadata": "read" },
+        "value": "token"
+      }
+    },
+    {
+      "name": "SAMPLE_APP_READ",
+      "source": "SAMPLE_APP",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "read", "metadata": "read" },
+        "value": "installations"
+      }
+    },
+    {
+      "name": "SAMPLE_APP_VARIABLES",
+      "source": "SAMPLE_APP",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org"],
+        "repositories": ["sample-org/sample-repo"],
+        "permissions": { "actions_variables": "write", "metadata": "read" },
+        "value": "token"
+      }
+    },
+    {
+      "name": "GITHUB_SAMPLE_IMPLEMENTER",
+      "source": "SAMPLE_APP",
+      "tier": "agent",
+      "requesters": ["person@example.com"],
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "write", "metadata": "read" },
+        "value": "installations"
+      }
+    },
+    {
+      "name": "GITHUB_SAMPLE_SCRATCH",
+      "source": "SAMPLE_APP",
+      "tier": "agent",
+      "requesters": ["person@example.com"],
+      "maxGrant": "1h",
+      "github": {
+        "accounts": ["sample-org"],
+        "repositories": ["sample-org/sample-repo"],
+        "permissions": { "contents": "write", "metadata": "read" },
+        "value": "token"
+      }
+    },
+    {
+      "name": "GITHUB_SAMPLE_READ",
+      "source": "SAMPLE_APP",
+      "tier": "agent",
+      "requesters": ["person@example.com", "group:team@example.com"],
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "read", "metadata": "read" },
+        "value": "token"
+      },
+      "proxy": {
+        "hosts": ["api.github.com", "github.com", "uploads.github.com"],
+        "headers": ["Authorization"]
+      }
+    },
+    {
+      "name": "GITHUB_SAMPLE_AGENT",
+      "source": "SAMPLE_PERSON_APP",
+      "github": {
+        "accounts": ["sample-org", "sample-user"],
+        "permissions": { "contents": "write", "metadata": "read", "pull_requests": "write" },
+        "value": "token"
+      },
+      "proxy": {
+        "hosts": ["api.github.com", "github.com", "uploads.github.com"],
+        "headers": ["Authorization"]
+      }
+    },
+    { "name": "SAMPLE_PROBE", "proxy": { "hosts": ["api.github.com"] } },
+    {
+      "name": "SAMPLE_API_KEY",
+      "proxy": {
+        "hosts": ["api.example.com"],
+        "headers": ["Authorization"],
+        "allow": [{ "method": "GET", "pathPrefix": "/v1/things/" }]
+      }
+    }
   ]
 }
