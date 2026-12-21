@@ -391,28 +391,32 @@ harness_test(
     ] + glob(["fixtures/check-logs/*.txt"]),
 )
 
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
-# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
-# the module cache (go mod download fetches what it lacks) and patches with
-# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as forced_order_daemon_test and forced_order_v2_10_29_test run it.
-harness_test(
+# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs go test -race in a
+# module of its own against the hooked nats-server, which forced-order.sh copies out of a module
+# cache of the test's own and patches with internal/testnats/testdata/hooked. Its other cases run
+# forced-order.sh on packages/envoy's hooktest packages. Like the other forced-order targets, it
+# runs the declared Go and jq tools, with the declared module proxy as go's one module source, on a
+# copy of its declared sources (the source_tree tool), so it reaches no network, reads no file it
+# does not declare, and Bazel can reuse its result.
+# keep
+with_tools_test(
     name = "forced_order_test",
     timeout = "long",
-    src = "forced-order.test.sh",
-    checkout = True,
+    args = ["packages/envoy/scripts/forced-order.test.sh"],
     data = [
-        ":files",
+        "forced-order.sh",
+        "forced-order.test.sh",
         ":forced_order_test_go_srcs",
         "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
@@ -649,10 +653,11 @@ exports_files(
 
 # The forced-order runs copy nats-server from the Go module cache, patch it with
 # internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
-# The intake and linked runs use declared Go and jq tools, a declared module proxy, and a copy
-# of their declared sources; of this directory they hold forced-order.sh alone, so a change to
-# another script here leaves their cached results. The daemon and v2.10.29 runs use the host Go
-# and the checkout.
+# Every forced-order run uses the declared Go and jq tools, with the declared module proxy as go's
+# one module source (it holds the releases the workspace links and nats-server v2.10.29,
+# bazel/tools/nats-server-modules), Go caches of the test's own, and a copy of its declared sources;
+# of this directory each holds forced-order.sh alone, so a change to another script here leaves
+# their cached results.
 # Each target holds what its go test compiles (go_srcs, and the packages' own files, whose odatrace
 # files no default build compiles) and the hooks. A package whose forced-order tests all skip fails.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
@@ -675,28 +680,29 @@ exports_files(
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_daemon_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/daemon",
         "./internal/testnats/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 
@@ -803,11 +809,11 @@ with_tools_test(
 # hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
 # only makes such a reader read again.
 # keep
-harness_test(
+with_tools_test(
     name = "forced_order_v2_10_29_test",
     timeout = "long",
-    src = "forced-order.sh",
     args = [
+        "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/envoy",
         "-server",
@@ -815,9 +821,8 @@ harness_test(
         "./internal/testnats/hooktest/",
         "./consumernames/",
     ],
-    checkout = True,
     data = [
-        ":files",
+        "forced-order.sh",
         ":forced_order_go_srcs",
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
@@ -826,9 +831,11 @@ harness_test(
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "source_tree",
     ],
 )
 

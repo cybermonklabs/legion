@@ -35,8 +35,8 @@ Each test opens a database cloned from the package's migrated template (`testpg.
 The target starts its own Postgres server, which gives it `LEGION_TEST_PG_DSN`.
 It is a run of its own, so `internal/testnats` keeps the daemon run's 10-minute package deadline to itself.
 
-Both targets run in the sandbox on a copy of their declared sources.
-They use the declared Go SDK, jq and module proxy, with Go caches of their own.
+All five targets run in the sandbox on a copy of their declared sources.
+They use the declared Go SDK, jq and module proxy, with Go caches of their own; the proxy also holds nats-server v2.10.29 (`bazel/tools/nats-server-modules`), which the v2.10.29 target hooks.
 
 Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
