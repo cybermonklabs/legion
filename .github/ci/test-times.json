@@ -434,10 +434,6 @@
       "uncached_seconds": 11.3,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:shellcheck_changed": {
-      "uncached_seconds": 209,
-      "uncached_runs": ["49622495694"]
-    },
     "//.github/scripts:squawk_migrations_test": {
       "uncached_seconds": 1.9,
       "uncached_runs": ["49384048764"]

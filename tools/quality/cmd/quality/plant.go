@@ -16,9 +16,9 @@ func newPlant(stdout io.Writer) *cobra.Command {
 		Use:   "plant",
 		Short: "Write one finding for each tool of the report, one ShellCheck error, one path with no class and one SQL file sqruff cannot parse",
 		Long: "plant writes the files of a planted pull request into a clean work tree: commit them on a scratch branch and open a " +
-			"pull request, and its ci.yaml run shows every row of the quality report (the pr-title job) and the census stop " +
-			"(//.github/scripts:quality_class_census, in a test leg); the ShellCheck stop, //.github/scripts:shellcheck_changed, " +
-			"is tagged slow, so a pull request's run leaves it out. Close it without a merge.",
+			"pull request, and its ci.yaml run shows every row of the quality report (the pr-title job), the census stop " +
+			"(//.github/scripts:quality_class_census) and the ShellCheck stop (//.github/scripts:shellcheck_tree), each in a " +
+			"test leg. Close it without a merge.",
 		Args: usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			dir, err := repoDir(cmd.Context(), repo)
