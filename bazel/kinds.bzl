@@ -19,7 +19,33 @@ KINDS = {
     # The shipped Biome CLI enables JS/TS, JSON, CSS, GraphQL, HTML and Grit, not Markdown or
     # YAML (biome_service's `stable` feature and biome_languages' file sources in Biome 2.5.15).
     "biome": struct(
-        names = [".editorconfig", ".gitignore", ".ignore", "mcmod.info"],
+        # The configuration files Biome reads, and the JSON files it knows by name with no JSON
+        # suffix (biome_languages/src/json.rs at @biomejs/biome@2.5.15).
+        names = [
+            ".all-contributorsrc",
+            ".arcconfig",
+            ".auto-changelog",
+            ".babelrc",
+            ".bowerrc",
+            ".c8rc",
+            ".editorconfig",
+            ".ember-cli",
+            ".gitignore",
+            ".hintrc",
+            ".htmlhintrc",
+            ".ignore",
+            ".imgbotconfig",
+            ".jscsrc",
+            ".jshintrc",
+            ".jslintrc",
+            ".nycrc",
+            ".swcrc",
+            ".tern-config",
+            ".tern-project",
+            ".vuerc",
+            ".watchmanconfig",
+            "mcmod.info",
+        ],
         name_suffixes = [
             ".astro",
             ".cjs",

@@ -462,34 +462,30 @@ def tree_checks_targets():
         tags = ["no-sandbox"],
     )
 
-    # Biome checks supported sources with their nested configurations and ignore files. The Bun
-    # pin, lock and patch specify the installed CLI.
+    # Biome checks supported sources with their nested configurations and ignore files.
+    # //:bun_install_inputs decides node_modules: the CLI, and the dependency manifests and type
+    # declarations that the project scan of noImportCycles and noFloatingPromises reads.
     # Biome lowercases extensions; the Bazel suffixes do not cover files with upper-case extensions.
     # A runfiles copy under .cache would hide nested Biome configurations.
     biome = KINDS["biome"]
     tree_files(
         name = "check_biome_tree_files",
-        srcs = [
-            "//:.bun-version",
-            "//:biome_tree",
-            "//:bun.lock",
-            "//patches:@biomejs%2Fbiome@2.5.15.patch",
-        ],
+        srcs = ["//:biome_tree"],
         name_suffixes = biome.name_suffixes,
         names = biome.names,
         paths = [
-            ".bun-version",
             "biome.json",
-            "bun.lock",
             "package.json",
-            "patches/@biomejs%2Fbiome@2.5.15.patch",
         ],
     )
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
-        data = [":check_biome_tree_files"],
+        data = [
+            ":check_biome_tree_files",
+            "//:bun_install_inputs",
+        ],
         tags = [
             "no-sandbox",
             "resources:memory:3500",

@@ -2,10 +2,3 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
-
-# The checkout Biome checks use the CLI installed with this patch.
-# keep
-exports_files(
-    ["@biomejs%2Fbiome@2.5.15.patch"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
