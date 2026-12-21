@@ -16,10 +16,15 @@ function pullNumber(link: ExternalLink): number {
  * number, its title, its state and its checks as the live read gives them (`GitHubLink`), and
  * "+N more" for the others, which stand one press away in the sidebar's Code group. An issue
  * with no pull request link draws nothing.
- *
- * Both issue pages draw this one node, so the header reads the same pull request on each.
  */
-export function HeaderPullRequest({ issue }: { issue: IssueDetails }): ReactNode {
+export function HeaderPullRequest({
+  issue,
+  onRevealSidebar,
+}: {
+  issue: IssueDetails;
+  /** Reveals the Code group when its sidebar is folded. Otherwise the link works normally. */
+  onRevealSidebar?: () => void;
+}): ReactNode {
   const pullRequests = (issue.external_links ?? []).filter(isPullRequestLink);
   // The issue's own link where one names the attributed pull request: it carries the name the
   // link was stored under, which a bare `{ kind: "url" }` would drop, leaving the header to
@@ -52,6 +57,15 @@ export function HeaderPullRequest({ issue }: { issue: IssueDetails }): ReactNode
           <a
             className={`dispatch-inline-link ml-1 text-xs ${linkText} ${linkHoverText}`}
             href={`#${CODE_GROUP_ID}`}
+            onClick={
+              onRevealSidebar === undefined
+                ? undefined
+                : (event) => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                    event.preventDefault();
+                    onRevealSidebar();
+                  }
+            }
           >
             +{more} more
           </a>

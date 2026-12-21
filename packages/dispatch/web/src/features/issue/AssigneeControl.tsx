@@ -19,6 +19,7 @@ import {
   badgeSelectTrigger,
   badgeSelectWrapper,
 } from "./badge-select";
+import { useSidebarRefusal } from "./IssueSidebar";
 import { useIssueAssignee } from "./useIssueAssignee";
 
 /** The option that stands for nobody: the issue goes back to having no assignee. */
@@ -73,6 +74,8 @@ export function AssigneeControl({
   const users = useQuery({ ...usersQuery(), enabled: wanted });
   const [open, setOpen] = useState(false);
   const write = useIssueAssignee(issueKey, host);
+  const refusal = write.error ?? `Could not update the assignee of ${issueKey}.`;
+  useSidebarRefusal(write.failed && write.stopped === undefined ? refusal : null);
   /** The assignee as the badge and the list draw it (`IssueFieldWrite.shown`). */
   const assignee = write.shown;
   const logins = (users.data ?? []).map((user) => user.login);
@@ -164,11 +167,7 @@ export function AssigneeControl({
         </MultiSelect>
       </span>
       {write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the assignee of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
+        <QueryError message={refusal} onRetry={write.retry} retrying={write.pending} />
       ) : null}
     </>
   );

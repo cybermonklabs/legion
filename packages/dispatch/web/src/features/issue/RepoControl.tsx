@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import type { Project } from "../../api/types";
 import { dsGhostControlStart } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -168,15 +169,16 @@ export type RepoControlFailure = {
   readonly stopped: boolean;
 };
 
-/** Where an issue's inherited repository comes from, in the words the design gives: the
- *  project's default, or the issue above it by its key (11.2, Code; step 9's review, fix 29).
- *  The line said "inherited or the project's default", which names neither. */
+/** The inherited repository's source. With a parent, the project must have answered before
+ *  the control can distinguish the two sources. */
 function repositoryOrigin(
-  defaultRepo: string | undefined,
-  resolvedRepo: string | null,
-  parentKey: string | undefined
-): string {
-  return (defaultRepo !== undefined && resolvedRepo === defaultRepo) || parentKey === undefined
+  resolvedRepo: string,
+  parentKey: string | undefined,
+  project: Project | undefined
+): string | undefined {
+  if (parentKey === undefined) return SHARED_CONTROL_LABELS.repository_inherited;
+  if (project === undefined) return undefined;
+  return resolvedRepo === project.default_repo
     ? SHARED_CONTROL_LABELS.repository_inherited
     : `${SHARED_CONTROL_LABELS.repository_from} ${parentKey}`;
 }
@@ -317,9 +319,9 @@ function RepositoryList({
   const projects = useQuery({
     ...projectsQuery(),
     enabled: wanted || resolvedRepo === null || (repo === null && parentKey !== undefined),
-    select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repo,
+    select: (listed) => listed.find((candidate) => candidate.key === project),
   });
-  const defaultRepo = projects.data;
+  const defaultRepo = projects.data?.default_repo;
   const [open, setOpen] = useState(false);
   /** Whether the typed repository was refused here, for not being `owner/name`. */
   const [refused, setRefused] = useState(false);
@@ -333,12 +335,15 @@ function RepositoryList({
   const value = repo ?? INHERIT;
   const tone = repo === null ? badgeLow : badgePrimary;
   const shown = resolvedRepo ?? "No repository";
-  const inheritedFrom = repositoryOrigin(defaultRepo, resolvedRepo, parentKey);
-  const description = resolvedRepo !== null && repo === null ? `${shown}, ${inheritedFrom}` : shown;
+  const inheritedFrom =
+    repo === null && resolvedRepo !== null
+      ? repositoryOrigin(resolvedRepo, parentKey, projects.data)
+      : undefined;
+  const description = inheritedFrom === undefined ? shown : `${shown}, ${inheritedFrom}`;
   // The badge's tooltip says what the badge means, which the picked row's text does not: an
   // issue with no repository of its own has Inherit picked. "No repository" says all there is,
   // so it shows none.
-  const title = repo !== null ? repo : resolvedRepo !== null ? inheritedFrom : "";
+  const title = repo ?? inheritedFrom ?? "";
   // A typed value the server would refuse is refused here, by the server's own rule
   // (`parseGitHubRepository`), which reads the name as the server stores it, with one `.git`
   // trimmed, so a clone URL's name is not longer to the list than to the server. The list offers
@@ -407,7 +412,7 @@ function RepositoryList({
       {/* Where the repository shown comes from when it is not the issue's own, in words beside
           the badge, as the design writes them (11.2, Code; step 9's review, fix 29). Hidden
           from assistive technology because the trigger's description says the same thing. */}
-      {resolvedRepo === null || repo !== null ? null : (
+      {inheritedFrom === undefined ? null : (
         <span
           aria-hidden="true"
           className={`text-xs ${textSecondaryOnSurface}`}

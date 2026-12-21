@@ -323,8 +323,9 @@ it, in six groups:
 - **About**: who opened the issue and when, and when it was last updated.
 
 From 1280 px wide the sidebar stands beside the body. From 761 to 1279 px it folds under the
-header behind one control that names its groups; that control or `Shift+M` opens and folds it, and
-a change Dispatch refuses in a folded row opens the fold at that row. At 760 px and below it
+header behind one control that names its groups. That control or `Shift+M` opens and folds it.
+The pull request's **+N more** link opens the fold and scrolls to Code. A change Dispatch
+refuses opens the fold and scrolls to the affected row. At 760 px and below the sidebar
 stands after the body. **Referenced by**, which lists every issue, document, ask, comment and
 message that links here, stands under the body.
 

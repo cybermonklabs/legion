@@ -153,7 +153,7 @@ export const SHARED_CONTROL_LABELS = Object.freeze({
    *  older page is unread; and the word after the count of the entries read and not drawn
    *  that it says in brackets, "Show more (25 left)" (`features/issue-page/IssueHistory.tsx`).
    *  Every other list of Details draws its next 20 entries by the same words, with the count of
-   *  its entries not drawn (`features/issue-page/details-leaves.tsx`'s `useListPages`). */
+   *  its entries not drawn (`features/issue-page/details-list-pages.tsx`'s `useListPages`). */
   show_more: "Show more",
   show_more_left: "left",
 } as const);

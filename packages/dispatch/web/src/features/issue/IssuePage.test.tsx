@@ -47,6 +47,7 @@ import type {
   IssueAskRow,
   IssueCoverage,
   IssueDetails,
+  Project,
   RequirementCoverage,
   Subscriber,
   UserIssueState,
@@ -515,6 +516,153 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
 const repositoryTrigger = (details: HTMLElement) => () =>
   within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
 
+test("IssuePage opens the sidebar and scrolls to Code when +N more is pressed", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({
+    ...issue,
+    external_links: [
+      { url: "https://github.com/acme/widgets/pull/7" },
+      { url: "https://github.com/acme/widgets/pull/8" },
+    ],
+  });
+  answerRequests(
+    http.get("/api/github/rest/repos/acme/widgets/pulls/7", () =>
+      Response.json({ state: "open", title: "First change" })
+    ),
+    http.get("/api/github/rest/repos/acme/widgets/pulls/8", () =>
+      Response.json({ state: "open", title: "Second change" })
+    )
+  );
+  const view = renderIssuePage();
+  try {
+    const more = await screen.findByRole("link", { name: "+1 more" });
+    const fold = issueSidebarFold();
+    const code = document.getElementById("issue-sidebar-code");
+    if (code === null) throw new Error("the Code group was not mounted");
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(code).not.toBeVisible();
+    const seen: boolean[] = [];
+    const scroll = spyOn(code, "scrollIntoView").mockImplementation(() => {
+      seen.push(code.closest("[hidden]") === null);
+    });
+    try {
+      await user.click(more);
+      await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+      await waitFor(() => expect(seen).toEqual([true]));
+    } finally {
+      scroll.mockRestore();
+    }
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage opens the folded sidebar on a refused assignee write", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const users = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patch = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+  try {
+    const details = await openIssueDetails(user);
+    const assignee = sidebarRow(details, "Assignee");
+    await pickIn(
+      user,
+      () => within(assignee).getByRole("button", { name: /^Assignee of CORE-1\b/ }),
+      "alice"
+    );
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    const fold = issueSidebarFold();
+    await user.click(fold);
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+
+    await act(async () =>
+      save.reject(new ApiError(400, { code: "INVALID_ISSUE", error: "Assignee refused" }))
+    );
+    await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+    expect(within(assignee).getByRole("alert")).toHaveTextContent("Assignee refused");
+  } finally {
+    view.unmount();
+    patch.mockRestore();
+    users.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage keeps keyboard focus on More after picking Agents following", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+  const view = renderIssuePage();
+  try {
+    const more = await screen.findByRole("button", { name: "More" });
+    await user.click(more);
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Agents following 1" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("region", { name: "Subscribed agents" })).toBeVisible();
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage Escape closes the title editor without also closing Agents following", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner")]);
+  const view = renderIssuePage();
+  try {
+    const subscribers = await openSubscribedAgents(1);
+    await user.click(screen.getByRole("button", { name: "Edit title" }));
+    expect(screen.getByRole("textbox", { name: "Issue title" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument();
+    expect(subscribers).toBeVisible();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage waits for the projects read before naming the inherited repository source", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, parent: "CORE-2", resolved_repo: "acme/widgets" });
+  const projects = Promise.withResolvers<Project[]>();
+  const read = spyOn(api, "listProjects").mockReturnValue(projects.promise);
+  const view = renderIssuePage();
+  try {
+    const details = await openIssueDetails(user);
+    const repository = repositoryTrigger(details);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(repository()).toHaveAccessibleDescription("acme/widgets");
+    expect(within(details).queryByText("from CORE-2")).not.toBeInTheDocument();
+
+    projects.resolve([
+      {
+        created_at: issue.created_at,
+        default_repo: "acme/widgets",
+        gated_steps: [],
+        key: "CORE",
+        name: "Core",
+        open_asks: 0,
+        proven_sessions: false,
+      },
+    ]);
+    await waitFor(() =>
+      expect(repository()).toHaveAccessibleDescription("acme/widgets, from the project")
+    );
+    expect(within(details).getByText("from the project")).toBeVisible();
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restore();
+  }
+});
+
 // A write Dispatch refuses while the sidebar is folded away (761 to 1279 px) opens the fold to the
 // row that holds the refusal, so a write refused out of sight is never lost (the plan's Review
 // Focus 2; the design's Part 2, 11.6). The header holds no list of refusals of its own.
@@ -534,14 +682,30 @@ test("IssuePage opens the folded sidebar to the row whose write Dispatch refused
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
 
-    await act(async () =>
-      save.reject(
-        new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
-      )
-    );
-    await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
-    expect(details).toBeVisible();
     const row = sidebarRow(details, "Repository");
+    const visibleAtScroll: boolean[] = [];
+    const scroll = spyOn(row, "scrollIntoView").mockImplementation(() => {
+      visibleAtScroll.push(row.closest("[hidden]") === null);
+    });
+    // Let a frame be due before React's next commit, to check that scrolling waits for the
+    // fold's DOM to open rather than depending on the timing of a frame callback.
+    const frame = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(performance.now());
+      return 0;
+    });
+    try {
+      await act(async () =>
+        save.reject(
+          new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
+        )
+      );
+      await waitFor(() => expect(fold).toHaveAttribute("aria-expanded", "true"));
+      expect(details).toBeVisible();
+      expect(visibleAtScroll).toEqual([true]);
+    } finally {
+      frame.mockRestore();
+      scroll.mockRestore();
+    }
     expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
     expect(patchIssue).toHaveBeenCalledTimes(1);
   } finally {

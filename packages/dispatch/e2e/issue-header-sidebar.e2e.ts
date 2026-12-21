@@ -47,7 +47,13 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     await createIssue({ project: "HSX", title: "The second blocker" }),
     await createIssue({ project: "HSX", title: "The third blocker" }),
   ];
-  await patchIssue(issue.key, { blocked_by: [blockers[0]?.key ?? "", blockers[1]?.key ?? ""] });
+  await patchIssue(issue.key, {
+    blocked_by: [blockers[0]?.key ?? "", blockers[1]?.key ?? ""],
+    external_links: [
+      { kind: "github_pr", url: "https://github.com/acme/widgets/pull/7" },
+      { kind: "github_pr", url: "https://github.com/acme/widgets/pull/8" },
+    ],
+  });
   const token = await mintAgentToken("header-sidebar-e2e", "alice");
   await setLiveSessions([{ session_id: "header-sidebar-session", title: "Implementer" }]);
   await claimIssue(issue.key, {
@@ -168,7 +174,17 @@ test("today's head and sidebar write each control, a refusal opens the fold to i
     await expect(row(page, "Repository").getByRole("alert")).toContainText(
       "repo zed/elsewhere is not allowed"
     );
+    await expect(row(page, "Repository").getByRole("alert")).toBeInViewport();
     await page.unroute(`**/api/v1/issues/${issue.key}`);
+  });
+
+  await test.step("+N more opens the folded sidebar and scrolls to Code", async () => {
+    const fold = issueSidebarFold(page);
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await head.getByRole("link", { name: "+1 more" }).click();
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#issue-sidebar-code")).toBeInViewport();
   });
 
   await test.step("row 8: the head menu sets the parent and copies the reference", async () => {

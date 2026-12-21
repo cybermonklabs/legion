@@ -54,14 +54,8 @@ import {
   TICKED_BOX,
   UPRIGHT_BAR,
 } from "./details-icons";
-import {
-  IssueList,
-  PropertySection,
-  Row,
-  SMALL_GLYPH,
-  STATUS_ROW_GLYPH,
-  useListPages,
-} from "./details-leaves";
+import { IssueList, PropertySection, Row, SMALL_GLYPH, STATUS_ROW_GLYPH } from "./details-leaves";
+import { useListPages } from "./details-list-pages";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";

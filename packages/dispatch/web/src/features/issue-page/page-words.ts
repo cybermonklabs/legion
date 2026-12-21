@@ -74,6 +74,7 @@ import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
@@ -892,7 +893,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
    *  comment that carries it (the old conversation's thread card's control). */
   accept: "Accept",
   /** The one control that reaches a property with no value yet (R11, which bans "more"). */
-  add: "Add",
+  add: SHARED_CONTROL_LABELS.add,
   /** The labels control's word where the issue has no label yet, as `add_priority` is the
    *  priority's: the property's own name would draw "Labels" twice in its row of Details. */
   add_label: "Add a label",
@@ -1009,7 +1010,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   download_version: "Download version",
   /** Opens the editor of a property beside the value it already holds, where that value is
    *  drawn: the issues this one waits on (`BlockedByControl.tsx`). */
-  edit: "Edit",
+  edit: SHARED_CONTROL_LABELS.edit,
   /** What the line at the foot of the outline says of the reader's own comment it is editing,
    *  before that comment's first line: `edit` in the comment's facts opens it, and `save` sends
    *  it back (the old thread card's Edit and Save). */
@@ -1173,7 +1174,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   resolve: "Resolve",
   /** Sends a mention's delivery to its agent again, in the facts of the focused comment, while
    *  that is safe (the old conversation's delivery line). */
-  retry: "Retry",
+  retry: SHARED_CONTROL_LABELS.retry,
   /** Why the repository shown may not be the issue's own, said beside the control rather than
    *  in a tooltip (R11, R21). */
   repository_inherited: "inherited or the project's default",

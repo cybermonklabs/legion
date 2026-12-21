@@ -68,7 +68,14 @@ export function IssueHeaderMenu({
         {agentsFollowing === undefined ? null : (
           // The count in the one style the design gives every count: the label, then the number
           // in the quiet colour, with no brackets (the design's Part 5, 22.4 fault 19).
-          <button className={item} onClick={choose(onAgentsFollowing)} type="button">
+          <button
+            className={item}
+            onClick={choose(() => {
+              onAgentsFollowing();
+              triggerRef.current?.focus({ preventScroll: true });
+            })}
+            type="button"
+          >
             Agents following <span className={textMutedOnSurface}>{agentsFollowing}</span>
           </button>
         )}

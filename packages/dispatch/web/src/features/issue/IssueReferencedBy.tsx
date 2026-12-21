@@ -5,7 +5,7 @@ import { dsGhostControlStart } from "../../components/design-controls";
 import { textSecondaryHoverToPrimary } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { useRetryHandOff } from "../issue-page/details-error";
-import { useListPages } from "../issue-page/details-leaves";
+import { useListPages } from "../issue-page/details-list-pages";
 import { referencedByControlName } from "../issue-page/details-names";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";

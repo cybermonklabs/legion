@@ -1,6 +1,14 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
@@ -63,7 +71,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { HeaderPullRequest } from "./HeaderPullRequest";
 import { HeaderTree } from "./HeaderTree";
 import { IssueHeaderMenu } from "./IssueHeaderMenu";
-import { SidebarRefusals, sidebarRowSelector, useRowRefusals } from "./IssueSidebar";
+import { CODE_GROUP_ID, SidebarRefusals, sidebarRowSelector, useRowRefusals } from "./IssueSidebar";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
 import { stateForIssue } from "./pins";
@@ -172,19 +180,32 @@ export function IssueHeader({
   const newestRefusal = sidebarRefusals.rows.at(-1);
   const refusalKey = newestRefusal === undefined ? null : newestRefusal.join("\n");
   const refusalSeen = useRef<string | null>(null);
+  const sidebarScroll = useRef<string | null>(null);
   useEffect(() => {
-    if (refusalKey === null || !sidebarFolded) {
+    if (newestRefusal === undefined || !sidebarFolded) {
       refusalSeen.current = refusalKey;
       return;
     }
     if (refusalKey === refusalSeen.current) return;
     refusalSeen.current = refusalKey;
+    sidebarScroll.current = sidebarRowSelector(newestRefusal[0]);
     onRevealSidebar?.();
-    const [label] = refusalKey.split("\n");
-    requestAnimationFrame(() => {
-      sidebar?.querySelector(sidebarRowSelector(label ?? ""))?.scrollIntoView({ block: "nearest" });
-    });
-  }, [onRevealSidebar, refusalKey, sidebar, sidebarFolded]);
+  }, [newestRefusal, onRevealSidebar, refusalKey, sidebarFolded]);
+  // The slot is kept mounted while hidden. Scroll only after React commits the fold open.
+  useLayoutEffect(() => {
+    if (sidebarFolded || sidebarScroll.current === null) return;
+    const target = sidebar?.querySelector(sidebarScroll.current);
+    if (target === undefined || target === null) return;
+    sidebarScroll.current = null;
+    target.scrollIntoView({ block: "nearest" });
+  }, [sidebar, sidebarFolded]);
+  const revealCode =
+    !sidebarFolded || onRevealSidebar === undefined
+      ? undefined
+      : () => {
+          sidebarScroll.current = `#${CODE_GROUP_ID}`;
+          onRevealSidebar();
+        };
   /** The route a save landed with when Dispatch kept no answer for it, and the issue's sequence
    *  then, until the issue is read again (`onSuccess`): the route's warnings would otherwise
    *  judge the route the issue held before the save. */
@@ -443,7 +464,7 @@ export function IssueHeader({
   // state line from 761 px up, and under the title at 760 px and below, as the new page's header
   // places it (`issue-page/IssueHeader.tsx`).
   const narrow = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const pullRequestNode = <HeaderPullRequest issue={issue} />;
+  const pullRequestNode = <HeaderPullRequest issue={issue} onRevealSidebar={revealCode} />;
   const quietRouteMarkers =
     routeSaving || routeAwaitsRead ? null : (
       <>
@@ -615,6 +636,8 @@ export function IssueHeader({
                 // compositionend, with `isComposing` false and keyCode 229 (`inputMethodKey`).
                 if (inputMethodKey(event)) return;
                 if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
                   drafts.discardTitle();
                   setEditingTitle(false);
                   return;
