@@ -1226,6 +1226,7 @@ class Shape(unittest.TestCase):
     # here why it does not, so a job added to ci.yaml cannot fall outside the verdict unseen.
     VERDICT_EXEMPT = {
         "ci-ok": "the verdict itself",
+        "release_cue": "relays completed full main dispatch CI after ci-ok, without deciding CI",
     }
 
     def verdict_faults(self, document):

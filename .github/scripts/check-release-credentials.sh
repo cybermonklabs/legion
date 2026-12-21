@@ -978,6 +978,9 @@ def check_production() -> None:
         if path != RELEASE and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a nested publisher or intake must not take another workflow slot")
 
+    if LISTENER in loaded:
+        required_job(LISTENER, "release_publish", "must publish the tested Listener release")
+
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
         concurrency = doc.get("concurrency") or {}

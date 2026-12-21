@@ -121,6 +121,16 @@ on:
     types: [completed]
   workflow_dispatch:
 permissions: {}
+concurrency:
+  group: >-
+    ${{ github.ref == 'refs/heads/main' &&
+        (github.event_name != 'workflow_run' ||
+         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.conclusion == 'success' &&
+          contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event))) &&
+        'release-production' || format('release-ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
 jobs:
   pi_envoy_build:
     runs-on: ubuntu-24.04
@@ -313,16 +323,6 @@ jobs:
       id-token: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
-concurrency:
-  group: >-
-    ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          contains(fromJSON('["push","merge_group","workflow_dispatch"]'), github.event.workflow_run.event))) &&
-        'release-production' || format('release-ignored-{0}', github.run_id) }}
-  cancel-in-progress: false
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
 name: Release tree check
