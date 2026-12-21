@@ -348,7 +348,7 @@
 // A column default, constraint, domain, cast or function can therefore change how a
 // later statement in the same migration resolves a name.
 //
-// Dispatch ends the transaction, releases the advisory key, then calls [ResetSession] before it
+// Dispatch ends the migration, releases the advisory key, then calls [ResetSession] before it
 // returns the connection to the pool. The broker resets its connection after the complete run,
 // including concurrent statements and transactional batches, after releasing the mixed-run
 // session key. DISCARD ALL restores settings, ends SET ROLE and drops temporary tables and
@@ -356,6 +356,5 @@
 // pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. Dispatch's non-transactional path closes its owned
-// connection without returning it to the pool, so that path needs no session reset.
+// fails is closed instead of reused, as is the connection of a failed non-transactional migration.
 package pgmigrate

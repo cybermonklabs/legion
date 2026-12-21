@@ -862,8 +862,8 @@ func PinSession(ctx context.Context, conn *pgx.Conn) error {
 // transaction, for a runner that applies a migration outside a transaction
 // (ExecNonTransactional) and records it on the same connection. These seven settings leave
 // statement_timeout unchanged. Nothing gives the session its earlier values back: a caller that
-// keeps using conn reads them first, as ExecNonTransactional does, or closes conn when it is done,
-// as Dispatch's runner does.
+// keeps using conn reads them first, as ExecNonTransactional does, or resets the session before
+// returning it to a pool.
 func (l Locking) PinSession(ctx context.Context, conn *pgx.Conn) error {
 	return l.pin(ctx, conn, false)
 }
