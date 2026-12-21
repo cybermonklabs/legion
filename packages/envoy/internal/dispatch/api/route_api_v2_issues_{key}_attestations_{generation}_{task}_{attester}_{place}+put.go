@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -13,8 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"report?, task_block_id?, attester_block_id?, repo?, pull_request?}, served alike at /api/v1 and /api/v2: " +
 			"the verdict the step at {place} (from 1) of task {attester} gave in generation {generation} (from 1) on task {task}. " +
 			"step is the attesting run's step record id, entry and attempt that run's entry and join attempt (0 or more), " +
-			"source_head the head of {task} the step read and read_head the head it read it at (each 40 lowercase " +
-			"hexadecimal digits), verdict pass, fail or read (a reviewer's completed read, no approval), and report the " +
+			"source_head the head of {task} the step read and read_head the head it read it at (each " + commitid.Words +
+			"), verdict pass, fail or read (a reviewer's completed read, no approval), and report the " +
 			"handoff the attesting completion named (a UUID, left out, null or empty for none). " +
 			"The optional block IDs of {task} and {attester} distinguish tasks that reuse the same slug. " +
 			"Use both repo and pull_request, or omit both. The store saves the owner/name repository in lowercase. " +
