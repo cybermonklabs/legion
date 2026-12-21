@@ -186,8 +186,8 @@ const (
 	// A step holds one model reply, at most 512 KiB, or one tool call with the part of its result
 	// the model read and, for a read the model read only the first bytes of, its whole answer, at
 	// most CallBodyLimit, beside the frames it shows.
-	stepRequestLimit = 2 << 20
-	stepAnswerLimit  = 4 << 10
+	stepRequestLimit   = 2 << 20
+	stepAnswerLimit    = 4 << 10
 	framesRequestLimit = stepRequestLimit
 	framesAnswerLimit  = stepAnswerLimit
 	// A call's arguments are what the model wrote, at most a reply's 512 KiB.
@@ -264,7 +264,7 @@ const (
 	// CodeBadRequest is a request that does not decode as its call's shape, or names no call of
 	// this contract.
 	CodeBadRequest = "BAD_REQUEST"
-	CodeTooLarge = "TOO_LARGE"
+	CodeTooLarge   = "TOO_LARGE"
 	// CodeStaleLease is a step, frames, call, end or renew whose lease token is not the run's
 	// own, or whose run no longer works: another owner claimed it, or it was stopped. Nothing of
 	// it was written.
@@ -292,7 +292,7 @@ const (
 	CodeCallUnknown = "CALL_UNKNOWN"
 	// CodeCallPanicked is a call whose route panicked; the server recovered it and serves on.
 	CodeCallPanicked = "CALL_PANICKED"
-	CodeCallFailed = "CALL_FAILED"
+	CodeCallFailed   = "CALL_FAILED"
 	// CodeBlockRefused is a block call whose block the server does not draw: a spec that holds a
 	// number or does not fit going.RunBlock, or saved results that are not whole or hold no rows
 	// its chain reads. The message says why, and what to read or write instead.
@@ -317,7 +317,7 @@ const (
 	CodeAddressRefused = "WEB_ADDRESS_REFUSED"
 	// CodeWebFailed is a web read that failed for another reason, named in the message.
 	CodeWebFailed = "WEB_READ_FAILED"
-	CodeInternal = "INTERNAL"
+	CodeInternal  = "INTERNAL"
 )
 
 type Error struct {
