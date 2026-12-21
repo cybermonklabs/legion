@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // issueListTimesVersion is the migration that creates issue_list_times, its trigger and its fill.
@@ -201,7 +202,7 @@ func TestRefillIssueListTimesWritesBackWhatNoTriggerWrote(t *testing.T) {
 	waiting := false
 	for range 100 {
 		if err := s.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query = $1)`, issueListTimesLockStatement).Scan(&waiting); err != nil {
+			where datname = current_database() and `+lockwaittest.WaitingOn("relation")+` and query = $1)`, issueListTimesLockStatement).Scan(&waiting); err != nil {
 			t.Fatalf("read whether the refill waits: %v", err)
 		}
 		if waiting {
