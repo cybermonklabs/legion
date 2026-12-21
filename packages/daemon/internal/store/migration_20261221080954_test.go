@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,8 @@ import (
 
 const closeEntryVersion = 20261221080954
 const closeEntryRelease = "the release that counts a read of an issue's checks only in the generation its entry was stamped in"
+const unmergedHeadVersion = 20261221082430
+const unmergedHeadRelease = "the release that records unmerged task commits"
 
 func TestTheUpgradeStampsTheEntryOfEachWaitingIssueWithNoneOfItsGeneration(t *testing.T) {
 	t.Parallel()
@@ -127,7 +131,7 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 		description, commit, "task pending passed at "+pending, pending); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Pool().Exec(ctx, wayBackOf(t, 20261221082430, "the release that records unmerged task commits")); err != nil {
+	if _, err := st.Pool().Exec(ctx, wayBackOf(t, unmergedHeadVersion, unmergedHeadRelease)); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []struct{ head, text string }{{commit, description}, {pending, "task pending passed at " + pending}} {
@@ -144,4 +148,36 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The ways back of this release's two close migrations each go up, back and up again with nothing
+// lost (roundTrip). The control is the unmerged-head way back with its drop of unmerged_task cut
+// out, which the comparison must report. Its index drop cannot serve: dropping
+// unmerged_head_proved_at drops the index with it.
+func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
+	t.Parallel()
+	for _, m := range []struct {
+		version int
+		release string
+	}{{closeEntryVersion, closeEntryRelease}, {unmergedHeadVersion, unmergedHeadRelease}} {
+		t.Run(strconv.Itoa(m.version), func(t *testing.T) {
+			t.Parallel()
+			store := emptyStore(t)
+			migrateThrough(t, store, m.version-1)
+			backExtra, backMissing, againExtra, againMissing := roundTrip(t, store, m.version, wayBackOf(t, m.version, m.release))
+			if len(backExtra)+len(backMissing) != 0 {
+				t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q", m.version, backExtra, backMissing)
+			}
+			if len(againExtra)+len(againMissing) != 0 {
+				t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q", m.version, againExtra, againMissing)
+			}
+		})
+	}
+	t.Run("control: a way back that leaves unmerged_task standing", func(t *testing.T) {
+		t.Parallel()
+		extra, _ := brokenWayBack(t, unmergedHeadVersion, unmergedHeadRelease, "drop column unmerged_task, ")
+		if !slices.ContainsFunc(extra, func(line string) bool { return strings.Contains(line, "unmerged_task") }) {
+			t.Fatalf("the broken way back left %q beside the database before it, want the unmerged_task column reported", extra)
+		}
+	})
 }
