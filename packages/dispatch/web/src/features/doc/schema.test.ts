@@ -220,11 +220,11 @@ test("the compiled manifest creates the image's link and link title from 20, and
   }
   // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
   // removing size too exposes ci_repo at 14.
-  const withoutBranchesAndTaskFields = withoutAttributes(
-    withoutBranches(at19),
-    "plan_task",
-    ["skills", "docs", "issue"]
-  );
+  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(at19), "plan_task", [
+    "skills",
+    "docs",
+    "issue",
+  ]);
   expect(schemaCreatable(withoutBranchesAndTaskFields)).toBe(16);
   expect(
     schemaCreatable(withoutAttributes(withoutBranchesAndTaskFields, "plan_task", ["size"]))
