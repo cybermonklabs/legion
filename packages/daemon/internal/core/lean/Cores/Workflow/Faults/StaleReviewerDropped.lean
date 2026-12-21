@@ -37,28 +37,30 @@ def why : String := "a new commit that is no merge of main"
 /-- The fault fires: the approval of task `a` resets at its merge, its reviewer's step (2) a step place before the
 merge, and with the gate-only selection that step joins no rerun and nothing is owed at its place. -/
 theorem fires :
-    0 < here.s.tasks.length ∧ here.s.attests = true ∧ here.s.pullRequest.approval.yes = true ∧
+    0 < here.s.tasks.length ∧ standing (here.s.tasks.getD 0 default) = Merging ∧ here.s.attests = true ∧
+    here.s.pullRequest.approval.yes = true ∧
     rolePlace (here.s.tasks.getD 0 default) Reviewer < mergePlace (here.s.tasks.getD 0 default) ∧
     isStepPlace (here.s.tasks.getD 0 default) (rolePlace (here.s.tasks.getD 0 default) Reviewer) = true ∧
     rolePlace (here.s.tasks.getD 0 default) Reviewer ∉
-      ((resetApproval here 0 why (stalePlaces here.s (here.s.tasks.getD 0 default) true)).s.tasks.getD 0
+      ((resetApproval here 0 why (stalePlaces here.s (here.s.tasks.getD 0 default) true) true).s.tasks.getD 0
         default).reruns ∧
-    ¬ OwesAt (resetApproval here 0 why (stalePlaces here.s (here.s.tasks.getD 0 default) true)).effects 2 := by
+    ¬ OwesAt (resetApproval here 0 why (stalePlaces here.s (here.s.tasks.getD 0 default) true) true).effects 2 := by
   decide +kernel
 
 /-- CLOSED: `ResetRerunsReviewer` refuses a reset that does not run the reviewer's step again. -/
 theorem refutes : ¬ ResetRerunsReviewer stalePlaces := fun h => by
-  obtain ⟨h1, h2, h3, h4, h5, h6, -⟩ := fires
-  exact h6 (h here 0 why true h1 h2 h3 h4 h5)
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := fires
+  exact h7 (h here 0 why true h1 h2 h3 h4 h5 h6)
 
 theorem control : ResetRerunsReviewer Workflow.stalePlaces := resetApproval_reruns_reviewer
 
 /-- The control on the same task: the copy runs the reviewer's step at place 2 again, and owes it. -/
 theorem control_here :
     (2 : Int64) ∈
-      ((resetApproval here 0 why (Workflow.stalePlaces here.s (here.s.tasks.getD 0 default) true)).s.tasks.getD 0
+      ((resetApproval here 0 why (Workflow.stalePlaces here.s (here.s.tasks.getD 0 default) true) true).s.tasks.getD 0
         default).reruns ∧
-    OwesAt (resetApproval here 0 why (Workflow.stalePlaces here.s (here.s.tasks.getD 0 default) true)).effects 2 := by
+    OwesAt (resetApproval here 0 why (Workflow.stalePlaces here.s (here.s.tasks.getD 0 default) true) true).effects
+      2 := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.StaleReviewerDropped.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -41,18 +41,6 @@ def UnconfirmedKeepsDeferral (after : Stepping → Nat → String → Stepping) 
 
 /-! ## The copy meets it -/
 
-/-- `waitOnGitHub` adds a moot or the read of the merge state, no notice. -/
-theorem waitOnGitHub_tells_nothing (st : Stepping) (ti : Nat) :
-    ∀ f ∈ (waitOnGitHub st ti).effects.drop st.effects.length, f.kind ≠ EffectNotice := by
-  intro f hf
-  have hm : EffectMoot ≠ EffectNotice := by decide
-  have hr : EffectReadMergeState ≠ EffectNotice := by decide
-  rw [RoundObligation.waitOnGitHub_eq, RoundObligation.endRound_eq] at hf
-  split at hf <;> split at hf <;> simp [emit] at hf
-  all_goals first
-    | (rcases hf with rfl | rfl <;> assumption)
-    | (subst hf; assumption)
-
 /-- `endRound` adds at most a moot, no notice. -/
 theorem endRound_tells_nothing (st : Stepping) (ti : Nat) :
     ∀ f ∈ (endRound st ti).effects.drop st.effects.length, f.kind ≠ EffectNotice := by
@@ -149,18 +137,20 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
     st := settleRound st ti row (summaryOf by_) st.«at»
       { word, version := row.version, role := row.role, session := row.session, head := row.commit,
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
-  return if by_ == CauseMergeState then endRound st ti else waitOnGitHub st ti
+  return endRound st ti
 
 /-- The copy's `roundEvent`, through the planted `roundAfter`. -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
+  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
-  let answered := p.cause == CauseReview && p.review.byApp && p.review.claim == reviewerClaim s t &&
-    p.review.claim != "" && row.completed != 0 && p.review.submitted > row.completed + answerSkew
+  let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
+    p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
+    p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
@@ -215,8 +205,6 @@ theorem control :
       notices (Workflow.step before mergeableRead).2 = [NoticeReviewStuck] := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.ConflictArmStale.waitOnGitHub_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitOnGitHub_tells_nothing
 /-- info: 'Workflow.Faults.ConflictArmStale.endRound_tells_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endRound_tells_nothing
 /-- info: 'Workflow.Faults.ConflictArmStale.stuckRound_deferred' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -42,12 +42,11 @@ theorem refutes_rule :
   revert this
   decide +kernel
 
-/-- The copy on the same input: not a late review; and rule 9a refuses the report on `a`, whose line gives the reviewer
-no place, so `a` stays running. -/
+/-- The copy on the same input: not a late review, and the report on `a` passes `a`. -/
 theorem control :
     lateReviewReport LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = false ∧
       anyTaskLateReview LateCase.state LateCase.T LateCase.row LateCase.run LateCase.pass = true ∧
-      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskRunning := by
+      ((report LateCase.state 1 LateCase.pass).1.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.LateReviewAnyTask.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
