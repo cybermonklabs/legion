@@ -399,10 +399,11 @@ func (l *launch) readiness(t *testing.T, s *started, stop <-chan struct{}) <-cha
 	return failures
 }
 
-// dispatchDatabase is a new database for one Dispatch process, which migrates it at its start.
+// dispatchDatabase is a new database for one Dispatch process: a clone of the server's template of
+// this tree's migrations (storetest.Open), so the process starts with nothing left to migrate.
 func dispatchDatabase(t *testing.T) string {
 	t.Helper()
-	return storetest.Empty(t)
+	return storetest.Open(t).Pool.Config().ConnString()
 }
 
 // homeDir is a directory of the run's own, for a process that keeps files under HOME.

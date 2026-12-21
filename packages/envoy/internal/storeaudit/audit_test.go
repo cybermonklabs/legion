@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -157,7 +156,7 @@ func eachSwitchedProcessNamesAStoreOnTheEmptyHub(t *testing.T, name string) {
 	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
 		acc := c.account(t)
 		r := productionRun(p, emptyHub, b, true)
-		r.serving = 45 * time.Second
+		r.serving = r.window(t)
 		res := c.execute(t, list, acc, r, nil)
 		judgeRun(t, res)
 		for i, start := range res.Starts {
@@ -260,6 +259,7 @@ func theControlsSeeEachGatedWrite(t *testing.T, name string) {
 	}
 	eachBuild(t, name, func(t *testing.T, c *cluster, list storesites.List, p storesites.Process, b build) *result {
 		r := productionRun(p, controlHub, b, false)
+		r.serving = r.window(t)
 		acc := c.account(t)
 		fill := c.fillControl(t, list, acc, name, r.settings)
 		res := c.execute(t, list, acc, r, fill)

@@ -194,7 +194,13 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 			case <-time.After(3 * time.Minute):
 			}
 		} else {
-			wait := time.NewTimer(r.window(t))
+			end := time.Now().Add(r.window(t))
+			if !served {
+				// A start that served no point within r.serving has run since it began: it runs on
+				// to one window from its start, and no further.
+				end = s.began.Add(r.window(t))
+			}
+			wait := time.NewTimer(time.Until(end))
 			select {
 			case <-wait.C:
 			case <-s.Exited:
