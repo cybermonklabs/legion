@@ -2469,17 +2469,40 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			return nil, nil, "", err
 		}
 		if linked != nil && linked.Issue == key && linked.Linked {
-			pr = linked
+			merges, err := linkedOfTheMerge(ctx, store, tx, *issue, *linked)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if merges {
+				pr = linked
+			}
 		}
 	}
 	return issue, pr, leftMergingAt(*issue, lingers, pr, repo, number, head), nil
 }
 
+// linkedOfTheMerge says whether linked, a pull request issue links, is merged by the task that
+// merges: its task is that one (pullRequestScopeIn), as it is for each link no task's branch holds.
+// A link on the branch of a task another task needs is that task's, and borrows no merge.
+func linkedOfTheMerge(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, linked record.PullRequest) (bool, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err == nil, err
+	}
+	s, err := pullRequestScopeIn(issue, stored, linked)
+	if err != nil {
+		return false, err
+	}
+	return s.walk.Merges, nil
+}
+
 // leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
-// request number of repo, or "" while it does.
+// request number of repo, or "" while it does. The issue works it while it stands in merging, and
+// while a task of it stands at its merge beside another task that works an earlier phase, which
+// the issue's phase names instead (mergeStands).
 func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
 	switch {
-	case issue.Phase != phase.Merging:
+	case issue.Phase != phase.Merging && !mergeStands(issue):
 		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
@@ -2495,6 +2518,14 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 		return fmt.Sprintf("the record holds the pull request at %s", pr.HeadSHA)
 	}
 	return ""
+}
+
+// mergeStands says whether a running task of issue stands at its merge (record.Issue.Running), as
+// the task that merges does while another task of the issue works an earlier phase.
+func mergeStands(issue record.Issue) bool {
+	return slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+		return step.Place.Kind == record.PlaceMerge && !step.Held
+	})
 }
 
 // GitHub is read before this fact is applied, so the task or its handoff may have changed.

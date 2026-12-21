@@ -148,13 +148,15 @@ func TestMergeQueueReadDoneNeedsThePullRequestsOwnOpenMerge(t *testing.T) {
 			m := mergingTasks(t)
 			const key = "LEGION-209"
 			var run record.Run
-			m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-				task := storedTaskID(t, tx, m.engine.store, key, child.Generation, "b")
+			// Seeded before the daemon's boot, as TestAnOpenMergeForwardNoticeCannotUseAFormerMergerClaim
+			// seeds it: a fact's boot pass would open an uncounted run at B's merge first.
+			seedRecord(t, m.pool, func(tx pgx.Tx) error {
+				task := storedTaskID(t, tx, m.engine.store, key, 3, "b")
 				worker, err := claim.AgentToken("legion", key, "merger-b")
 				if err != nil {
 					return err
 				}
-				run, err = sameRoleNoticeRun(ctx, tx, m.engine.store, task, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &m.b)
+				run, err = sameRoleNoticeRun(t.Context(), tx, m.engine.store, task, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &m.b)
 				return err
 			})
 			if tc.otherTaskWorks {
@@ -219,9 +221,12 @@ func TestAnOpenMergeForwardNoticeCannotUseAFormerMergerClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
-		id := storedTaskID(t, tx, m.engine.store, child.Key, child.Generation, "b")
-		_, err := sameRoleNoticeRun(ctx, tx, m.engine.store, id, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &pr)
+	// B's merge run is seeded as the store held it before the daemon booted (seedRecord, no boot
+	// pass): a fact's boot pass (applyInTx) would first open an uncounted run at B's merge, which
+	// stands with no run, and a second open run of that place is refused (step_starts_open_run).
+	seedRecord(t, m.pool, func(tx pgx.Tx) error {
+		id := storedTaskID(t, tx, m.engine.store, pr.Issue, 3, "b")
+		_, err := sameRoleNoticeRun(t.Context(), tx, m.engine.store, id, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, worker, 7, &pr)
 		return err
 	})
 	onTask(t, m.pool, m.engine, pr.Issue, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
