@@ -1308,13 +1308,9 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # runs is the one at which the worker image's tar before patch 0004-openat2-eagain-retry.patch
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
-# A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
-# of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
-# build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
-# leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
-# worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
-# CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
-# gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
+# BuildKit keys the compile and upstream suite by the pinned builder, source pins, command,
+# patch script and patches. Main's CI cache exports just tar. The tar-checked stage below
+# still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
@@ -1440,6 +1436,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
     echo "tar: /out/tar.sha256: $(cat /out/tar.sha256)"; \
     cp "$src/COPYING" "/out/licenses/tar-${TAR_VERSION}-COPYING"; test -s "/out/licenses/tar-${TAR_VERSION}-COPYING"; \
     rm -rf "$work"
+
+FROM tar AS tar-checked
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
@@ -1886,7 +1884,7 @@ COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
 COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
-COPY --from=tar /out/licenses/ /in/tar-licenses/
+COPY --from=tar-checked /out/licenses/ /in/tar-licenses/
 COPY --from=toolchain /opt/node/LICENSE /in/node-LICENSE
 COPY --from=toolchain /out/licenses/aws-cli-THIRD_PARTY_LICENSES /in/aws-cli-THIRD_PARTY_LICENSES
 COPY --from=toolchain /out/licenses/google-cloud-sdk-LICENSE /in/google-cloud-sdk-LICENSE
@@ -2035,7 +2033,7 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
 FROM runtime-base AS tar-control
 RUN install -d -m 0755 -o 1000 -g 1000 /out
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
+RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/tar/openat2-enosys \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     set -eu; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/openat2-enosys; \
@@ -2124,7 +2122,7 @@ COPY --from=gopls /out/gopls /usr/local/bin/gopls
 # in its stage, so without --chown the binary would be uid 1000's. openat2-enosys and the tar
 # checks reach this stage only through the tar gate's bind mounts below.
 RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar
-COPY --from=tar --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
+COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
 # Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
@@ -2133,11 +2131,10 @@ COPY --from=tar --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # It reruns when a layer above it or either check changes. A build that changes a later layer
 # (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
 # tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar stage's /out, which
-# worker-image.yaml's cache (mode=min, the final image's layers alone) does not hold.
-# In CI that means building the whole tar stage again, its test suite included.
+# the same files leaves it cached too. A rerun needs the tar-checked stage's /out, which
+# worker-image.yaml's final-image cache and the CI cache of the tar compile do not hold.
 USER 1000:1000
-RUN --mount=type=bind,from=tar,source=/out,target=/tmp/tar/out \
+RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
