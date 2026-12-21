@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type famMiscSeeds struct {
@@ -864,7 +865,7 @@ func (m famMiscMixed) runEntry(t *testing.T, entry identifierInventoryEntry, hea
 	bReq.inventoryEffects = &identifierRequestEffectDelta{}
 	var sharedPrior identifierEffectSnapshot
 	bReq.priorState = &sharedPrior
-	m.oneBlockIndexPass(t, "mixed-build/"+entry.ID+"/base", base, entry.ID)
+	m.blockIndexPasses(t, "mixed-build/"+entry.ID+"/base", base, entry.ID)
 	m.settler.settle(t, "mixed-build/"+entry.ID+"/base", base.stack, famKeyedBuiltAuthorization(base.stack, bReq), bReq.ExtraTables, base.beside...)
 	if base.holdsOutbox {
 		famMiscRequireOutboxHold(t, "mixed-build/"+entry.ID+"/base", base.stack)
@@ -927,29 +928,68 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 // (docs.RunBlockIndexReconciliation) owes on a database, as its tick counts its backlog
 // (docs/block_index.go:455-466 at B e510ed74): the documents owed a block index
 // (refs.OwedBlockIndexDebts, which binds the marking rule as $1), the rows of block_grammar_owed
-// and of refs_grammar_owed, and the comments, messages and asks whose blocks are owed an index.
+// and of refs_grammar_owed, and the comments, messages and asks whose blocks are owed an index;
+// and the owners owed their windows, each as the window arm lists them: a document marked so that
+// holds a version, a block or a retirement (documentsOwedWindowsQuery, refs/blocks.go:1487-1498 at
+// B), and a comment, message or ask marked so that holds a body digest or a placed block
+// (itemsOwedWindowsQuery, refs/item_blocks.go:1747-1760 at B).
 var famMiscBlockIndexOwedSQL = `select
 	(select count(*) from (` + refs.OwedBlockIndexDebts + `) owed),
 	(select count(*) from block_grammar_owed),
 	(select count(*) from refs_grammar_owed),
 	(select count(*) from comment_block_state where owed_at is not null) +
 	(select count(*) from message_block_state where owed_at is not null) +
-	(select count(*) from ask_block_state where owed_at is not null)`
+	(select count(*) from ask_block_state where owed_at is not null),
+	(select count(*) from document_block_versions v where v.windows_owed_at is not null
+		and (v.version is not null or exists (select from document_blocks b where b.artifact_id = v.artifact_id)
+			or exists (select from artifact_retirements r where r.artifact_id = v.artifact_id))) +
+	(select count(*) from comment_block_state s where s.windows_owed_at is not null
+		and (s.body_sha256 is not null or exists (select from comment_blocks b where b.comment_id = s.comment_id and b.position is not null))) +
+	(select count(*) from message_block_state s where s.windows_owed_at is not null
+		and (s.body_sha256 is not null or exists (select from message_blocks b where b.message_id = s.message_id and b.position is not null))) +
+	(select count(*) from ask_block_state s where s.windows_owed_at is not null
+		and (s.body_sha256 is not null or exists (select from ask_blocks b where b.ask_id = s.ask_id and b.position is not null)))`
 
-// famMiscBlockIndexOwed names each debt the block-index reconciliation owes on pool's database
-// with its count (famMiscBlockIndexOwedSQL), "" where it owes nothing.
-func famMiscBlockIndexOwed(ctx context.Context, pool *pgxpool.Pool) (string, error) {
-	var counts [4]int64
-	if err := pool.QueryRow(ctx, famMiscBlockIndexOwedSQL, refs.BlockIndexMarkingRule).Scan(&counts[0], &counts[1], &counts[2], &counts[3]); err != nil {
-		return "", fmt.Errorf("read what the block index owes: %w", err)
-	}
+// famMiscBlockIndexDebt is what the block-index reconciliation owes on a database, by its arm
+// (famMiscBlockIndexOwedSQL).
+type famMiscBlockIndexDebt struct {
+	documents, items, texts, itemBlocks, windows int64
+}
+
+// String names each debt with its count, "" where nothing is owed.
+func (d famMiscBlockIndexDebt) String() string {
 	var owed []string
-	for i, debt := range []string{"documents owed a block index", "block_grammar_owed rows", "refs_grammar_owed rows", "comments, messages and asks owed their blocks' index"} {
-		if counts[i] > 0 {
-			owed = append(owed, fmt.Sprintf("%s: %d", debt, counts[i]))
+	for _, debt := range []struct {
+		name  string
+		count int64
+	}{{"documents owed a block index", d.documents}, {"block_grammar_owed rows", d.items}, {"refs_grammar_owed rows", d.texts}, {"comments, messages and asks owed their blocks' index", d.itemBlocks}, {"owners owed their windows", d.windows}} {
+		if debt.count > 0 {
+			owed = append(owed, fmt.Sprintf("%s: %d", debt.name, debt.count))
 		}
 	}
-	return strings.Join(owed, "; "), nil
+	return strings.Join(owed, "; ")
+}
+
+// passes is the most passes of the block-index reconciliation that settle d with nothing new
+// owed. Each arm reads one batch a pass: 20 owed documents (blockIndexDocumentBatch,
+// docs/block_index.go:37 at B e510ed74), 200 owed items, texts and item blocks each
+// (blockIndexItemBatch, :38), and 200 owners owed their windows across their kinds
+// (blockIndexWindowBatch, :39). The documents and window arms read after keyset cursors the
+// process keeps from pass to pass and start again from the first row once a listing is not full
+// (windowDrift, docs/block_index.go:553-588 at B), so the first pass can stand past an owed row and
+// one more reaches it; and a document a pass indexes is owed its windows by the next one.
+func (d famMiscBlockIndexDebt) passes() int {
+	batches := func(n, batch int64) int { return int((n + batch - 1) / batch) }
+	return batches(d.documents, 20) + batches(max(d.items, d.texts, d.itemBlocks), 200) + batches(d.windows, 200) + 2
+}
+
+// famMiscBlockIndexOwed reads what the block-index reconciliation owes on pool's database.
+func famMiscBlockIndexOwed(ctx context.Context, pool *pgxpool.Pool) (famMiscBlockIndexDebt, error) {
+	var d famMiscBlockIndexDebt
+	if err := pool.QueryRow(ctx, famMiscBlockIndexOwedSQL, refs.BlockIndexMarkingRule).Scan(&d.documents, &d.items, &d.texts, &d.itemBlocks, &d.windows); err != nil {
+		return famMiscBlockIndexDebt{}, fmt.Errorf("read what the block index owes: %w", err)
+	}
+	return d, nil
 }
 
 // famMiscProcessState is the state /proc/<pid>/stat gives pid's process, "T" where it is stopped.
@@ -1010,6 +1050,39 @@ func famMiscRequestsInFlight(inFlight map[string]*atomic.Int64) error {
 	return nil
 }
 
+// famMiscBlockIndexPassStep is the step of B's writer window over one block-index pass
+// (oneBlockIndexPass).
+const famMiscBlockIndexPassStep = "block-index pass"
+
+// blockIndexPasses runs B's block-index passes on b's database one at a time (oneBlockIndexPass)
+// until the reconciliation owes nothing there (famMiscBlockIndexOwed), before the settle that
+// readies b for its request, whose capture reads b's prior state. It fails the case naming the
+// debt where the passes the debt before them bounds (famMiscBlockIndexDebt.passes) leave one, and
+// logs how many it ran.
+func (m famMiscMixed) blockIndexPasses(t *testing.T, label string, b famMiscBuild, entry string) {
+	t.Helper()
+	ctx := context.Background()
+	debt, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
+	if err != nil {
+		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
+	}
+	bound := debt.passes()
+	for pass := 1; ; pass++ {
+		m.oneBlockIndexPass(t, fmt.Sprintf("%s, block-index pass %d", label, pass), b, entry)
+		left, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
+		if err != nil {
+			t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
+		}
+		if left.String() == "" {
+			t.Logf("block-index-pass: settled role=%s passes=%d bound=%d owed_before=%q label=%q", b.stack.Role, pass, bound, debt.String(), label)
+			return
+		}
+		if pass >= bound {
+			t.Fatalf("%s: the block index still owes on %s's database after %d passes of B's, the most its debt before them (%s) needs: %s", label, b.stack.Role, pass, debt, left)
+		}
+	}
+}
+
 // oneBlockIndexPass runs exactly one block-index pass (docs.RunBlockIndexReconciliation) on b's
 // database, in B's process, before the settle that readies b for its request, whose capture reads
 // b's prior state. The harness holds the pass's lease idle on every database (holdIdleDuties), so
@@ -1023,8 +1096,8 @@ func famMiscRequestsInFlight(inFlight map[string]*atomic.Int64) error {
 // stop and continue logged with its time. A transaction holding refs_grammar_owed, which every
 // tick reads (refs.ListOwed), keeps the pass inside it, holding the lease, until the one-pass
 // driver (r4OnePass) has queued the stack's take of the lease again behind it. The pass's
-// transactions join m's writer log as B's "block-index pass" of entry on that database. Then the
-// block index must owe nothing there (famMiscBlockIndexOwed), or the case fails naming the debt.
+// transactions join m's writer log as B's "block-index pass" of entry on that database
+// (famMiscBlockIndexPassStep).
 func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBuild, entry string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1082,20 +1155,25 @@ func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBui
 		defer func() { _ = gate.Rollback(ctx) }()
 		watch, cancel := context.WithTimeout(ctx, r4WindowSettleBound)
 		defer cancel()
-		for watch.Err() == nil {
-			var taken bool
-			if err := b.stack.Pool.QueryRow(watch, `select exists (select from pg_locks where locktype = 'advisory' and granted and objsubid = 2
+		var taken bool
+		// drive waits for the take again under the same bound and fails the case where no pass
+		// came, so a give-up here leaves that failure to it.
+		_ = testwait.InHelper("oneBlockIndexPass", "a backend other than the harness's to hold the block-index lease", func() bool {
+			if watch.Err() != nil {
+				return true
+			}
+			err := b.stack.Pool.QueryRow(watch, `select exists (select from pg_locks where locktype = 'advisory' and granted and objsubid = 2
 				and database = (select oid from pg_database where datname = current_database())
 				and classid::bigint = $1 and objid = (hashtext($2)::bigint & 4294967295)::oid and pid <> $3)`,
-				int32(r4LeaseNamespace), docs.BlockIndexLease, int32(leasePID)).Scan(&taken); err == nil && taken {
-				pass.inPass()
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
+				int32(r4LeaseNamespace), docs.BlockIndexLease, int32(leasePID)).Scan(&taken)
+			return err == nil && taken
+		})
+		if taken {
+			pass.inPass()
 		}
 	}()
 	defer func() { <-watched }()
-	m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: "block-index pass"}, func() { pass.drive(t, label) })
+	m.writers.wrote(t, label, b.stack, famMiscWriterWindow{build: "B", entry: entry, step: famMiscBlockIndexPassStep}, func() { pass.drive(t, label) })
 	if err := famMiscHeldOut(others); err != nil {
 		t.Fatalf("%s: the block-index pass on %s's database may not be B's: %v", label, b.stack.Role, err)
 	}
@@ -1106,13 +1184,6 @@ func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBui
 		}
 		return "running", true
 	})
-	owed, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
-	if err != nil {
-		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
-	}
-	if owed != "" {
-		t.Fatalf("%s: the block index still owes on %s's database after B's pass: %s", label, b.stack.Role, owed)
-	}
 }
 
 // famMiscSent is one build's answer to a request it was sent, with the request's window, the
@@ -1149,7 +1220,7 @@ func (m famMiscMixed) compareWithOwn(t *testing.T, entry identifierInventoryEntr
 	ownReq.inventoryEffects = &identifierRequestEffectDelta{}
 	var ownPrior identifierEffectSnapshot
 	ownReq.priorState = &ownPrior
-	m.oneBlockIndexPass(t, label, own, entry.ID)
+	m.blockIndexPasses(t, label, own, entry.ID)
 	m.settler.settle(t, label, own.stack, famKeyedBuiltAuthorization(own.stack, ownReq), ownReq.ExtraTables, own.beside...)
 	ownAns, _, ownWindow, _, ownClocks := own.stack.sendBuiltWitnessed(t, ownReq)
 	m.windows.record(own.stack.DatabaseURL, ownReq.inventoryEffects.Window, own.serving()...)
@@ -3234,6 +3305,32 @@ func famMiscHWrote(xmin string, writers []famMiscWriterWindow) bool {
 	return ok && w.build == "H"
 }
 
+// famMiscBetweenWriters names, for an xmin in no recorded window, the recorded windows of writers
+// it committed between: the last that ended before it was assigned and the first that began
+// after, each by the low 32 bits of its transaction snapshots' xmax, as a row's xmin holds them.
+func famMiscBetweenWriters(xmin string, writers []famMiscWriterWindow) string {
+	x, err := strconv.ParseUint(xmin, 10, 64)
+	if err != nil {
+		return "xmin unread"
+	}
+	last, next := "none recorded", "none recorded"
+	var lastAt, nextAt uint64
+	var lastSeen, nextSeen bool
+	for _, w := range writers {
+		before, after, ok := w.xacts.bounds()
+		if !ok {
+			continue
+		}
+		if ended := after.xmax & 0xffffffff; ended <= x && (!lastSeen || ended > lastAt) {
+			last, lastAt, lastSeen = w.name(), ended, true
+		}
+		if began := before.xmax & 0xffffffff; began > x && (!nextSeen || began < nextAt) {
+			next, nextAt, nextSeen = w.name(), began, true
+		}
+	}
+	return fmt.Sprintf("committed after %s and before %s", last, next)
+}
+
 // famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
 // famMiscPriorRecord classes h-writes under that name; any other row keeps its class. A
 // search_coverage_counts class both sides hold, of a kind that counts every row of its table
@@ -3309,6 +3406,43 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 			var id string
 			if json.Unmarshal(ask["id"], &id) == nil && id == count.TargetID && famMiscHWrote(asks.XMin[key], writers[1]) {
 				diffs[i].derived = "the kept count of an ask H wrote"
+				break
+			}
+		}
+	}
+}
+
+// famMiscBlockIndexOwners is, by block-index table, the table of the row it indexes and the column
+// that holds that row's id: a document's (refs/blocks.go at B e510ed74) and a comment's, message's
+// or ask's (refs/item_blocks.go:45-49 at B).
+var famMiscBlockIndexOwners = map[string][2]string{
+	"document_block_versions": {"artifacts", "artifact_id"},
+	"comment_block_state":     {"comments", "comment_id"},
+	"message_block_state":     {"messages", "message_id"},
+	"ask_block_state":         {"asks", "ask_id"},
+}
+
+// famMiscDerivePassRows names each B-shared row of diffs that B's block-index pass wrote over a
+// row H wrote, which famMiscPriorRecord classes h-writes under that name: a row of a block-index
+// table (famMiscBlockIndexOwners) whose xmin committed in B's block-index pass window there
+// (famMiscBlockIndexPassStep), and whose owner, the row of its owner table that holds its owner
+// id in its own id column, is a B-shared row whose xmin committed in a window of H's, in the full
+// prior snapshot. A row whose owner is no such row keeps its class.
+func famMiscDerivePassRows(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) {
+	for i, d := range diffs {
+		owner, indexes := famMiscBlockIndexOwners[d.table]
+		if !indexes || d.side != 1 {
+			continue
+		}
+		if w, ok := famMiscWriterOf(d.xmin, writers[1]); !ok || w.build != "B" || w.step != famMiscBlockIndexPassStep {
+			continue
+		}
+		got, _ := famMiscPriorTable(prior[1], d.table)
+		id, held := got.Rows[d.key][owner[1]]
+		owners, _ := famMiscPriorTable(prior[1], owner[0])
+		for key, cols := range owners.Rows {
+			if held && string(cols["id"]) == string(id) && famMiscHWrote(owners.XMin[key], writers[1]) {
+				diffs[i].derived = "B's block-index pass over a row H wrote"
 				break
 			}
 		}
@@ -3515,6 +3649,7 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 	}
 	diffs := famMiscPriorStateDiffs(c.prior[0], c.prior[1], famMiscPriorInput{kept: kept, identities: c.identities, factsAt: c.factsAt, writers: c.writers, logf: c.logf}, binder)
 	famMiscDeriveCounts(diffs, c.prior, c.writers)
+	famMiscDerivePassRows(diffs, c.prior, c.writers)
 	var seesKept [2]int
 	if c.viewers[0] != nil && c.viewers[1] != nil {
 		viewers := [2]famMiscViewer{*c.viewers[0], *c.viewers[1]}
@@ -3530,6 +3665,15 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 		return nil, selection
 	}
 	rec := famMiscPriorRecord(c.entry, diffs, nil, c.hStart, c.writers)
+	// A row no recorded window holds is named with the recorded writers it committed between, so
+	// its writer can be found from the log.
+	if c.logf != nil {
+		for _, d := range diffs {
+			if class, _ := famMiscPriorStateClass(d, c.hStart, c.writers); class == famMiscPriorUnclassed && d.derived == "" && d.xmin != "" {
+				c.logf("prior-state no-writer row: mixed-build/%s: %s[sha256=%s] on %s xmin %s %s", c.entry, d.table, sha256HexString(d.key)[:16], famMiscPriorSides[d.side], d.xmin, famMiscBetweenWriters(d.xmin, c.writers[d.side]))
+			}
+		}
+	}
 	rec.RowsByHold = map[string]int{}
 	for _, d := range diffs {
 		rec.RowsByHold[famMiscHoldOf(d, sites)]++
@@ -5045,7 +5189,7 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	open := func() *pgxpool.Pool {
-		pool, err := pgxpool.New(ctx, storetest.Empty(t))
+		pool, err := pgxpool.New(ctx, storetest.Open(t).Pool.Config().ConnString())
 		if err != nil {
 			t.Fatalf("open a migrated database: %v", err)
 		}
@@ -5054,7 +5198,7 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	}
 	pools := [2]*pgxpool.Pool{open(), open()}
 	for side, pool := range pools {
-		if owed, err := famMiscBlockIndexOwed(ctx, pool); err != nil || owed != "" {
+		if owed, err := famMiscBlockIndexOwed(ctx, pool); err != nil || owed.String() != "" {
 			t.Fatalf("a migrated %s database must owe the block index nothing: owed=%q err=%v", famMiscPriorSides[side], owed, err)
 		}
 	}
@@ -5079,7 +5223,7 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	if _, err := pools[1].Exec(ctx, `insert into refs_grammar_owed (kind, id) values ('comment', $1::uuid)`, document); err != nil {
 		t.Fatalf("owe a grammar row on B-shared: %v", err)
 	}
-	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed != "refs_grammar_owed rows: 1" {
+	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed.String() != "refs_grammar_owed rows: 1" {
 		t.Fatalf("a grammar row owed must be named with its count: owed=%q err=%v", owed, err)
 	}
 	if fake := judge(); !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], "refs_grammar_owed[sha256=") || !strings.Contains(fake.errors[0], "] on B-shared (") {
@@ -5090,12 +5234,34 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	if _, err := pools[1].Exec(ctx, `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`, document); err != nil {
 		t.Fatalf("drain the grammar row on B-shared: %v", err)
 	}
-	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed != "" {
+	if owed, err := famMiscBlockIndexOwed(ctx, pools[1]); err != nil || owed.String() != "" {
 		t.Fatalf("a drained database must owe the block index nothing: owed=%q err=%v", owed, err)
 	}
 	if fake := judge(); fake.Failed() {
 		t.Errorf("prior states read once nothing is owed must agree: %v", fake.errors)
 	}
+
+	// A document indexed at a version and still owed its windows, as a pass whose window arm's
+	// cursor stands past it leaves one, is a debt the fact names, and the passes it bounds count
+	// the window arm's batch and one pass more for that cursor and one for what the passes owe.
+	tx, err := pools[1].Begin(ctx)
+	if err != nil {
+		t.Fatalf("open a transaction on B-shared: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("hold B-shared's foreign keys off: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into document_block_versions (artifact_id, version, windows_owed_at) values ($1::uuid, 1, now())`, document); err != nil {
+		t.Fatalf("owe a document's windows on B-shared: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the windows debt: %v", err)
+	}
+	owed, err := famMiscBlockIndexOwed(ctx, pools[1])
+	if err != nil || owed.String() != "owners owed their windows: 1" || owed.passes() != 3 {
+		t.Fatalf("a document owed its windows must be named and bound to 3 passes: owed=%q passes=%d err=%v", owed, owed.passes(), err)
+	}
+	t.Logf("must-fail control a windows debt one pass left: %s, bound %d passes", owed, owed.passes())
 }
 
 // TestFamMiscHeldOutNamesAProcessNotStopped holds the checks that keep H's process out of the
@@ -5260,6 +5426,72 @@ func TestMixedBuildPriorStatePairsFirstWritesBySequence(t *testing.T) {
 			continue
 		}
 		t.Logf("must-fail control %s: %s", c.what, fake.errors[0])
+	}
+}
+
+// TestMixedBuildPriorStateClassesBlockIndexPassRows holds the prior-state check to the ruling on
+// the rows B's block-index pass writes on B-shared: a document_block_versions row written in B's
+// pass window whose artifact is a B-shared row of H's window is h-writes, named so, and the same
+// row whose artifact B's builder wrote, or with no artifact row at all, fails by name. A row in no
+// recorded window names the recorded writers it committed between (famMiscBetweenWriters).
+func TestMixedBuildPriorStateClassesBlockIndexPassRows(t *testing.T) {
+	t.Parallel()
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	pass := famMiscWriterWindow{build: "B", entry: "r01-test", step: famMiscBlockIndexPassStep, xacts: identifierXactWindow{Before: "970:970:", After: "975:975:"}}
+	type rows = map[string][]famMiscTestRow
+	judge := func(shared rows) *famMiscFakeJudgeT {
+		snap := func(tables rows) identifierEffectSnapshot {
+			out := map[string]famMiscTestTable{}
+			for name, rs := range tables {
+				out[name] = famMiscTestTable{pk: []string{"id"}, rows: rs}
+			}
+			return famMiscTestSnapshot(t, out)
+		}
+		c := famMiscTestCase(snap(rows{"document_block_versions": nil, "artifacts": nil}), snap(shared), famMiscTestSite("document_block_versions", "block_index.go:1"))
+		c.writers = famMiscTestBWriters(c, "r01-test", builders)
+		c.writers[1] = append([]famMiscWriterWindow{pass}, c.writers[1]...)
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	const indexKey = `{"artifact_id":"A1"}`
+	index := famMiscTestRow{key: indexKey, xmin: "972", cols: map[string]any{"artifact_id": "A1", "version": 1}}
+	artifact := func(xmin string) famMiscTestRow {
+		return famMiscTestRow{key: `{"id":"A1"}`, xmin: xmin, cols: map[string]any{"id": "A1"}}
+	}
+	if fake := judge(rows{"document_block_versions": {index}, "artifacts": {artifact("900")}}); fake.Failed() || len(fake.logs) != 1 || !strings.Contains(fake.logs[0], "B's block-index pass over a row H wrote") {
+		t.Errorf("a pass row over an artifact H's request wrote must be left out as h-writes, named: errors=%v logs=%v", fake.errors, fake.logs)
+	}
+	named := "document_block_versions[sha256=" + sha256HexString(indexKey)[:16] + "] on B-shared (b-seeds; B block-index pass of r01-test; xmin 972;"
+	for _, c := range []struct {
+		what   string
+		shared rows
+	}{
+		{"a pass row over an artifact B's builder wrote", rows{"document_block_versions": {index}, "artifacts": {artifact("955")}}},
+		{"a pass row with no artifact row", rows{"document_block_versions": {index}, "artifacts": nil}},
+	} {
+		fake := judge(c.shared)
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", c.what, named, fake.errors, fake.logs)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", c.what, fake.errors[0])
+	}
+
+	writers := []famMiscWriterWindow{
+		{build: "B", entry: "r01-test", step: "builder", xacts: identifierXactWindow{Before: "851:851:", After: "860:860:"}},
+		{build: "H", entry: "r01-test", step: "request", xacts: identifierXactWindow{Before: "950:950:", After: "960:960:"}},
+	}
+	for xmin, want := range map[string]string{
+		"905":  "committed after B builder of r01-test and before H request of r01-test",
+		"800":  "committed after none recorded and before B builder of r01-test",
+		"1000": "committed after H request of r01-test and before none recorded",
+	} {
+		if got := famMiscBetweenWriters(xmin, writers); got != want {
+			t.Errorf("an xmin %s in no recorded window must name %q, got %q", xmin, want, got)
+		}
 	}
 }
 
