@@ -104,8 +104,7 @@ $$;
 create function public.search_vector_with_words(vector tsvector, words text) returns tsvector
 language plpgsql stable strict as $$
 begin
-  return vector || pg_catalog.to_tsvector('pg_catalog.english',
-    pg_catalog.repeat('the ', 8) || pg_catalog.replace(words, E'\n', E'\n' || pg_catalog.repeat('the ', 8)));
+  return vector || pg_catalog.to_tsvector('pg_catalog.english', pg_catalog.replace(words, E'\n', ' '));
 exception when program_limit_exceeded then
   return vector;
 end $$;
