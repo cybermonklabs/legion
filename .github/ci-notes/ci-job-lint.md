@@ -65,19 +65,17 @@ A clean run's last line is `check-biome-sleeps: sleep policy clean:`, with the c
 
 ## The code-rule vet
 
-The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers, and `packages/envoy/cmd/code-rules` is the multichecker of all of them.
-`//packages/envoy:code_rules_vet`, a test-arm64 target, builds that command and runs `go vet -vettool` with it over every package of the module, with `GOOS=linux`, once for each tag set that `.github/scripts/go_build_tags.py . linux <arch>` prints, so it reads every file that linux builds under some tags (`go_code_rules_vet` in `bazel/go/defs.bzl`).
-Its log starts with `code-rules help`, which names every analyzer, and names each tag set before its vet; a finding is a line `<file>:<line>:<column>: <analyzer>: <detail>`, and it fails the target once every set is vetted.
-The target reads the tag sets from the script at run time, so a new tag needs no edit of a BUILD file.
-It holds every file of the module, the script and `.github/scripts/go-vet-tool.sh` in its data (`//packages/envoy:tree`, `//.github/scripts:go_build_tags.py`, `//.github/scripts:go-vet-tool.sh`), so a change to any of them reaches it, and Bazel reuses its result only for an unchanged tree.
+The code rules under `packages/envoy/internal/lint` are `go/analysis` analyzers.
+`//bazel/go:vet`, the nogo that runs go vet's analyzers beside each compile of a package of `packages/daemon` and `packages/envoy` (`bazel/go/vet.bzl`), runs each of them too: `internal/lint/analyzers.bzl` lists them, and `//packages/envoy/internal/lint:lint_test` holds that list to `lint.Analyzers`.
+A code rule reports only in a file under `packages/envoy/` and outside `packages/envoy/infra/` (`vet_config`, `nogo_config` in `bazel/go/vet.bzl`): infra is a Go module of its own whose import paths start with Envoy's, which the rules would otherwise read as Envoy's packages.
+A finding fails the build of each target that compiles its package, with the file, the line and the analyzer's name; a `//nolint` comment silences none, as go vet honors none.
+
+`//packages/envoy:code_rules_vet`, a test-arm64 target, is the build that judges every file linux builds under some tags: a `go_vet` of every package of the module and the vet twin of every test, for linux on the leg's architecture, under each tag set `.github/scripts/go_build_tags.py . linux <arch>` derives.
+`//packages/envoy:code_rules_vet_tag_sets` fails, naming the sets to write, once the module's build constraints change them.
+Bazel keeps each package's result until a file of the package, one its build constraints leave out among them, or the facts and export data of its imports change, so a change re-runs the rules on the packages it reaches, not the module.
+Some rules read the files the build leaves out (`pass.IgnoredFiles`) and their text (`pass.ReadFile`): `patches/rules_go-nogo-vet-files.patch` and `patches/rules_go-nogo-read-file.patch` give nogo both, and `//packages/envoy/internal/lint/nogocheck:nogocheck_test` fails without either, or with `//nolint` honored.
 The analyzers' own tests are the `go_test` targets of the packages under `internal/lint`, of the kind `go_analysis_test`, which Gazelle writes there and which run analysistest with the declared go.
-
-The vet starts from an empty Go build cache, the one the declared go keeps under the test's own `TEST_TMPDIR` (`bazel/tools/with-tools.sh`), and it must.
-go vet keys a package's vet result on the package's compile, which hashes only the files the build compiles, with the vet tool, its flags and the facts of the packages it imports.
-Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
-The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
-
-The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, including the dispatch API's, so Bazel runs it alone, after the leg's other tests.
+`packages/envoy/cmd/code-rules`, the multichecker of every analyzer, runs them outside Bazel with `go vet -vettool` (`packages/envoy/README.md`).
 
 ## Why every buildx step skips the builder's teardown
 
