@@ -84,11 +84,14 @@ def reviewStep : LineStep :=
   { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", attests := true, type := TypeReview }
 def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role := Merger, claim := "merger" }
 
-/-- Input `a` implements, passed at `a1`, its own pull request merged to main after the review returned it. -/
+/-- Input `a` implements, passed at `a1`, its own pull request merged to main after the review returned it: its `pass`
+counts that return, so the request beside its fail evidence still joins `c` again (`returnedFailure`, Go 78aa5bad, which
+restates its twin `msCaseALate` the same way). -/
 def aTask : Task :=
   { (default : Task) with
-    id := "a", line := [implStep "i"], «at» := 1, state := TaskPassed, passedHead := "a1", joinedHead := "a1",
-    joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestMerged, pullHead := "a1" }
+    id := "a", line := [implStep "i"], «at» := 1, state := TaskPassed, pass := 1, passedHead := "a1",
+    joinedHead := "a1", joinedInputs := [{ key := "head:a", head := "a1" }], pullState := PullRequestMerged,
+    pullHead := "a1" }
 
 /-- Integration task `c` attests `a` and waits for its attestation: the review rejected `a` and returned it, and the
 reviewer's report arrives after that, with its row still uncompleted (`lateReviewReport`). -/
