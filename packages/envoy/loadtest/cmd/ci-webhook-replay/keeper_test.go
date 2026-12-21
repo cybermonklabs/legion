@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -68,6 +69,7 @@ func TestTheKeeperCommandTellsAReachFromAKeeperItCannotJudge(t *testing.T) {
 		}
 		return path
 	}
+	var printed strings.Builder
 	for _, row := range []struct {
 		name, path string
 		code       int
@@ -80,12 +82,16 @@ func TestTheKeeperCommandTellsAReachFromAKeeperItCannotJudge(t *testing.T) {
 		{"info that does not decode", file("bad.json", `not json`), 2},
 		{"no info file", filepath.Join(dir, "missing.json"), 2},
 	} {
-		err := keeper([]string{"-consumer", row.path})
+		err := keeper([]string{"-consumer", row.path}, &printed)
 		if got := exitCode(err); got != row.code {
 			t.Errorf("%s: keeper exits %d (%v), want %d", row.name, got, err, row.code)
 		}
 		if unknown := errors.Is(err, errKeeperUnknown); unknown != (row.code == 2) {
 			t.Errorf("%s: errors.Is(err, errKeeperUnknown) = %t (%v), want %t", row.name, unknown, err, row.code == 2)
 		}
+		if line := printed.String(); (line != "") != (row.code == 0) {
+			t.Errorf("%s: the keeper printed %q, want a line only where it passes", row.name, line)
+		}
+		printed.Reset()
 	}
 }

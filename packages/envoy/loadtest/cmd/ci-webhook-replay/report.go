@@ -242,12 +242,11 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 			continue
 		}
 		bound, okBound := metric(s.Metrics, "envoy_dispatch_ci_intake_bound")
-		if !okBound || s.Consumer.NumPending == nil {
-			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s, within 10 minutes of the 10x end, holds no bound gauge or no broker pending count", s.Time))
+		if !okBound || s.Consumer.NumPending == nil || s.Consumer.NumAckPending == nil {
+			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s, within 10 minutes of the 10x end, holds no bound gauge, no broker pending count or no acknowledgement-pending count", s.Time))
 		}
 		lag, _ := metric(s.Metrics, "envoy_dispatch_ci_intake_lag_messages")
-		acking := s.Consumer.NumAckPending != nil && *s.Consumer.NumAckPending != 0
-		if lag == 0 && bound == 1 && *s.Consumer.NumPending == 0 && !acking {
+		if lag == 0 && bound == 1 && *s.Consumer.NumPending == 0 && *s.Consumer.NumAckPending == 0 {
 			seconds := s.at.Sub(peak).Seconds()
 			result.PeakCatchupSeconds = &seconds
 			result.Verdicts["lag_zero_within_10m_of_10x"] = "PASS"
