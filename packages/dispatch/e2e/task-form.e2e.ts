@@ -16,7 +16,11 @@ import {
   getIssueAtCut,
   getMessage,
 } from "./api";
-import { installedSchema, setTaskPullRequestCreatableSince } from "./block-schema";
+import {
+  installedSchema,
+  setTaskPullRequestCreatableSince,
+  shippedTaskPullRequestCreatableSince,
+} from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
@@ -521,7 +525,11 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     const schema = await installedSchema();
     return schema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request;
   };
-  const staged = { kind: "string", since: 20, creatable_since: 22 };
+  const staged = {
+    kind: "string",
+    since: 20,
+    creatable_since: shippedTaskPullRequestCreatableSince(),
+  };
   await expect
     .poll(pullRequestAttribute, {
       message: "Dispatch serves the staged plan task pull request attribute",
@@ -537,7 +545,7 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
       await expect.poll(pullRequestAttribute).toMatchObject({ ...staged, creatable_since: 20 });
       return await createIssue({ project: "FORM", title, spec: entry.markdown });
     } finally {
-      await setTaskPullRequestCreatableSince(22);
+      await setTaskPullRequestCreatableSince(staged.creatable_since);
       await expect.poll(pullRequestAttribute).toMatchObject(staged);
     }
   })();

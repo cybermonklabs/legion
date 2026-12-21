@@ -68,8 +68,7 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if ciCheck, declared := served.Types[4].Attributes.Lookup("ci_check"); !declared || ciCheck.Kind != pmdoc.BlockAttributeString {
 		t.Fatalf("check attribute ci_check = %+v (declared %v), want a string", ciCheck, declared)
 	}
-	// check's ci_repo is read from version 14 and created from 19, this build's: it reads a check
-	// that names its repository and takes a write that adds one to a document that holds none.
+	// check's ci_repo is read from version 14 and created from 19.
 	if ciRepo, declared := served.Types[4].Attributes.Lookup("ci_repo"); !declared || ciRepo.Kind != pmdoc.BlockAttributeString || ciRepo.Since != 14 || ciRepo.CreatableSince != 19 {
 		t.Fatalf("check attribute ci_repo = %+v (declared %v), want a string read from version 14 and created from 19", ciRepo, declared)
 	}
@@ -96,8 +95,7 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if steps, declared := served.Types[3].Attributes.Lookup("steps"); !declared || steps.Kind != pmdoc.BlockAttributeString || steps.Since != 5 || steps.CreatableSince != 5 {
 		t.Fatalf("plan_task attribute steps = %+v (declared %v), want a string read and created from version 5", steps, declared)
 	}
-	// plan_role is read from version 13 and created from 19, this build's: it reads the block and
-	// creates it.
+	// plan_role is read from version 13 and created from 19.
 	role := served.Types[7]
 	if role.Content != "block+" || role.Since != 13 || role.CreatableSince != 19 {
 		t.Fatalf("plan_role = content %q since %d creatable_since %d, want block+ read from version 13 and created from 19", role.Content, role.Since, role.CreatableSince)
@@ -125,14 +123,13 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		!slices.Equal(merges.Choices, []string{"true", "false"}) || merges.Since != 11 || merges.CreatableSince != 12 {
 		t.Fatalf("plan_task attribute merges = %+v (declared %v), want an enum of true and false, read from version 11 and created from 12", merges, declared)
 	}
-	// check's branches is read from version 18 and created from 19, this build's: it reads a check
-	// that names its branches and takes a write that adds them to a document that holds none.
+	// check's branches is read from version 18 and created from 19.
 	if branches, declared := served.Types[4].Attributes.Lookup("branches"); !declared || branches.Kind != pmdoc.BlockAttributeString ||
 		branches.Since != 18 || branches.CreatableSince != 19 {
 		t.Fatalf("check attribute branches = %+v (declared %v), want a string read from version 18 and created from 19", branches, declared)
 	}
 	// plan_task's skills and docs are read and created from 16; its size is read from 16 and
-	// created from 19, this build's, so this build takes a write that gives a task one.
+	// created from 19.
 	for name, want := range map[string]pmdoc.BlockAttributeSchema{
 		"size":   {Kind: pmdoc.BlockAttributeMinutes, Since: 16, CreatableSince: 19},
 		"skills": {Kind: pmdoc.BlockAttributeStringList, Since: 16, CreatableSince: 16},
@@ -143,11 +140,26 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("plan_task attribute %s = %+v (declared %v), want %s read from %d and created from %d", name, attribute, declared, want.Kind, want.Since, want.CreatableSince)
 		}
 	}
-	// plan_task's issue is read from version 17 and created from 19, this build's: it reads a task
-	// that names one and takes a write that adds one to a document that holds none.
+	// plan_task's issue is read from version 17 and created from 19.
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
+
+	t.Run("reads staged plan task attributes without creating them", func(t *testing.T) {
+		if served.Version != 20 {
+			t.Errorf("installed schema = %d, want 20", served.Version)
+		}
+		attrs := served.Types[3].Attributes
+		pr, declared := attrs.Lookup("pull_request")
+		if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 22 {
+			t.Errorf("plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", pr, declared)
+		}
+		attests, declared := attrs.Lookup("attests")
+		if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
+			!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 22 {
+			t.Errorf("plan_task.attests = %+v (declared %t), want same-document task pointers read from 20 and created from 22", attests, declared)
+		}
+	})
 
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {
@@ -185,33 +197,4 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("lens kind %s's source %+v, want its address, a standard and a reference", kind.ID, source)
 		}
 	}
-}
-
-func TestBlockSchemaReadsAPlanTaskPullRequestWithoutCreatingIt(t *testing.T) {
-	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/block-schema", nil, "")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v2/block-schema: %d %s", response.Code, response.Body.String())
-	}
-	schema := decodeBody[pmdoc.BlockSchema](t, response)
-	if schema.Version != 20 {
-		t.Errorf("installed schema = %d, want 20", schema.Version)
-	}
-	for _, typ := range schema.Types {
-		if typ.Name != "plan_task" {
-			continue
-		}
-		attr, declared := typ.Attributes.Lookup("pull_request")
-		if !declared || attr.Kind != pmdoc.BlockAttributeString || attr.Since != 20 || attr.CreatableSince != 22 {
-			t.Fatalf("plan_task.pull_request = %+v (declared %t), want a string read from 20 and created from 22", attr, declared)
-		}
-		attests, declared := typ.Attributes.Lookup("attests")
-		if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
-			!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 22 {
-			t.Fatalf("plan_task.attests = %+v (declared %t), want same-document task pointers read from 20 and created from 22", attests, declared)
-		}
-		return
-	}
-	t.Fatal("the installed schema has no plan_task")
 }

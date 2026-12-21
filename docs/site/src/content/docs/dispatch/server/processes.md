@@ -554,8 +554,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
     Version 20 reads a task's optional `pull_request`, a string such as `acme/widgets#41`.
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
-    When a task has neither an implementation step nor an assigned pull request, those references select which tasks its testing or review steps attest.
-    If `attests` is absent, those steps attest every task this task needs.
     Versions 20 and 21 preserve both attributes on an edit and refuse to introduce them; creation is staged for version 22.
 
   - The roll from 15 to 16.

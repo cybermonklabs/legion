@@ -770,6 +770,9 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
+// This is the process half of TestEverySettingReachesItsReader, split out to run in parallel.
+// The staged element is plan_task.pull_request. The ci_repo case keeps ci_check and
+// negative_control so only the schema decides whether the process takes the write.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
