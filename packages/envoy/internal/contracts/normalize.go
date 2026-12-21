@@ -16,6 +16,15 @@ import (
 	"unicode/utf8"
 )
 
+// LegionDaemonSessionPrefix starts the session ID a Legion daemon uses to write issue records.
+const LegionDaemonSessionPrefix = "legion-daemon:"
+
+// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
+func IsLegionDaemonSession(id string) bool {
+	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
+	return found && projectKey.MatchString(project)
+}
+
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string

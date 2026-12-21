@@ -4,15 +4,14 @@ import (
 	"context"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MadeByDaemon uses the stored writer, not the session that ran the step. A daemon
-// authorized to run another project's issue writes its own session as the maker.
+// MadeByDaemon uses the stored writer, not the session that ran the step.
+// A daemon authorized to work across projects writes under its own session.
 func (s Step) MadeByDaemon() bool {
-	project, prefixed := strings.CutPrefix(s.MadeBy.ID, ciphertoken.LegionDaemonSessionPrefix)
-	return s.MadeBy.Kind == "session" && prefixed && project != ""
+	return s.MadeBy.Kind == "session" && contracts.IsLegionDaemonSession(s.MadeBy.ID)
 }
 
 // IsLegionPR reports whether a daemon run of the issue has ever named the pull request.
@@ -64,7 +63,7 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 			if run.Generation == plan.Generation {
 				newest = &run.Step
 			}
-		} else if newest == nil || laterAssigneeAcceptance(&run.Step, newest) {
+		} else if run.MadeBy.Kind == "user" && (newest == nil || laterAssigneeAcceptance(&run.Step, newest)) {
 			newest = &run.Step
 		}
 	}
@@ -74,17 +73,10 @@ func AcceptanceForPR(ctx context.Context, q store.Queryer, issueKey, repo string
 	return *newest, true, nil
 }
 
-// Assignee writes need not have a start time, and their IDs do not encode time.
+// The assignee supplies EndedAt; only Dispatch's write time orders these records.
 func laterAssigneeAcceptance(run, newest *Step) bool {
-	switch {
-	case run.EndedAt == nil && newest.EndedAt != nil:
-		return false
-	case run.EndedAt != nil && newest.EndedAt == nil:
-		return true
-	case run.EndedAt != nil:
-		if order := run.EndedAt.Compare(*newest.EndedAt); order != 0 {
-			return order > 0
-		}
+	if order := run.MadeAt.Compare(newest.MadeAt); order != 0 {
+		return order > 0
 	}
 	return run.ID > newest.ID
 }

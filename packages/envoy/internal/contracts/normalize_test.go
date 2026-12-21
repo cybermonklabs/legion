@@ -16,6 +16,27 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+func TestIsLegionDaemonSession(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"legion-daemon:LEG", true},
+		{"legion-daemon:A2", true},
+		{"pod/abc", false},
+		{"s-7f3a", false},
+		{"legion-daemon:", false},
+		{"legion-daemon:leg", false},
+		{"legion-daemon:LEG/other", false},
+		{"not-legion-daemon:LEG", false},
+	} {
+		if got := IsLegionDaemonSession(tc.id); got != tc.want {
+			t.Errorf("IsLegionDaemonSession(%q) = %t, want %t", tc.id, got, tc.want)
+		}
+	}
+}
+
 func decodePayload(t *testing.T, raw string) map[string]string {
 	t.Helper()
 	var summary map[string]string

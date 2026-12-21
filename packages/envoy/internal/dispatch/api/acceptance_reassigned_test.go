@@ -50,7 +50,7 @@ func TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment(t *tes
 	}
 
 	hers := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("a"))
-	if written := put("alice", hers, hexOf("a"), stepEnd); written.Code != http.StatusOK {
+	if written := put("alice", hers, hexOf("a"), stepEnd.Add(time.Hour)); written.Code != http.StatusOK {
 		t.Fatalf("alice's acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
 	}
 	if moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
@@ -77,5 +77,13 @@ func TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment(t *tes
 	}
 	if id, head := accepted(t); id != his || head != hexOf("a") {
 		t.Fatalf("after bob's acceptance #12 answers %s at %q, want his acceptance %s at aaaa…", id, head, his)
+	}
+
+	later := workflowstore.AcceptanceStepID(issue, "acme/widgets", 12, hexOf("b"))
+	if written := put("bob", later, hexOf("b"), stepEnd.Add(3*time.Minute)); written.Code != http.StatusOK {
+		t.Fatalf("bob's acceptance of the new head: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	if id, head := accepted(t); id != later || head != hexOf("b") {
+		t.Fatalf("after bob accepts the new head #12 answers %s at %q, want %s at bbbb…", id, head, later)
 	}
 }

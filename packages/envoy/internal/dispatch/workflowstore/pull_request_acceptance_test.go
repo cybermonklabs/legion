@@ -1,10 +1,15 @@
 package workflowstore
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -35,10 +40,15 @@ func daemonAcceptanceWrite(issue, task string, number int, generation int64, sta
 
 func assigneeAcceptance(t *testing.T, pool *store.Pool, number, end int, head string) Step {
 	t.Helper()
+	return assigneeAcceptanceAt(t, pool, number, minute(end), end, head)
+}
+
+func assigneeAcceptanceAt(t *testing.T, pool *store.Pool, number int, end time.Time, made int, head string) Step {
+	t.Helper()
 	write := acceptedAt(AcceptanceStepID("LEG-1", acceptanceRepo, number, head), head)
-	write.Task, write.Place = new("assignee-acceptance"), new(1)
-	write.PullRequest, write.EndedAt = &StepPullRequest{Repo: acceptanceRepo, Number: number}, new(minute(end))
-	step, err := tryPutOwn(pool, write, alice, minute(end))
+	write.Task, write.Place = new(contracts.AssigneeAcceptanceTask), new(contracts.AssigneeAcceptancePlace)
+	write.PullRequest, write.EndedAt = &StepPullRequest{Repo: acceptanceRepo, Number: number}, &end
+	step, err := tryPutOwn(pool, write, alice, minute(made))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +99,33 @@ func TestIsLegionPRIgnoresARunNamingAnotherPullRequest(t *testing.T) {
 	daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
 	requireLegionPR(t, pool, acceptanceRepo, 13, false)
 	requireLegionPR(t, pool, "acme/other", 12, false)
+}
+
+func TestAnotherSessionsRecordLeavesThePullRequestOffLegionAndCountsForNothing(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
+	if _, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "s-7f3a"}, minute(2))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	requireLegionPR(t, pool, acceptanceRepo, 12, false)
+	requirePRAcceptance(t, pool, 12, Step{})
+}
+
+func TestIsLegionPRCountsAnyProjectsDaemon(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	acceptancePlan(t, pool, "LEG-1", 1)
+	written := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 1, commitOf("a"))
+	requireLegionPR(t, pool, acceptanceRepo, 12, false)
+	run, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (Step, error) {
+		return PutStep(ctx, tx, written, model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}, minute(2))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireLegionPR(t, pool, acceptanceRepo, 12, true)
+	requirePRAcceptance(t, pool, 12, run)
 }
 
 func TestAcceptanceForPRTakesTheDaemonsRunOnALegionPR(t *testing.T) {
@@ -149,14 +186,37 @@ func TestAcceptanceForPRIgnoresADaemonAcceptanceRunOfAnotherIssue(t *testing.T) 
 	requirePRAcceptance(t, pool, 12, Step{})
 }
 
-func TestAcceptanceForPROrdersAPersonsRecordsByTheirEndTime(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	older := assigneeAcceptance(t, pool, 12, 1, commitOf("4"))
-	newer := assigneeAcceptance(t, pool, 12, 2, commitOf("5"))
-	if older.ID <= newer.ID {
-		t.Fatalf("fixture IDs %s and %s do not sort in reverse end order", older.ID, newer.ID)
+func TestAcceptanceForPROrdersAPersonsRecordsByTheTimeDispatchWroteThem(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		secondWrite int
+		secondWins  bool
+	}{
+		{"later write wins", 2, true},
+		{"same write time uses ID", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := storetest.Open(t).Pool
+			first := assigneeAcceptanceAt(t, pool, 12, minute(1), 1, commitOf("4"))
+			second := assigneeAcceptanceAt(t, pool, 12, minute(2), tc.secondWrite, commitOf("5"))
+			if first.ID <= second.ID {
+				t.Fatalf("fixture IDs %s and %s do not sort in reverse order", first.ID, second.ID)
+			}
+			want := first
+			if tc.secondWins {
+				want = second
+			}
+			requirePRAcceptance(t, pool, 12, want)
+		})
 	}
-	requirePRAcceptance(t, pool, 12, newer)
+}
+
+func TestAcceptanceForPRTakesALaterWriteOverAFutureEndedAt(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	first := assigneeAcceptanceAt(t, pool, 12, time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC), 1, commitOf("4"))
+	requirePRAcceptance(t, pool, 12, first)
+	latest := assigneeAcceptanceAt(t, pool, 12, minute(2), 2, commitOf("5"))
+	requirePRAcceptance(t, pool, 12, latest)
 }
 
 func TestAcceptanceForPRReadsOnlyThePullRequestItNames(t *testing.T) {
@@ -177,10 +237,22 @@ func TestAcceptanceForPRReadsTheCurrentGenerationOnALegionPR(t *testing.T) {
 	requirePRAcceptance(t, pool, 12, want)
 }
 
+func TestAcceptanceForPRSkipsALaterTesterRun(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	acceptancePlan(t, pool, "LEG-1", 1)
+	want := daemonAcceptance(t, pool, "LEG-1", "default", 12, 1, 1, commitOf("a"))
+	tester := daemonAcceptanceWrite("LEG-1", "default", 12, 1, 3, commitOf("b"))
+	tester.Role, tester.Type = new("tester"), new("testing")
+	put(t, pool, tester, minute(4))
+	requirePRAcceptance(t, pool, 12, want)
+}
+
 func TestAcceptedCommitJudgesTheResultAndTheCommit(t *testing.T) {
 	for _, row := range []struct{ name, result, head, want string }{
 		{"passed", ResultPassed, commitOf("a"), commitOf("a")},
 		{"failed", ResultFailed, commitOf("a"), ""},
+		{"stopped", ResultStopped, commitOf("a"), ""},
+		{"no result", "", commitOf("a"), ""},
 		{"empty", ResultPassed, "", ""},
 		{"short", ResultPassed, "abc", ""},
 		{"uppercase", ResultPassed, commitOf("A"), ""},

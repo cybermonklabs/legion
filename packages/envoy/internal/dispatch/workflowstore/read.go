@@ -113,6 +113,7 @@ type IssueRuns struct {
 // row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
 // the runs of the steps of the roles a deployment defines, and the Legion facts consumer keeps the
 // count (legionfacts' run_tuples).
+// The rollup does not read MadeAt; acceptance uses IssueSteps instead.
 func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
 	return readSteps(ctx, q, keys, true)
 }
@@ -139,12 +140,13 @@ func StepWrittenSince(issueKey, since string) string {
 // RunTuplesOf's count: a term that counted the issue's every run on each row would read the
 // issue's run tuples once for each of its runs.
 func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
-	count := `0::bigint`
+	lastColumn := `n.made_at`
 	if counted {
-		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
+		// The metrics rollup needs the tuple count, not the record's creation time.
+		lastColumn = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
+		select t.to_id, n.id, n.attributes, n.made_by, `+lastColumn+`
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -159,10 +161,17 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		var issue, id string
 		var attributes, madeBy []byte
 		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &tuples); err != nil {
+		var madeAt time.Time
+		var err error
+		if counted {
+			err = rows.Scan(&issue, &id, &attributes, &madeBy, &tuples)
+		} else {
+			err = rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
-		step, err := stepFrom(id, attributes, madeBy)
+		step, err := stepFrom(id, attributes, madeBy, madeAt)
 		if err != nil {
 			return nil, err
 		}
@@ -382,7 +391,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		switch {
 		case kind == nil:
 		case *kind == KindStep:
-			step, err := stepFrom(*id, attributes, madeBy)
+			step, err := stepFrom(*id, attributes, madeBy, *made)
 			if err != nil {
 				return PlansRead{}, err
 			}
