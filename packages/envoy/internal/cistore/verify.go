@@ -87,7 +87,9 @@ import (
 // in a row, ten minutes, an ERROR naming the head and how long it has waited. A verifyTimeout at
 // which Dispatch has held its answer since the last one, because GitHub still runs a check suite
 // of the head (Writer.MarkHeld), logs an INFO in place of the WARN and starts that count again, so
-// a head GitHub keeps running logs no such ERROR, however long. An answer that authorizes
+// a head GitHub keeps running logs no such ERROR, however long Dispatch still reads it. An active
+// rate deferral (Writer.MarkDeferred) also keeps the claim and resets that count at every look.
+// It logs an INFO only at the first look and when the deadline changes. An answer that authorizes
 // publishes. An observation that changes the record, but a run of the merge window's or the merge
 // bot's own, takes the claim away, and the record's next claim, of a new episode, asks again. A
 // record that overflowed under the claim never settles, since the overflow moves no snapshot: the
@@ -102,8 +104,8 @@ import (
 // VerifyStops, VerifyRetryAt). No listener claims the head again until the give-up's backoff runs
 // out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30), a
 // new observation moves its snapshot, or Dispatch clears the stop (Writer.ClearVerifyStop), and
-// then a new episode asks again (verifyStopped). And a head
-// whose last observation is the bucket's TTL old is given up for good, so its record expires.
+// then a new episode asks again (verifyStopped). A head whose last observation is the bucket's
+// TTL old is given up for good, so its record expires, unless a rate deferral is still active.
 // Dispatch backs off its own reads of a head it fails to read, doubling, and gives an episode up
 // only for a failure no later read mends (cireconcile's verifyRetryAfter and
 // permanentVerifyFailure).
@@ -136,8 +138,8 @@ const (
 	// cireconcile.VerifyInterval, five seconds, and reads a head in a few requests), so a request
 	// unanswered by then is worth a WARN.
 	verifyTimeout = 2 * time.Minute
-	// verifyTimeoutsPerError is how many verifyTimeouts in a row a wait goes with neither an answer
-	// nor a hold of Dispatch's (Writer.MarkHeld) between two of its ERROR lines: five, ten minutes,
+	// verifyTimeoutsPerError is how many verifyTimeouts in a row a wait goes with neither an answer,
+	// a new running-suite hold nor an active rate deferral between ERROR lines: five, ten minutes,
 	// which is Dispatch's reconcile down, far behind or unable to read the head. The loop keeps the
 	// claim through each, so the head settles once Dispatch answers.
 	verifyTimeoutsPerError = 5
@@ -680,28 +682,29 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 // the next timeout goes by; when the claim was taken,
 // which says how long the head has waited; how many verifyTimeouts in a row the request has gone
 // with neither an answer nor a hold of Dispatch's (verifyTimeoutsPerError); the record's
-// VerifyHeldAt at the last hold of the request the wait counted, which a later hold must move to
-// count again; and, after an authorization read, a publication or a claim taken again that failed,
-// when it looks again (authorizationRetry), zero otherwise.
+// VerifyHeldAt at the last running-suite hold it counted; the deadline of the last active rate
+// deferral it logged, zero when none; and, after an authorization read, a publication or a claim
+// taken again that failed, when it looks again (authorizationRetry), zero otherwise.
 type verifyWait struct {
-	generation uint64
-	hash       string
-	claimID    string
-	claimedAt  int64
-	requested  uint64
-	stream     int64
-	askedAt    int64
-	since      int64
-	timeouts   int
-	heldAt     int64
-	retryAt    int64
+	generation    uint64
+	hash          string
+	claimID       string
+	claimedAt     int64
+	requested     uint64
+	stream        int64
+	askedAt       int64
+	since         int64
+	timeouts      int
+	heldAt        int64
+	deferredUntil int64
+	retryAt       int64
 }
 
 // waitFor is the wait for the claim state carries, which this loop took or took over at now
 // (ClaimSettlement, TakeOverClaim): the claim's ID, generation, snapshot and ClaimedAt, with no
-// request yet (ask), and the hold the record carries (VerifyHeldAt), so only a hold Dispatch
-// writes after the wait began counts towards it: a listener that takes over a claim counts no
-// hold its predecessor already saw, or one Dispatch has since stopped writing.
+// request yet (ask), and the running-suite hold the record carries (VerifyHeldAt), so only a
+// running-suite hold Dispatch writes after the wait began counts. A rate deferral counts for a
+// taken-over wait too, until its recorded deadline.
 func waitFor(state State, now int64) verifyWait {
 	return verifyWait{generation: state.Generation, hash: state.Claim.Hash, claimID: state.Claim.ID, claimedAt: state.Claim.ClaimedAt, since: now, heldAt: state.VerifyHeldAt}
 }
@@ -793,21 +796,21 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 // point's fresh read refuses waits on as for no answer.
 //
 // A wait unanswered for verifyTimeout never writes its request again. It gives the episode up
-// (giveUp) when the head's last observation is the bucket's TTL old, which is for good
-// (stopVerify), and when the bucket no longer holds its request (requestHeld): Dispatch writes its
-// answer before it deletes the request it answered, so a request gone is first taken as answered,
-// on the authorization point's fresh read of the record (authorize), and the episode is given up
+// (giveUp) when the head's last observation is the bucket's TTL old with no active rate deferral,
+// which is for good (stopVerify), and when the bucket no longer holds its request (requestHeld).
+// Dispatch writes its answer before it deletes the request it answered, so a request gone is
+// first taken as answered on the authorization point's fresh read (authorize), and is given up
 // only when that read finds no answer that authorizes, which is a request Dispatch deleted when it
 // gave its read up, or once it had stopped the episode itself (Writer.RetireVerify), a stop the
 // give-up then finds written. Otherwise the wait holds its claim: it refreshes the claim, unless
-// it took the claim again in this look, and looks again a verifyTimeout on. Where Dispatch held its
-// answer to the request since the wait's last look (the record's VerifyHeldStream the stream of
-// the wait's request, its VerifyHeldRev at or past the request, its VerifyHeldAt moved), it logs
-// an INFO and starts its count of timeouts again; a wait whose stream ask could not read reads it
-// first (waitStream), and one that still has none counts no hold, since every hold carries the
-// stream it was written in (Writer.MarkHeld);
-// otherwise it logs a WARN, and at each verifyTimeoutsPerError timeouts in a row an ERROR. A read
-// of the request that fails is taken as the request held, and the next timeout reads it again.
+// it took the claim again in this look, and looks again a verifyTimeout on. A hold applies only
+// to its own stream and at or past the wait's request. If ask could not read the stream, the wait
+// reads it again before counting a hold (waitStream). A rate deferral resets the timeout count at
+// each look before its deadline, with one INFO for a new or changed deadline (Writer.MarkDeferred).
+// After expiry it counts for nothing. A running-suite hold resets the count and logs an INFO only
+// when VerifyHeldAt moved (Writer.MarkHeld). Otherwise the look logs a WARN, and at each
+// verifyTimeoutsPerError timeouts in a row an ERROR. A read of the request that fails is taken as
+// the request held, and the next timeout reads it again.
 func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *logging.Logger, key string, wait verifyWait, now int64) {
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {
@@ -853,7 +856,12 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.keepWait(key, wait)
 		return
 	}
-	if ttl := z.store.ttl; ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
+	if wait.stream == 0 {
+		wait.stream = z.waitStream(ctx, logger, st.CIHead)
+	}
+	matchingHold := wait.stream != 0 && st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested
+	deferred := matchingHold && st.VerifyDeferredUntil != 0 && now < st.VerifyDeferredUntil
+	if ttl := z.store.ttl; !deferred && ttl > 0 && now-st.LastEventAt >= ttl.Milliseconds() {
 		z.giveUp(ctx, logger, key, st, wait, now, "the head's last observation is the bucket's TTL old")
 		return
 	}
@@ -876,14 +884,21 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
-	if wait.stream == 0 {
-		wait.stream = z.waitStream(ctx, logger, st.CIHead)
-	}
-	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
+	switch {
+	case deferred:
+		wait.timeouts = 0
+		if wait.deferredUntil != st.VerifyDeferredUntil {
+			wait.deferredUntil = st.VerifyDeferredUntil
+			logger.Info("checks verify request deferred; Dispatch waits for a GitHub rate limit to end",
+				append(fields, slog.String("until", time.UnixMilli(st.VerifyDeferredUntil).UTC().Format(time.RFC3339Nano)))...)
+		}
+	case matchingHold && st.VerifyDeferredUntil == 0 && st.VerifyHeldAt != wait.heldAt:
+		wait.deferredUntil = 0
 		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
 			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
-	} else {
+	default:
+		wait.deferredUntil = 0
 		wait.timeouts++
 		logger.Warn("checks verify request unanswered; the head is not announced until Dispatch answers", fields...)
 		if wait.timeouts%verifyTimeoutsPerError == 0 {
@@ -927,8 +942,9 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 }
 
 // giveUp ends the settlement episode of wait for reason: Dispatch deleted its request unanswered,
-// or the head's last observation is the bucket's TTL old. It lets the claim go and marks the record
-// (stopVerify), where the record still carries the claim as this loop last wrote it, deletes the
+// or the head's last observation is the bucket's TTL old with no active rate deferral. It lets the
+// claim go and marks the record (stopVerify), where it still carries the claim as this loop last
+// wrote it, deletes the
 // wait's request where the bucket still holds it and no claim can wait on it (dropWait), and logs
 // one ERROR naming the head, why, how long it waited, how many episodes of the snapshot are given
 // up in a row and when the next one asks. The head is claimed again once the backoff runs out, or

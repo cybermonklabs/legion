@@ -390,6 +390,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A stream it cannot read logs `checks verify stream not read` at WARN; the wait still gets its request, counts no hold, and reads the stream again at its next look, so until a read succeeds its ERROR comes as for a request Dispatch never answered.
   So a head whose suite GitHub still runs logs no ERROR however long the suite runs, and the ERROR means 10 minutes in which Dispatch neither answered nor held the request: its loop is down or behind, or cannot read the head.
 
+  A GitHub rate limit can defer a verify answer without a whole read of the head.
+  When the record carries a deferral for the request's stream and at or past its revision, the listener keeps checking for the request and refreshing the claim, but counts no unanswered timeouts and does not give up because of the observation's age before `verify_deferred_until`.
+  On the first look that finds the active deferral and whenever its deadline changes, the listener logs `checks verify request deferred; Dispatch waits for a GitHub rate limit to end` at INFO with the deadline in RFC 3339.
+  Dispatch can still answer or delete the request during the deferral.
+  After the deadline, or after Dispatch reads the head whole and replaces the deferral with a running-suite hold, the normal timeout and give-up checks apply.
+
 - When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
   If Dispatch already retired the episode with a guarded stop (A running-suite request whose head is no longer current, above), the claim is gone: the listener drops its wait without publication or an ERROR.
   Even if the listener reads the deleted request before its cache sees the stop, its own guarded give-up finds the claim gone and writes and logs nothing.

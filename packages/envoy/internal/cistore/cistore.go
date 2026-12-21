@@ -318,26 +318,27 @@ type State struct {
 	VerifiedRev    uint64 `json:"verified_rev,omitempty"`
 	VerifiedStream int64  `json:"verified_stream,omitempty"`
 	// VerifyHeldRev is the newest revision of this head's verify request that Dispatch's CI
-	// reconcile held its answer to: it read the head from GitHub whole, wrote what it read, and
-	// found a check suite GitHub still runs, so it wrote no answer and reads the head again
-	// (Writer.MarkHeld, cireconcile's judgeSuites). VerifyHeldStream is the identity of the stream
-	// that revision is of, as VerifiedStream is for an answer: a hold of another stream does not
-	// compare with it, the next hold replaces it whatever its revision, and a listener's wait counts
-	// only a hold of the stream its own request is of (verifyWait.stream). VerifyHeldAt is when
-	// Dispatch last held it, in Unix milliseconds on Dispatch's clock. The listener compares
-	// VerifyHeldAt only with an earlier value of its own reading, never with its own clock: a wait
-	// counts a verifyTimeout towards its ERROR only where Dispatch neither answered nor held its
-	// request since its last look (checkVerify). A hold is no answer, and Hash takes none of the
-	// three. A listener of an earlier release ignores them and drops them at its next write of the
-	// record.
-	VerifyHeldRev    uint64 `json:"verify_held_rev,omitempty"`
-	VerifyHeldStream int64  `json:"verify_held_stream,omitempty"`
-	VerifyHeldAt     int64  `json:"verify_held_at,omitempty"`
+	// reconcile held its answer to: it read the head whole and found a suite GitHub still runs
+	// (Writer.MarkHeld), or a GitHub rate limit stopped its read (Writer.MarkDeferred).
+	// VerifyHeldStream identifies the stream that revision is of, as VerifiedStream does for an
+	// answer: a hold of another stream does not compare, and the next hold replaces it whatever its
+	// revision. A listener counts only a hold of its request's stream (verifyWait.stream).
+	// VerifyHeldAt is when Dispatch last held the request, in Unix milliseconds on Dispatch's
+	// clock. The listener compares it with an earlier reading, not with its own clock, for a new
+	// running-suite hold. VerifyDeferredUntil is when a rate deferral ends in Unix milliseconds,
+	// or zero for a running-suite hold. Until that time, a matching deferral keeps an unanswered
+	// request from logging timeouts or giving up at the head's observation TTL (checkVerify).
+	// Neither hold is an answer, and Hash takes none of these fields. An earlier listener ignores
+	// fields it does not know and drops them the next time it writes the record.
+	VerifyHeldRev       uint64 `json:"verify_held_rev,omitempty"`
+	VerifyHeldStream    int64  `json:"verify_held_stream,omitempty"`
+	VerifyHeldAt        int64  `json:"verify_held_at,omitempty"`
+	VerifyDeferredUntil int64  `json:"verify_deferred_until,omitempty"`
 	// VerifyStopped is the snapshot (Hash) of the last settlement episode given up: by the summary
 	// loop (giveUp), its request deleted by Dispatch unanswered or its head's last observation the
-	// bucket's TTL old, or by Dispatch (Writer.RetireVerify), which writes the same transition
-	// (stopEpisode) with the snapshot its claim carries. VerifyStops is how many episodes of that
-	// snapshot were given up in a row, and
+	// bucket's TTL old with no active deferral, or by Dispatch (Writer.RetireVerify), which writes
+	// the same transition (stopEpisode) with the snapshot its claim carries. VerifyStops is how
+	// many episodes of that snapshot were given up in a row, and
 	// VerifyRetryAt the millisecond from which a listener claims the head again: the give-up's
 	// backoff, verifyBackoff doubled at each give-up of the snapshot after its first, up to
 	// verifyBackoffMax (verifyBackoffAfter). VerifyRetryAt is zero for a give-up made once the
