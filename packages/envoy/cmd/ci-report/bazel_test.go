@@ -540,10 +540,6 @@ func TestBazelSelectionSendsEachSnapshotAsTheFileGivesIt(t *testing.T) {
 
 func TestStagingBazelReportsNameEachMember(t *testing.T) {
 	invocation := invocationCopy(t, "staging")
-	selection, err := filepath.Abs("testdata/configured-selection.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	type member struct {
 		Number int    `json:"number"`
 		Head   string `json:"head"`
@@ -551,41 +547,54 @@ func TestStagingBazelReportsNameEachMember(t *testing.T) {
 	want := []member{{30, strings.Repeat("a", 40)}, {12, strings.Repeat("b", 40)}}
 	repo := t.TempDir()
 	git(t, repo, "init", "-q")
+	git(t, repo, "commit", "-q", "--allow-empty", "-m", "selection base")
+	base := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", fmt.Sprintf(
 		"staging\n\nMerge-bot-member: #30 %s\nMerge-bot-member: #12 %s", want[0].Head, want[1].Head))
 	commit := strings.TrimSpace(git(t, repo, "rev-parse", "HEAD"))
 	git(t, repo, "commit", "-q", "--allow-empty", "-m", "checkout is not the staging commit")
+	selection := filepath.Join(repo, "selection.json")
+	writeFile(t, selection, fmt.Sprintf(`[{
+		"tested_tree": %q, "base": %q, "configuration": "",
+		"universe": [{"label":"//x:y","tags":[]},{"label":"//x:z","tags":[]}],
+		"reached": ["//x:y"], "not_selected": ["//x:z"],
+		"producer": {"job":"targets","check_run_id":97,"run_id":41,"run_attempt":1}
+	}]`, commit, base))
 	t.Chdir(repo)
 	const ref = "refs/heads/automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
-	for _, tc := range []struct {
+	for _, row := range []struct {
 		route  string
 		report bazelReport
-		count  int
 	}{
-		{"ci-targets", bazelReport{results: []string{invocation}, unit: recordedUnit}, 1},
-		{"ci-selections", bazelReport{selection: selection}, 3},
+		{"ci-targets", bazelReport{results: []string{invocation}, unit: recordedUnit}},
+		{"ci-selections", bazelReport{selection: selection}},
 	} {
-		t.Run(tc.route, func(t *testing.T) {
+		t.Run(row.route, func(t *testing.T) {
 			stub := newDispatchStub(t, storedAnswer)
-			report := tc.report
+			report := row.report
 			report.commit, report.project = commit, "ACME"
 			report.getenv = bazelEnv(stub.url, "GITHUB_EVENT_NAME", "push", "GITHUB_REF", ref)
 			got := runBazel(t, report)
 			requests := stub.requests()
-			if got.code != 0 || len(requests) != tc.count {
-				t.Fatalf("exit %d after %d requests, want exit 0 after %d; stderr:\n%s", got.code, len(requests), tc.count, got.stderr)
+			if got.code != 0 || len(requests) != 1 {
+				t.Fatalf("exit %d after %d requests, want exit 0 after one request; stderr:\n%s", got.code, len(requests), got.stderr)
 			}
-			for _, request := range requests {
-				var sent struct {
-					Commit  string   `json:"commit"`
-					Members []member `json:"members"`
-				}
-				if err := json.Unmarshal(request.body, &sent); err != nil {
-					t.Fatal(err)
-				}
-				if request.path != "/api/v2/projects/ACME/"+tc.route || sent.Commit != commit || !slices.Equal(sent.Members, want) {
-					t.Errorf("%s wrote commit %q, members %+v; want %q, %+v", request.path, sent.Commit, sent.Members, commit, want)
-				}
+			request := requests[0]
+			var sent struct {
+				Commit     string   `json:"commit"`
+				TestedTree string   `json:"tested_tree"`
+				Base       string   `json:"base"`
+				Reached    []string `json:"reached"`
+				Members    []member `json:"members"`
+			}
+			if err := json.Unmarshal(request.body, &sent); err != nil {
+				t.Fatal(err)
+			}
+			if request.path != "/api/v2/projects/ACME/"+row.route || sent.Commit != commit || !slices.Equal(sent.Members, want) {
+				t.Errorf("%s wrote commit %q, members %+v; want %q, %+v", request.path, sent.Commit, sent.Members, commit, want)
+			}
+			if report.selection != "" && (sent.TestedTree != commit || sent.Base != base || !slices.Equal(sent.Reached, []string{"//x:y"})) {
+				t.Errorf("relay changed the selected tree, base or reached targets: %+v", sent)
 			}
 		})
 	}
