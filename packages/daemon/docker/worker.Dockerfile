@@ -1322,7 +1322,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5 AS tar
 RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
