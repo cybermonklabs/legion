@@ -2,10 +2,10 @@ package daemon
 
 import (
 	"context"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
