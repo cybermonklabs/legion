@@ -4769,7 +4769,7 @@ func famMiscRefusalChecks(label string, wantStatus int, wantCode string, words [
 			leaked = append(leaked, "layered R4 scanner detected leak: "+formatLeakFindingsSummary(findings))
 		}
 		if identifierRequestHoldsLoneCR(req) {
-			if places := identifierLoneCRPlaces(ans.body, ans.header, logLines, req.StructuredExceptions); len(places) != 0 {
+			if places := identifierLoneCRPlaces(ans.body, ans.header, logLines, req.StructuredExceptions, identifierSentBackslashRValues(req)); len(places) != 0 {
 				leaked = append(leaked, "a lone CR the request sent reaches the answer or lines at "+strings.Join(places, ", "))
 			}
 		}

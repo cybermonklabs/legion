@@ -3041,16 +3041,21 @@ func (r *identifierSharedRig) noteLoneCRSend(test, role string, req identifierBu
 // identifierSentLoneCRValues is each value req sends that holds a lone CR where its route reads an
 // identifier. Where the inventory names req's route, that is each value in one of the route's
 // identifier slots (identifierRequestLoneCRValues), so free text is in none. Where it names none, no
-// slot list says which values the route reads, so it is each path segment, query value, JSON string
-// and multipart field that is no file of the request, or its whole body where that is neither JSON
-// nor multipart, that holds one.
+// slot list says which values the route reads, so it is each sent value (identifierSentValues) that
+// holds one.
 func identifierSentLoneCRValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) []string {
 	if route, _, _, ok := identifierRouteOf(req, entries); ok && len(route) > 0 {
 		return identifierRequestLoneCRValues(req, entries)
 	}
+	return identifierSentValues(req, r4StringHoldsLoneCR)
+}
+
+// identifierSentValues is each path segment, query value, JSON string and multipart field that is no
+// file of req, or its whole body where that is neither JSON nor multipart, for which keep is true.
+func identifierSentValues(req identifierBuiltRequest, keep func(string) bool) []string {
 	var out []string
 	add := func(value string) {
-		if r4StringHoldsLoneCR(value) {
+		if keep(value) {
 			out = append(out, value)
 		}
 	}
@@ -3107,6 +3112,13 @@ func identifierSentLoneCRValues(req identifierBuiltRequest, entries map[string]i
 	}
 	walk(body)
 	return out
+}
+
+// identifierSentBackslashRValues is each value req sends (identifierSentValues) that holds a literal
+// backslash-r, which the lone-CR layer leaves out of its scan of req's answer and lines
+// (identifierLoneCRPlaces).
+func identifierSentBackslashRValues(req identifierBuiltRequest) []string {
+	return identifierSentValues(req, func(value string) bool { return strings.Contains(value, `\r`) })
 }
 
 // identifierLoneCRSides is the identifier text on each side of each lone CR value holds: the bytes
@@ -3234,7 +3246,7 @@ func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest
 	loneCR := identifierRequestHoldsLoneCR(sent)
 	var places []string
 	if loneCR {
-		places = identifierLoneCRPlaces(ans.body, header, lines, cfg.StructuredExceptions)
+		places = identifierLoneCRPlaces(ans.body, header, lines, cfg.StructuredExceptions, identifierSentBackslashRValues(sent))
 	}
 	t.Logf("leak-scan %s: body_bytes=%d header_values=%d log_lines=%d protected_token_pairs=%d returned_members=%d findings=%d lone_cr_scan=%t lone_cr_places=%d",
 		caseID, len(ans.body), headerValues, len(lines), len(tokens), len(returned), len(findings), loneCR, len(places))
@@ -3244,92 +3256,6 @@ func identifierLeakScan(t testing.TB, caseID string, sent identifierBuiltRequest
 	if len(places) != 0 {
 		t.Errorf("%s: a lone CR the request sent reaches the enforcement build's answer or lines at %s", caseID, strings.Join(places, ", "))
 	}
-}
-
-// identifierLoneCRPlaces is each place of an answer and of its request's log lines that holds a lone
-// CR, a CR no LF follows, at any layer identifierLoneCRLayer decodes: each string of a JSON body by
-// its path, but those exceptions name, which the request may be answered with, or a body that is no
-// JSON whole; each header value; each line. A CRLF or an LF is no finding at any layer, and a place
-// names no value.
-func identifierLoneCRPlaces(body []byte, header http.Header, lines []string, exceptions []identifierStructuredException) []string {
-	var places []string
-	check := func(place, text string) {
-		if layer := identifierLoneCRLayer(text); layer != "" {
-			places = append(places, place+" layer="+layer)
-		}
-	}
-	if root, err := decodeStrictJSON(body); err != nil {
-		check("body", string(body))
-	} else {
-		exempt := map[string]bool{}
-		for _, ex := range exceptions {
-			exempt[ex.JSONPath] = true
-		}
-		var walk func(path string, node any)
-		walk = func(path string, node any) {
-			if exempt[path] {
-				return
-			}
-			switch v := node.(type) {
-			case map[string]any:
-				for _, k := range slices.Sorted(maps.Keys(v)) {
-					check("body key "+path+"."+k, k)
-					walk(path+"."+k, v[k])
-				}
-			case []any:
-				for i, item := range v {
-					walk(fmt.Sprintf("%s[%d]", path, i), item)
-				}
-			case string:
-				check("body "+path, v)
-			}
-		}
-		walk("$", root)
-	}
-	for _, name := range slices.Sorted(maps.Keys(header)) {
-		for i, value := range header[name] {
-			check(fmt.Sprintf("header %s[%d]", name, i), value)
-		}
-	}
-	for i, line := range lines {
-		check(fmt.Sprintf("line[%d]", i), line)
-	}
-	return places
-}
-
-// identifierLoneCRLayer is the first layer of text that holds a lone CR, or "" where none does. It
-// decodes text as scanLayeredString does, raw, percent-decoded, path-unescaped, and JSON- or
-// Go-unquoted, whole or embedded, to as many layers, so an escaped spelling, such as slog's \r in a
-// quoted attribute or a %0D in a link, shows as the CR it spells.
-func identifierLoneCRLayer(text string) string {
-	type layer struct{ name, text string }
-	seen := map[string]bool{text: true}
-	queue := []layer{{"raw", text}}
-	for step := 0; step < len(queue) && step < 12; step++ {
-		cur := queue[step]
-		if r4StringHoldsLoneCR(cur.text) {
-			return cur.name
-		}
-		enqueue := func(name, decoded string) {
-			if decoded != "" && !seen[decoded] {
-				seen[decoded] = true
-				queue = append(queue, layer{cur.name + "->" + name, decoded})
-			}
-		}
-		if decoded, ok := percentDecodeAll(cur.text); ok {
-			enqueue("percent", decoded)
-		}
-		if decoded, err := url.PathUnescape(cur.text); err == nil {
-			enqueue("path-unescape", decoded)
-		}
-		if decoded, ok := unquoteJSONStringOrEmbedded(cur.text); ok {
-			enqueue("json-unquote", decoded)
-		}
-		if decoded, ok := unquoteGoQuotedOrEmbedded(cur.text); ok {
-			enqueue("go-unquote", decoded)
-		}
-	}
-	return ""
 }
 
 // identifierSuccessorLink is the Link a successful /api/v1 answer carries for successor, the
@@ -3452,10 +3378,13 @@ func TestIdentifierLeakScanLeavesOutOnlyTheReturnedMembers(t *testing.T) {
 // (identifierLoneCRPlaces) to the requests that send a raw lone CR: a probe that sends a bare CR,
 // the "only" form, which no side token names, fails by name where the head logs it in a line, puts
 // it in its body or spells it as %0D in a header; LF and CRLF pass, and so does a returned member;
-// and a request that sends only a literal backslash-r is never held to it.
+// a request that sends only a literal backslash-r is never held to it; and one that sends a bare CR
+// beside a literal backslash-r passes where the head writes that literal back, and fails by name
+// where it logs the bare CR too.
 func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 	only := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r"]}`}
 	literal := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["LBSA\\rLBSB"]}`}
+	both := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues", Body: `{"labels":["\r","LBSA\\rLBSB"]}`}
 	refused := []byte(`{"code":"LABELS_INPUT","error":"each label must hold no lone carriage return"}`)
 	access := `time=2026-12-21T10:00:00.000Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues status=400`
 	for _, c := range []struct {
@@ -3472,6 +3401,8 @@ func TestIdentifierLeakScanFindsALoneCRTheRequestSent(t *testing.T) {
 		{"an LF and a CRLF", only, httpAnswer{status: http.StatusBadRequest, body: []byte(`{"code":"LABELS_INPUT","error":"a\nb\r\nc"}`)}, []string{access, `msg="note" text="a\nb\r\nc"`}, nil, ""},
 		{"a returned member", only, httpAnswer{status: http.StatusOK, body: []byte(`{"labels":["LRA\rLRB"]}`)}, []string{access}, []identifierReturnedMember{{Path: "$.labels[0]", Value: "LRA\rLRB"}}, ""},
 		{"control: a literal backslash-r the request sent", literal, httpAnswer{status: http.StatusCreated, body: []byte(`{"labels":["LBSA\\rLBSB"]}`)}, []string{access, `msg="note" label="LBSA\\rLBSB"`}, nil, ""},
+		{"control: a literal backslash-r sent beside a bare CR", both, httpAnswer{status: http.StatusBadRequest, body: []byte(`{"code":"LABELS_INPUT","error":"label \"LBSA\\rLBSB\" refused"}`)}, []string{access, `msg="note" label="LBSA\\rLBSB"`}, nil, ""},
+		{"probe: a bare CR logged beside a sent literal backslash-r", both, httpAnswer{status: http.StatusBadRequest, body: refused}, []string{access, `msg="note" label="LBSA\\rLBSB" other="\r"`}, nil, "line[1]"},
 	} {
 		var failed []string
 		identifierRunSoftly(t, func(tb testing.TB) {

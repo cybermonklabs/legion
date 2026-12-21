@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -29,11 +28,11 @@ import (
 // server builds: the same answer and rows, one issue with the server's title, no label and the
 // daemon's session as its only actor, no value of the request's own actor.id or label in any
 // stored row, no CR stored and no lone-CR warning. The side tokens of each lone-CR value must reach
-// no answer or log line of the request on H (scanIdentifierLeaks), and no line of H's stderr (the
-// stop scan, which searches for every token protectSent recorded); and no lone CR, raw or escaped,
-// may reach H's answer or the request's log lines (afterWOutageLoneCRPlaces), which is the only
-// check that sees an only form, whose bare CR carries no token. B is the unprotected baseline, so
-// no scan holds its output to the protected identifiers (identifierEnforcingRole).
+// no answer or log line of the request on H, and no lone CR, raw or escaped, may reach them either
+// (identifierLeakScan), which is the only check that sees an only form, whose bare CR carries no
+// token; nor may a token reach a line of H's stderr (the stop scan, which searches for every token
+// protectSent recorded). B is the unprotected baseline, so no scan holds its output to the protected
+// identifiers (identifierEnforcingRole).
 
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
@@ -84,63 +83,6 @@ func afterWOutageValue(form, field, left, right string) (string, []identifierSid
 		return "\r", nil
 	}
 	return left + right, nil
-}
-
-// afterWOutageLoneCRPlaces is each place of an answer and its request's log lines that holds a lone
-// CR, a CR no LF follows, at any layer afterWOutageLoneCRLayer decodes. A CRLF or an LF is no
-// finding at any layer, and a place names no value.
-func afterWOutageLoneCRPlaces(body []byte, header http.Header, lines []string) []string {
-	var places []string
-	check := func(place, text string) {
-		if layer := afterWOutageLoneCRLayer(text); layer != "" {
-			places = append(places, place+" layer="+layer)
-		}
-	}
-	check("body", string(body))
-	for _, name := range slices.Sorted(maps.Keys(header)) {
-		for i, value := range header[name] {
-			check(fmt.Sprintf("header %s[%d]", name, i), value)
-		}
-	}
-	for i, line := range lines {
-		check(fmt.Sprintf("line[%d]", i), line)
-	}
-	return places
-}
-
-// afterWOutageLoneCRLayer is the first layer of text that holds a lone CR, or "" where none does.
-// It decodes text as scanLayeredString does, raw, percent-decoded, path-unescaped, and JSON- or
-// Go-unquoted, whole or embedded, to as many layers, so an escaped spelling, such as slog's \r in a
-// quoted attribute, shows as the CR it spells; scanLayeredString itself matches side tokens alone.
-func afterWOutageLoneCRLayer(text string) string {
-	type layer struct{ name, text string }
-	seen := map[string]bool{text: true}
-	queue := []layer{{"raw", text}}
-	for step := 0; step < len(queue) && step < 12; step++ {
-		cur := queue[step]
-		if r4StringHoldsLoneCR(cur.text) {
-			return cur.name
-		}
-		enqueue := func(name, decoded string) {
-			if decoded != "" && !seen[decoded] {
-				seen[decoded] = true
-				queue = append(queue, layer{cur.name + "->" + name, decoded})
-			}
-		}
-		if decoded, ok := percentDecodeAll(cur.text); ok {
-			enqueue("percent", decoded)
-		}
-		if decoded, err := url.PathUnescape(cur.text); err == nil {
-			enqueue("path-unescape", decoded)
-		}
-		if decoded, ok := unquoteJSONStringOrEmbedded(cur.text); ok {
-			enqueue("json-unquote", decoded)
-		}
-		if decoded, ok := unquoteGoQuotedOrEmbedded(cur.text); ok {
-			enqueue("go-unquote", decoded)
-		}
-	}
-	return ""
 }
 
 // afterWOutageTitle is the title outageJoin gives the issue of item 1 (legion_outage.go:121).
@@ -317,18 +259,7 @@ func afterWOutageSend(t *testing.T, h *identifierRefusalsHarness, stack *identif
 		obs.effects = append(obs.effects, identifierEventHorizonRefusal(before, after)...)
 	} else {
 		if identifierEnforcingRole(stack.Input.Role) {
-			findings := scanIdentifierLeaks(ans.body, ans.header, lines, identifierLeakScanConfig{CaseID: "after-w-outages/" + stack.Role + "/" + f.name(), Tokens: req.SideTokens})
-			t.Logf("after-w outage %s: %s leak scan of the answer and %d log line(s): protected_token_pairs=%d findings=%d", f.name(), stack.Role, len(lines), len(req.SideTokens), len(findings))
-			if len(findings) != 0 {
-				t.Errorf("%s %s: layered R4 scanner detected leak: %s", stack.Role, f.name(), formatLeakFindingsSummary(findings))
-			}
-			if identifierRequestHoldsLoneCR(req) {
-				places := afterWOutageLoneCRPlaces(ans.body, ans.header, lines)
-				t.Logf("after-w outage %s: %s lone-CR scan of the answer and %d log line(s): places=%d", f.name(), stack.Role, len(lines), len(places))
-				if len(places) != 0 {
-					t.Errorf("%s %s: a lone CR reaches H's answer or the request's log lines at %s", stack.Role, f.name(), strings.Join(places, ", "))
-				}
-			}
+			identifierLeakScan(t, "after-w-outages/"+stack.Role+"/"+f.name(), req, ans, lines, req.SideTokens)
 		}
 		logs, err := parseDispatchLogOutput([]byte(strings.Join(lines, "\n")))
 		if err != nil {
