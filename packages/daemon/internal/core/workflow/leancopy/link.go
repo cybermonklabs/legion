@@ -12,6 +12,7 @@ lean_object* cores_workflow_step(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_at(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_step_fault_moved_back(lean_object* state, lean_object* bytes);
 lean_object* cores_workflow_read_answer(uint32_t kind, lean_object* bytes);
+lean_object* cores_workflow_parent_status(uint32_t kind, lean_object* bytes);
 
 static void* lc_init(void) { return (void*)initialize_cores_Cores_Workflow_Link; }
 static void* lc_load(void) { return (void*)cores_workflow_load; }
@@ -20,6 +21,7 @@ static void* lc_step(void) { return (void*)cores_workflow_step; }
 static void* lc_moved_at(void) { return (void*)cores_workflow_step_fault_moved_at; }
 static void* lc_moved_back(void) { return (void*)cores_workflow_step_fault_moved_back; }
 static void* lc_read_answer(void) { return (void*)cores_workflow_read_answer; }
+static void* lc_parent_status(void) { return (void*)cores_workflow_parent_status; }
 */
 import "C"
 
@@ -36,4 +38,6 @@ var (
 	// trip's shape: RoundTrip(0, EncodeReadAnswer(...)) answers the encoded task the write leaves.
 	ReadAnswer = leanlink.Module{Name: "Cores.Workflow.Link read answer", InitFn: C.lc_init(),
 		RoundTripFn: C.lc_read_answer()}
+	parentStatusCopy = leanlink.Module{Name: "Cores.Workflow.Link parent status", InitFn: C.lc_init(),
+		RoundTripFn: C.lc_parent_status()}
 )
