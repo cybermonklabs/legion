@@ -7,13 +7,12 @@ import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { type DispatchIdentity, dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
-  awaitReady,
   buildGoBinaries,
   checkoutBinaries,
   type PortChosen,
-  readyBudget,
   startOnHeldPort,
   stopProcess,
+  untilServing,
   untilStopped,
 } from "./envoy-stack";
 
@@ -201,7 +200,7 @@ function prebuiltServer(server: string): string {
  * the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
  * so no other program can take the port before it serves.
  * Its wait for the server to answer ends at the guard in force, the row's under `bun test` and
- * `LEGION_PROOF_DEADLINE_MS` outside it (`timeLeft` of `@legion/test-fixtures/wait`), and a start
+ * `LEGION_PROOF_DEADLINE_MS` outside it (`until` of `@legion/test-fixtures/wait`), and a start
  * outside `bun test` with neither refuses before it makes its database.
  *
  * The stack works in `options.work`; `stop` leaves that directory for the caller to remove.
@@ -296,18 +295,13 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
-    // Read only once startOnHeldPort has returned, after `portChosen` and the spawn: a caller's
-    // portChosen may set the deadline this wait ends at, as actions-result-proof's fallback counts
-    // its bound from the spawn.
-    const budget = readyBudget();
+    // The wait begins only once startOnHeldPort has returned, after `portChosen` and the spawn: a
+    // caller's portChosen may set the deadline it ends at, as actions-result-proof's fallback sets
+    // one from the spawn.
     await untilStopped(options.signal, () =>
-      awaitReady("Dispatch", started.child, log, budget, async (spent) => {
+      untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
         const response = await fetch(`${url}/api/v1`, {
-          signal: AbortSignal.any([
-            spent,
-            AbortSignal.timeout(2_000),
-            ...(options.signal === undefined ? [] : [options.signal]),
-          ]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
         });
         return response.ok;
       })

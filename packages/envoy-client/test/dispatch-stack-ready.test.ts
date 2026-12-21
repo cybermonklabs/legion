@@ -46,7 +46,7 @@ describe.skipIf(!dispatchStackEnabled)("the Dispatch stack's start", () => {
         (error: unknown) => error
       );
       expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toMatch(/^Dispatch was not ready within \d+ ms: /);
+      expect((failure as Error).message).toMatch(/^Dispatch was not ready by the guard in force: /);
       expect((failure as Error).message.endsWith(`: ${BOOT_LINE}`)).toBe(true);
     },
     GUARD_MS

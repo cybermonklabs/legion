@@ -2,7 +2,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs"
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { timeLeft, until } from "@legion/test-fixtures/wait";
+import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { z } from "zod";
 
@@ -399,16 +399,6 @@ export interface ReadyBudget {
 }
 
 /**
- * A stack part's budget to come up: what is left of the guard in force, the row's under
- * `bun test` and LEGION_PROOF_DEADLINE_MS outside it, and not a duration of the stack's own, since
- * a part that migrates a database as it boots serves at its host's and its database's speed; and
- * 20 lines of the part's log, which say why a boot that never answered stopped.
- */
-export function readyBudget(): ReadyBudget {
-  return { timeoutMs: Math.floor(timeLeft()), tailLines: 20 };
-}
-
-/**
  * Polls `ready` until it holds, throwing when `child` exits first or the budget passes. The budget
  * bounds each check too: `ready` is handed a signal that aborts when the budget passes, for a
  * check that waits on a server's answer, and a check still pending then counts as not ready, so a
@@ -454,15 +444,50 @@ function serving(
   child: Subprocess,
   log: string,
   stopped: AbortSignal | undefined,
-  ready: (signal: AbortSignal) => Promise<boolean>
+  ready: (signal: AbortSignal) => Promise<boolean>,
+  tailLines = TAIL_LINES
 ): () => Promise<boolean> {
   const checks = stopped ?? new AbortController().signal;
   return async () => {
-    const ended = exitOf(what, child, log, TAIL_LINES);
+    const ended = exitOf(what, child, log, tailLines);
     if (ended !== undefined) throw new Error(ended);
     if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
     return await ready(checks).catch(() => false);
   };
+}
+
+/**
+ * Waits through `until` for `what` to come up, so the wait ends at the guard in force, the row's
+ * under `bun test` and LEGION_PROOF_DEADLINE_MS outside it, and has no duration of its own:
+ * `ready`, `child`'s exit and `stopped` act as in {@link serving}, with 20 lines of `log`. Past the
+ * guard it throws `<what> was not ready by the guard in force: <the last 20 lines of log>`, with
+ * until's own failure, which names the guard, as its cause.
+ */
+export async function untilServing(
+  what: string,
+  child: Subprocess,
+  log: string,
+  stopped: AbortSignal | undefined,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): Promise<void> {
+  const tailLines = 20;
+  const probe = serving(what, child, log, stopped, ready, tailLines);
+  let refused = false;
+  try {
+    await until(`${what} to come up`, async () => {
+      try {
+        return await probe();
+      } catch (error) {
+        refused = true;
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (refused) throw error;
+    throw new Error(`${what} was not ready by the guard in force: ${tail(log, tailLines)}`, {
+      cause: error,
+    });
+  }
 }
 
 const StatusSchema = z.object({ status: z.string() });

@@ -17,12 +17,11 @@ import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
-  awaitReady,
   checkoutBinaries,
   ENVOY_MODULE,
   prebuiltStackBin,
-  readyBudget,
   stopProcess,
+  untilServing,
 } from "./envoy-stack";
 import {
   type FakeGitHubActions,
@@ -439,7 +438,7 @@ interface Front {
  * {@link useCIResultsStackDirectory} and which is empty, and resolves once each part serves and
  * project ACME's default repository is local-org/local-repo. Each wait for a part to come up ends
  * at the guard in force, the row's under `bun test` and LEGION_PROOF_DEADLINE_MS outside it
- * (`timeLeft` of `@legion/test-fixtures/wait`). It throws, naming why, when a part does not come
+ * (`until` of `@legion/test-fixtures/wait`). It throws, naming why, when a part does not come
  * up by then, or when the run has no DSN or no such deadline; whatever started by then is stopped.
  */
 export async function startCIResultsStack(options: CIResultsStackOptions): Promise<CIResultsStack> {
@@ -502,7 +501,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       issuerLog
     );
     let issuerUrl = "";
-    await awaitReady("dev-oidc-issuer", issuer, issuerLog, readyBudget(), async () => {
+    await untilServing("dev-oidc-issuer", issuer, issuerLog, undefined, async () => {
       issuerUrl = /issuer listening url=(\S+)/.exec(readFileSync(issuerLog, "utf8"))?.[1] ?? "";
       return issuerUrl !== "";
     });
@@ -520,7 +519,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       standsJson
     );
     try {
-      await awaitReady("dev-proxy-stands", standsChild, standsLog, readyBudget(), async () =>
+      await untilServing("dev-proxy-stands", standsChild, standsLog, undefined, async () =>
         readFileSync(standsLog, "utf8").includes("stands listening records=")
       );
     } finally {
@@ -542,7 +541,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         report
       );
       fronts.push(child);
-      await awaitReady(`the ${name} front`, child, log, readyBudget(), async () =>
+      await untilServing(`the ${name} front`, child, log, undefined, async () =>
         readFileSync(log, "utf8").includes("front listening addr=")
       );
       const { address } = FrontReportSchema.parse(JSON.parse(readFileSync(report, "utf8")));
@@ -649,7 +648,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const thumbprints: string[] = [];
     for (const [i, broker] of brokers.entries()) {
       const log = brokerLogs[i] ?? "";
-      await awaitReady(`secrets broker ${i + 1}`, broker, log, readyBudget(), async (signal) => {
+      await untilServing(`secrets broker ${i + 1}`, broker, log, undefined, async (signal) => {
         const api = loggedLine(log, "broker listening");
         const proxy = loggedLine(log, "airlock proxy listening");
         const key = loggedLine(log, DPOP_KEY_LINE);
@@ -674,7 +673,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     // The fronts learn their backends: each rereads its file when it changes.
     writeFileSync(apiFront.backends, `${apiAddresses.join("\n")}\n`);
     writeFileSync(proxyFront.backends, `${proxyAddresses.join("\n")}\n`);
-    await awaitReady("the API front", apiFront.child, apiFront.log, readyBudget(), async () => {
+    await untilServing("the API front", apiFront.child, apiFront.log, undefined, async () => {
       const response = await fetch(`${brokerUrl}/healthz`, { signal: AbortSignal.timeout(2_000) });
       return response.ok;
     });
