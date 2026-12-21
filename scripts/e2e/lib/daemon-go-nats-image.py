@@ -3,7 +3,6 @@
 
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -25,11 +24,12 @@ def start(args, binary, root):
     work = tempfile.TemporaryDirectory(dir=root)
     path = Path(work.name)
     config = path / "nats.conf"
-    config.write_text(args["Config"])
-    log = Path(args["Log"])
+    log_path = args.get("Log")
+    log = Path(log_path) if log_path else path / "nats.log"
     process = None
     try:
-        with log.open("wb") as output:
+        config.write_text(args.get("Config") or "")
+        with log.open("ab") as output:
             process = subprocess.Popen(
                 [
                     binary,
@@ -46,27 +46,27 @@ def start(args, binary, root):
                     str(path / "store"),
                     "-D",
                     "-V",
+                    "--ports_file_dir",
+                    str(path),
                 ],
                 stdout=output,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
             )
+        # Read the server's own endpoints, not the caller's shared or write-only log.
+        ports_file = path / f"{Path(binary).name}_{process.pid}.ports"
         deadline = time.monotonic() + 60
         while process.poll() is None and time.monotonic() < deadline:
-            text = log.read_text(errors="replace")
-            if "Server is ready" in text:
-                client = re.search(
-                    r"Listening for client connections on (127\.0\.0\.1:\d+)", text
-                )
-                monitor = re.search(
-                    r"Starting http monitor on (127\.0\.0\.1:\d+)", text
-                )
-                if client and monitor:
-                    return work, process, client[1], monitor[1]
-                break
-            time.sleep(0.05)
+            try:
+                ports = json.loads(ports_file.read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                time.sleep(0.05)
+                continue
+            (client,) = ports["nats"]
+            (monitor,) = ports["monitoring"]
+            return work, process, client, monitor
         raise RuntimeError(
-            f"nats-server did not report ready with both loopback ports:\n{log.read_text(errors='replace')}"
+            "nats-server did not report its client and monitoring endpoints"
         )
     except BaseException:
         if process is not None:
@@ -111,8 +111,8 @@ def main():
                         running[ident] = (work, process)
                         result = {
                             "Container": ident,
-                            "URL": "nats://" + client,
-                            "Monitor": "http://" + monitor,
+                            "URL": client,
+                            "Monitor": monitor,
                         }
                     elif method == "Helper.Stop":
                         work, process = running[arg]

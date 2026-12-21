@@ -50,11 +50,11 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
-The directory is relative to the repository root.
+The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
 A module not in the cache can come from the module proxy.
-A node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+With NATS enabled, setup refuses a missing staged server or a node architecture other than x86_64 rather than fetching a release in the pod.
 Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
 The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
@@ -73,6 +73,7 @@ Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The daemon grant tests use that same staged executable through their image-helper protocol, with a separate loopback server, configuration and storage directory per request.
+The helper appends to a supplied log path and uses a private log when that path is empty.
 For steps in `packages/daemon`, the client stages Jujutsu from the CI pin in the tested tree, including a patch, using the same shared-input transfer.
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go` and, for daemon steps or with NATS enabled, PyYAML for `python3` to read the tool pins.

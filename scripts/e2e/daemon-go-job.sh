@@ -41,15 +41,9 @@ for pair in "${envs[@]}"; do
   esac
 done
 root=$(cd "$here/../.." && pwd)
-# daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
-# the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
-# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
-# REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
-# ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
-# and checkout with this function.
+# Keep the release fetcher on the client: the pod uses only the staged binary.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
 step_json='[]'
@@ -57,6 +51,15 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
+  IFS=/ read -r -a components <<<"$dir"
+  dir=''
+  for component in "${components[@]}"; do
+    case "$component" in
+      ''|.) ;;
+      *) dir="${dir:+$dir/}$component" ;;
+    esac
+  done
+  dir=${dir:-.}
   git -C "$root" cat-file -e "$ref:$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in $ref"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"

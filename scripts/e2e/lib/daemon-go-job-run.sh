@@ -30,39 +30,25 @@ daemon_go_results() {
   ' "$log"
 }
 
-# daemon_go_nats_server <dir> [<config>]: puts at <dir>/nats-server the nats-server release CI pins.
-# Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
-# the client took out of the pinned release tarball and keeps in the build bucket, held to the
-# SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
-# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
-# nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
-# set), fetches the release tarball from its primary under the row's max_time, falls back to its
-# second source, refuses a tarball of another digest, and takes the binary out of it.
-# scripts/e2e/daemon-go-job.sh puts that file, ci-tools.sh and the manifest in the Job's tools.tar
-# beside this runner, so the fetch is this runner's own and not REF's, which may predate it. It
-# runs as a program, not sourced: ci-tools.sh picks its fetch function at run time by a name the
-# source scan of lib/start-settings.test.ts cannot read in a file a script of scripts/e2e sources.
-# What it says goes to standard output where it succeeds and to standard error where it fails.
+# The client stages the x86_64 release binary so the pod never needs a release fetch.
 daemon_go_nats_server() {
-  local dir=$1 config=${2:-} said fetch copy=''
-  [ -z "$config" ] || copy=$(jq -c '.nats_server // empty' "$config")
-  if [ -n "$copy" ] && [ "$(uname -m)" = x86_64 ]; then
-    if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
-      echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
-      return 1
-    fi
-    chmod 0555 "$dir/nats-server.part"
-    mv -f "$dir/nats-server.part" "$dir/nats-server"
-    echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
-    return 0
-  fi
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
-  if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
-    printf '%s\n' "$said" >&2
-    echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
+  local dir=$1 copy machine
+  copy=$(jq -c '.nats_server // empty' "$2") || return 1
+  if [ -z "$copy" ]; then
+    echo "no staged nats-server copy; stage it with the daemon Go Job client or use --no-nats" >&2
     return 1
   fi
-  printf '%s\n' "$said"
+  machine=$(uname -m) || return 1
+  if [ "$machine" != x86_64 ]; then
+    echo "the staged nats-server is for x86_64, not $machine" >&2
+    return 1
+  fi
+  if ! bash "$(dirname "${BASH_SOURCE[0]}")/daemon-go-job-shared.sh" "$(jq -r '.object' <<<"$copy")" "$(jq -r '.generation' <<<"$copy")" "$(jq -r '.sha256' <<<"$copy")" "$dir/nats-server.part"; then
+    echo "the nats-server copy is not the binary of sha256 $(jq -r '.sha256' <<<"$copy") that the client read" >&2
+    return 1
+  fi
+  chmod 0555 "$dir/nats-server.part" && mv -f "$dir/nats-server.part" "$dir/nats-server" || return 1
+  echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
 }
 
 daemon_go_jj_matches() {

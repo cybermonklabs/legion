@@ -24,7 +24,7 @@
 #                              answers its HELM version, and the natslive tests of
 #                              packages/envoy/infra/gcp, each outside Bazel: under Bazel the
 #                              declared helm (bazel/tools/defs.bzl) is on PATH
-#   nats-server                scripts/e2e/lib/daemon-go-job-run.sh (the daemon Job's runner),
+#   nats-server                scripts/e2e/daemon-go-job.sh (the daemon Job's client),
 #                              scripts/e2e/lib/nats-server.sh's fetch_nats_release, README.md and
 #                              scripts/e2e/docs/hook-prompt-two-builds.md
 #   natscli                    packages/daemon/internal/notify/testdata/publish/capture.sh
