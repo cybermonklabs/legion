@@ -905,10 +905,10 @@ theorem coreOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
       { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
     KeepsDone.put (i := ti) (T := { s.tasks.getD ti default with wait := "" }) (KeepsDone.refl _ hN) rfl rfl rfl
       (DoneOnly.TaskOK.congr ((KeepsDone.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl)
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
-      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨_, _, _, _, _, h⟩ | ⟨ti, stp, hT, _, _, h⟩ |
+      ⟨ti, stp, since, hT, _, h⟩ <;> rw [h]
   · exact coreOut_same s []
-  · exact coreOut_of (hKH ti) (hKD ti)
+  · exact coreOut_same s []
   · exact coreOut_of (KeepsHeads.enterReady (hKH ti) (EnterHeadOK.congr (hH ti hT.1) rfl))
       (KeepsDone.enterReady (hKD ti) (EnterOK.congr (hE ti hT.1) rfl rfl))
   · exact coreOut_of (KeepsHeads.waitAgent
