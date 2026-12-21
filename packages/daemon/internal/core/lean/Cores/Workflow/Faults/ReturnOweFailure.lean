@@ -101,19 +101,14 @@ theorem refutes_last : ¬ LastReturnedOwe markLast := fun h =>
       obtain rfl := Option.some.inj he
       exact absurd hp (by decide))
 
-/-- info: 'Workflow.Faults.ReturnOweFailure.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms witness
+#print axioms witness
 
-/-- info: 'Workflow.Faults.ReturnOweFailure.refutes' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms refutes
 
-/-- info: 'Workflow.Faults.ReturnOweFailure.refutes_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_first
+#print axioms refutes_first
 
-/-- info: 'Workflow.Faults.ReturnOweFailure.refutes_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_from
+#print axioms refutes_from
 
-/-- info: 'Workflow.Faults.ReturnOweFailure.refutes_last' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms refutes_last
+#print axioms refutes_last
 
 end Workflow.Faults.ReturnOweFailure

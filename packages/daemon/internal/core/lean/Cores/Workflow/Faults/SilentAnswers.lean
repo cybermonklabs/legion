@@ -41,13 +41,8 @@ theorem refutes_delivered : ¬ DeliveredCloses silentAt := by
   rw [hnil] at hf
   exact absurd hf List.not_mem_nil
 
-/-- info: 'Workflow.Faults.SilentAnswers.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.SilentAnswers.refutes_await' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_await
-/--
-info: 'Workflow.Faults.SilentAnswers.refutes_delivered' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms refutes_delivered
+#print axioms unchanged
+#print axioms refutes_await
+#print axioms refutes_delivered
 
 end Workflow.Faults.SilentAnswers

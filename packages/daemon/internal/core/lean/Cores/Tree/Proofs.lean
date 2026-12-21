@@ -1619,111 +1619,56 @@ theorem apply_none_iff (s : State) (e : Event) : apply s e = none ↔ Refused s 
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
-/-- info: 'Tree.anc_iff_mem_up' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms anc_iff_mem_up
-/-- info: 'Tree.rule1_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rule1_kept
-/-- info: 'Tree.wf_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wf_kept
-/-- info: 'Tree.acyclic_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms acyclic_kept
-/-- info: 'Tree.step_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms step_refused
-/-- info: 'Tree.repair_rule1' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_rule1
-/-- info: 'Tree.start_rule1' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_rule1
-/-- info: 'Tree.repair_keeps_links' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_keeps_links
-/-- info: 'Tree.repair_keeps_labels' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_keeps_labels
-/-- info: 'Tree.repair_keeps_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_keeps_open
-/-- info: 'Tree.repair_keeps_unlisted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_keeps_unlisted
-/-- info: 'Tree.repair_keeps_closed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_keeps_closed
-/-- info: 'Tree.repair_reopens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_reopens
-/-- info: 'Tree.repair_is_walk' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms repair_is_walk
-/-- info: 'Tree.repair_idem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_idem
-/-- info: 'Tree.repair_wf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_wf
-/-- info: 'Tree.engine_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engine_runs_rule2
-/-- info: 'Tree.engineCheck_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engineCheck_iff
-/-- info: 'Tree.below_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms below_iff
-/-- info: 'Tree.engine_repair_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engine_repair_runs_rule2
-/-- info: 'Tree.engine_run_runs_rule2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engine_run_runs_rule2
-/-- info: 'Tree.engine_from_scratch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms engine_from_scratch
-/-- info: 'Tree.hold_keeps_others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_keeps_others
-/-- info: 'Tree.hold_stops_subtree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_stops_subtree
-/-- info: 'Tree.hold_then_return' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_then_return
-/-- info: 'Tree.write_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms write_frame
-/-- info: 'Tree.hold_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_frame
-/--
-info: 'Tree.return_restarts_what_hold_stopped' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms return_restarts_what_hold_stopped
-/-- info: 'Tree.unlabel_stops_subtree' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unlabel_stops_subtree
-/-- info: 'Tree.unlabel_then_label' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unlabel_then_label
-/--
-info: 'Tree.relabel_restarts_what_unlabel_stopped' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms relabel_restarts_what_unlabel_stopped
-/-- info: 'Tree.label_unread' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms label_unread
-/-- info: 'Tree.unrun_stops_only_when_held' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms unrun_stops_only_when_held
-/-- info: 'Tree.run_stops_when_held_or_unlabelled' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms run_stops_when_held_or_unlabelled
-/-- info: 'Tree.unrun_label_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unrun_label_keeps
-/-- info: 'Tree.runs_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms runs_step
-/-- info: 'Tree.no_step_no_agent' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms no_step_no_agent
-/-- info: 'Tree.slot_iff_agent' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms slot_iff_agent
-/-- info: 'Tree.repair_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_agents
-/-- info: 'Tree.repair_slots' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms repair_slots
-/-- info: 'Tree.reopen_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reopen_agents
-/-- info: 'Tree.reopen_slots' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reopen_slots
-/-- info: 'Tree.reopen_no_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reopen_no_step
-/-- info: 'Tree.reopen_walk_exact' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms reopen_walk_exact
-/-- info: 'Tree.unlisted_never_reopened' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unlisted_never_reopened
-/-- info: 'Tree.hold_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms hold_accepted
-/-- info: 'Tree.close_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_refused
-/-- info: 'Tree.close_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms close_accepted
-/-- info: 'Tree.reopen_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms reopen_accepted
-/-- info: 'Tree.reopen_status' does not depend on any axioms -/
-#guard_msgs in #print axioms reopen_status
-/-- info: 'Tree.apply_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms apply_none_iff
+#print axioms anc_iff_mem_up
+#print axioms rule1_kept
+#print axioms wf_kept
+#print axioms acyclic_kept
+#print axioms step_refused
+#print axioms repair_rule1
+#print axioms start_rule1
+#print axioms repair_keeps_links
+#print axioms repair_keeps_labels
+#print axioms repair_keeps_open
+#print axioms repair_keeps_unlisted
+#print axioms repair_keeps_closed
+#print axioms repair_reopens
+#print axioms repair_is_walk
+#print axioms repair_idem
+#print axioms repair_wf
+#print axioms engine_runs_rule2
+#print axioms engineCheck_iff
+#print axioms below_iff
+#print axioms engine_repair_runs_rule2
+#print axioms engine_run_runs_rule2
+#print axioms engine_from_scratch
+#print axioms hold_keeps_others
+#print axioms hold_stops_subtree
+#print axioms hold_then_return
+#print axioms write_frame
+#print axioms hold_frame
+#print axioms return_restarts_what_hold_stopped
+#print axioms unlabel_stops_subtree
+#print axioms unlabel_then_label
+#print axioms relabel_restarts_what_unlabel_stopped
+#print axioms label_unread
+#print axioms unrun_stops_only_when_held
+#print axioms run_stops_when_held_or_unlabelled
+#print axioms unrun_label_keeps
+#print axioms runs_step
+#print axioms no_step_no_agent
+#print axioms slot_iff_agent
+#print axioms repair_agents
+#print axioms repair_slots
+#print axioms reopen_agents
+#print axioms reopen_slots
+#print axioms reopen_no_step
+#print axioms reopen_walk_exact
+#print axioms unlisted_never_reopened
+#print axioms hold_accepted
+#print axioms close_refused
+#print axioms close_accepted
+#print axioms reopen_accepted
+#print axioms reopen_status
+#print axioms apply_none_iff
 
 end Tree

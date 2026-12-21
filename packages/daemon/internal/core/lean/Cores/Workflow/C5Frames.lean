@@ -192,20 +192,15 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
-/-- The checks of rule 1 and of the report's generation (rules 3 and 4), which `lateMember` reads as `reportOn` does:
-the copy's `lateMember`, `Step.lean:1522`; its Go twin, `packages/daemon/internal/core/workflow/step.go:113`
-(`case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation`). -/
-def LateRead (s : State) (r : Report) : Prop :=
-  r.returnTo < 0 ∨ r.serving = 0 ∨ r.serving ≠ s.generation ∨ r.generation ≠ s.generation
-
-instance (s : State) (r : Report) : Decidable (LateRead s r) := by unfold LateRead; infer_instance
-
-/-- A report of a standing member, or a late review accepted by `lateMember`, is read at that member's place.
-The early report checks and a report of no member read the input state. -/
+/-- The state a report is read against: the input, or, for a report of a member of the group of joined steps its task
+stands at, while that member stands (`memberStanding`), the input with that task read at the member's place. It is the
+state of `memberStart` (`ProofsBase.lean:971-973`), which copies Go's `report`
+(`packages/daemon/internal/core/workflow/step.go:84-90`: `putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))`;
+`memberView`, `group.go:63-66`; the copy's `report`, `Step.lean:1539-1542`). A report of no member, or of a member whose
+task waits (`lateMember`, `step.go:80-83`), is read against the input. -/
 def ReadState (s : State) (r : Report) : State :=
   let m := reportMember s r
-  if m.2 != 0 && (memberStanding (s.tasks.getD m.1 default) m.2 ||
-      (!decide (LateRead s r) && lateMemberReview s (s.tasks.getD m.1 default) m.2 r)) then
+  if m.2 != 0 && memberStanding (s.tasks.getD m.1 default) m.2 then
     { s with tasks := putTask s.tasks m.1 (memberView (s.tasks.getD m.1 default) m.2) }
   else s
 
@@ -214,26 +209,16 @@ theorem readState_zero {s : State} {r : Report} (h : (reportMember s r).2 = 0) :
   simp only [h, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 theorem readState_late {s : State} {r : Report} {ti : Nat} {m : Int64} (hm : reportMember s r = (ti, m))
-    (hs : memberStanding (s.tasks.getD ti default) m = false) (hl : LateRead s r) : ReadState s r = s := by
-  have hL : decide (LateRead s r) = true := decide_eq_true hl
+    (hs : memberStanding (s.tasks.getD ti default) m = false) : ReadState s r = s := by
   unfold ReadState
-  simp only [hm, hs, hL, Bool.not_true, Bool.false_and, Bool.false_or, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-
-theorem readState_lateReview {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) (hL : ¬ LateRead s r)
-    (hr : lateMemberReview s (s.tasks.getD ti default) m r = true) :
-    ReadState s r = (memberStart s t ti m).s := by
-  have h0' : (m != 0) = true := by simpa using h0
-  have hL' : decide (LateRead s r) = false := decide_eq_false hL
-  unfold ReadState memberStart
-  simp only [hm, h0', hL', hr, Bool.not_false, Bool.and_self, Bool.or_true, ↓reduceIte]
+  simp only [hm, hs, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
 
 theorem readState_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
     (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
     ReadState s r = (memberStart s t ti m).s := by
   have h0' : (m != 0) = true := by simpa using h0
   unfold ReadState memberStart
-  simp only [hm, h0', hs, Bool.true_or, Bool.and_self, ↓reduceIte]
+  simp only [hm, h0', hs, Bool.and_self, ↓reduceIte]
 
 /-- The report is of a member of the group its task stands at, and that member does not stand: its task waits. Go's
 `report` sends such a report to `lateMember` (`packages/daemon/internal/core/workflow/step.go:80-83`; the copy's
@@ -241,13 +226,19 @@ theorem readState_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m 
 def LateMember (s : State) (r : Report) : Prop :=
   (reportMember s r).2 ≠ 0 ∧ memberStanding (s.tasks.getD (reportMember s r).1 default) (reportMember s r).2 = false
 
-instance (s : State) (r : Report) : Decidable (LateMember s r) := by unfold LateMember; infer_instance
+/-- The checks of rule 1 and of the report's generation (rules 3 and 4), which `lateMember` reads as `reportOn` does:
+the copy's `lateMember`, `Step.lean:1522`; its Go twin, `packages/daemon/internal/core/workflow/step.go:113`
+(`case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation`). -/
+def LateRead (s : State) (r : Report) : Prop :=
+  r.returnTo < 0 ∨ r.serving = 0 ∨ r.serving ≠ s.generation ∨ r.generation ≠ s.generation
 
-/-- A report is taken in the state it reads; a member whose task waits must either reach the early checks or supply
-a late review that `lateMember` accepts. -/
-abbrev TakenRead (s : State) (r : Report) : Prop :=
-  Taken (ReadState s r) r ∧ (LateMember s r → LateRead s r ∨
-    lateMemberReview s (s.tasks.getD (reportMember s r).1 default) (reportMember s r).2 r = true)
+instance (s : State) (r : Report) : Decidable (LateMember s r) := by unfold LateMember; infer_instance
+instance (s : State) (r : Report) : Decidable (LateRead s r) := by unfold LateRead; infer_instance
+
+/-- The report is taken as `report` reads it: against the state it is read against (`ReadState`), and, for a late
+member's report, only where `lateMember` reads it as `reportOn` does (`LateRead`); otherwise `lateMember` refuses it
+`HANDOFF_NO_RUN`. -/
+abbrev TakenRead (s : State) (r : Report) : Prop := Taken (ReadState s r) r ∧ (LateMember s r → LateRead s r)
 
 /-- A report of no member is taken as the input reads it. -/
 theorem takenRead_of_zero {s : State} {r : Report} (h0 : (reportMember s r).2 = 0) (h : Taken s r) :
@@ -258,13 +249,7 @@ theorem takenRead_of_zero {s : State} {r : Report} (h0 : (reportMember s r).2 = 
 theorem takenRead_of_late {s : State} {r : Report} {ti : Nat} {m : Int64} (hm : reportMember s r = (ti, m))
     (hs : memberStanding (s.tasks.getD ti default) m = false) (hl : LateRead s r) (h : Taken s r) :
     TakenRead s r :=
-  ⟨by rw [readState_late hm hs hl]; exact h, fun _ => Or.inl hl⟩
-
-theorem takenRead_of_lateReview {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) (hL : ¬ LateRead s r)
-    (hr : lateMemberReview s (s.tasks.getD ti default) m r = true)
-    (h : Taken (memberStart s t ti m).s r) : TakenRead s r :=
-  ⟨by rw [readState_lateReview hm h0 hL hr]; exact h, fun _ => Or.inr (by simpa only [hm] using hr)⟩
+  ⟨by rw [readState_late hm hs]; exact h, fun _ => hl⟩
 
 /-- A standing member's report is taken as the member's view of the input reads it. -/
 theorem takenRead_of_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
@@ -327,14 +312,15 @@ theorem taken_late_read {s : State} {r : Report} (h : Taken s r) : LateRead s r 
   · intro hz
     exact Or.inr (Or.inl hz)
 
-/-- A late member's report taken through the early checks serves no run. A late review read at its member's place
-is a separate case and may serve a run. -/
-theorem takenRead_late_serving {s : State} {r : Report} (h : TakenRead s r) (hl : LateMember s r) (hr : LateRead s r) :
+/-- A late member's report taken as `report` reads it serves no run: for a late member `ReadState` is the input, so
+`TakenRead` asks both that the input take it and that its generation checks fail, which for a taken report is serving
+no run (`taken_late_read`). -/
+theorem takenRead_late_serving {s : State} {r : Report} (h : TakenRead s r) (hl : LateMember s r) :
     r.serving = 0 := by
   have hz : ReadState s r = s := readState_late (ti := (reportMember s r).1) (m := (reportMember s r).2) rfl
-    (by simpa using hl.2) hr
+    (by simpa using hl.2)
   have hT : Taken s r := by have := h.1; rwa [hz] at this
-  exact (taken_late_read hT).mp hr
+  exact (taken_late_read hT).mp (h.2 hl)
 
 /-! ## The places an event enters a task at (`doc.go`, Rules of Step) -/
 
@@ -576,10 +562,5 @@ theorem report_branches (s : State) (t : Core.Time) (r : Report) :
   · cases hs : memberStanding (s.tasks.getD ti default) m
     · exact Or.inr (Or.inr ⟨ti, m, rfl, h0, hs, report_late hm h0 hs⟩)
     · exact Or.inr (Or.inl ⟨ti, m, rfl, h0, hs, report_member hm h0 hs⟩)
-
-/-- info: 'Workflow.C5Frames.readState_lateReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms readState_lateReview
-/-- info: 'Workflow.C5Frames.takenRead_of_lateReview' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms takenRead_of_lateReview
 
 end Workflow.C5Frames

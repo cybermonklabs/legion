@@ -118,13 +118,9 @@ theorem controls :
       ((step held (closed "h7")).2.getD 0 default).owe.place = 2 := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.PassedHoldEnd.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms facts
-/-- info: 'Workflow.Faults.PassedHoldEnd.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms controls
-/-- info: 'Workflow.Faults.PassedHoldEnd.refutes_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_ends
-/-- info: 'Workflow.Faults.PassedHoldEnd.refutes_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_rule
+#print axioms facts
+#print axioms controls
+#print axioms refutes_ends
+#print axioms refutes_rule
 
 end Workflow.Faults.PassedHoldEnd

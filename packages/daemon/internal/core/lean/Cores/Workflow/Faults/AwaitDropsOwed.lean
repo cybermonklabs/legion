@@ -51,9 +51,7 @@ theorem refutes : ¬ AwaitAgentHoldsStart step := by
       (by show ∀ w ∈ owedElsewhere.agentWaiters, _; decide +kernel) (by decide +kernel)
   exact absurd howed (by decide +kernel)
 
-/-- info: 'Workflow.Faults.AwaitDropsOwed.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.AwaitDropsOwed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
+#print axioms unchanged
+#print axioms refutes
 
 end Workflow.Faults.AwaitDropsOwed

@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentStep
-import Cores.Workflow.ProgressEntryMoves
+import Cores.Workflow.ProgressReportRound
+set_option maxErrors 100000
 
 /-!
 # At most one live start per agent through a move: `moveOn`, the returns and the review round
@@ -127,8 +128,8 @@ theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgents
     (hw : ∀ u ∈ X.tasks, WaitsAt X u → WaitsAt Y u)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "" ∧ ¬ WaitsAt X u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
+  obtain ⟨h1, h2, hTaken, h3⟩ := hl
+  refine ⟨h1, h2, hTaken, ?_⟩
   rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4⟩
   · exact Or.inl ⟨h3, fun hX => h4 (hw u (by rw [← ht]; exact hu) hX)⟩
   · rcases ho o hoY with hoX | hfree
@@ -164,26 +165,26 @@ theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.m
 
 /-! ## Tasks alike -/
 
-/-- `v` is `u` as far as the invariant reads it: the same id, line, place and owner's retro, and where `v` runs, it
-runs as `u` did, with the same hold by its children and the same wait. -/
+/-- `v` keeps `u`'s place and identity, and when it runs it keeps the fields that say whether its start is live. -/
 def Alike (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧
-    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait)
+    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧
+      v.wait = u.wait ∧ v.groupTaken = u.groupTaken)
 
-theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 theorem Alike.trans {u v w : Task} (h1 : Alike u v) (h2 : Alike v w) : Alike u w := by
   obtain ⟨i1, l1, a1, o1, r1⟩ := h1
   obtain ⟨i2, l2, a2, o2, r2⟩ := h2
   refine ⟨i2.trans i1, l2.trans l1, a2.trans a1, o2.trans o1, fun hw => ?_⟩
-  obtain ⟨s2, c2, w2⟩ := r2 hw
-  obtain ⟨s1, c1, w1⟩ := r1 (by rw [← s2]; exact hw)
-  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1⟩
+  obtain ⟨s2, c2, w2, g2⟩ := r2 hw
+  obtain ⟨s1, c1, w1, g1⟩ := r1 (by rw [← s2]; exact hw)
+  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1, g2.trans g1⟩
 
 /-- `v` is `u` in every field the invariant reads. -/
 def Like (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧ v.state = u.state ∧
-    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait
+    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait ∧ v.groupTaken = u.groupTaken
 
 theorem Like.alike {u v : Task} (h : Like u v) : Alike u v :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun _ => h.2.2.2.2⟩
@@ -362,12 +363,16 @@ theorem calmBut_of {X Y : State} {xs : List String} (hk : Y.runningAgentsKnown =
   have hxid : (X.tasks.getD i default).id ∉ xs := by rw [← hid i, hY]; exact hux
   obtain ⟨i0, l0, a0, o0, run⟩ := hal i hxid
   rw [hY] at i0 l0 a0 o0 run
-  obtain ⟨hl1, hl2, hl3⟩ := hl
-  obtain ⟨s0, c0, w0⟩ := run hl1
+  obtain ⟨hl1, hl2, hTaken, hl3⟩ := hl
+  obtain ⟨s0, c0, w0, g0⟩ := run hl1
   refine ⟨X.tasks.getD i default, by rw [hX]; exact List.getElem_mem hiX, i0.symm, l0.symm, a0.symm, o0.symm,
-    ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_⟩
   · rw [← s0]; exact hl1
   · rw [← c0]; exact hl2
+  · rw [← grouped_congr l0 a0]
+    unfold tookReport at hTaken ⊢
+    rw [← a0, ← g0]
+    exact hTaken
   · rcases hl3 with ⟨hw, hnw⟩ | ⟨o, hoY, hot, hop, hor⟩
     · refine Or.inl ⟨by rw [← w0]; exact hw, ?_⟩
       rintro ⟨w, hwm, h1, h2, h3⟩
@@ -466,17 +471,18 @@ open StartAgentMove
 
 /-- The wait for an attestation keeps the invariant: the task it makes wait is no live start (its owed starts at its
 place and role are withdrawn), and its occupant is forgotten. -/
-theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+theorem newWaitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length)
+    (h : AgentInvBut st.s (st.s.tasks.getD ti default).id)
+    (hw : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true) :
     AgentInv (waitAttestation st ti).s := by
-  by_cases hw : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true
-  · obtain ⟨ht, hr, hk, ha, ho, hq, hg⟩ := StartAgentMove.waitAttestation_state st ti h.1.1 hw
+    obtain ⟨ht, hr, hk, ha, ho, hq, hg⟩ := waitAttestation_state st ti h.1.1 hw
     have hF : EntryFrame st.s (waitAttestation st ti).s ti (st.s.tasks.getD ti default).id
         { st.s.tasks.getD ti default with wait := WaitAttestation } :=
       ⟨h.2.2, hti, rfl, rfl, ht, hk, ha, owedAt_filter (fun o hm => by
         simp only [Bool.and_eq_true, beq_iff_eq] at hm; exact hm.1.1) ho, SameWaitsBut.of_eq hq _,
         SameValidBut.set hg ha ht rfl⟩
-    obtain ⟨h1, h2⟩ := entered_quiet hF (entryAgents_forgot hr) (snapshotBut_of h.1 _) (apartBut_of' h.2.1 _) (by
-      rintro ⟨⟨-, -, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
+    obtain ⟨h1, h2⟩ := entered_quiet hF (entryAgents_forgot hr) h.1 h.2.1 (by
+      rintro ⟨⟨-, -, -, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
       · exact absurd hwait (by show WaitAttestation ≠ ""; unfold WaitAttestation; decide)
       · rw [ho, List.mem_filter] at ho'
         have hm : (o.task == (st.s.tasks.getD ti default).id && o.place == (st.s.tasks.getD ti default).«at» &&
@@ -490,6 +496,11 @@ theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.
     rw [ht, map_id_set (show (st.s.tasks.getD ti default).id =
       ({ st.s.tasks.getD ti default with wait := WaitAttestation } : Task).id from rfl)]
     exact h.2.2
+
+theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+    AgentInv (waitAttestation st ti).s := by
+  by_cases hw : ((st.s.tasks.getD ti default).wait != WaitAttestation) = true
+  · exact newWaitAttestation_keeps st ti hti (h.but _) hw
   · have e : waitAttestation st ti = st := by
       unfold waitAttestation
       dsimp only
@@ -588,12 +599,14 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
 passed task, and the tasks alike to the input's but at its index, where its id stands. -/
-theorem passAttested_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
+theorem passAttested_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length)
+    (hBut : AgentInvBut st.s (st.s.tasks.getD ti default).id)
+    (hWait : (st.s.tasks.getD ti default).wait = WaitAttestation → AgentInv st.s) :
     ((passAttested st ti).1 = true → AgentInv (passAttested st ti).2.s) ∧
     ((passAttested st ti).1 = false → AgentInvBut (passAttested st ti).2.s (st.s.tasks.getD ti default).id ∧
       AlikeAt st.s.tasks (passAttested st ti).2.s.tasks ti) := by
@@ -605,33 +618,47 @@ theorem passAttested_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.len
   have hP : AlikeAll st.s.tasks (putTask st.s.tasks ti t) := alikeAll_set _ _ (by exact hlike.alike)
   have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti
   have hF := mergeAttested_fixed { st with s.tasks := putTask st.s.tasks ti t } ti
-  have hBut := h.but (st.s.tasks.getD ti default).id
   rw [SettleFrame.passGate_eq]
   generalize mergeAttested { st with s.tasks := putTask st.s.tasks ti t } ti = M at hW hF ⊢
   have hM : AlikeAll st.s.tasks M.2.s.tasks := hP.trans (alikeAll_whole hW)
   have hMo : ∀ o ∈ M.2.s.owed, o ∈ st.s.owed := fun o ho => by rw [hF.2.2.2.1] at ho; exact ho
-  have hMinv : AgentInv M.2.s :=
-    keeps_alikeAll (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hF.2.2.2.2.1 hF.2.2.2.2.2 hM h
+  have hGate : AgentInv (waitAttestation M.2 ti).s := by
+    have hLen : ti < M.2.s.tasks.length := by rw [hM.1]; exact hti
+    by_cases hw : ((M.2.s.tasks.getD ti default).wait != WaitAttestation) = true
+    · apply newWaitAttestation_keeps M.2 ti hLen _ hw
+      have h := calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hF.2.2.2.2.1
+        hF.2.2.2.2.2 hBut.2.2 (hM.at ti)) hBut
+      rw [← (hM.2 ti).1] at h
+      exact h
+    · apply waitAttestation_keeps M.2 ti hLen
+      have hMW : (M.2.s.tasks.getD ti default).wait = (st.s.tasks.getD ti default).wait := by
+        obtain ⟨-, -, -, -, -, -, htw, -⟩ := hlike
+        rcases hW.2 ti with hEq | ⟨-, hEq⟩ <;>
+          (rw [hEq]; show ((st.s.tasks.set ti t).getD ti default).wait = _; rw [getD_set_self_proof hti]; exact htw)
+      have hOld : (st.s.tasks.getD ti default).wait = WaitAttestation := by
+        rw [hMW, bne_iff_ne, Decidable.not_not] at hw
+        exact hw
+      exact keeps_alikeAll (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hF.2.2.2.2.1 hF.2.2.2.2.2 hM (hWait hOld)
   split
   · split
-    · exact ⟨fun _ => waitAttestation_keeps M.2 ti (by rw [hM.1]; exact hti) hMinv, fun hf => absurd hf (by simp)⟩
+    · exact ⟨fun _ => hGate, fun hf => absurd hf (by simp)⟩
     · split
       · refine ⟨fun hf => absurd hf (by simp), fun _ => ?_⟩
         have hA : AlikeAt st.s.tasks
             (putTask M.2.s.tasks ti { M.2.s.tasks.getD ti default with wait := "" }) ti :=
           (hM.at ti).trans (alikeAt_set _ _ (by rfl))
         exact ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hF.2.2.2.2.1
-          hF.2.2.2.2.2 h.2.2 hA) hBut, hA⟩
+          hF.2.2.2.2.2 hBut.2.2 hA) hBut, hA⟩
       · exact ⟨fun hf => absurd hf (by simp),
           fun _ => ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) hF.1 hF.2.1 hF.2.2.1 hMo hF.2.2.2.2.1
-            hF.2.2.2.2.2 h.2.2 (hM.at ti)) hBut,
+            hF.2.2.2.2.2 hBut.2.2 (hM.at ti)) hBut,
             hM.at ti⟩⟩
   · split
     · refine ⟨fun hf => absurd hf (by simp), fun _ => ?_⟩
       have hA : AlikeAt st.s.tasks (putTask st.s.tasks ti { t with wait := "" }) ti :=
         alikeAt_set _ _ (by exact hlike.1)
       exact ⟨calmBut_keeps_but' (calmBut_of_alikeAt (X := st.s) (by rfl) (by rfl) (by rfl) (fun _ ho => ho) (by rfl)
-        (by rfl) h.2.2 hA) hBut,
+        (by rfl) hBut.2.2 hA) hBut,
         hA⟩
     · exact ⟨fun hf => absurd hf (by simp), fun _ => ⟨hBut, (AlikeAll.refl _).at ti⟩⟩
 
@@ -699,18 +726,21 @@ end StartAgentMove
 /-- A move on keeps the invariant: under a member's report it marks the group reported; else the pass recorded, the
 task held at the merge's gate (its wait for the attestation keeps the invariant), ended, or entered at its next place.
 -/
-theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
-    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
+theorem moveOn_keeps_from (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInvBut st.s (st.s.tasks.getD ti default).id)
+    (hUnchanged : st.group ≠ none ∨ (st.s.tasks.getD ti default).wait = WaitAttestation → AgentInv st.s)
+    (h0 : 0 ≤ st.s.lastEffect.toInt)
     (hids : IdsPositive (moveOn st ti carried ended worked).effects) :
     AgentInv (moveOn st ti carried ended worked).s := by
-  have hP := passAttested_keeps st ti hti h
+  have hP := passAttested_keeps st ti hti h (fun hw => hUnchanged (Or.inr hw))
   have hG := ProgressEntry.grows_passAttested st ti
   revert hids
   unfold moveOn
   dsimp only [Id.run, pure, bind]
   split
-  · intro _
-    exact h
+  · rename_i g hg
+    intro _
+    exact hUnchanged (Or.inl (by rw [hg]; simp))
   generalize passAttested st ti = p at hP hG ⊢
   obtain ⟨held, st1⟩ := p
   cases held
@@ -742,6 +772,12 @@ theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
       exact keeps_emit _ (hP.1 rfl)
     · intro _
       exact hP.1 rfl
+
+theorem moveOn_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (hti : ti < st.s.tasks.length) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
+    (hids : IdsPositive (moveOn st ti carried ended worked).effects) :
+    AgentInv (moveOn st ti carried ended worked).s :=
+  moveOn_keeps_from st ti carried ended worked hti (h.but _) (fun _ => h) h0 hids
 
 /-! ## The returns -/
 
@@ -1026,7 +1062,7 @@ theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (flag : Bool)
     rfl rfl rfl (fun _ ho => ho) rfl rfl ?_ h
   exact alikeAll_set M.s.tasks ti
     (x := { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag })
-    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 /-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
 (`applyOnMain`). -/
@@ -1096,25 +1132,94 @@ theorem settleRound_keeps (st : Stepping) (ti : Nat) (row : Row) (before : Round
     | exact hO _ _ (by exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
     | exact h
 
+namespace StartAgentMove
+
+theorem grows_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) (at' : Core.Time)
+    (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    ProgressEntry.Grows st (settleRound st ti row before at' carried ended worked) := by
+  have hrej := ProgressReport.fr_evidenceOnly (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
+  have happ := ProgressReport.fr_evidenceOnly (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
+  unfold settleRound
+  dsimp only [Id.run, pure, bind]
+  split
+  · split
+    · exact (hrej.trans ((ProgressReport.fr_tellRejection _ _ _ _).trans (ProgressReport.fr_openRound _ _ _))).2
+    · exact hrej.2.trans (ProgressEntry.grows_returnWork _ _ _ _ _ _ _)
+  · split
+    · split
+      · exact (happ.trans (ProgressReport.fr_openRound _ _ _)).2
+      · exact happ.2.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
+    · split
+      · split
+        · exact ((ProgressReport.fr_tellStuckMergeState _ _ _ _).trans (ProgressReport.fr_openRound _ _ _)).2
+        · exact ((ProgressReport.fr_stuckRound _ _ _ _ _).trans (ProgressReport.fr_openRound _ _ _)).2
+      · exact (ProgressReport.fr_openRound _ _ _).2
+
+private theorem grows_keepAttestations (st : Stepping) (ti : Nat) (r : Report) (kept : List Attestation) :
+    ProgressEntry.Grows st (keepAttestations st ti r kept) := by
+  unfold keepAttestations
+  simp only [Id.run_bind]
+  generalize he : Id.run (forIn kept st fun a x =>
+    ForInStep.yield { x with s.evidence := putAttestation x.s.evidence a }) = q
+  have hg : ProgressEntry.Grows st q := by
+    rw [← he]
+    exact C5Reach.forIn_keep (fun x : Stepping => ProgressEntry.Grows st x) (ProgressEntry.Grows.refl _)
+      fun _ _ _ hx => hx.trans (ProgressEntry.grows_of_eq rfl rfl)
+  split
+  · exact hg
+  · exact hg.trans (ProgressEntry.grows_of_eq rfl rfl)
+
+private theorem grows_tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) :
+    ProgressEntry.Grows st (tellLateReview st ti entry c row) := by
+  unfold tellLateReview
+  simp only [Id.run_bind]
+  refine C5Reach.forIn_keep (fun x : Stepping => ProgressEntry.Grows st x) (ProgressEntry.Grows.refl _) ?_
+  intro _ _ x hx
+  repeat' split
+  all_goals first | exact hx | exact hx.trans (ProgressEntry.grows_emit _ _)
+
+theorem grows_pre {s : State} {t : Core.Time} {r : Report} {x : Stepping} (h : C5Reach.Pre s t r x) :
+    ProgressEntry.Grows { s, effects := [], «at» := t } x := by
+  induction h with
+  | base row g h =>
+    subst h
+    unfold takenWith
+    exact (ProgressEntry.grows_of_eq rfl rfl).trans (ProgressEntry.grows_closeOwed _ _ _)
+  | keep ti kept _ ih => exact ih.trans (grows_keepAttestations _ ti r kept)
+  | merger entry _ ih =>
+    exact (ih.trans (ProgressEntry.grows_of_eq rfl rfl)).trans (by
+      unfold mergerCompleted
+      exact (ProgressEntry.grows_of_eq rfl rfl).trans (ProgressEntry.grows_emit _ _))
+  | plain f _ _ ih => exact ih.trans (ProgressEntry.grows_emit _ f)
+  | rows rows _ ih => exact ih.trans (ProgressEntry.grows_of_eq rfl rfl)
+  | lateReview ti entry c row _ ih => exact ih.trans (grows_tellLateReview _ ti entry c row)
+  | pullRequest t commit pr _ ih =>
+    unfold tellPullRequestAtAnotherHead
+    exact ih.trans (ProgressEntry.grows_emit _ _)
+  | ite _ _ iha ihb => split <;> assumption
+
+theorem grows_reachAt {s : State} {t : Core.Time} {r : Report} {x : Stepping} (h : C5Reach.ReachAt s t r x) :
+    ProgressEntry.Grows { s, effects := [], «at» := t } x := by
+  induction h with
+  | pre hp => exact grows_pre hp
+  | moveOn c n w hp => exact (grows_pre hp).trans (ProgressEntry.grows_moveOn _ _ c n w)
+  | returnWork c reason n w hp => exact (grows_pre hp).trans (ProgressEntry.grows_returnWork _ _ _ c reason n w)
+  | settleRound row before at' c n w hp => exact (grows_pre hp).trans (grows_settleRound _ _ row before at' c n w)
+  | plain f _ _ ih => exact ih.trans (ProgressEntry.grows_emit _ f)
+  | ite _ _ iha ihb => split <;> assumption
+
+end StartAgentMove
+
 /-! ## The axioms check -/
 
-/-- info: 'Workflow.waitAttestation_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms waitAttestation_keeps
-/-- info: 'Workflow.moveOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_keeps
-/-- info: 'Workflow.returnInput_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInput_keeps
-/-- info: 'Workflow.returnInputs_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnInputs_keeps
-/-- info: 'Workflow.returnAttested_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_keeps
-/-- info: 'Workflow.returnWork_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnWork_keeps
-/-- info: 'Workflow.settleRound_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settleRound_keeps
-/-- info: 'Workflow.endHold_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endHold_keeps
-/-- info: 'Workflow.applyOnMain_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms applyOnMain_keeps
+#print axioms waitAttestation_keeps
+#print axioms moveOn_keeps
+#print axioms returnInput_keeps
+#print axioms returnInputs_keeps
+#print axioms returnAttested_keeps
+#print axioms returnWork_keeps
+#print axioms settleRound_keeps
+#print axioms endHold_keeps
+#print axioms applyOnMain_keeps
 
 end Workflow

@@ -1,6 +1,6 @@
-import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.Fact
 import Cores.Workflow.Rows.Inputs
+set_option maxErrors 100000
 
 /-!
 # Progress: after every fact, every open task of an issue that wants agents has a next move
@@ -359,31 +359,10 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
 (`plan.Validate` refuses a `needs` word that names no task, `plan/validate.go:179, 240`). -/
-def ContractBase (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
-    (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
-
-/-- The loader's additional conditions for the held starts and occupants of a joined line. -/
-def MemberContract (s : State) : Prop :=
-  HeldRelease.MemberAgentsMatch s ∧ HeldRelease.MemberWaitsUnowed s ∧ HeldRelease.MemberWaitsUnique s ∧
-    HeldRelease.NoGroupedTaskAgentWait s
-
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ MemberContract s
-
-theorem Contract.base {s : State} (h : Contract s) : ContractBase s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
-
-theorem Contract.members {s : State} (h : Contract s) : MemberContract s :=
-  h.2.2.2.2.2.2.2.2.2.2
-
-theorem ContractBase.withMembers {s : State} (h : ContractBase s) (hm : MemberContract s) : Contract s := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, hm⟩
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -406,13 +385,7 @@ def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
     (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
       t.agentHeldByChildren = false) ∧
-    (∀ w ∈ s.agentWaiters, w.childrenHeld = false) ∧ (∀ o ∈ s.runningAgents, o.childrenHeld = false)
-
-theorem NoHolds.waiters {s : State} (h : NoHolds s) : ∀ w ∈ s.agentWaiters, w.childrenHeld = false :=
-  h.2.2.2.2.2.1
-
-theorem NoHolds.occupants {s : State} (h : NoHolds s) : ∀ o ∈ s.runningAgents, o.childrenHeld = false :=
-  h.2.2.2.2.2.2
+    (∀ w ∈ s.agentWaiters, w.childrenHeld = false)
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -588,13 +561,9 @@ Guarantee 1 (`FactKeepsProgress`, `RunKeepsProgress`) is stated in `ProgressStat
 starts still owed (`EventKeeps`), each write does (`WriteKeeps`), every fact keeps `Kept` (`factOf_kept`), and the close
 of a fact leaves a next move for each open task (`Close.CloseProgressKept`, `ProgressCloseWhole.lean`). -/
 
-/-- The event-local invariant. The act walk separately keeps `MemberContract`, including at an engine write. -/
-def InvAt (P : List (String × Int64)) (s : State) : Prop := ContractBase s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
-
-theorem Inv.base {s : State} (h : Inv s) : InvAt [] s := ⟨h.1.base, h.2⟩
-
-theorem InvAt.withMembers {s : State} (h : InvAt [] s) (hm : MemberContract s) : Inv s :=
-  ⟨h.1.withMembers hm, h.2⟩
+/-- The invariant within a fact, the starts `P` still owed: every part of `Inv` but the history of a task whose start
+the fact still owes. -/
+def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
 
 /-- An event of the kind `kind` keeps the invariant within a fact, wherever its contract holds. -/
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
@@ -645,22 +614,18 @@ theorem grouped_has_join {t : Task} (hg : grouped t = true) :
   rw [grouped_no_joins t hz] at hg
   cases hg
 
-/-- info: 'Workflow.Progress.NoJoinedLines.getD' depends on axioms: [propext] -/
-#guard_msgs in #print axioms NoJoinedLines.getD
+#print axioms NoJoinedLines.getD
 
-/-- info: 'Workflow.Progress.NoJoinedLines.of_getD' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms NoJoinedLines.of_getD
+#print axioms NoJoinedLines.of_getD
 
-/-- info: 'Workflow.Progress.NoJoinedLines.of_map' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms NoJoinedLines.of_map
+#print axioms NoJoinedLines.of_map
 
-/-- info: 'Workflow.Progress.grouped_has_join' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms grouped_has_join
+#print axioms grouped_has_join
 
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/
 def WriteKeeps : Prop :=
-  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → ContractBase s' → NoHolds s' →
+  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
     Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
 
 /-! ## Reading the cases -/

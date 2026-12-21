@@ -673,7 +673,10 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				}
 
 				r.inTx(func(tx pgx.Tx) error {
-					return r.records.SetJoinReports(r.ctx, tx, reconcileRoot, 1, "a", []int{4}, 0)
+					if err := r.records.RetractJoinedReport(r.ctx, tx, reconcileRoot, 1, "a", 3, 0); err != nil {
+						return err
+					}
+					return r.records.ReportJoinedStep(r.ctx, tx, reconcileRoot, 1, "a", 4, 0)
 				})
 				holders = r.owedHoldersOf(root, leadAgent, laterAgent)
 				if holder, held := holders[laterAgent]; held {

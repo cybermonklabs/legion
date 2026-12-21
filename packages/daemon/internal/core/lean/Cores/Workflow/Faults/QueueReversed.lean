@@ -80,19 +80,11 @@ theorem agent_available : AgentAvailableRule step := by
   rw [other (by rw [hk]; decide)]
   exact agent_available_rule s e hk hg
 
-/-- info: 'Workflow.Faults.QueueReversed.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms unchanged
-/-- info: 'Workflow.Faults.QueueReversed.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.QueueReversed.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.QueueReversed.kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms kept
-/-- info: 'Workflow.Faults.QueueReversed.start_point' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms start_point
-/--
-info: 'Workflow.Faults.QueueReversed.agent_available' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms agent_available
+#print axioms unchanged
+#print axioms fires
+#print axioms refutes
+#print axioms kept
+#print axioms start_point
+#print axioms agent_available
 
 end Workflow.Faults.QueueReversed

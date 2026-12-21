@@ -159,3 +159,20 @@ func TestLean_C5Frames_linked_forIn(t *testing.T) {
 func TestLean_OpenOnResend_refutes_open_once(t *testing.T) {
 	c5ResendFault.Check(t, "Workflow.Faults.OpenOnResend.refutes_open_once")
 }
+
+var groupAnswers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
+	"Workflow.await_agent_opens_at_group_members")
+
+func TestLean_await_agent_opens_at_group_members(t *testing.T) {
+	groupAnswers.Check(t, "Workflow.await_agent_opens_at_group_members")
+}
+
+var startFrames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Starts",
+	"Workflow.step_keeps_runs_ordered", "Workflow.step_keeps_idsBelow")
+
+func TestLean_step_keeps_runs_ordered(t *testing.T) {
+	startFrames.Check(t, "Workflow.step_keeps_runs_ordered")
+}
+func TestLean_step_keeps_idsBelow(t *testing.T) {
+	startFrames.Check(t, "Workflow.step_keeps_idsBelow")
+}

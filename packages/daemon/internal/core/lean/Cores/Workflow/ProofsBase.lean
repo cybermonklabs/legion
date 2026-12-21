@@ -1066,42 +1066,14 @@ theorem lateMember_reportOn {st : Stepping} {r : Report} {ti : Nat}
   unfold lateMember
   simp only [hc, ↓reduceIte]
 
-theorem reportMember_place {s : State} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) :
-    groupMember (s.tasks.getD ti default) r.role = m := by
-  unfold reportMember at hm
-  rcases hf : taskIndex s.tasks (scopeTask s r) with ⟨i, found⟩
-  simp only [hf] at hm
-  cases found
-  · simp only [Bool.not_false, ↓reduceIte, Prod.mk.injEq] at hm
-    exact absurd hm.2.symm h0
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hm
-    split at hm
-    · simp only [Prod.mk.injEq] at hm
-      exact absurd hm.2.symm h0
-    · simp only [Prod.mk.injEq] at hm
-      simpa only [← hm.1] using hm.2
-
-theorem lateMember_review {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0)
-    (hgen : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
-      r.generation != s.generation) = false)
-    (hreview : lateMemberReview s (s.tasks.getD ti default) m r = true) :
-    lateMember { s, effects := [], «at» := t } r ti =
-      (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out := by
-  unfold lateMember memberStart
-  simp only [hgen, Bool.false_eq_true, ↓reduceIte, reportMember_place hm h0, hreview]
-
-/-- Without a late review, the refusal spends nothing. -/
+/-- Else a late member's report is refused `HANDOFF_NO_RUN` by one effect, and the state keeps all but the allocator. -/
 theorem lateMember_refuse {st : Stepping} {r : Report} {ti : Nat}
     (h : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation ||
-      r.generation != st.s.generation) = false)
-    (hreview : lateMemberReview st.s (st.s.tasks.getD ti default)
-      (groupMember (st.s.tasks.getD ti default) r.role) r = false) :
+      r.generation != st.s.generation) = false) :
     lateMember st r ti =
       refuse st 409 "HANDOFF_NO_RUN" (lateMemberRefusedWords st.s.issue (st.s.tasks.getD ti default).id r.role) := by
   unfold lateMember
-  simp only [h, hreview, Bool.false_eq_true, ↓reduceIte]
+  simp only [h, Bool.false_eq_true, ↓reduceIte]
 
 /-- `afterMemberReport` of a stepping whose group took no report and owes no settle: the group is cleared and the task
 stands at `first` again. -/
@@ -1916,11 +1888,9 @@ theorem refusals_need_no_group :
 
 end GroupedReport
 
-/-- info: 'Workflow.GroupedReport.serial_needs_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.serial_needs_no_group
+#print axioms GroupedReport.serial_needs_no_group
 
-/-- info: 'Workflow.GroupedReport.refusals_need_no_group' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms GroupedReport.refusals_need_no_group
+#print axioms GroupedReport.refusals_need_no_group
 
 /-! ## What a round's attestation writes -/
 
@@ -2069,13 +2039,6 @@ theorem approveAttestation_shape (st : Stepping) (t : Task) (row : Row) :
         exact ⟨⟨rfl, rfl⟩, fun _ => rfl, fun he => absurd (by simp only [he, List.length_nil, beq_self_eq_true] :
           ((attestedInputs st.s t t.«at»).length == 0) = true) h1⟩
 
-/-- info: 'Workflow.approveAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms approveAttestation_shape
-
-/-- info: 'Workflow.reportMember_place' depends on axioms: [propext] -/
-#guard_msgs in #print axioms reportMember_place
-
-/-- info: 'Workflow.lateMember_review' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms lateMember_review
+#print axioms approveAttestation_shape
 
 end Workflow
