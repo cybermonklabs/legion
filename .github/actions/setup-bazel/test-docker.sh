@@ -100,7 +100,11 @@ containers_dir=/sys/fs/cgroup$containers_cgroup
 # The absolute path of this job's cgroup, and the paths of this script's two children of it: the
 # one a test joins and the one the daemon runs in. iptables takes the path from the cgroup root.
 job_cgroup() { awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup; }
-cgroup_path() { printf '%s/%s' "$(job_cgroup)" "$cgroup_name"; }
+cgroup_path() {
+  local parent
+  parent=$(job_cgroup)
+  printf '%s/%s' "${parent%/}" "$cgroup_name"
+}
 cgroup_dir() { printf '/sys/fs/cgroup%s' "$(cgroup_path)"; }
 
 # rules: each rule start inserts and stop deletes, one a line: the command, the chain, the match.
