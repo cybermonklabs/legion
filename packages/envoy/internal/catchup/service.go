@@ -25,13 +25,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -488,13 +485,11 @@ func retirementsDurable(ctx context.Context, store *bus.Client) error {
 	if err != nil {
 		return err
 	}
-	want := topology.CatchupRetirementsFixedSettings().Config
-	pull, explicit, all := want.DeliverSubject == "", want.AckPolicy == nats.AckExplicitPolicy, want.DeliverPolicy == nats.DeliverAllPolicy
-	if durable.Pull != pull || durable.AckExplicit != explicit || durable.DeliverAll != all || !slices.Equal(durable.FilterSubjects, []string{want.FilterSubject}) ||
-		durable.MaxAckPending != want.MaxAckPending || durable.AckWait != want.AckWait || durable.MaxDeliver != want.MaxDeliver {
-		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, delivers from the first request %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires the durable storage provisions, pulled %t, taking an explicit acknowledgement %t, delivering from the first request %t, filtering on %s alone, with MaxAckPending %d, AckWait %s and MaxDeliver %d, and never creates or changes it",
+	want := bus.ConsumerSettingsOf(topology.CatchupRetirementsFixedSettings().Config)
+	if !durable.ConsumerSettings.Equal(want) {
+		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t, delivers from the first request %t, filters on %q and has MaxAckPending %d, AckWait %s and MaxDeliver %d: the service requires the durable storage provisions, pulled %t, taking an explicit acknowledgement %t, delivering from the first request %t, filtering on %q, with MaxAckPending %d, AckWait %s and MaxDeliver %d, and never creates or changes it",
 			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.DeliverAll, durable.FilterSubjects, durable.MaxAckPending, durable.AckWait, durable.MaxDeliver,
-			pull, explicit, all, want.FilterSubject, want.MaxAckPending, want.AckWait, want.MaxDeliver)}
+			want.Pull, want.AckExplicit, want.DeliverAll, want.FilterSubjects, want.MaxAckPending, want.AckWait, want.MaxDeliver)}
 	}
 	return nil
 }
@@ -628,12 +623,13 @@ func (s *Service) report(status, why string) {
 }
 
 // Health is the service's health now: starting until Start serves the endpoints and consumes the
-// queue, naming what it waits for; healthy while it serves them with all three connections connected,
-// and degraded while one is not; unhealthy after Start refused to start; and degraded once Stop
-// begins.
+// queue, naming what it waits for; healthy while it serves them with all three connections connected
+// and its endpoints on the answering one, and degraded while one is not or the endpoints are on a
+// connection the answering client no longer serves on; unhealthy after Start refused to start; and
+// degraded once Stop begins.
 func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
-	health, answer, store, pinned := s.health, s.answer, s.store, s.pinnedClient
+	health, answer, store, pinned, service := s.health, s.answer, s.store, s.pinnedClient, s.service
 	s.mu.Unlock()
 	if health.Status != listenerwire.HealthHealthy {
 		return health
@@ -645,6 +641,11 @@ func (s *Service) Health() listenerwire.Health {
 		if client.client == nil || !client.client.Connected() {
 			return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: client.what + " to NATS is not connected"}
 		}
+	}
+	// The endpoints stay on the connection they were added on, which the answering client replaces
+	// once it has closed.
+	if !service.Connected() {
+		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "the endpoints' connection to NATS is not the answering connection"}
 	}
 	return health
 }

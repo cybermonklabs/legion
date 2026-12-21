@@ -339,11 +339,18 @@ func (v Values) check() error {
 		return fmt.Errorf("%s (%s) + 2 × %s (%s) + %s (%s) + %s is %s, which is not below %s (%s): an answer within those bounds could come after the session export's response threshold",
 			MaxQueueAgeSetting, v.MaxQueueAge, ClockSkewSetting, v.ClockSkew, ReadBoundSetting, v.ReadBound, answerMinute, age, ResponseThresholdSetting, v.ResponseThreshold)
 	}
-	if _, ok := sumDurations(contextOperationWait, v.LandingWait, v.LandingWait); !ok {
+	if _, ok := operationBound(v.LandingWait); !ok {
 		return fmt.Errorf("invalid %s %s: a context operation's wait, %s beside two landing waits, passes the longest Go duration, %s",
 			LandingWaitSetting, v.LandingWait, contextOperationWait, time.Duration(math.MaxInt64))
 	}
 	return nil
+}
+
+// operationBound is the bound of one context operation (operationWait) under landingWait:
+// contextOperationWait beside the two landing waits a change can make, of the head it read and of
+// its own commit, and false where that sum passes time.Duration's range (sumDurations).
+func operationBound(landingWait time.Duration) (time.Duration, bool) {
+	return sumDurations(contextOperationWait, landingWait, landingWait)
 }
 
 // sumDurations is the sum of terms, and false where a term is negative or the sum passes

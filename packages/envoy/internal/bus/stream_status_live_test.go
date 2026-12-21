@@ -127,7 +127,12 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 
 	// The server counts a stored message as pending once its signal reaches the durable, which can
 	// come after the publish's acknowledgement, so the read is asked until it counts the third.
-	want := ConsumerState{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true, DeliverAll: true}
+	want := ConsumerState{
+		ConsumerSettings: ConsumerSettings{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pull: true, AckExplicit: true, DeliverAll: true},
+		Pending:          1,
+		Delivered:        second,
+		AckFloor:         first,
+	}
 	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
 		state, err := client.ConsumerState(ctx, stream, "worker")
 		if err != nil {

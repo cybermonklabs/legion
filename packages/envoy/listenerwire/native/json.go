@@ -83,6 +83,24 @@ func WholeNumber(raw json.RawMessage, max uint64) (uint64, bool) {
 	return number, true
 }
 
+// jsonObject is raw as one JSON object's members, and false for any other JSON value.
+func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, false
+	}
+	return fields, true
+}
+
+// jsonString is raw as a JSON string's text, and false for any other JSON value.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var text string
+	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
+		return "", false
+	}
+	return text, true
+}
+
 // AppendJSONString appends s, which is UTF-8, as ECMAScript's JSON.stringify writes a string: a
 // quote and a backslash escaped by a backslash, the five control characters with a short escape
 // by it, every other byte below 0x20 as \u00xx in lowercase hexadecimal, and nothing else escaped,

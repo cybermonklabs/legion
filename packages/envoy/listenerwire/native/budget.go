@@ -256,24 +256,6 @@ func decodeStoredReadItem(raw json.RawMessage) (StoredReadItem, error) {
 	return item, nil
 }
 
-// jsonObject is raw as one JSON object's members, and false for any other JSON value.
-func jsonObject(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil || fields == nil {
-		return nil, false
-	}
-	return fields, true
-}
-
-// jsonString is raw as a JSON string's text, and false for any other JSON value.
-func jsonString(raw json.RawMessage) (string, bool) {
-	var text string
-	if IsJSONNull(raw) || json.Unmarshal(raw, &text) != nil {
-		return "", false
-	}
-	return text, true
-}
-
 // StoredReadItemBytes is the encoded bytes item takes in a page, before the comma between it and
 // the next: the item with no envelope, and the envelope's padded base64, so the envelope is never
 // encoded to be measured.

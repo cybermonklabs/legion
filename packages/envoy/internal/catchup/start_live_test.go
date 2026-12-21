@@ -81,6 +81,35 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusOK)
 }
 
+// The endpoints live on the answering connection Start added them on. Once that connection closes
+// and the answering client connects a replacement, all three clients read connected while no
+// endpoint takes a request, so the service is degraded, naming the endpoints' connection: /healthz
+// answers 200 and /readyz 503.
+func TestTheServiceIsDegradedOnceItsEndpointsConnectionCloses(t *testing.T) {
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	catchuptest.CreateStores(t, cluster)
+	service := catchuptest.New(t, cluster)
+	if err := service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the service: %v", err)
+	}
+	if health := service.Health(); health.Status != listenerwire.HealthHealthy {
+		t.Fatalf("the started service reports %+v, want healthy", health)
+	}
+	answer := catchup.AnswerClientForTest(service)
+	endpoints := answer.Connection()
+	endpoints.Close()
+	testwait.Until(t, "the answering client to connect a replacement for the endpoints' closed connection", func() (bool, bool) {
+		replacement := answer.ConnectedConn()
+		replaced := replacement != nil && replacement != endpoints
+		return replaced, replaced
+	})
+	health := service.Health()
+	if want := "the endpoints' connection to NATS is not the answering connection"; health.Status != listenerwire.HealthDegraded || health.Error != want {
+		t.Fatalf("with its endpoints on the closed connection and the answering client on its replacement, the service reports %+v, want degraded naming %q", health, want)
+	}
+	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusServiceUnavailable)
+}
+
 // The rig's stream of envoy_context_records carries a stream identity in its metadata, as its
 // ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS carry theirs.
 func TestTheRigsContextRecordsStreamCarriesAStreamIdentity(t *testing.T) {
