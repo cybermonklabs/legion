@@ -364,21 +364,37 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	}
 }
 
-// The loader's contract of the core's readStands (main's merged #9982 row 2, record/attestations.go:152-188
-// at 22fa0ba1): where the task's read:<task> is the digest of the inputs an ancestry read of its head
-// compares now (record.ReadInputs, none for the default task, which needs nothing), the task loads with
-// ReadCompared those inputs and ReadComparedKnown; a digest of other inputs, or none, loads neither.
-func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
+// The loader's contract of the core's readStands: where the task's joined inputs name, beside its
+// read's digest (read:<task>), the inputs that read compared with that digest
+// (read:<task>.compared), the task loads with ReadCompared those inputs and ReadComparedKnown,
+// whatever the inputs it needs now; inputs beside another read's digest name none. A digest-only read
+// names the inputs its answer found where their digest is the read's, whatever the inputs at load;
+// else it is known where it is the digest of the inputs an ancestry read of the head compares now
+// (record.ReadInputs, none for the default task, which needs nothing); a digest of other inputs, or
+// none, loads neither.
+func TestTheLoaderReadsTheInputsAReadCompared(t *testing.T) {
 	t.Parallel()
+	other := map[string]string{"b": "h0"}
 	for _, tc := range []struct {
 		name  string
 		read  []workflow.Input
+		want  []workflow.Input
 		known bool
 	}{
-		{name: "the digest of the inputs the task needs now",
+		{name: "the inputs of another join beside their digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "inputs beside another read's digest",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h1"})},
+				{Key: "read:default.compared", Head: record.ReadComparedValue(other)}}},
+		{name: "the digest alone of the inputs the task needs now",
 			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{})}}, known: true},
-		{name: "the digest of other inputs",
-			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(map[string]string{"b": "h0"})}}},
+		{name: "the digest alone of the inputs its answer found",
+			read: []workflow.Input{{Key: "b", Head: "h0"}, {Key: "read:default", Head: record.ReadInputsDigest(other)}},
+			want: []workflow.Input{{Key: "b", Head: "h0"}}, known: true},
+		{name: "the digest alone of other inputs",
+			read: []workflow.Input{{Key: "read:default", Head: record.ReadInputsDigest(other)}}},
 		{name: "no digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -389,8 +405,8 @@ func TestTheLoaderReadsTheInputsAReadComparedFromItsDigest(t *testing.T) {
 				s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead, s.Tasks[0].JoinedInputs = "h1", "h1", joined
 			})
 			task := r.load(workflow.Event{}).Tasks[0]
-			if task.ReadComparedKnown != tc.known || len(task.ReadCompared) != 0 {
-				t.Errorf("the task loads ReadCompared %v, known %t; want none, known %t", task.ReadCompared, task.ReadComparedKnown, tc.known)
+			if task.ReadComparedKnown != tc.known || !reflect.DeepEqual(task.ReadCompared, tc.want) {
+				t.Errorf("the task loads ReadCompared %v, known %t; want %v, known %t", task.ReadCompared, task.ReadComparedKnown, tc.want, tc.known)
 			}
 		})
 	}

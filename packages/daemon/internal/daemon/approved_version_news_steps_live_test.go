@@ -23,9 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// sessionsBodies is the body of each step of the step table (sessionsSteps), by the step's name.
-// The table is untagged, so that `go test` runs the test of the picks it makes; the bodies drive
-// real sessions and stay under the e2e tag.
+// sessionsBodies is the body of each step of the step table (sessionsSteps, in
+// approved_version_news_transcript_test.go), by the step's name. The bodies drive real sessions.
 var sessionsBodies = map[string]func(*sessionsRun) (sessionsOutcome, string){
 	sessionsA4:      (*sessionsRun).a4,
 	sessionsOff:     (*sessionsRun).off,

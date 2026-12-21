@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Only cmd/legion's tests change: the Claude Code bridge they run takes each
+  of its stop bounds from the test's deadline when that bound's wait starts.
+  A released `legion` keeps the bridge's bounds.
+time: 2026-12-09T09:59:57Z
+custom:
+  Issue: pr8407
