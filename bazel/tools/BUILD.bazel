@@ -261,6 +261,12 @@ linux_tool(
 )
 
 linux_tool(
+    name = "yq",
+    repository = "yq",
+    target = "yq",
+)
+
+linux_tool(
     name = "watchman",
     repository = "watchman",
     target = "watchman",
@@ -317,6 +323,7 @@ linux_tool(
         "squawk": ["squawk"],
         "tmux": [],
         "uv": ["uv"],
+        "yq": ["yq"],
         "watchman": ["watchman"],
     }.items()
     for suffix, x86_64 in ([("", True)] if tool in [

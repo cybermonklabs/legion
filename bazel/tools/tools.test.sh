@@ -181,6 +181,7 @@ case $tool in
     names LEGION_TEST_UV uv
     prints "$release" uv --version
     ;;
+  yq) declared yq >/dev/null && prints "$release" yq --version ;;
   watchman)
     found=$(declared watchman) || exit 1
     read -r _ _ pinned <"$runfiles/$2" || fail "cannot read the row file $2"
