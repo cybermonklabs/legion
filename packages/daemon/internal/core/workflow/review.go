@@ -496,23 +496,24 @@ func (st *stepping) stuckRound(t Task, row Row, r round, by string) {
 			return
 		}
 	}
-	st.tellStuckRound(t, row, r, by)
+	if st.markStuckRound(row, r, answered) {
+		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
+			Summary: by, Why: r.reason, Topic: stuckReviewerTopic(st.s, t, row.Place)}})
+	}
 }
 
-func (st *stepping) tellStuckRound(t Task, row Row, r round, by string) {
-	answered := by == byAnswer
+// markStuckRound records a finding on its decision and says whether to tell it.
+func (st *stepping) markStuckRound(row Row, r round, answered bool) bool {
 	word := stuckWord(r)
 	row = rowAt(st.s.Rows, row.Task, row.Place, row.Role)
 	d := row.Decision
 	if r.other > 0 {
 		d = st.s.Linked[r.other-1].Decision
 	}
-	if !answered && slices.Contains(d.Stuck, word) {
-		return
+	if slices.Contains(d.Stuck, word) {
+		return answered
 	}
-	if !slices.Contains(d.Stuck, word) {
-		d.Stuck = append(slices.Clone(d.Stuck), word)
-	}
+	d.Stuck = append(slices.Clone(d.Stuck), word)
 	if r.other > 0 {
 		linked := slices.Clone(st.s.Linked)
 		linked[r.other-1].Decision = d
@@ -521,8 +522,7 @@ func (st *stepping) tellStuckRound(t Task, row Row, r round, by string) {
 		row.Decision = d
 		st.s.Rows = putRow(st.s.Rows, row)
 	}
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
-		Summary: by, Why: r.reason, Topic: stuckReviewerTopic(st.s, t, row.Place)}})
+	return true
 }
 
 func stuckReviewerTopic(s State, t Task, place int64) string {
