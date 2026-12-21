@@ -143,18 +143,20 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). On the live socket whileCallerResolves asks this only once the upgrade's own
-// verification has returned, so the first check's kept end is the one that verification left
-// (seedBrokerSocketKept), and no check's deadline ends the context the upgrade's verification
-// waits on. A fresh live answer by then updates the kept end and keeps the socket open; no answer
-// by then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
-// when joined to another caller's singleflight) returns identity.ErrCredentialExpired so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
-// answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
-// refused asks the broker again, spending nothing, within the same deadline
-// (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
-// the broker's answer and is returned as it is (close 1008).
+// CredentialCheck from now when absent or zero: on a direct call, or at the first check after an
+// upgrade whose answer a full verifier cache did not retain). On the live socket
+// whileCallerResolves asks this only once the upgrade's own verification has returned, so the
+// first check's kept end is the one that verification left (seedBrokerSocketKept), and no check's
+// deadline ends the context the upgrade's verification waits on. A fresh live answer by then
+// updates the kept end and keeps the socket open. No usable answer by then
+// (ciphertoken.ErrBrokerUnreachable: a slow or unreachable broker, a deadline elapsed even when
+// joined to another caller's singleflight, or a live answer the verifier cannot hold for any
+// time: no valid_for, one that ran out, or ciphertoken.ErrStandingLapsed) returns
+// identity.ErrCredentialExpired so whileCallerResolves closes the socket with
+// errCredentialExpired (reopen). LiveKeptUntil never answers ciphertoken.ErrRateLimited: a check
+// that joined a request's flight the address bucket refused asks the broker again, spending
+// nothing, within the same deadline (ciphertoken.Verifier.known), so an emptied bucket closes no
+// sound socket. Every other error is the broker's answer and is returned as it is (close 1008).
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		if s.deps.BrokerTokens == nil {

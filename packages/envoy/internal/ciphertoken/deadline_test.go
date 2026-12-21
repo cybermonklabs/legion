@@ -137,8 +137,8 @@ func answerFor(jkt string, seconds int64) ciphertoken.Introspection {
 	return answer
 }
 
-// presented is a request presenting token under the DPoP scheme with no proof: enough for Live and
-// LiveUntil, which check none.
+// presented is a request presenting token under the DPoP scheme with no proof: enough for
+// LiveKeptUntil and LiveUntil, which check none.
 func presented(token string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, dispatchOrigin+resourcePath, nil)
 	request.Header.Set("Authorization", "DPoP "+token)
@@ -186,8 +186,8 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 //   - Zero is expired: ErrExpiring before the token's expiry, ErrNotActive for an answer naming no
 //     expiry, and ErrStandingLapsed where the person's not-held deadline bounded it, whether the
 //     gate judged it passed or it falls before the expiry; a held answer of zero is the expiry's.
-//   - An answer expired on arrival admits none of the requests of its flight, Verify's, Live's and
-//     LiveUntil's alike, and is not kept.
+//   - An answer expired on arrival admits none of the requests of its flight, Verify's,
+//     LiveKeptUntil's and LiveUntil's alike, and is not kept.
 //   - At the hold boundary, a not-held answer is kept for its validity after the wall clock has
 //     passed its not_held_until, and the broker's next answer, the deadline passed and no
 //     validity, is ErrStandingLapsed.
@@ -483,7 +483,7 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		r.mono.advance(time.Second)
 		close(release)
 		done.Wait()
-		for i, name := range []string{"Verify", "Live", "LiveUntil"} {
+		for i, name := range []string{"Verify", "LiveKeptUntil", "LiveUntil"} {
 			if !unavailable(errs[i]) {
 				t.Errorf("%s of an answer that arrived at its deadline = %v, want ErrBrokerUnreachable", name, errs[i])
 			}
@@ -603,10 +603,10 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 }
 
 // TestOneIntrospectionIsInFlightForEachToken: requests arriving at once with one cold token
-// share one introspection, Verify's, Live's and LiveUntil's alike, and two tokens have one flight
-// each, both on their way at once. Six requests a token, two of each check, all arrive while their
-// tokens' introspections are on their way: two introspections serve the twelve, and the requests
-// after them are served from the cache.
+// share one introspection, Verify's, LiveKeptUntil's and LiveUntil's alike, and two tokens have
+// one flight each, both on their way at once. Six requests a token, two of each check, all arrive
+// while their tokens' introspections are on their way: two introspections serve the twelve, and
+// the requests after them are served from the cache.
 //
 // Control: a flight keyed on anything wider than the token's digest (one flight for every token)
 // leaves one introspection on its way at a time, and one keyed on the request costs one

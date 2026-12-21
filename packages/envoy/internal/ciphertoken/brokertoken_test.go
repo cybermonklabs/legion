@@ -247,8 +247,8 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 // minted only by an account entry naming no person, whose service is the account
 // (TestANamedAnswerNamingNoPersonIsItsAccount), so the same answer naming any other service is
 // no token the broker mints; each such row holds no OAuth scope, so the service alone refuses
-// it. The proof-checked Verify and the answer-only Live refuse every one, so an open connection
-// cannot keep one alive either.
+// it. The proof-checked Verify and the answer-only LiveUntil refuse every one, so an open
+// connection cannot keep one alive either.
 func TestATokenThatIsNoSessionsCredentialIsRefused(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -737,7 +737,7 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 // cut carries), and a cut that is not an RFC 3339 time. The controls are the golden machine
 // login's answer with a cut, which the switch accepts with its cut, and the named token with no
 // cut, which both verifiers accept unmarked, so each refusal of a cut is the cut's. Each row goes
-// through Verify and through Live.
+// through Verify and through LiveUntil.
 func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_narrowed"
@@ -897,7 +897,7 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 // grants as read person, reads the same with its scope written person read: the same Caller,
 // marked read-only and carrying its cut, to a verifier that serves a read-only token, and the
 // same refusal to one that does not and to SessionCaller, as a read-only token's shape reads from
-// outside. Each row goes through Verify and through Live.
+// outside. Each row goes through Verify and through LiveUntil.
 func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	caller := newSigner(t)
 	const session = "ses_scope_set"
@@ -1734,6 +1734,10 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
+	// Read the kept end a second after the introspection's send: an instant counted from the
+	// reading, or from the answer's arrival, lands a second late.
+	moved := time.Second
+	rig.clock.advance(moved)
 	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
 	wantLong := start.Add(longValidity)
 	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
@@ -1748,7 +1752,7 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
 	}
 	shortReq := caller.at(resourcePath, shortToken)
-	wantShort := start.Add(time.Duration(*shortAnswer.ValidFor) * time.Second)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
 		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
 	}
@@ -1756,7 +1760,7 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
 	}
 
-	rig.clock.advance(longValidity)
+	rig.clock.advance(longValidity - moved)
 	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
 		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
 	}

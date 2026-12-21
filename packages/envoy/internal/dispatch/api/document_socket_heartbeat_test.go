@@ -246,7 +246,7 @@ func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, l
 // verifierClock is a stand-in clock wrapping a test's fake (used as the broker-token verifier's
 // Options.Now on a documentSocketTokenRig and as the identity cache's clock in
 // credential_check_test.go) that counts reads of Now and can hold them from a given moment on.
-// Every LiveUntil call reads it first (Verifier.known), as does every cache lookup that finds an
+// Every LiveKeptUntil call reads it first (Verifier.known), as does every cache lookup that finds an
 // entry, so a row can observe the server between a check's start and its answer.
 type verifierClock struct {
 	fake  *clocktest.Fake
@@ -487,7 +487,7 @@ func TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves(t *testing.T
 // answer's life run on one fake the row moves a heartbeat at a time (newDocumentSocketTokenRig),
 // and the order is read off it.
 //
-// Each heartbeat resolves the token: the verifier reads its clock first on every Live call
+// Each heartbeat resolves the token: the verifier reads its clock first on every LiveKeptUntil call
 // (Verifier.known), and after each move the row waits for that heartbeat's read (verifierClock)
 // before it moves on, so a heartbeat that skips a beat or keeps an answer of its own past one
 // never makes the read the row waits for, and one that ticks on a clock of its own never arms the

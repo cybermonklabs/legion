@@ -401,10 +401,13 @@ type Verifier struct {
 	now       func() time.Time
 	// logger is Options.Logger, where join writes a panic it recovered.
 	logger *slog.Logger
-	// elapsed is the clock each answer's deadline is measured on: the time since New read
-	// Options.Now, a monotonic reading where that clock is time.Now. An answer's deadline is the
-	// reading taken as its introspection is sent plus its validity (introspect, known).
+	// elapsed is the clock each answer's deadline is measured on: the time since began, a
+	// monotonic reading where Options.Now is time.Now. An answer's deadline is the reading taken
+	// as its introspection is sent plus its validity (introspect, known).
 	elapsed func() time.Duration
+	// began is Options.Now's reading as New ran, which turns a deadline back into an instant on
+	// that clock (KeptUntil, LiveKeptUntil) with no second reading that a moving clock could split.
+	began time.Time
 	// arm is Options.WaitArm; nil leaves each introspection bounded at introspectTimeout
 	// (introspect).
 	arm WaitArm
@@ -500,6 +503,7 @@ func New(options Options) (*Verifier, error) {
 		now:       now,
 		logger:    logger,
 		elapsed:   func() time.Duration { return now().Sub(began) },
+		began:     began,
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
@@ -621,13 +625,7 @@ func (v *Verifier) KeptUntil(r *http.Request) time.Time {
 	if !ok {
 		return time.Time{}
 	}
-	return v.instantOf(kept.deadline)
-}
-
-// instantOf is deadline, a reading of the elapsed clock, as an instant on Options.Now's clock:
-// the two clocks are read together, so the instant stands however the elapsed clock was set.
-func (v *Verifier) instantOf(deadline time.Duration) time.Time {
-	return v.now().Add(deadline - v.elapsed())
+	return v.began.Add(kept.deadline)
 }
 
 // LiveKeptUntil is LiveUntil, answering the instant, on Options.Now's clock, at which the
@@ -639,7 +637,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, v.instantOf(kept.deadline), nil
+	return caller, v.began.Add(kept.deadline), nil
 }
 
 // live is the broker's half of every check: the token r presents, the broker's answer about it
@@ -812,8 +810,9 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // nothing, because it is full of answers still good and keeps those rather than evict one, or
 // because the answer holds for no time, every request on that token is a new introspection and
 // each gives its request back, so the bucket bounds none of them. What bounds them then is the
-// single flight, which holds the token to one introspection in flight at a time, and past it the
-// broker's own bucket, whose 429 is ErrBrokerUnreachable.
+// single flight, which holds the token to one introspection in flight at a time (two, where a
+// caller that spends nothing asks again under unspentFlight), and past it the broker's own bucket,
+// whose 429 is ErrBrokerUnreachable.
 //
 // With spend false the bucket is neither taken from nor given back to. Two readers pass it:
 // LiveUntil, which the listener's relay socket calls at its upgrade and at each of its checks, and

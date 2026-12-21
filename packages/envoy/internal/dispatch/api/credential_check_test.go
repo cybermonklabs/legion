@@ -1307,9 +1307,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd.Add(check))
 		// The check's deadline on the fake clock ends the socket here. The stand-in holds the
 		// introspection until release() or until the introspection's own context ends, which
-		// known bounds at introspectTimeout, 5 s on the real clock; without the deadline the
-		// socket would end only there, with the introspection ended unanswered, and the wait for
-		// its answer after release() below would fail. The writer is released only after the
+		// the rig's WaitArm (testwait.BoundArm) ends at the test's give-up; without the deadline
+		// the socket would end only there, with the introspection ended unanswered, and the wait
+		// for its answer after release() below would fail. The writer is released only after the
 		// cancel and the late frame's queue, so the frame cannot race the cancel.
 		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the broker is held", socket.ctx.Done())
 		if got := rig.broker.Count() - askedAtOpen; got != 0 {
@@ -1324,9 +1324,8 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		// The check gave up at its deadline and left the introspection it opened running. Once
 		// the broker stand-in answers, that answer is kept, so the next request on the token
-		// reads it and asks the broker nothing. The row holds only while less than 5 s of real
-		// time pass between hold and release(): past introspectTimeout the introspection has
-		// ended unanswered, and the broker is never reached.
+		// reads it and asks the broker nothing. The row holds while release() comes before the
+		// rig's WaitArm ends the introspection unanswered at the test's give-up.
 		release()
 		asked := askedAtOpen + 1
 		waitUntil(t, "the socket check's introspection to reach the broker once released", func() bool {
@@ -1404,10 +1403,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			t.Fatalf("the other request returned early (%d) while the broker stand-in was still held", rec.Code)
 		default:
 		}
-		// The broker answers here, inside the introspection's own bound (introspectTimeout, 5 s
-		// on the real clock): the row holds only while less than that passes between hold and
-		// release(), past which the introspection ends unanswered and the other request is
-		// answered 503 BROKER_UNAVAILABLE.
+		// The broker answers here, inside the introspection's own bound, the rig's WaitArm
+		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
+		// other request is answered 503 BROKER_UNAVAILABLE.
 		release()
 		rec := testwait.Receive(t, "the other request to finish once the broker answers", whoamiDone)
 		if rec.Code != http.StatusOK {
@@ -1439,9 +1437,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the introspection to reach the broker stand-in", started)
 
-		// The broker answers inside the introspection's own bound (introspectTimeout, 5 s on the
-		// real clock): the row holds only while less than that passes between hold and
-		// release(), past which the introspection ends unanswered and the socket closes 4001.
+		// The broker answers inside the introspection's own bound, the rig's WaitArm
+		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
+		// socket closes 4001.
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		release()
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
@@ -1471,9 +1469,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		// Answer live at keptEnd + 500 ms. The renewed answer's deadline counts from the check's
 		// own send at keptEnd, not from its arrival, so the new kept answer ends at keptEnd plus
-		// its validity. The broker answers inside the introspection's own bound (introspectTimeout,
-		// 5 s on the real clock): the row holds only while less than that passes between hold and
-		// release(), past which the introspection ends unanswered and the socket closes 4001.
+		// its validity. The broker answers inside the introspection's own bound, the rig's
+		// WaitArm (testwait.BoundArm): past the test's give-up the introspection ends unanswered
+		// and the socket closes 4001.
 		renewedAt := keptEnd.Add(500 * time.Millisecond)
 		nextKeptEnd := keptEnd.Add(brokerAnswerHolds())
 		fake.Set(renewedAt)
@@ -1566,10 +1564,9 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		fake.Set(answeredAt)
 
-		// The broker answers inside the introspection's own bound (introspectTimeout, 5 s on the
-		// real clock): the row holds only while less than that passes between hold and
-		// release(), past which the introspection ends unanswered and the upgrade is answered
-		// 503 BROKER_UNAVAILABLE.
+		// The broker answers inside the introspection's own bound, the rig's WaitArm
+		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
+		// upgrade is answered 503 BROKER_UNAVAILABLE.
 		release()
 		testwait.Receive(t, "the server's answer to the upgrade once the broker answers", upgrade.answered)
 		if upgrade.err != nil {
@@ -1689,10 +1686,9 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	default:
 	}
 
-	// The broker answers here, inside the introspection's own bound (introspectTimeout, 5 s on the
-	// real clock): the test holds only while less than that passes between hold and release(),
-	// past which the introspection ends unanswered and the joined request is answered 503
-	// BROKER_UNAVAILABLE.
+	// The broker answers here, inside the introspection's own bound, the rig's WaitArm
+	// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
+	// joined request is answered 503 BROKER_UNAVAILABLE.
 	release()
 	rec := testwait.Receive(t, "the joined request to be answered once the broker answers", whoamiDone)
 	if rec.Code != http.StatusOK {
