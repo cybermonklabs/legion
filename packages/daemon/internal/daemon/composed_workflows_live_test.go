@@ -46,6 +46,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	available := map[string]func(*testing.T){
 		"readers":             composedReaders,
 		"child-wait-defaults": composedChildWaitDefaults,
+		"obsolete-holds":      composedObsoleteHolds,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {

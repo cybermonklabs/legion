@@ -291,6 +291,18 @@
       "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route runs it by workflow_dispatch on the exact branch head, and the nightly passes over it. No model, OMP process, live session database, cluster or external GitHub service is used."
     },
     {
+      "script": "composed-workflows-obsolete-holds.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "jj": true,
+      "dispatch_only": true,
+      "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. No deployed daemon or GitHub App is contacted."
+    },
+    {
       "script": "owner-steps-client.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
