@@ -559,8 +559,10 @@ func (p *unreadableProof) seedIssue(t *testing.T, title string) (string, []unrea
 func (p *unreadableProof) recordResult(t *testing.T, key, label string) string {
 	t.Helper()
 	path := "/api/v1/issues/" + key + "/results"
+	// A pass of a before_merge check states its negative control (NEGATIVE_CONTROL_REQUIRED).
 	body := unreadableJSON(t, map[string]any{
 		"check": unreadableCheck, "verdict": "pass", "commit": unreadableCommit, "observed": "The result of the " + label + " row.",
+		"negative_control": "Remove the row's read check from its worker: the two answers differ.",
 	})
 	answer := testwait.Until(t, "a result of "+unreadableCheck+" on "+key+" to be recorded", func() (serviceDescReply, bool) {
 		answer := p.send(t, p.owner, http.MethodPost, path, nil, body)
