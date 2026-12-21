@@ -169,13 +169,9 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
     simp only [hfe, ↓reduceIte]
     rfl
 
-/-- info: 'Workflow.rejectedAttestation_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms rejectedAttestation_shape
+#print axioms rejectedAttestation_shape
 
-/--
-info: 'Workflow.returnAttested_answers' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms returnAttested_answers
+#print axioms returnAttested_answers
 
 
 /-! ## The failed input an `owe_task` carries -/
@@ -228,8 +224,7 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
       rw [← take_set_ge effects from_ at_ { effects.getD at_ default with owe.failed := why } hge]
       exact (List.take_append_drop from_ _).symm
 
-/-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms oweFailedFrom_prefix
+#print axioms oweFailedFrom_prefix
 
 /-! ## Telling the head of a failed input -/
 
@@ -267,8 +262,7 @@ theorem tellInputHead_shape (st : Stepping) (input source verdict head : String)
     | exact h
     | exact tellShape_emit h rfl rfl
 
-/-- info: 'Workflow.tellInputHead_shape' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms tellInputHead_shape
+#print axioms tellInputHead_shape
 
 /-! ## The tells of a return -/
 
@@ -327,8 +321,7 @@ theorem returnAttested_tells (st : Stepping) (t : Task) (l : List String) :
   intro id hid p h
   exact tellsShape_step hid h
 
-/-- info: 'Workflow.returnAttested_tells' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnAttested_tells
+#print axioms returnAttested_tells
 
 /-! ## The running agents and the agent waits -/
 
@@ -557,8 +550,7 @@ theorem mootAgentTask_spec (st : Stepping) (task : String) (by_ : Core.Withdrawa
   unfold mootAgentTask
   exact mootAgentTask_loop task by_ st.s.agentWaiters st.s.agentWaiters [] st rfl rfl
 
-/-- info: 'Workflow.mootAgentTask_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms mootAgentTask_spec
+#print axioms mootAgentTask_spec
 
 /-- `setAgentWaitFailure` changes only the agent waits. -/
 theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedInput) :

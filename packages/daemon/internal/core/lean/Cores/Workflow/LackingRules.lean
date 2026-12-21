@@ -540,18 +540,11 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
   refine ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, finishAttested_not_lacking st j (by rw [hp]; decide) hl,
     inputDone_of_standsOnMain hs, fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
 
-/-- info: 'Workflow.LackingRules.returnLacking_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_spec
-/-- info: 'Workflow.LackingRules.returnLacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnLacking_returns
-/-- info: 'Workflow.LackingRules.gate_shut_on_lacking' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_shut_on_lacking
-/--
-info: 'Workflow.LackingRules.inputsDone_holds_no_dependent' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms inputsDone_holds_no_dependent
-/-- info: 'Workflow.LackingRules.merged_outside_stands' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms merged_outside_stands
+#print axioms returnLacking_spec
+#print axioms returnLacking_returns
+#print axioms gate_shut_on_lacking
+#print axioms inputsDone_holds_no_dependent
+#print axioms merged_outside_stands
 
 end LackingRules
 

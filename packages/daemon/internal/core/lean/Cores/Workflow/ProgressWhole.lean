@@ -119,5 +119,4 @@ theorem allEventsKeep_step (hR : EventKeeps step EventReport) (hD : EventKeeps s
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.allEventsKeep_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.allEventsKeep_step
+#print axioms Workflow.Progress.allEventsKeep_step

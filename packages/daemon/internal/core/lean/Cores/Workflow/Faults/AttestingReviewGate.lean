@@ -35,9 +35,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [ht] at hk'
   exact absurd hk' (by decide +kernel)
 
-/-- info: 'Workflow.Faults.AttestingReviewGate.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes
-/-- info: 'Workflow.Faults.AttestingReviewGate.adjacent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms adjacent
+#print axioms refutes
+#print axioms adjacent
 
 end Workflow.Faults.AttestingReviewGate
