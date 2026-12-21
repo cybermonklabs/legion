@@ -101,8 +101,8 @@
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage. The tar stage runs
-# GNU tar's upstream suite; tar-checked checks the kernel and fallback paths, and tar-stressed runs
-# the rename stress check alongside runtime assembly.
+# GNU tar's upstream suite; tar-checked checks the kernel and fallback paths. The installed-tar
+# gate also requires tar-stressed's rename stress result.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -1711,7 +1711,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 
 # ------------------------------------------------------------------------------------------------
 # The bind mounts make the stress check wait for Debian's install and the Go compile without
-# making either wait for the other or holding up the early tar gate in runtime.
+# making either wait for the other. The installed-tar gate consumes only the empty success marker.
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
     --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
@@ -2138,20 +2138,20 @@ RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/
 COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The final step checks the image's own PATH. The diversion keeps a later install of
-# Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
-# everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
-# xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
-# It reruns when a layer above it or either check changes. A build that changes a later layer
-# (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
-# tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar-checked stage's /out, which
-# worker-image.yaml's final-image cache and the CI cache of the tar compile do not hold.
+# Debian's tar package from replacing /usr/bin/tar. Keep the gate before the per-commit Go binary
+# copies: the publishing cache can reuse it without materializing the intermediate tar stages.
+# Bind mounts are keyed by content, so the empty stress marker does not change with the Go binary.
+#
+# An uncached gate needs the intermediate tar checks, which neither the final-image cache nor
+# the CI tar compile archive supplies.
 USER 1000:1000
 RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
+    --mount=type=bind,from=tar-stressed,source=/out/stress-passed,target=/tmp/tar/stress-passed \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
     set -eu; \
+    test -f /tmp/tar/stress-passed; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
     resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
     found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
@@ -2868,10 +2868,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
-
-# Join the stress check late so it can run while the runtime layers are assembled.
-RUN --mount=type=bind,from=tar-stressed,source=/out/stress-passed,target=/tmp/tar-stress-passed \
-    test -f /tmp/tar-stress-passed
 #
 # Last publication gate: inspect the completed filesystem as root, so an unreadable root-owned
 # cache cannot hide a browser. Do not run the browser here. The pinned Linux Chrome ELF exports
