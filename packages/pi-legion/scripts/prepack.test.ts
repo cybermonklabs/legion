@@ -117,7 +117,11 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       [process.execPath, "add", "--offline", "--ignore-scripts", "--linker=hoisted", tarball],
       {
         cwd: consumer,
-        env: { ...process.env, HOME: consumer, BUN_INSTALL_CACHE_DIR: path.join(work, "empty-cache") },
+        env: {
+          ...process.env,
+          HOME: consumer,
+          BUN_INSTALL_CACHE_DIR: path.join(work, "empty-cache"),
+        },
         stderr: "pipe",
       }
     );
@@ -131,7 +135,9 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       "superpowers/skills/brainstorming/SKILL.md",
     ]) {
       const file = `node_modules/${skill}`;
-      const archived = Bun.spawnSync(["tar", "xzOf", tarball, `package/${file}`], { stderr: "pipe" });
+      const archived = Bun.spawnSync(["tar", "xzOf", tarball, `package/${file}`], {
+        stderr: "pipe",
+      });
       expect({ exit: archived.exitCode, stderr: archived.stderr.toString() }).toEqual({
         exit: 0,
         stderr: "",
