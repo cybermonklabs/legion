@@ -1893,7 +1893,7 @@ theorem moves_roundSettle {s : State} {«at» : Core.Time} {task : String} {befo
 (`EngineWrite.reviewHandler`), its reviewed task loaded: the write moves as `Moves` says (`moves_reviewHandler`), so
 `ledger_moves`. -/
 theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
-    (hC : Contract s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
+    (hC : ContractBase s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (Workflow.reviewHandler s «at» v).1).filter fun p => p ∉ ([] : List (String × Int64)))
       (Workflow.reviewHandler s «at» v).1 :=
   ledger_moves hC.1.1 (moves_reviewHandler hC.1.2.2 hl) (fun _ hx => not_mem_append_filter hx) hL
@@ -1901,7 +1901,7 @@ theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : 
 /-- **A write of the engine's settle of a review round keeps every task's history, but the starts it hands off**
 (`EngineWrite.roundSettle`), its task loaded (`moves_roundSettle`, `ledger_moves`). -/
 theorem ledger_roundSettle {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
-    {before : Round} {said : String} {answered : Bool} (hC : Contract s)
+    {before : Round} {said : String} {answered : Bool} (hC : ContractBase s)
     (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (roundSettle s «at» task before said answered).1).filter
         fun p => p ∉ ([] : List (String × Int64)))
