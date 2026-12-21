@@ -53,6 +53,7 @@ import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { SIDEBAR_BESIDE_BODY_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { StepsTab } from "../steps/StepsTab";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
@@ -83,9 +84,6 @@ const CollaboratorsTab = React.lazy(() =>
 );
 const DecisionsPanel = React.lazy(() =>
   import("./DecisionsPanel").then(({ DecisionsPanel }) => ({ default: DecisionsPanel }))
-);
-const StepsTab = React.lazy(() =>
-  import("../steps/StepsTab").then(({ StepsTab }) => ({ default: StepsTab }))
 );
 
 export function IssuePage(): ReactNode {
@@ -806,9 +804,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             role="tabpanel"
           >
             {activatedTabs.steps ? (
-              <React.Suspense fallback={null}>
-                <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
-              </React.Suspense>
+              <StepsTab active={activeTab === "steps"} issueKey={issueKey} />
             ) : null}
           </div>
           <div
