@@ -91,9 +91,13 @@ const (
 	mediaTypeSHA  = "application/vnd.github.sha"
 )
 
-// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex, 40 digits in a
-// SHA-1 repository and 64 in a SHA-256 one. A tree's SHA has the same form.
+// commitSHA is a full object id as GitHub names it, lowercase hex: 40 digits in a SHA-1
+// repository and 64 in a SHA-256 one. Ref's answer, a check run's head, a merge's commit, a
+// commit's tree and parents and the commit of a file read at a ref all take this form.
 var commitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// IsCommitSHA is whether s is a full commit id as GitHub names it (commitSHA).
+func IsCommitSHA(s string) bool { return commitSHA.MatchString(s) }
 
 // RequestTimeout bounds one API call -- the request and reading its body -- unless the caller's
 // own context ends sooner, which always wins. GitHub terminates a request it has spent about

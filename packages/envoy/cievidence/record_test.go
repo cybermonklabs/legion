@@ -44,17 +44,17 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 
 // TestTheEvidenceCheckCarriesEveryFieldResultsCIReads reads the fields of ciRun, the check run
 // Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
-// the contract's check run to a field for each of them and for each field the contract adds (App
-// id, start time, check-suite id, workflow run event, unresolved state), each kept through a
-// revision. A field results_ci.go adds to ciRun fails the test until the contract names where it
-// is kept.
+// the contract's check run to a field for each of them (its App to both the App's id and slug)
+// and for each field the contract adds (start time, check-suite id, workflow run event, unresolved
+// state), each kept through a revision. A field results_ci.go adds to ciRun fails the test until
+// the contract names where it is kept.
 func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
-	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion", "startedAt": "StartedAt",
-		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
-		"appSlug": "AppSlug",
+	ciRunFields := map[string][]string{
+		"id": {"ID"}, "name": {"Name"}, "status": {"Status"}, "conclusion": {"Conclusion"},
+		"completedAt": {"CompletedAt"}, "htmlURL": {"URL"}, "title": {"Output.Title"}, "summary": {"Output.Summary"},
+		"app": {"AppID", "AppSlug"},
 	}
-	addedFields := []string{"AppID", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
+	addedFields := []string{"StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
 
 	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
 	spec := typeSpec(file, "ciRun")
@@ -79,7 +79,9 @@ func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
 	run := everyFieldRun(9101)
 	revision := revisionOf(run)
 	decoded := roundTrip(t, revision).Record.CheckRuns[0]
-	for _, path := range append(slices.Sorted(maps.Values(ciRunFields)), addedFields...) {
+	paths := slices.Concat(slices.Collect(maps.Values(ciRunFields))...)
+	slices.Sort(paths)
+	for _, path := range append(paths, addedFields...) {
 		value, ok := fieldAt(reflect.ValueOf(decoded), path)
 		switch {
 		case !ok:

@@ -576,11 +576,15 @@ filegroup(
 )
 
 # This repository's CI checks map, which the test of internal/dispatch/cichecks parses with the
-# rules Dispatch's architecture importer reads it by.
+# rules Dispatch's architecture importer reads it by, and which the tests of internal/dispatch/tables
+# read where a module note claims it.
 # keep
 exports_files(
     [".dispatch/ci-checks.yaml"],
-    visibility = ["//packages/envoy/internal/dispatch/cichecks:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/cichecks:__pkg__",
+        "//packages/envoy/internal/dispatch/tables:__pkg__",
+    ],
 )
 
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
@@ -1001,6 +1005,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/boardrank:all_files",
         "//packages/envoy/internal/dispatch/brokertokens:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/cichecks:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",

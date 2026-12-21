@@ -32,6 +32,9 @@ go_test(
         # through Set.Packages, reading packages/envoy/go.mod's ignore lines and each Go file's
         # name, build constraint and imports, and run go list there, in the root Go workspace.
         "//:dispatch_architecture",  # keep
+        # A note claims the CI checks map; a claimed path absent from the sandbox reads as a
+        # directory (readClaim), whose name's "." the directory rule refuses.
+        "//:.dispatch/ci-checks.yaml",  # keep
         "//:go_work",  # keep
         "//packages/envoy:tree",  # keep
     ],

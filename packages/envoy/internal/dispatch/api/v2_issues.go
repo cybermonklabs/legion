@@ -1147,8 +1147,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
-	if query.At != noCommitNamed && !atCommitSHA.MatchString(query.At) {
-		writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 or 64 lowercase hex characters")
+	if refuseAtCommit(w, r, query.At) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

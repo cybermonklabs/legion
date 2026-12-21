@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -48,9 +49,15 @@ const resultCommitHexLength = 40
 // resultCommitSHA is the commit a result ran at, as the column's own check spells it.
 var resultCommitSHA = regexp.MustCompile(fmt.Sprintf(`^[0-9a-f]{%d}$`, resultCommitHexLength))
 
-// atCommitSHA is the commit a read of the results may name with ?at=, a pull request's head as
-// GitHub names it: 40 lowercase hex digits in a SHA-1 repository, or 64 in a SHA-256 one.
-var atCommitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+// refuseAtCommit refuses a read whose ?at= names no full commit as GitHub names it
+// (githubapp.IsCommitSHA), and says so; at is "" where the read names none.
+func refuseAtCommit(w http.ResponseWriter, r *http.Request, at string) bool {
+	if at == noCommitNamed || githubapp.IsCommitSHA(at) {
+		return false
+	}
+	writeError(w, r, apicode.InvalidQuery, "at must be a commit of 40 or 64 lowercase hex characters")
+	return true
+}
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
 // closed enum pmdoc/schema/blocks.json declares under `choices`.
@@ -770,9 +777,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	at := r.URL.Query().Get("at")
-	if at != noCommitNamed && !atCommitSHA.MatchString(at) {
-		writeError(w, r, apicode.InvalidQuery,
-			"at must be a commit of 40 or 64 lowercase hex characters")
+	if refuseAtCommit(w, r, at) {
 		return
 	}
 	issueKey := r.PathValue("key")
