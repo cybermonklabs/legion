@@ -131,7 +131,7 @@ func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
 // restores it on cleanup.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261221021244_issue_ci_wait.up.sql")
+	text, err := telemetry.SchemaFiles.ReadFile("schema/20261221110542_issue_ci_wait.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
