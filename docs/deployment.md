@@ -1763,6 +1763,12 @@ A name in no row of this table is the pane's as the daemon holds it.
   The relaunch follows within a minute, plus the pacing's wait, after a report that names no work
   running. A pane that has sent no report (`hold=unreported`), such as a Claude Code pane that has
   run no turn, waits until it reports.
+  A named claim, such as `implementer-2`, whose process runs a plugin from before the plugins
+  reported under their own registered claim, stays `unreported` while that process runs: its
+  plugin sends each report under its role's claim token, which the daemon refuses at
+  authentication (`api: refused a session activity report`). Its relaunch waits for the remedy
+  below, and its telling past `worker_background_hours` says that the daemon refused each report.
+  Every launch onto the current plugin reports under its own claim.
   Where a `background` or an `unreported` wait does not end, such as for a forgotten dev server or
   a hung subagent, suspend the claim and resume it (`legion claims suspend`, then `legion claims
   resume`), which stops whatever it still runs, the job included, and relaunches it on the current

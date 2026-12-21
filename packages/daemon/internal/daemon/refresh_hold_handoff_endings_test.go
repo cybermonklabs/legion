@@ -275,7 +275,7 @@ func TestAHeldRefreshTellsItsOwnerNoMessageAndNoAlertWhereTheOwnerTakesIt(t *tes
 	for _, tc := range []struct{ name, reason string }{
 		{name: "turn", reason: "Reason: the role is in a turn."},
 		{name: "background", reason: "Reason: the process reported that its background work runs."},
-		{name: "unreported", reason: "Reason: the process did not report its work after its last turn started."},
+		{name: "unreported", reason: "Reason: the daemon holds no accepted report of the process's work since its last turn started: the process sent none, or the daemon refused each report it sent (the daemon's `api: refused a session activity report` lines)."},
 		{name: "read-failed", reason: "Reason: the daemon could not read the last report of the process: the store did not answer within its bound."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

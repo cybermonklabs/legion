@@ -428,7 +428,7 @@ func (t heldTelling) holdReason() string {
 	case supervise.HoldBackground:
 		return "Reason: the process reported that its background work runs."
 	case supervise.HoldUnreported:
-		return "Reason: the process did not report its work after its last turn started."
+		return "Reason: the daemon holds no accepted report of the process's work since its last turn started: the process sent none, or the daemon refused each report it sent (the daemon's `api: refused a session activity report` lines)."
 	}
 	// A hold the sweep tells from the machine's published hold carries no error of the machine's
 	// read, which the machine does not publish.

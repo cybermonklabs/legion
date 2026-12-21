@@ -73,7 +73,7 @@ func TestAHeldRefreshTellsItsOwnerOnlyPastTheLimit(t *testing.T) {
 			reason: "Reason: the process reported that its background work runs.",
 			last:   "Last report: 2026-12-15T01:50:00Z, background work runs (async-job, subagent)."},
 		{name: "unreported", hold: supervise.HoldUnreported, state: supervise.StateIdle,
-			reason: "Reason: the process did not report its work after its last turn started.",
+			reason: "Reason: the daemon holds no accepted report of the process's work since its last turn started: the process sent none, or the daemon refused each report it sent (the daemon's `api: refused a session activity report` lines).",
 			last:   "Last report: none for this launch."},
 		{name: "read-failed", hold: supervise.HoldReadFailed, state: supervise.StateIdle, readErr: unread,
 			report: &claim.SessionActivity{At: tellerStart.Add(-5 * time.Minute)},
@@ -155,7 +155,7 @@ func TestAHeldRefreshNamesWhatItKnowsOfTheTaskAndTheReport(t *testing.T) {
 		wantSentences(t, notice.Reason, []string{
 			"The plugin refresh of implementer on " + tellerRoot + " is held since " + tellerStartText + ".",
 			"The limit is " + tellerLimitText + ".",
-			"Reason: the process did not report its work after its last turn started.",
+			"Reason: the daemon holds no accepted report of the process's work since its last turn started: the process sent none, or the daemon refused each report it sent (the daemon's `api: refused a session activity report` lines).",
 			"Last report: none for this launch.",
 			"No task waits for the refresh.",
 			"The hold continues and the work continues.",
