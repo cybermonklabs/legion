@@ -129,12 +129,6 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	}
 }
 
-// runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
-// the daemon runs, applying facts through the project pool from testpg.ForProject. It reads each
-// Dispatch fact back from the feed the row fills before publishing its event. The consumer and
-// the handlers log at warn and above into the returned buffer, which records a refused fact's
-// error and its SQLSTATE.
-// GitHub answers that every reviewer can write to the repository.
 func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)

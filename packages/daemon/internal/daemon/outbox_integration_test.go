@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -226,10 +227,15 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 
 // isolatedOutboxPool is a pool on a database carrying every migration, cloned from the package's
 // template (testpg.ClonePool), as testDSN clones the database a test's daemons write in: each call
-// is a database of its own.
+// is a database of its own. Under Bazel it fails where the target has lost its Postgres, as
+// testDSN does: the kept-decision property test reaches the database through here alone, and its
+// seeds would each skip and the target pass.
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
-	return testpg.ForProject(testpg.ClonePool(t, "legion_outbox_test")).(*store.Pool)
+	testdb.RequireUnderBazel(t)
+	pool := store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool.UseProject(testpg.Project)
+	return pool
 }
 
 func outboxSuffix(t *testing.T) string {

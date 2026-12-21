@@ -142,11 +142,6 @@ func consumeDelivery(ctx context.Context, d *fakeDelivery, run consumerRun, hand
 	return consumeMessage(ctx, d, metadata, run, handlers)
 }
 
-// productionRun is the Dispatch durable of project CAPTURE as the daemon runs it: the spec
-// normalizedSpec gives the NakDelay the daemon's connect sets (1 s) and nothing else of the
-// bound, on a stream that keeps a message for notificationStreamMaxAge, with clock as its clock,
-// over the project pool from testpg.ForProject. It reads each Dispatch fact back from the
-// captured events (readCapturedEvent), as consumerSpec does.
 func productionRun(t *testing.T, pool store.TxPool, logs *lockedBuffer, clock Clock) consumerRun {
 	t.Helper()
 	spec, err := normalizedSpec(ConsumerSpec{Project: "CAPTURE", Repositories: capturedRepositories, NakDelay: time.Second,
