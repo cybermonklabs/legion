@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -123,15 +124,17 @@ func botReadiness(issue, head string, number int, results mergebot.IssueResults)
 // stands at the head: a pass at an older head, a retracted pass and a pass whose check's words
 // moved leave the pull request out, and a check CI proves passes on its run at the head. While no
 // check of the issue names branches, a check that names no branch and whose answer at the head is
-// no result, with no CI side or a CI run absent there, keeps the pull request out of no group (the
-// owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d), and the gate
-// still fails it. A fail of such a check at the head, a pass and a fail of it there, a run of it
-// there that has not finished, a head with no record, which the gate reads record_undecided, a head
-// the gate reads no run at (not_derived_at, after a push past the asked head; no_head, an issue with
-// no pull request head) and a read of it there that failed still leave the pull request out, as does
-// a fail of another check beside it, and so does no result once a check of the issue names
-// branches: at the issue's own head, after the one pull request on that check's branch merged. The
-// results route at the head answers no pass of each check the gate fails.
+// no result, with no CI side or with a ci-ok run there that proves no check, keeps the pull request
+// out of no group (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d),
+// and the gate still fails it. A fail of such a check at the head, a pass and a fail of it there, a
+// run of it there that has not finished, a record there that holds no run of its name that counts
+// (no run, another App's run alone, a check naming ci-ok with no run of ci-ok), a head with no
+// record, which the gate reads record_undecided, a head the gate reads no run at (not_derived_at,
+// after a push past the asked head; no_head, an issue with no pull request head) and a read of it
+// there that failed still leave the pull request out, as does a fail of another check beside it,
+// and so does no result once a check of the issue names branches: at the issue's own head, after
+// the one pull request on that check's branch merged. The results route at the head answers no
+// pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
@@ -206,9 +209,17 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 		{name: "a check CI proves that names no branch, whose record at the head holds no run of it", verification: ciEachHeadVerification, head: headCommit,
-			want: ready, failing: []string{"c1"},
+			want: resultsNotPassed, failing: []string{"c1"},
 			arrange: func(t *testing.T, r gateRig) {
 				r.github.set("acme/widgets", headCommit, completedRun(81, "lint", "success"))
+				r.github.deliver(t, "acme/widgets", 70, headCommit)
+			}},
+		{name: "a check CI proves that names no branch, whose record at the head holds another App's run of it alone", verification: ciEachHeadVerification, head: headCommit,
+			want: resultsNotPassed, failing: []string{"c1"},
+			arrange: func(t *testing.T, r gateRig) {
+				run := completedRun(81, "go-checks", "success")
+				run["app"] = map[string]any{"id": 57789, "slug": "another-app"}
+				r.github.set("acme/widgets", headCommit, run)
 				r.github.deliver(t, "acme/widgets", 70, headCommit)
 			}},
 		{name: "a check CI proves that names no branch, at a head with no record", verification: ciEachHeadVerification, head: headCommit,
@@ -269,6 +280,46 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
 	})
+	// A Verification document takes no new check naming ci-ok (docs' ciCheckRuleCIOK), as
+	// results_ci_ok_test.go says, so these cases derive c1 as a document written before that rule
+	// holds it, through the gate's read at the head (deriveCIResults with a ciGate), give
+	// gateResultsOf that answer with no result standing, and give Ready its results: a ci-ok run that
+	// proves no check keeps no pull request out, and a check naming ci-ok whose record holds no run
+	// of it keeps the pull request out, as any check with no run of its name that counts does.
+	for _, row := range []struct {
+		name string
+		run  map[string]any
+		want mergebot.Readiness
+	}{
+		{name: "a check CI proves that names no branch, whose run at the head is absent",
+			run: ciOKRunStarted(101, "ci-ok", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)), want: ready},
+		{name: "a check naming ci-ok that names no branch, whose record at the head holds no run of ci-ok",
+			run: ciOKRunStarted(102, "lint", "success", contracts.CIOKEvidenceEnd.Add(time.Hour)), want: resultsNotPassed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			served, github, issue := ciOKServed(t)
+			github.set("acme/widgets", ciOKTestHead, row.run)
+			github.deliver(t, "acme/widgets", 70, ciOKTestHead)
+			checks := []displaymodel.CheckBlock{ciOKCheckOf(issue, "ci-ok")}
+			reader := newComparisonReader(t.Context(), served, ciOKTestHead, map[string]repositoryAnswer{})
+			reader.learn(t.Context(), checks)
+			gate := &ciGate{judged: ciHeadKeyOf("acme/widgets", ciOKTestHead)}
+			if _, _, err := served.deriveCIResults(t.Context(), reader, issue, checks, gate); err != nil {
+				t.Fatalf("the gate's read of %s at %s: %v", issue, ciOKTestHead, err)
+			}
+			check := checks[0]
+			if check.CI == nil || check.CI.Case != ciCaseAbsent {
+				t.Fatalf("the gate's read answers c1's ci %+v; want the case absent", check.CI)
+			}
+			check.PassStands = displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+			results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, nil,
+				gateHead{commit: ciOKTestHead, repo: "acme/widgets", number: 70, ciOKAbsent: gate.ciOKAbsent})
+			if readiness := botReadiness(issue, ciOKTestHead, 70, results); readiness != row.want || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
+				t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and %+v", results, readiness, row.want)
+			}
+		})
+	}
 	t.Run("a missing issue", func(t *testing.T) {
 		t.Parallel()
 		r := newGateRig(t, gateCheck)
@@ -276,6 +327,32 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+}
+
+// TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne: a check the gate's read answers
+// absent at several heads, as at one commit in two repositories, is a ci-ok case for the interim
+// only where every one of those answers stood for a ci-ok run that proves no check, in whatever
+// order the heads were read.
+func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		answers []bool
+		want    bool
+	}{
+		{answers: []bool{true}, want: true},
+		{answers: []bool{false}, want: false},
+		{answers: []bool{true, true}, want: true},
+		{answers: []bool{true, false}, want: false},
+		{answers: []bool{false, true}, want: false},
+	} {
+		var gate ciGate
+		for _, ciOK := range row.answers {
+			gate.noteAbsent("c1", ciOK)
+		}
+		if got, noted := gate.ciOKAbsent["c1"]; !noted || got != row.want {
+			t.Errorf("after absent answers whose ci-ok cause is %v the gate notes c1 %t (noted %t); want %t", row.answers, got, noted, row.want)
+		}
+	}
 }
 
 // TestTheGateAtAHeadReadsTheChecksOfItsBranches holds the gate to the ordinary read's branch

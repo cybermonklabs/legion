@@ -121,6 +121,10 @@ type Answer struct {
 	// run of the suite that decides (R7's rule 4), as for a suite whose earlier attempts ended
 	// before the record kept them: no whole read gives them, and a new head decides.
 	AttemptsUnrecorded bool
+	// CIOKProvesNothing says an absent answer stands because the head holds runs of a name of
+	// ci-ok's by its App and none of them proves a check (contracts.CIOKRunProves), not because the
+	// head holds no run of the name that counts.
+	CIOKProvesNothing bool
 }
 
 // RunNames is each name whose runs Select reads for names: each of them, and each name the map
@@ -212,7 +216,7 @@ func (s *selection) choose(name string) choice {
 		// name the head holds, and with none, the newest run reads as no run.
 		proving := slices.DeleteFunc(slices.Clone(kept), func(run Run) bool { return !contracts.CIOKRunProves(run.StartedAt) })
 		if len(proving) == 0 {
-			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1])}, held: true, app: app, others: others}
+			return choice{answer: Answer{Case: CaseAbsent, Detail: s.ciOKProvesNothingDetail(kept[len(kept)-1]), CIOKProvesNothing: true}, held: true, app: app, others: others}
 		}
 		kept = proving
 	}

@@ -25,9 +25,10 @@ import (
 )
 
 // The issues of TestMergeBotResultsReadsRuntime, by number, ranked in that order. While no check of
-// an issue names branches, a check with no result at a head keeps no pull request out (the owner's
-// interim, mergebot.IssueResults.NoBranchNoResult), so each check whose answer the test reads
-// through the bot's judgement of a run that proves nothing names its pull request's branch.
+// an issue names branches, the owner's interim keeps no pull request out for some checks with no
+// result at a head (mergebot.IssueResults.NoBranchNoResult), so each check whose answer the test
+// reads through the bot's judgement of a run that proves nothing names its pull request's branch:
+// that judgement then shows the gate's answer, whatever the interim takes.
 const (
 	// gateIssue is ACME-1, whose one check CI proves, c1 of the run go-checks, names no branch.
 	gateIssue = 1

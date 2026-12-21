@@ -101,7 +101,7 @@ const ciUnreadDetailRunes = ciObservedOutputRunes
 // result, and every other conclusion is its own case, which proves nothing.
 const (
 	ciCaseNotCompleted = delivery.CICaseNotCompleted
-	ciCaseAbsent       = "absent"
+	ciCaseAbsent       = cichecks.CaseAbsent
 	ciCaseNoHead       = "no_head"
 	ciCaseUnreadable   = "github_unreadable"
 	// ciCaseJobRecorded is a run that passed or failed at a head where the check's CI job
@@ -161,9 +161,23 @@ type ciApp struct {
 }
 
 // ciGate is a read of the merge bot gate (GateReader.ResultsAt), judging the pull request whose
-// repository and head commit judged names. A route's read has none.
+// repository and head commit judged names. A route's read has none. ciOKAbsent holds each check
+// the read answered absent at a head, true where each such answer stood for a ci-ok run that
+// proves no check (cichecks.Answer.CIOKProvesNothing): the owner's interim takes absent for that
+// cause alone (gateResultsOf).
 type ciGate struct {
-	judged ciHeadKey
+	judged     ciHeadKey
+	ciOKAbsent map[string]bool
+}
+
+// noteAbsent records an absent answer of check, whose cause was a ci-ok run that proves no check
+// where ciOK holds.
+func (g *ciGate) noteAbsent(check string, ciOK bool) {
+	if g.ciOKAbsent == nil {
+		g.ciOKAbsent = make(map[string]bool)
+	}
+	prior, noted := g.ciOKAbsent[check]
+	g.ciOKAbsent[check] = ciOK && (prior || !noted)
 }
 
 // deriveCIResults reads each check CI proves (validCICheck). Without a named commit, on an
@@ -311,6 +325,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					unreadCase = at.undecided
 				}
 				answer, result := ciAnswerOfSelection(*p.check, p.name, head, at.answers[p.name], at.read.byID, words, unreadCase)
+				if gate != nil && answer.Case == ciCaseAbsent {
+					gate.noteAbsent(p.check.BlockID, at.answers[p.name].CIOKProvesNothing)
+				}
 				atHead[key] = answer
 				if result != nil {
 					p.check.Results = append(p.check.Results, *result)
