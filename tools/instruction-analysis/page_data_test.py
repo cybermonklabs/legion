@@ -1,0 +1,91 @@
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from kinds import Codebook, Kind
+from labels import Label
+from sources import write_rows
+
+START, END = '2026-01-05T00:00:00Z', '2026-01-12T00:00:00Z'
+LOGIN = 'reviewer@example.invalid'
+
+
+def episode(i):
+    return {'id': f'e{i}', 'session_id': f's{i}', 'status': 'linked', 'raw_file': 'fixture.jsonl',
+            'message': {'ts': START, 'raw_line': 3, 'text': 'Read the result before reporting.'},
+            'before': [{'kind': 'tool_call', 'role': 'read', 'raw_line': 1, 'text': 'result.txt', 'tool_call_id': 'call'},
+                       {'kind': 'tool_result', 'raw_line': 2, 'text': 'exited 1', 'tool_call_id': 'call'}],
+            'after': [{'kind': 'assistant', 'raw_line': 4, 'text': 'I will fix the failed check.'}]}
+
+
+def proposal(i):
+    return {'episode_id': f'e{i}', 'status': 'classified',
+            'labels': [{'case_id': f'case{i}', 'sample_commit': f'rev{i}', 'kind': 'bad_count',
+                        'reason': 'The output is not a pass.', 'lines': [2]}]}
+
+
+def review(i, *, author=LOGIN, revision=None, source='tailscale', at=START, verdict='disagree'):
+    return Label(f'case{i}', author, source, verdict, at, sample_commit=revision or f'rev{i}')
+
+
+class PageDataTest(unittest.TestCase):
+    def test_only_current_signed_disagreements_change_counts(self):
+        import labels
+        import report
+        episodes = [episode(i) for i in range(4)]
+        results = [proposal(i) for i in range(4)]
+        changes = labels.review_effects(results, [review(0), review(1, author='other@example.invalid'),
+            review(2, revision='stale'), review(3, source='typed')], LOGIN)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_rows(root / 'episodes.jsonl', episodes)
+            write_rows(root / 'labels.jsonl', results)
+            report.write_cases(root, episodes)
+            book = Codebook('fixture', (Kind('bad_count', 'Wrong count', 'Wrong', 'Right', ()),))
+            metadata = {'start': START, 'end': END, 'started_at': START, 'commit': 'fixture',
+                        'models': ['fixture'], 'wall_seconds': 0}
+            raw = report.render_report(root, book, metadata, {}, [])
+            corrected = report.render_report(root, book, metadata, {}, [], reviews=changes)
+            self.assertIn('| `bad_count` | 4 | 4 |', raw)
+            self.assertIn('| `bad_count` | 3 | 3 |', corrected)
+            self.assertEqual(report.verify_report(corrected, root, START, END, reviews=changes)['kinds'], 1)
+            with self.assertRaisesRegex(ValueError, 'count differs'):
+                report.verify_report(raw, root, START, END, reviews=changes)
+        self.assertEqual(changes.other_or_unsigned, 2)
+        self.assertEqual(changes.stale, 1)
+        self.assertFalse(changes.reopened)
+
+    def test_two_distinct_disagreements_reopen_one_definition_in_the_same_week(self):
+        import labels
+        results = [proposal(i) for i in range(3)]
+        self.assertEqual(labels.review_effects(results, [review(0), review(1)], LOGIN).reopened,
+                         {('2026-01-05', 'bad_count'): ('case0', 'case1')})
+        self.assertFalse(labels.review_effects(results, [review(0), review(0), review(1, at=END)], LOGIN).reopened)
+        self.assertFalse(labels.review_effects(results, [review(0), review(1), review(1, at=END, verdict='agree')], LOGIN).reopened)
+
+    def test_weekly_sample_is_stable_and_contains_twenty_distinct_episodes(self):
+        import labels
+        episodes = [episode(i) for i in range(31)]
+        results = [proposal(i) for i in range(31)]
+        results[30]['status'] = 'classification_unknown'
+        batch = labels.weekly_batch(episodes, results, date(2026, 1, 5), seed=210)
+        keys = {e['id'] for e, _ in batch}
+        self.assertEqual(len(batch), 20)
+        self.assertEqual(len(keys), 20)
+        self.assertNotIn('e30', keys)
+        self.assertEqual(batch, labels.weekly_batch(reversed(episodes), reversed(results), date(2026, 1, 5), seed=210))
+        self.assertNotEqual(batch, labels.weekly_batch(episodes, results, date(2026, 1, 5), seed=211))
+
+    def test_export_preserves_revision_and_conversation(self):
+        from export import build_packet
+        packet = build_packet([(episode(1), proposal(1))], 'fixture-week')
+        [sample] = packet['samples']
+        self.assertEqual((sample['id'], sample['metadata']['sample_commit']), ('case1', 'rev1'))
+        self.assertEqual(sample['scores']['label']['value'], 'bad_count')
+        self.assertEqual(sample['scores']['label']['explanation'], 'The output is not a pass.')
+        call, result, correction, answer = sample['messages']
+        self.assertEqual(call['tool_calls'][0]['id'], result['tool_call_id'])
+        self.assertEqual(result['content'], 'exited 1')
+        self.assertEqual(correction['content'], 'Read the result before reporting.')
+        self.assertEqual(answer['content'], 'I will fix the failed check.')
