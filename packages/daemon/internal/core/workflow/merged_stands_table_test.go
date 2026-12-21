@@ -115,7 +115,7 @@ func msCaseALate() State {
 	c.Wait = WaitAttestation
 	s.Tasks = []Task{msATask(PullRequestMerged), c}
 	s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1",
-		Verdict: VerdictFail, Returned: true}}
+		Verdict: VerdictFail, ReturnedFor: receiptKey(1, 1, true), ReturnedKnown: true}}
 	return s
 }
 

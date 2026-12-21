@@ -147,9 +147,10 @@ func TestTheReleaseBeforeReadsAndWritesPhasesBesideTheFailedTasks(t *testing.T) 
 // A daemon of the release before 20261221115904 names no returned_for on task_attestations: its
 // insert of an attestation leaves it null, a row that keeps no record of a return, which this
 // release reads by the rule of that release; and its upsert of a row this release wrote keeps the
-// receipt while it writes its own entry, attempt and report over the row, so the receipt then names
-// the fail it was of and not the row's. A reader of this release counts a receipt only where it
-// names the row's entry and attempt as they stand (core/workflow's returnedFailure).
+// receipt while it writes its own entry, attempt and report over the row, so the receipt answers
+// the fail it was of and not the row's. A reader of this release takes a receipt whose identity is
+// not the row's entry and attempt as no record, whichever answer it carries, since the replacement
+// fail may be one that returned the input (core/workflow's returnedFailure).
 func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -167,8 +168,8 @@ func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T
 		 ('LEGION-208', 7, 'c', 1, 'Review them.', 'running', 'step', 1),
 		 ('LEGION-208', 7, 'd', 1, 'Build the lever.', 'running', 'step', 1)`,
 		`insert into task_attestations `+columns+`, returned_for)
-		 values ('LEGION-208', 7, 'a', 'c', 1, 1, 1, 'a1', 'c1', 'fail', 'rec', '1:1'),
-		        ('LEGION-208', 7, 'b', 'c', 1, 1, 1, 'b1', 'c1', 'fail', 'rec', '')`,
+		 values ('LEGION-208', 7, 'a', 'c', 1, 1, 1, 'a1', 'c1', 'fail', 'rec', '1:1:returned'),
+		        ('LEGION-208', 7, 'b', 'c', 1, 1, 1, 'b1', 'c1', 'fail', 'rec', '1:1:none')`,
 		// The rollback: the release before writes the next round's fail over a's row and keeps the
 		// receipt of the return of the round before.
 		`insert into task_attestations `+columns+`)
@@ -182,8 +183,8 @@ func TestTheReleaseBeforeReadsAndWritesAttestationsBesideTheReceipt(t *testing.T
 	}
 	if got := rowsAsText(t, st, `select task || '=' || coalesce(returned_for, 'null') || '@' || entry::text || ':' || attempt::text
 		from task_attestations where issue = 'LEGION-208' order by task`); !reflect.DeepEqual(got,
-		[]string{"a=1:1@2:1", "b=@1:1", "d=null@1:1"}) {
-		t.Fatalf("the receipts = %q; want a's naming the fail it was of beside the row's new entry, b's empty, and d's null, no record", got)
+		[]string{"a=1:1:returned@2:1", "b=1:1:none@1:1", "d=null@1:1"}) {
+		t.Fatalf("the receipts = %q; want a's answering the fail it was of beside the row's new entry, b's answering its own, and d's null, no record", got)
 	}
 }
 

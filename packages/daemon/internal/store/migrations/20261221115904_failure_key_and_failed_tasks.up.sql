@@ -15,17 +15,17 @@
 -- (NamedFailedTasks), and reads the row as one of no record otherwise. The release before names
 -- neither column: its insert leaves both null, and its update leaves them as they stand.
 --
--- A fail of an attestation keeps the receipt of the return it made (returned_for,
+-- A fail of an attestation keeps the receipt of what the return of it did (returned_for,
 -- record.Attestation.ReturnedFor), which the settle reads to tell a rejection that returned an
 -- input from fail evidence a request for changes on GitHub wrote beside a report that returned
--- nothing (core/workflow's returnedFailure). It names the fail the return was of, the evidence
--- row's entry and join attempt as they stood (record.ReturnKey, "<entry>:<attempt>"), and is empty
--- on a fail that returned nothing, so a daemon of the release before, whose upsert writes another
--- entry, attempt and report over the row and keeps the receipt, leaves one that names the fail it
--- was of and no other. It is null on every row the release before wrote, which keeps no record of
--- a return: such a row reads by the rule of that release, where the fail evidence alone counts. The
--- release before names no returned_for: its insert leaves it null, and its update leaves it as it
--- stands.
+-- nothing (core/workflow's returnedFailure). It carries the identity of the fail it answers, the
+-- row's entry and join attempt as they stood, and the answer itself (record.Receipt,
+-- "<entry>:<attempt>:returned" or "<entry>:<attempt>:none"). Both answers carry that identity,
+-- since a daemon of the release before writes another entry, attempt and report over the row and
+-- keeps the receipt: a reader takes a receipt whose identity is not the row's as no record, as it
+-- takes the null on every row the release before wrote, and reads such a row by the rule of that
+-- release, where the fail evidence alone counts. The release before names no returned_for: its
+-- insert leaves it null, and its update leaves it as it stands.
 --
 -- begin;
 -- alter table phases drop column if exists failed_tasks_report;

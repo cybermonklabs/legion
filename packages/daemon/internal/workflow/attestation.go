@@ -348,7 +348,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		// row to mark. A return another attester made already holds its own receipt, and this loop
 		// passed over the input above.
 		if a := failed[id].evidence; a.Task != "" {
-			a.ReturnedFor = record.ReturnKey(a.Entry, a.Attempt)
+			a.ReturnedFor = record.Receipt(a.Entry, a.Attempt, true)
 			if err := e.store.PutAttestation(ctx, tx, a); err != nil {
 				return err
 			}
