@@ -246,11 +246,11 @@ case "$mode" in
       [ "$stage_evidence" -eq 0 ] || return "$stage_evidence"
       return "$stored"
     }
-    # measure <label> <binary> runs the same copy against a wrong build whose cycle is a measurement,
+    # copy_measure <label> <binary> runs the same copy against a wrong build whose cycle is a measurement,
     # not a control: it runs within the head's limit, and its verdict and its cycle's duration, from
     # its due time to its cleanup's end, are recorded in measurements/<label>.json whatever they are.
     # Only lost evidence fails it.
-    measure() {
+    copy_measure() {
       local label=$1 binary=$2 dir="$output/measurements/$1" evidence stored=0 store_rc verdict=null cycle=null
       mkdir -p "$output/measurements"
       run_stage "measurement-$label" "$output/measurements-$label.log" copy_run_unstored "$binary" "$dir" "$cycle_limit" || :
@@ -297,7 +297,7 @@ case "$mode" in
     copy_control cycle-skips-smallest "$output/bin/cycle-skips-smallest" smallest-not-rebuilt || failed_controls+=(cycle-skips-smallest)
     copy_control main "$output/bin/dispatch-main" "the cycle's first statement" || failed_controls+=(main)
     measured_rc=0
-    measure cleanup-first "$output/bin/cleanup-first" || measured_rc=$?
+    copy_measure cleanup-first "$output/bin/cleanup-first" || measured_rc=$?
     if [ "${#failed_controls[@]}" -gt 0 ]; then
       printf 'control did not fail as named: %s\n' "${failed_controls[@]}" >&2
       exit 1
