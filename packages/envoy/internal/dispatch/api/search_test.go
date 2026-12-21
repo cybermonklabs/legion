@@ -741,7 +741,9 @@ func TestSearchLeadsWithEveryIssueTheQueryNamesByKey(t *testing.T) {
 // search_items vector matches the query's websearch_to_tsquery, read from search_items itself. The
 // excluded word of the first query is a part of the title's Dispatch/Legion/Envoy; the second
 // excludes a word the title holds alone, which leaves the issue out whichever vector is tested, and
-// the third one the title lacks, which keeps it in, so the check meets both outcomes.
+// the third one the title lacks, which keeps it in, so the check meets both outcomes. Until #10045
+// splits slash-joined words, search_items copies issues.search, so this test passes whichever
+// vector the arm tests; once it does, the first query tells the two vectors apart.
 func TestANamedIssueMeetsTheQueryOnItsSearchItemsVector(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})

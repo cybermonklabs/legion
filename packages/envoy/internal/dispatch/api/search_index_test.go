@@ -1709,10 +1709,7 @@ func TestTheNamedKeyProbeReadsSearchItemsByItsPrimaryKey(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
-	var key string
-	if err := fixture.database.Pool.QueryRow(ctx, `select key from issues where project_key = $1 order by number limit 1`, fixture.project).Scan(&key); err != nil {
-		t.Fatalf("read an issue key of %s: %v", fixture.project, err)
-	}
+	key := fixture.issueKey
 	statement := searchKinds(0).statements().keyword
 	if planted := strings.Count(statement, searchNamedKeyProbe); planted != 1 {
 		t.Fatalf("the keyword statement of the present holds searchNamedKeyProbe %d times, want 1 for the control to replace", planted)
