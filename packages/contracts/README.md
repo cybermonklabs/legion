@@ -35,10 +35,15 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
-  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go` and `frames_generated.go`
-  (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
-  and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
+  `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
+  `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
+  `fixtures/envoy-native/`), `listenerwire/catchup_generated.go` (the catch-up wire's types, field
+  tables and constants, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`) and
+  `listenerwire/testdata/catchup/CatchupResolutionVector.json` (the registration resolver's shared
+  vectors, `CATCHUP_RESOLUTION_VECTORS` and `CATCHUP_RESOLUTION_REFUSALS` of
+  `src/envoy-catchup-shapes.ts`), and here `src/block-schema.generated.ts` and
+  `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

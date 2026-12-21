@@ -9,7 +9,7 @@ body: |-
   `envoy.catchup.v1.inherited.session.<sid>.<ctx>`, runs through the work queue, raises
   `sent_through` before its first frame and answers the predecessors it covered page by page. A
   dead letter of a predecessor's copy that catch-up sent is recorded under the refusing context.
-  The program binds no chain reader yet: it logs that once at start, and every tail check and
+  The program binds no chain reader: it logs that once at start, and every tail check and
   inherited read answers unavailable.
   Context-change answers have no catch-up envelope. Registration answers the standalone
   `CatchupRegisterResult`; other commits, parts and refusals use the native codecs.

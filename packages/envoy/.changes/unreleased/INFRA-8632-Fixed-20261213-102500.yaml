@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Catch-up refuses startup unless the provisioned catchup-retirements durable is pulled with explicit acknowledgement, filters only notifications.envoy.retire.*, and has MaxAckPending 1, AckWait 30 seconds and unlimited MaxDeliver (-1). Startup checks never create or change the durable.
-time: 2026-12-13T10:25:00Z
-custom:
-    Issue: INFRA-8632

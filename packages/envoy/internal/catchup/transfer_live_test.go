@@ -605,9 +605,10 @@ func TestTheTransferGateAnswersEachState(t *testing.T) {
 	}
 }
 
-// Every state of INFRA-8631's closed list of transfer states has a row of the gate that registers
-// under a key in it. The list is read from the shared transfer vectors, whose valid rows hold
-// every state (listenerwire/native's TestTransferVectors holds them to the five).
+// Every state of native.TransferState, listenerwire/native's closed list of transfer states, has a
+// row of the gate that registers under a key in it. The list is read from the shared transfer
+// vectors, whose valid rows hold every state (listenerwire/native's TestTransferVectors holds them
+// to the five).
 func TestEveryTransferStateHasAnAdmissionRow(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "envoy-native", "transfer.json"))
 	if err != nil {

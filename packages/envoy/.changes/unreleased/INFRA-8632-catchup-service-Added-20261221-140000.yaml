@@ -1,0 +1,71 @@
+kind: Added
+body: |-
+  `envoy-catchup` (`cmd/catchup` with `internal/catchup`), Envoy's catch-up service of native
+  delivery, ships in the Envoy image: a NATS Services service, run as two or more replicas, that
+  answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
+  a follow and the operator's replay, with `/healthz`, `/readyz` and `/metrics` on its health port.
+  It requires `ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT`, `ENVOY_CATCHUP_READING_AGE` and
+  `ENVOY_CATCHUP_WRITER_BYTES`, the soft-limit admission of its context-record writes that
+  ENVOY_NOTIFICATIONS sources, bounds a context change's landing wait by
+  `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to
+  `native.SessionContextsMaxIDs`, the shared mailbox-header limit, naming the setting, in its
+  environment reader and in hand-built settings alike. It refuses to start unless the provisioned
+  `catchup-retirements` durable is pulled with explicit acknowledgement, filters only
+  `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
+  MaxDeliver (-1); its startup checks never create or change the durable. The program binds no
+  reader of a session's verified transition history, so it answers every registration of a native
+  session unavailable with a retry and admits none.
+
+  Each replica connects under an answering and a storage identity, and keeps a third connection
+  under its storage identity, made with `bus.WithoutReconnect`: nats.go does not reconnect it in
+  place and the bus dials no replacement on a call. Every attempt that writes
+  `envoy_context_records` makes all its calls on the storage streams on that pinned connection as
+  it stands at the attempt's start; once that connection ends, each call answers
+  `bus.ErrConnectionEnded` and sends nothing, the attempt answers `unavailable` with its retry, and
+  the replica dials one replacement. A write in flight at the drop answers `bus.ErrUnacknowledged`,
+  which the next attempt reads back. The service starts only once the pinned connection connects,
+  its health counts all three connections, and its stop waits for the pinned connection's watcher.
+
+  Context changes use revision-guarded head keys of `envoy_context_records` that the bucket's
+  source copies into ENVOY_NOTIFICATIONS; a registration's append checks both the bucket stream's
+  last sequence and the context's own revision. Context changes answer bare native forms, and
+  register, follow and unfollow also take multipart staging. Catch-up decides each change from the
+  context's classification, read on the attempt's pinned connection after the change's own id is
+  looked up. A registration of a context that classifies `unknown` or `retired` gets the native
+  challenge answer, with its binding and the bucket generation key's stored time as
+  `generation_seen`, and commits nothing; it replaces that state only when it is sent again with
+  `acknowledges` equal to that binding in every field but `at`, and at most 72 hours older than the
+  read. A registration equal to the one in force commits nothing and answers the resolved pair, the
+  captured triple and the change id in force. A follow, an unfollow or a session's own retirement
+  over a registration that resolves `unknown` is refused `unknown`, and so is a session's own
+  retirement over one that only the expiry fallback resolves. A follow whose follows would pass 256
+  topics is refused `too_many_topics` before it stores any topic text. A reader that resolves a
+  registration through its own record writes the registration's witness, and every rewrite of a
+  head keeps the registration's identity and witness. A classification reads only the head-subject
+  records that the resolver's rows reach, so its cost does not grow with the context's churn: a
+  confirmed registration reads none, an unconfirmed one reads up to its own record or the first
+  record above its revision stored since the bucket's latest restore, and a witness the restores
+  excluded reads from above that pair up to the first record that carries the registration. A
+  corrupt or unread record gives `unavailable` only where such a read reaches it. A replica finds a
+  change's earlier records by reading only the head records stored since that context's previous
+  search.
+
+  After a restore of `envoy_context_records`, a head value counts as landed through the consumer of
+  every epoch from the bucket's restore to the one ENVOY_NOTIFICATIONS's source names. No reader
+  confirms or witnesses the registration of a head that carries `lost` or is a retirement, an
+  owner's retirement over a lost head keeps `lost`, and a registration's admission reserves its
+  confirmation with the witness it writes.
+
+  `contextstate.ReadSourceOrigin` reads a head record's `Nats-Stream-Source` header in both forms
+  nats-server writes, with `contextstate.SourceHash` (nats-server's `getHash`). The direct form,
+  `KV_envoy_context_records:C=<consumer hash>`, is taken whatever account the source reads the
+  bucket from, so records sourced before the bucket moves stay readable. The cross-account form,
+  `KV_envoy_context_records:<prefix hash>:C=<consumer hash>`, is taken only where the prefix hash is
+  that of the external API prefix that ENVOY_NOTIFICATIONS's source of the bucket is configured
+  with, read from the stream's STREAM.INFO. Any other prefix hash, a `C=` part that is no hash, and
+  a revision of 0 or one that does not parse are refused. Each write the source copies is charged
+  at the cross-account form's header, 9 bytes longer than the direct form's, so a charge is never
+  below the stored size if the bucket moves between the charge and the store.
+time: 2026-12-21T14:00:00Z
+custom:
+    Issue: INFRA-8632

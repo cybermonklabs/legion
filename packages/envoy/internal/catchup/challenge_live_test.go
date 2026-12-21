@@ -127,8 +127,9 @@ func retiredOverUnresolved(t *testing.T, r *rig, c *contextClient) {
 
 // A challenge commits nothing and writes no creation record, no confirmation and no witness record:
 // a registration sent without acknowledges against each state that is no registration in force is
-// answered INFRA-8631's challenge answer, which decodes through its decoder within its maxima and
-// binds the state as read, and the bucket's last sequence moves by the landing wait's sync alone.
+// answered native.ContextChallenge, listenerwire/native's challenge answer, which decodes through
+// native.DecodeContextChallenge within its maxima and binds the state as read, and the bucket's
+// last sequence moves by the landing wait's sync alone.
 // Its rows: no head key, a creation record, a lost head, a retirement, which answers retired with
 // the retirement record's pair, a registration that resolves unknown, and (25g)'s three states, a
 // retirement, whose own record the stream still holds, over a registration that resolves unknown, a

@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  Catch-up's merged view compares a copy's source sequence with the registration's cut only under
+  the ENVOY_NOTIFICATIONS identity that the registration's `registration_stream` names, which it
+  finds by walking the stream's recorded restores (its `envoy_recovery.<identity>` metadata,
+  decoded by `listenerwire.DecodeRecoveryChain`) back from the stream's current identity. A copy
+  under an earlier identity on that walk is before the cut only when every restore on the way kept
+  its source, at or below that restore's `restored_through`; a copy under any other identity is
+  never before the cut, and stays in the view only as direct mail or by its stamp. A read whose view
+  needs that chain and cannot read or decode it is answered `unavailable`. The view takes each other
+  context's floor through the session's context enumeration and that context's `n.<pkey>` key, so a
+  sibling mailbox whose context the session does not hold has floor 0.
+
+  Catch-up takes a project's visibility from the newest pass record's line for that project,
+  Dispatch's read of it, whatever that pass's Cipher read of the project gave. A line that names no
+  visibility, a pass record with no line for the project and one stored more than 60 seconds before
+  the newest message of ENVOY_NOTIFICATIONS leave the visibility unknown, and no older pass record
+  stands in for the newest.
+
+  The stored read of a GitHub subject decides each copy by the repository its own event names, read
+  by `githubevent.Repository` and compared with `githubevent.Named`, as the edge relay decides one.
+  The subject is visible while its key's newest authority record lists a repository with a project
+  the context's scope permits, with that project's visibility, and fresh; the read then keeps only
+  the copies whose event names such a repository. A subject writes a dot in a name as `_`, so
+  `acme/a.b` and `acme/a_b` share a subject and a key, and an authority record of the key that lists
+  one does not admit the other's events. A copy held back is counted in
+  `envoy_catchup_github_withheld_total`: `not_in_project` for an event that names no repository or
+  one the set does not list, and `ambiguous_key` or `prototype_key` for one that names its payload
+  or `repo` under a key readers disagree on.
+
+  Catch-up never takes a missing message as absence: it refuses incomplete context-history and
+  stored-read evidence, a replacement registration proves source progress before it writes its
+  creation record, and a landing decision rechecks both streams' recovery state. A mailbox read ends
+  at a captured tail witness or at a proof that the whole mailbox filter is empty under the same
+  stream identity at a sequence at or above that tail, never at a consumer's pending count, so a
+  stale zero pending count cannot omit retained copies or finish an unread page.
+time: 2026-12-21T14:01:00Z
+custom:
+    Issue: INFRA-8632

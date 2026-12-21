@@ -127,7 +127,7 @@ RUN go mod download
 COPY packages/envoy ./
 # A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
 # names only infra, so the notices step would treat the Envoy module as third-party code. This
-# workspace of the two, in infra alone, leaves the four Envoy binaries on packages/envoy's go.mod.
+# workspace of the two, in infra alone, leaves the five Envoy binaries on packages/envoy's go.mod.
 RUN cd infra && go work init . ..
 # These Go files that packages/contracts generates (scripts/gen-go.ts), the catch-up wire and the
 # native contracts envoy-catchup reads among them, come from the web stage's fresh regeneration:
@@ -139,9 +139,11 @@ COPY --from=web /repo/packages/envoy/listenerwire/catchup_generated.go ./listene
 COPY --from=web /repo/packages/envoy/listenerwire/native/subjects_generated.go ./listenerwire/native/subjects_generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/native/records_generated.go ./listenerwire/native/records_generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/native/frames_generated.go ./listenerwire/native/frames_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/token_generated.go ./listenerwire/native/token_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/envelope_generated.go ./listenerwire/native/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the five binaries below compile in (with the build's CGO_ENABLED and the image's
+# the Go modules the six binaries below compile in (with the build's CGO_ENABLED and the image's
 # own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
 # and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a

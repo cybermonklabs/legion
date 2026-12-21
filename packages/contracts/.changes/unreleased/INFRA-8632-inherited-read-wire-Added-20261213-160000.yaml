@@ -5,15 +5,15 @@ body: |-
   answer whole; the tail check's request carries the native progress report and its result the
   native `predecessor_mail` answer and `restored_through`, held to the native rule against the tail.
   A `native` shape kind carries each native piece by its own codec, with no field declared twice.
-  `CatchupQueuedRequest` moves to protocol 2 and holds exactly one of a catch-up request and an
-  inherited read, which carries no progress report since its endpoint stores the report before it
-  queues; its largest encoding is 12,139 bytes. A dead-letter record and its notice may name a
-  predecessor's session mailbox.
+  `CatchupQueuedRequest` holds exactly one of a catch-up request and an inherited read, which
+  carries no progress report since its endpoint stores the report before it queues; its largest
+  encoding is 12,139 bytes. A dead-letter record and its notice may name a predecessor's session
+  mailbox.
   Context changes answer bare, with no catch-up envelope: a registration with the standalone
   `CatchupRegisterResult`, a follow, an unfollow and a retirement with native `ContextCommitAnswer`,
   a part with native `ContextPartAnswer`, and a refused change with native `ContextRefusal`.
-  Catch-up's remaining refusal list has no context-only words; `private_subject` is a Services
-  400 description on context endpoints, and `authority_mismatch` is native's registration refusal.
+  Catch-up's refusal list holds no context-only word; `private_subject` is a Services 400
+  description on context endpoints, and `authority_mismatch` is native's registration refusal.
 time: 2026-12-13T16:00:00Z
 custom:
     Issue: INFRA-8632

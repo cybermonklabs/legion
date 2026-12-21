@@ -10,10 +10,10 @@ body: |-
   margin. The hub pods' NetworkPolicy admits the catch-up pods to NATS. It requires
   `notificationsSoftLimit`, `readingAge` and `writerBytes`, the soft-limit admission of the
   service's head writes, and renders `landingWait` when given. Fewer than two replicas, a context
-  cap below two, a soft limit or writer bytes below one, a reading age that is no positive duration,
-  a seed in any of its strings and an effective sender burst above 2000 (the rate where
-  `senderMessageBurst` is unset), which `envoy-catchup` refuses to start on, are refused, naming the
-  input.
+  cap below two or above `native.SessionContextsMaxIDs`, the shared mailbox-header limit, a soft
+  limit or writer bytes below one, a reading age that is no positive duration, a seed in any of its
+  strings and an effective sender burst above 2000 (the rate where `senderMessageBurst` is unset),
+  which `envoy-catchup` refuses to start on, are refused, naming the input.
 time: 2026-12-12T12:39:32Z
 custom:
   Issue: INFRA-8632
