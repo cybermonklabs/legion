@@ -7,17 +7,20 @@
 # gitleaks run reads, so a secrets scan run by hand keeps gitleaks' own rules. With no readable
 # rules file a push to that repository is refused: a check that cannot see its rules does not pass.
 #
-# For each pushed ref that sends commits, `gitleaks git` reads the lines each new commit adds, and
-# `gitleaks stdin` reads what that does not: the new commits' messages, the paths they touch, and
-# the local and remote ref names. The new commits are those the pushed commit reaches and neither the
-# remote's old tip nor the guarded repository's known commits do (below). A merge is read as its
-# difference from git's own automatic merge (--remerge-diff, git 2.36+): a line its author added is
-# read, the already public lines a clean merge brings in are not. A deletion sends nothing.
-# A finding, or any gitleaks or git error, refuses the push; git then sends nothing. `gitleaks git`
-# exits 0 when the git it runs fails (a bad object, a partial clone's failed fetch) and logs that at
-# ERR, so any ERR or FTL line it logs refuses too; a finding logs at WRN.
+# `gitleaks git` reads commit patches with their file paths. `gitleaks stdin` reads the
+# scanned commits' messages and changed paths, every annotation in a pushed tag chain, and ref names.
+# A merge only needs a patch for paths whose entries differ from every parent. Compare those
+# paths with the first parent's entries. A matching line from another parent still refuses the merge, even if public.
+# The scan excludes commits reachable from the destination's old tip or default branch.
+# Exclusions trust local tracking refs. Exempting a finding requires a live destination ref.
+# Findings in ref names or tag annotations still refuse. A scan error always refuses.
+# `gitleaks git` can return 0 when its git process fails. Treat an ERR or FTL line as an error.
 # gitleaks always reads a .gitleaksignore at the checkout's root, and has no switch to stop it; the
 # guarded repository commits none.
+#
+# Both scans use a temporary bare repository that reads this clone's object store through
+# objects/info/alternates. The scan fetches nothing and refuses if it cannot read an object.
+# A partial clone fetches the missing patch blobs in one batch before scanning.
 #
 # git runs it as: <hook> <remote> <url>, with one "<local ref> <local oid> <remote ref> <remote oid>"
 # line per ref on standard input.
@@ -40,6 +43,8 @@ guarded() {
 remote=${1:?usage: private-names-pre-push <remote> <url>}
 url=${2:?usage: private-names-pre-push <remote> <url>}
 guarded "$url" || exit 0
+# Ignore replacements from the source clone. The scan view uses only the ones this hook creates.
+export GIT_NO_REPLACE_OBJECTS=1
 # The URL as messages show it: an https or ssh URL can carry a credential before its host.
 shown=$url
 if [[ $url == *://*@* ]]; then shown="${url%%://*}://${url#*@}"; fi
@@ -52,73 +57,494 @@ if [[ ! -r $rules ]]; then
   exit 1
 fi
 
-# Commits the guarded repository already holds are not read again. A named remote that fetches from
-# it holds them in its tracking refs. Any other push asks the repository for its branch and tag tips:
-# another remote's tracking refs can hold a commit the guarded repository has never seen.
+# Trust tracking refs only when their fetch URL is the guarded repository. A different fetch
+# remote can hold commits the guarded repository has never seen.
 fetch_url=$(git config --get "remote.$remote.url" || true)
-known_refs=()
-known_tips=()
-if [[ -n $fetch_url ]] && guarded "$fetch_url"; then
-  known_refs=(--remotes="$remote")
-else
-  tips=$(git ls-remote --refs --heads --tags "$url") || {
-    echo "private-names: could not read $shown's branches, so nothing was sent to it." >&2
-    exit 1
-  }
-  # One batched lookup, never a lazy fetch: in a partial clone a lookup of each of thousands of
-  # missing tips would fetch each from the remote. A tip this clone lacks excludes nothing.
-  found=$(while read -r oid _; do printf '%s^{commit}\n' "$oid"; done <<< "$tips" |
-    GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)') || {
-    echo "private-names: could not look up $shown's branches here, so nothing was sent to it." >&2
-    exit 1
-  }
-  while read -r oid kind; do
-    if [[ $kind == commit ]]; then known_tips+=("$oid"); fi
-  done <<< "$found"
-fi
+tracks_destination=0
+if [[ -n $fetch_url ]] && guarded "$fetch_url"; then tracks_destination=1; fi
+
+destination_default() {
+  if ((tracks_destination)); then
+    GIT_NO_LAZY_FETCH=1 git rev-parse --verify --quiet "refs/remotes/$remote/HEAD^{commit}" ||
+      printf 'refs/remotes/%s/main\n' "$remote"
+  else
+    git ls-remote "$url" HEAD | awk '$2 == "HEAD" { print $1 }'
+  fi
+}
+
+known_commits() {
+  local dest=$1 old_tip=$2
+  local -a tips=()
+  if [[ -n $default_tip ]]; then tips+=("$default_tip"); fi
+  if [[ $old_tip != "$zero" ]]; then tips+=("$old_tip"); fi
+  if ((tracks_destination)) && [[ $dest == refs/heads/* ]]; then
+    tips+=("refs/remotes/$remote/${dest#refs/heads/}")
+  fi
+  # Missing tips exclude nothing. Resolve only these tips, without fetching.
+  ((${#tips[@]})) || return 0
+  printf '%s^{commit}\n' "${tips[@]}" |
+    GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname) %(objecttype)' |
+    awk '$2 == "commit" { print "^" $1 }'
+}
 
 gitleaks_flags=(--no-banner --no-color --redact --verbose --log-level=warn --config="$rules")
+finding_exit=42
+gitleaks_flags+=(--exit-code="$finding_exit")
 # A line's own gitleaks:allow marker exempts nothing: the pusher would be the one who wrote it.
 gitleaks_flags+=(--ignore-gitleaks-allow)
+# Configuration and attributes must not change the patch text gitleaks reads: an external diff,
+# a textconv driver, colour codes, or a `-diff` attribute that shows a file as binary.
+diff_opts=(--no-ext-diff --no-textconv --no-color --text)
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/private-names.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+printf '%s' '{{range .}}{{println .Commit}}{{end}}' > "$scratch/commit-report"
+printf '%s' '{{range .}}{{printf "%d %d\n" .StartLine .EndLine}}{{end}}' > "$scratch/metadata-report"
+view=$scratch/view.git
+in_view() {
+  env -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    -u GIT_CONFIG -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GIT_NO_REPLACE_OBJECTS -u GIT_REPLACE_REF_BASE \
+    GIT_DIR="$view" GIT_NO_LAZY_FETCH=1 "$@"
+}
+in_view git init -q --bare --template= --initial-branch=view \
+  --object-format="$(git rev-parse --show-object-format)"
+in_view git config --local core.useReplaceRefs true
+git rev-parse --path-format=absolute --git-path objects > "$view/objects/info/alternates"
+shallow=$(git rev-parse --path-format=absolute --git-path shallow)
+if [[ -f $shallow ]]; then cp "$shallow" "$view/shallow"; fi
+
+# The promisor remotes in the order git asks them for a missing object.
+promisors=()
+while read -r key value; do
+  if [[ $value == true ]]; then
+    key=${key#remote.}
+    promisors+=("${key%.promisor}")
+  fi
+done <<< "$(git config --type=bool --get-regexp '^remote\..*\.promisor$' || true)"
+partial_clone=$(git config --get extensions.partialClone || true)
+if [[ -n $partial_clone && " ${promisors[*]} " != *" $partial_clone "* ]]; then
+  promisors+=("$partial_clone")
+fi
+
+# Fetch the missing changed blobs for ordinary commits and the selected merge paths.
+# Exclude gitlinks: they name commits in another repository.
+fetch_changed_blobs() {
+  local blobs missing remote
+  blobs=$({
+    if (($#)); then
+      printf '%s\n' "$@" |
+        GIT_NO_LAZY_FETCH=1 git diff-tree --stdin --root -r --no-renames --no-commit-id --no-abbrev --raw |
+        awk '/^:/ {
+          if ($1 != ":000000" && $1 != ":160000") print $3
+          if ($2 != "000000" && $2 != "160000") print $4
+        }' || exit 1
+    fi
+    cat "$scratch/merge-blobs"
+  } | sort -u) || return
+  [[ -n $blobs ]] || return 0
+  missing=$(GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objectname)' <<< "$blobs" |
+    awk '$2 == "missing" { print $1 }') || return
+  [[ -n $missing ]] || return 0
+  for remote in "${promisors[@]}"; do
+    if git -c fetch.negotiationAlgorithm=noop fetch "$remote" --no-tags --no-write-fetch-head \
+      --recurse-submodules=no --filter=blob:none --stdin <<< "$missing"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Combined raw diff gives the exact paths plus each parent's and the result's entries.
+# --always emits a commit separator even when a merge has no selected paths.
+inventory_merges() (
+  local commit='' header path colons count first_mode result_mode first_oid result_oid quoted seen=0
+  local -a fields
+  printf '%s\n' "$@" |
+    GIT_NO_LAZY_FETCH=1 git diff-tree --stdin -c --always --raw -r -z --no-renames --no-abbrev \
+      > "$scratch/combined" || return
+  while IFS= read -r -d '' header; do
+    if [[ $header != :* ]]; then
+      [[ $header =~ ^[0-9a-f]+$ && ${#header} == "${#zero}" ]] || return 1
+      commit=$header
+      ((seen+=1))
+      exec 3> "$scratch/$commit.remove" 4> "$scratch/$commit.first" 6> "$scratch/$commit.result" || return
+      continue
+    fi
+    [[ -n $commit ]] && IFS= read -r -d '' path || return
+    read -r -a fields <<< "$header"
+    colons=${fields[0]%%[!:]*}
+    count=${#colons}
+    ((count >= 2 && ${#fields[@]} == 2 * count + 3)) || return 1
+    first_mode=${fields[0]#"$colons"}
+    result_mode=${fields[count]}
+    first_oid=${fields[count + 1]}
+    result_oid=${fields[2 * count + 1]}
+    quoted=${path//\\/\\\\}
+    quoted=${quoted//\"/\\\"}
+    quoted=${quoted//$'\n'/\\n}
+    printf 'D "%s"\n' "$quoted" >&3 || return
+    if [[ $first_mode != 000000 ]]; then
+      printf 'M %s %s "%s"\n' "$first_mode" "$first_oid" "$quoted" >&4 || return
+      if [[ $first_mode != 160000 ]]; then printf '%s\n' "$first_oid" >&5 || return; fi
+    fi
+    if [[ $result_mode != 000000 ]]; then
+      printf 'M %s %s "%s"\n' "$result_mode" "$result_oid" "$quoted" >&6 || return
+      if [[ $result_mode != 160000 ]]; then printf '%s\n' "$result_oid" >&5 || return; fi
+    fi
+  done < "$scratch/combined" 5> "$scratch/merge-blobs"
+  ((seen == $#))
+)
+
+declare -A prepared_merges=()
+
+emit_scan_commits() {
+  # fast-import's data lengths are in bytes.
+  local LC_ALL=C
+  local commit tree message branch mark=0 base_mark
+  printf '%s\n' "$@" |
+    in_view git --no-replace-objects log --stdin --no-walk=unsorted --no-color -z --format='tformat:%H%x00%T%x00%B' \
+      > "$scratch/messages" || return
+  printf 'feature done\n' || return
+  while IFS= read -r -d '' commit; do
+    IFS= read -r -d '' tree || return
+    IFS= read -r -d '' message || return
+    branch=refs/heads/scan-$commit
+    ((mark+=1))
+    base_mark=$mark
+    # Start with M's tree, not M as a parent: replacing M would make that ancestry cyclic.
+    printf 'reset %s\n\ncommit %s\nmark :%s\ncommitter private-names <private-names@localhost> now\ndata 0\n\nM 040000 %s ""\n' \
+      "$branch" "$branch" "$base_mark" "$tree" || return
+    cat "$scratch/$commit.remove" "$scratch/$commit.first" || return
+    ((mark+=1))
+    printf '\ncommit %s\nmark :%s\ncommitter private-names <private-names@localhost> now\ndata %s\n%s\nfrom :%s\n' \
+      "$branch" "$mark" "${#message}" "$message" "$base_mark" || return
+    cat "$scratch/$commit.remove" "$scratch/$commit.result" || return
+    printf '\n' || return
+    printf ':%s %s\n' "$mark" "$commit" >&3 || return
+  done < "$scratch/messages" 3> "$scratch/targets"
+  ((mark == 2 * $#)) || return
+  printf 'done\n'
+}
+
+create_replacements() {
+  local mark oid commit written=0
+  local -A targets=()
+  # These plain temporary commits leave all signed source objects unchanged.
+  emit_scan_commits "$@" |
+    in_view git fast-import --quiet --date-format=now --export-marks="$scratch/marks" || return
+  while read -r mark commit; do targets[$mark]=$commit; done < "$scratch/targets"
+  {
+    while read -r mark oid; do
+      commit=${targets[$mark]-}
+      if [[ -n $commit ]]; then
+        printf 'update refs/replace/%s %s\n' "$commit" "$oid" || return
+        ((written+=1))
+      fi
+    done < "$scratch/marks"
+    ((written == $#)) || return
+  } > "$scratch/replacements"
+  in_view git update-ref --stdin < "$scratch/replacements"
+}
+
+prepare_scan() {
+  local commit
+  local -a todo=() pending=()
+  : > "$scratch/merge-blobs" || return
+  for commit in "${merges[@]}"; do
+    case ${prepared_merges[$commit]-} in
+      patch) patches+=("$commit") ;;
+      empty) ;;
+      *) todo+=("$commit") ;;
+    esac
+  done
+  if ((${#todo[@]})); then inventory_merges "${todo[@]}" || return; fi
+  for commit in "${todo[@]}"; do
+    if [[ -s $scratch/$commit.remove ]]; then
+      pending+=("$commit")
+    else
+      prepared_merges[$commit]=empty
+    fi
+  done
+  if ((${#promisors[@]})) && { ((${#pairs[@]})) || [[ -s $scratch/merge-blobs ]]; }; then
+    fetch_changed_blobs "${pairs[@]}" || return
+  fi
+  if ((${#pending[@]})); then
+    create_replacements "${pending[@]}" || return
+    for commit in "${pending[@]}"; do
+      prepared_merges[$commit]="patch"
+      patches+=("$commit")
+    done
+  fi
+}
+
+declare -A commits_with_findings=()
+
+commit_finding() {
+  if ((tracks_destination)); then commits_with_findings[$1]=1
+  else finding=1
+  fi
+}
+
+verify_commit_findings() {
+  local commit row oid tracking ref proof_url advertised live
+  local -A candidates=() tracked_tips=() tracked_names=() wanted=() advertised_tips=()
+  for commit in "${!commits_with_findings[@]}"; do
+    row=$(GIT_NO_LAZY_FETCH=1 git for-each-ref --contains "$commit" --count=1 \
+      --format='%(objectname) %(refname)' "refs/remotes/$remote/") || return
+    if [[ -z $row ]]; then finding=1; continue; fi
+    read -r oid tracking <<< "$row"
+    ref=${tracking#"refs/remotes/$remote/"}
+    if [[ $ref != HEAD ]]; then ref=refs/heads/$ref; fi
+    candidates[$commit]=$ref
+    tracked_tips[$commit]=$oid
+    tracked_names[$commit]=$tracking
+    wanted[$ref]=1
+  done
+  ((${#wanted[@]})) || return 0
+  # The recognized network URLs name the same public repository. Use its HTTPS URL so
+  # this proof does not need credentials or trust a URL rewrite from the pushing clone.
+  case $url in
+    /*|file:///*) proof_url=$url ;;
+    *) proof_url=https://github.com/cybermonklabs/legion.git ;;
+  esac
+  advertised=$(in_view env -u GIT_SSL_NO_VERIFY GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 git ls-remote "$proof_url" "${!wanted[@]}") || return
+  while read -r oid ref; do
+    [[ -n $ref && ${wanted[$ref]-} && $oid =~ ^[0-9a-f]+$ && ${#oid} == "${#zero}" ]] || continue
+    advertised_tips[$ref]=$oid
+  done <<< "$advertised"
+  for commit in "${!candidates[@]}"; do
+    ref=${candidates[$commit]}
+    live=${advertised_tips[$ref]-}
+    if [[ -n $live ]] && { [[ $live == "${tracked_tips[$commit]}" ]] ||
+      GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$commit" "$live" 2> /dev/null; }; then
+      printf 'private-names: finding in %s is already public on %s.\n' "$commit" "${tracked_names[$commit]}" >&2
+    else
+      finding=1
+    fi
+  done
+}
+
+classify_patch_findings() {
+  local commit
+  [[ -s $scratch/findings ]] || return 1
+  while IFS= read -r commit; do
+    [[ $commit =~ ^[0-9a-f]+$ && ${#commit} == "${#zero}" ]] || return 1
+    commit_finding "$commit" || return
+  done < "$scratch/findings"
+}
+
+scan_patches() {
+  local i log scan_status
+  for ((i = 1; i <= $#; i += 500)); do
+    # Separate gitleaks' diagnostic lines from its findings.
+    : > "$scratch/findings"
+    scan_status=0
+    log=$(in_view gitleaks git "${gitleaks_flags[@]}" \
+      --report-format=template --report-template="$scratch/commit-report" --report-path="$scratch/findings" \
+      --log-opts="${diff_opts[*]} --no-walk ${*:i:500}" . \
+      2>&1 >&3 < /dev/null) || scan_status=$?
+    if [[ -n $log ]]; then printf '%s\n' "$log" >&2; fi
+    if grep -qE '^[^ ]* (ERR|FTL) ' <<< "$log"; then
+      failed=1
+    elif ((scan_status == finding_exit)); then
+      if ! classify_patch_findings; then
+        echo "private-names: could not classify the patch findings." >&2
+        failed=1
+      fi
+    elif ((scan_status)); then
+      failed=1
+    fi
+  done 3>&2
+}
+
+scan_tag_chain() {
+  local oid=$local_oid kind=$local_type field
+  while [[ $kind == tag ]]; do
+    GIT_NO_LAZY_FETCH=1 git cat-file tag "$oid" > "$scratch/tag" || return
+    awk 'message { print } /^$/ { message = 1 }' "$scratch/tag" || return
+    read -r field oid < "$scratch/tag" || return
+    [[ $field == object && -n $oid ]] || return 1
+    kind=$(GIT_NO_LAZY_FETCH=1 git cat-file -t "$oid") || return
+  done
+}
+
+scan_ref_metadata() {
+  scan_tag_chain || return
+  printf '%s\n%s\n' "$local_ref" "$remote_ref"
+}
+
+# Record the line range of each message or path in the exact input sent to Gitleaks.
+# A rule can span lines, so the whole match must fit within a single range.
+emit_metadata_source() {
+  local commit=$1 text=$2 newlines end
+  newlines=${text//[!$'\n']/}
+  end=$((metadata_line + ${#newlines}))
+  printf '%s\n' "$text" || return
+  printf '%s %s %s\n' "$metadata_line" "$end" "$commit" >&3 || return
+  metadata_line=$((end + 1))
+}
+
+scan_commit_messages() {
+  local commit message
+  (($#)) || return 0
+  printf '%s\n' "$@" |
+    in_view git --no-replace-objects log --stdin --no-walk --no-color -z --format='tformat:%H%x00%B' \
+    > "$scratch/metadata-messages" || return
+  while IFS= read -r -d '' commit; do
+    [[ $commit =~ ^[0-9a-f]+$ && ${#commit} == "${#zero}" ]] || return 1
+    IFS= read -r -d '' message || return
+    emit_metadata_source "$commit" "$message" || return
+  done < "$scratch/metadata-messages"
+}
+
+scan_commit_paths() {
+  local commit='' path first=0
+  (($#)) || return 0
+  printf '%s\n' "$@" |
+    in_view git diff-tree --stdin --root -r --name-only --no-color -z --format='tformat:%x00%H' \
+    > "$scratch/metadata-paths" || return
+  while IFS= read -r -d '' path; do
+    if [[ -z $path ]]; then
+      IFS= read -r -d '' commit || return
+      [[ $commit =~ ^[0-9a-f]+$ && ${#commit} == "${#zero}" ]] || return 1
+      first=1
+      continue
+    fi
+    [[ -n $commit ]] || return 1
+    if ((first)); then
+      # Git separates the commit header from its first path with one newline.
+      [[ $path == $'\n'* ]] || return 1
+      path=${path#$'\n'}
+      first=0
+    fi
+    emit_metadata_source "$commit" "$path" || return
+  done < "$scratch/metadata-paths"
+}
+
+scan_stdin_input() {
+  local metadata_line
+  # The prefix contains tags and ref names. Its lines do not belong to any commit.
+  scan_ref_metadata > "$scratch/metadata-prefix" || return
+  metadata_line=$(wc -l < "$scratch/metadata-prefix") || return
+  ((metadata_line+=1))
+  cat "$scratch/metadata-prefix" || return
+  {
+    scan_commit_messages "${commits[@]}" || return
+    scan_commit_paths "${patches[@]}"
+  } 3> "$scratch/metadata-sources"
+}
+
+classify_metadata_findings() {
+  local owners owner
+  [[ -s $scratch/metadata-findings ]] || return 1
+  owners=$(awk '
+    FILENAME == ARGV[1] {
+      first[++n] = $1
+      last[n] = $2
+      commit[n] = $3
+      next
+    }
+    {
+      if (NF != 2 || $1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $1 < 1 || $2 < $1) {
+        print "-"
+        next
+      }
+      low = 1; high = n + 1
+      while (low < high) {
+        mid = int((low + high) / 2)
+        if (last[mid] < $1) low = mid + 1
+        else high = mid
+      }
+      if (low <= n && first[low] <= $1 && $2 <= last[low]) print commit[low]
+      else print "-"
+    }
+  ' "$scratch/metadata-sources" "$scratch/metadata-findings") || return
+  [[ -n $owners ]] || return 1
+  while IFS= read -r owner; do
+    if [[ $owner == - ]]; then finding=1
+    else commit_finding "$owner" || return
+    fi
+  done <<< "$owners"
+}
+
+scan_metadata() {
+  local status=0
+  # A pipe can give Gitleaks short reads that split a multiline match between sources.
+  if ! scan_stdin_input > "$scratch/metadata"; then
+    echo "private-names: could not read metadata for $local_ref." >&2
+    failed=1
+    return
+  fi
+  : > "$scratch/metadata-findings"
+  gitleaks stdin "${gitleaks_flags[@]}" --report-format=template \
+    --report-template="$scratch/metadata-report" --report-path="$scratch/metadata-findings" \
+    < "$scratch/metadata" || status=$?
+  if ((status == finding_exit)); then
+    if ! classify_metadata_findings; then
+      echo "private-names: could not classify the metadata findings." >&2
+      failed=1
+    fi
+  elif ((status)); then
+    failed=1
+  fi
+}
 
 zero=$(git hash-object --stdin < /dev/null | tr '[:xdigit:]' 0)
-refused=0
+finding=0 failed=0
+default_loaded=0 default_tip=
 while read -r local_ref local_oid remote_ref remote_oid; do
   [[ $local_oid == "$zero" ]] && continue
-  exclude=("${known_tips[@]}")
-  if [[ $remote_oid != "$zero" ]] && GIT_NO_LAZY_FETCH=1 git cat-file -e "$remote_oid^{commit}" 2> /dev/null; then
-    exclude+=("$remote_oid")
+  if ((!default_loaded)); then
+    default_tip=$(destination_default) || {
+      echo "private-names: could not read the default branch for $shown, so nothing was sent." >&2
+      exit 1
+    }
+    default_loaded=1
   fi
-  # The excluded tips go on standard input: the guarded repository has tens of thousands of them,
-  # more than one argument can hold.
-  sent=$(if ((${#exclude[@]})); then printf '^%s\n' "${exclude[@]}"; fi |
-    git rev-list --stdin "$local_oid" --not "${known_refs[@]}") || {
+  known=$(known_commits "$remote_ref" "$remote_oid") || {
+    echo "private-names: could not read the destination tips for $shown, so nothing was sent." >&2
+    exit 1
+  }
+  exclude=()
+  if [[ -n $known ]]; then mapfile -t exclude <<< "$known"; fi
+  sent=$(GIT_NO_LAZY_FETCH=1 git rev-list --parents "$local_oid" "${exclude[@]}") || {
     echo "private-names: could not list the commits $local_ref would send, so nothing was sent to $shown." >&2
     exit 1
   }
-  commits=()
-  [[ -n $sent ]] && mapfile -t commits <<< "$sent"
-  for ((i = 0; i < ${#commits[@]}; i += 500)); do
-    # Its log lines are kept to read the level; its findings go on to standard error as they come.
-    # Configuration and attributes must not change the patch text gitleaks reads: an external diff,
-    # a textconv driver, colour codes, or a `-diff` attribute that shows a file as binary.
-    log=$(gitleaks git "${gitleaks_flags[@]}" \
-      --log-opts="--no-ext-diff --no-textconv --no-color --text --remerge-diff --no-walk ${commits[*]:i:500}" . \
-      2>&1 >&3 < /dev/null) || refused=1
-    if [[ -n $log ]]; then printf '%s\n' "$log" >&2; fi
-    if grep -qE '^[^ ]* (ERR|FTL) ' <<< "$log"; then refused=1; fi
-  done 3>&2
-  # Inside a `||` list errexit is off, so each git failure exits the group itself, and pipefail
-  # then refuses the push.
-  {
-    if ((${#commits[@]})); then
-      printf '%s\n' "${commits[@]}" | git log --stdin --no-walk --no-color --remerge-diff --format=%B --name-only || exit 1
+  local_type=$(GIT_NO_LAZY_FETCH=1 git cat-file -t "$local_oid") || {
+    echo "private-names: could not read $local_ref, so nothing was sent to $shown." >&2
+    exit 1
+  }
+  commits=() patches=() pairs=() merges=()
+  while read -r commit first second _; do
+    [[ -n $commit ]] || continue
+    commits+=("$commit")
+    if [[ -n $second ]]; then
+      merges+=("$commit")
+    else
+      patches+=("$commit")
+      pairs+=("$commit${first:+ $first}")
     fi
-    printf '%s\n%s\n' "$local_ref" "$remote_ref"
-  } | gitleaks stdin "${gitleaks_flags[@]}" || refused=1
+  done <<< "$sent"
+  if ! prepare_scan 2> "$scratch/fetch.log"; then
+    cat "$scratch/fetch.log" >&2
+    echo "private-names: could not prepare the scan for $local_ref." >&2
+    failed=1
+    continue
+  fi
+  scan_patches "${patches[@]}"
+  scan_metadata
 done
-if ((refused)); then
+if ((${#commits_with_findings[@]})) && ! verify_commit_findings; then
+  echo "private-names: could not verify that the findings were already public at $shown." >&2
+  failed=1
+fi
+if ((failed)); then
+  echo "private-names: the error above stopped the scan, so nothing was sent to $shown." >&2
+fi
+if ((finding)); then
   echo "private-names: the finding above names a private name, so nothing was sent to $shown." >&2
   echo "private-names: rewrite the commit, message, path or branch name and push again." >&2
 fi
-exit "$refused"
+if ((failed || finding)); then exit 1; fi

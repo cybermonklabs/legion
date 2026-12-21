@@ -211,8 +211,8 @@ inputs through local HTTP servers. They do not write to GitHub.
 
 `required_check_carriers_test.go`, the Bazel test `required_check_carriers_test`, reads
 every workflow file that runs on more than `workflow_call`. It holds each name of the
-required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok` and
-`private-names`) to the jobs it pins by file, job id, `name:` and `if:`. It fails a second
+required-check list in force (the ruleset's, `cutoverChecks`, with `ci-ok`) to the jobs it
+pins by file, job id, `name:` and `if:`. It fails a second
 job that can carry one of those names, by its id or a literal of its `name:`; any job of a
 name an App posts (`merge-bot`, `Legion verification`); a carrier whose `name:` or `if:`
 differs from its pin; a carrier that is gone; and a workflow it cannot read. A change to a

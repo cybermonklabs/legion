@@ -51,12 +51,12 @@ landed() {
 }
 
 refused() {
-  local remote=$1 ref=$2 diagnostic=$3
-  if git push "$remote" "HEAD:$ref" > "$push_log" 2>&1; then
-    landed "$public" "$ref" ''
+  local remote=$1 ref=$2 diagnostic=$3 old_tip=${5:-}
+  if git push "$remote" "${4:-HEAD}:$ref" > "$push_log" 2>&1; then
+    landed "$public" "$ref" "$old_tip"
     fail "push to $ref returned success"
   fi
-  landed "$public" "$ref" ''
+  landed "$public" "$ref" "$old_tip"
   [[ $(<"$push_log") == *"$diagnostic"* ]] || fail "$ref did not report $diagnostic"
   [[ ! -e $updates ]] || fail 'Legion ran after the private-name scan refused the push'
 }
@@ -116,7 +116,7 @@ check_many_known_refs() {
   git init -q --bare "$public"
   known=$(git rev-parse HEAD)
   git --git-dir="$public" fetch -q --no-tags "$PWD" HEAD
-  # The hook's batch returns one entry per ref even when all tags point to the same commit.
+  # Unrelated advertised tags must not grow the hook's revision arguments.
   {
     printf '# pack-refs with: sorted\n'
     for ((i = 1; i <= 25000; i++)); do
@@ -141,7 +141,7 @@ check_unavailable_promisor() (
   local public=$scratch/promisor-$1/github.com/cybermonklabs/legion.git
   local seed=$scratch/merge-source-$1 clone=$scratch/partial-$1
   local ref=refs/heads/partial-merge left right merge blob patch
-  local fetch_error='^[^ ]+ ERR \[git\] .*could not fetch .* from promisor remote'
+  local fetch_error='could not fetch .* from promisor remote'
   git init -q --bare "$public"
   git init -q -b main "$seed"
   cd -- "$seed"
@@ -195,13 +195,274 @@ check_unavailable_promisor() (
     --config="$PRIVATE_NAMES_GITLEAKS_CONFIG" --ignore-gitleaks-allow \
     --log-opts="--no-ext-diff --no-textconv --no-color --text --remerge-diff --no-walk $merge" . \
     < /dev/null > "$push_log" 2>&1 || fail 'Gitleaks did not return zero after the failed Git read'
-  grep -qE "$fetch_error" "$push_log" || fail 'Gitleaks did not log the failed promisor fetch'
+  grep -qE "^[^ ]+ ERR \\[git\\] .*$fetch_error" "$push_log" ||
+    fail 'Gitleaks did not log the failed promisor fetch'
   rm -f "$updates" "$args"
 
-  LC_ALL=C GIT_NO_LAZY_FETCH=0 refused "$public" "$ref" 'private-names:'
-  grep -qE "$fetch_error" "$push_log" || fail 'the push did not reach the failed remerge read in Gitleaks'
+  LC_ALL=C GIT_NO_LAZY_FETCH=0 refused "$public" "$ref" 'private-names: could not prepare the scan'
+  [[ $(<"$push_log") == *'/absent-promisor.git'* ]] || fail 'the hook did not reach the failed promisor fetch'
   git -C "$seed" push "$public" HEAD:refs/heads/full-merge > "$push_log" 2>&1 || fail 'the same merge with its blobs did not push'
   landed "$public" refs/heads/full-merge "$merge"
+)
+
+check_octopus_merge() (
+  local public=$scratch/octopus-$1/github.com/cybermonklabs/legion.git
+  local base branch clean
+  local -a parents=()
+  git init -q --bare "$public"
+  git init -q -b main "$scratch/octopus-source-$1"
+  cd -- "$scratch/octopus-source-$1"
+  git config user.name 'Hook Fixture'
+  git config user.email fixture@example.invalid
+  git config core.hooksPath "$scratch/hooks"
+  printf '%s\n' base > shared.txt
+  git add shared.txt
+  git commit -qm 'Octopus base'
+  base=$(git rev-parse HEAD)
+
+  for branch in a b c; do
+    git switch -qc "$branch" "$base"
+    printf 'Public change %s\n' "$branch" > "$branch.txt"
+    git add "$branch.txt"
+    git commit -qm "Add $branch"
+    parents+=("$(git rev-parse HEAD)")
+  done
+  git push "$public" a b c > "$push_log" 2>&1 || fail 'could not seed octopus parents'
+  git switch -q a
+  git merge -q --no-ff -m 'Octopus merge' b c > "$push_log" 2>&1 || fail 'could not make the octopus merge'
+  clean=$(git rev-parse HEAD)
+  [[ $(git rev-list --parents -1 HEAD) == "$clean ${parents[*]}" ]] ||
+    fail 'expected a merge with three distinct parents'
+
+  printf '%s\n' zebracorn-fixture >> shared.txt
+  git add shared.txt
+  git commit -q --amend --no-edit
+  rm -f "$updates" "$args"
+  refused "$public" refs/heads/octopus-planted fixture-term
+
+  git push "$public" "$clean:refs/heads/octopus-clean" > "$push_log" 2>&1 ||
+    fail 'the clean octopus did not push'
+  landed "$public" refs/heads/octopus-clean "$clean"
+)
+
+check_cold_conflict_resolution() (
+  local public=$scratch/cold-$1/github.com/cybermonklabs/legion.git
+  local seed=$scratch/cold-source-$1 left right i side clean planted untouched commit clone blob branch
+  git init -q --bare -b main "$public"
+  git init -q -b main "$seed"
+  cd -- "$seed"
+  git config user.name 'Hook Fixture'
+  git config user.email fixture@example.invalid
+  git config uploadpack.allowFilter true
+
+  # Spread conflicting blobs across loose-object shards so Git can reproduce the cold remerge.
+  for side in base left right; do
+    case $side in
+      base) printf '%s\n' 'Original public line' > public.txt ;;
+      left)
+        git switch -qc left
+        printf '%s\n' 'One-sided public change' > public.txt
+        ;;
+      right) git switch -q main ;;
+    esac
+    for ((i = 1; i <= 50; i++)); do printf '%s %s\n' "$side" "$i" > "conflict-$i.txt"; done
+    git add .
+    git commit -qm "Write $side version"
+  done
+  left=$(git rev-parse left)
+  right=$(git rev-parse main)
+  untouched=$(git rev-parse "$left:public.txt")
+  git push "$public" main left left:refs/heads/cold-planted > "$push_log" 2>&1 || fail 'could not seed cold-merge parents'
+  landed "$public" refs/heads/main "$right"
+  landed "$public" refs/heads/left "$left"
+  if git merge --no-commit left > "$push_log" 2>&1; then
+    fail 'the cold fixture parents did not conflict'
+  fi
+  [[ $(git diff --name-only --diff-filter=U | wc -l) -eq 50 ]] ||
+    fail 'the cold fixture did not have all 50 conflicts'
+  for ((i = 1; i <= 50; i++)); do printf 'Resolved %s\n' "$i" > "conflict-$i.txt"; done
+  git add .
+  git commit -qm 'Resolve the cold merge'
+  clean=$(git rev-parse HEAD)
+  git branch cold-clean "$clean"
+  printf '%s\n' zebracorn-fixture >> conflict-1.txt
+  git add conflict-1.txt
+  git commit -q --amend --no-edit
+  planted=$(git rev-parse HEAD)
+  git branch cold-planted "$planted"
+
+  for side in scan clean planted; do
+    clone=$scratch/cold-clone-$1-$side
+    branch=cold-$side
+    if [[ $side == scan ]]; then branch=cold-clean; fi
+    git clone -q --filter=blob:none --no-checkout -b "$branch" "file://$seed" "$clone" > "$push_log" 2>&1 ||
+      fail 'could not make a cold partial clone'
+    cd -- "$clone"
+    git config core.hooksPath "$scratch/hooks"
+    [[ $(git config --get remote.origin.partialclonefilter) == blob:none ]] ||
+      fail 'the clone does not have the blob filter'
+    commit=$(git rev-parse HEAD)
+    if [[ $side != planted ]]; then
+      [[ $commit == "$clean" ]] || fail 'the cold clone did not select the clean merge'
+    else
+      [[ $commit == "$planted" ]] || fail 'the cold clone did not select the planted merge'
+    fi
+    [[ $(git rev-list --parents -1 HEAD) == "$commit $right $left" ]] ||
+      fail 'the cold clone does not have both expected parents'
+    for blob in "$left:conflict-1.txt" "$right:conflict-1.txt" "$commit:conflict-1.txt" "$untouched"; do
+      if GIT_NO_LAZY_FETCH=1 git cat-file -e "$blob" > /dev/null 2>&1; then
+        fail "the cold clone already has $blob"
+      fi
+    done
+
+    case $side in
+      scan)
+        # The transport can request its own blobs. Check fetch scope independently of git push.
+        printf 'refs/heads/cold-clean %s refs/heads/left %s\n' "$commit" "$left" |
+          "$scratch/hooks/pre-push" "$public" "$public" > "$push_log" 2>&1 ||
+          fail 'the hook refused the clean cold resolution'
+        if GIT_NO_LAZY_FETCH=1 git cat-file -e "$untouched" > /dev/null 2>&1; then
+          fail 'the hook fetched an unrelated public blob'
+        fi
+        ;;
+      clean)
+        git push "$public" HEAD:refs/heads/left > "$push_log" 2>&1 || fail 'the clean cold resolution did not push'
+        landed "$public" refs/heads/left "$clean"
+        ;;
+      planted)
+        rm -f "$updates" "$args"
+        refused "$public" refs/heads/cold-planted fixture-term HEAD "$left"
+        ;;
+    esac
+  done
+)
+
+new_guarded_fixture() {
+  git init -q --bare -b main "$2"
+  git init -q -b main "$1"
+  cd -- "$1"
+  git config user.name 'Hook Fixture'
+  git config user.email fixture@example.invalid
+  git config core.hooksPath "$scratch/hooks"
+  printf '%s\n' base > note.txt
+  git add note.txt
+  git commit -qm 'Fixture base'
+}
+
+check_tags() (
+  local public=$scratch/tags-$1/github.com/cybermonklabs/legion.git
+  local key=$scratch/tag-key-$1 signers=$scratch/tag-signers-$1 merge
+  new_guarded_fixture "$scratch/tag-source-$1" "$public"
+  git tag -a -m zebracorn-fixture planted-tag
+  rm -f "$updates" "$args"
+  refused "$public" refs/tags/planted-tag fixture-term refs/tags/planted-tag
+
+  ssh-keygen -q -t ed25519 -N '' -f "$key"
+  { printf 'fixture@example.invalid '; cat "$key.pub"; } > "$signers"
+  git switch -qc topic
+  git commit -qm 'Start topic' --allow-empty
+  git switch -q main
+  printf '%s\n' 'Public incoming version' > public.txt
+  git add public.txt
+  git commit -qm 'Change main'
+  git -c gpg.format=ssh -c user.signingkey="$key" tag -s -m 'Signed incoming version' incoming
+  git push "$public" main topic > "$push_log" 2>&1 || fail 'could not seed signed-tag parents'
+  git switch -q topic
+  git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" \
+    merge -q --no-ff --no-edit incoming > "$push_log" 2>&1 || fail 'could not merge the signed tag'
+  merge=$(git rev-parse HEAD)
+  [[ $(git cat-file commit "$merge") == *$'\nmergetag object '* ]] || fail 'the fixture has no signed merge tag'
+  git push "$public" HEAD:refs/heads/topic > "$push_log" 2>&1 || fail 'the signed-tag merge did not push'
+  landed "$public" refs/heads/topic "$merge"
+)
+
+check_tracking_proof() (
+  local public=$scratch/tracking-$1/github.com/cybermonklabs/legion.git
+  local base published unpublished log
+  new_guarded_fixture "$scratch/tracking-source-$1" "$public"
+  git remote add origin "$public"
+  base=$(git rev-parse HEAD)
+  git push origin main main:refs/heads/scratch > "$push_log" 2>&1 || fail 'could not seed tracking fixture'
+  git switch -qc prior
+  printf '%s\n' zebracorn-fixture >> note.txt
+  git commit -qam zebracorn-fixture
+  published=$(git rev-parse HEAD)
+
+  # Seed the already-public commit directly in the scratch remote before fetching its tracking ref.
+  git --git-dir="$public" fetch -q "$PWD" refs/heads/prior:refs/heads/prior
+  git fetch -q origin
+  git push origin HEAD:refs/heads/reuse > "$push_log" 2>&1 || fail 'the already-public commit did not push'
+  landed "$public" refs/heads/reuse "$published"
+  log=$(<"$push_log")
+  [[ $log == *"finding in $published is already public on refs/remotes/origin/prior"* ]] ||
+    fail 'the already-public push was not verified and reported'
+
+  git switch -q main
+  printf '%s\n' 'Unpublished variant: zebracorn-fixture' >> note.txt
+  git commit -qam 'Add the unpublished variant'
+  unpublished=$(git rev-parse HEAD)
+  git update-ref refs/remotes/origin/scratch "$unpublished"
+  landed "$public" refs/heads/scratch "$base"
+  rm -f "$updates" "$args"
+  refused origin refs/heads/forged-tip fixture-term
+  [[ $(<"$push_log") != *'already public on'* ]] || fail 'the forged tracking tip was accepted as proof'
+  landed "$public" refs/heads/scratch "$base"
+)
+
+check_five_cold_merges() (
+  local public=$scratch/five-$1/github.com/cybermonklabs/legion.git
+  local seed=$scratch/five-source-$1 clone=$scratch/five-clone-$1 trace=$scratch/five-packets-$1
+  local i j tip resolved first_parent old wants oid
+  new_guarded_fixture "$seed" "$public"
+  git config uploadpack.allowFilter true
+  git switch -qc topic
+  printf '%s\n' 'Topic version' > note.txt
+  git commit -qam 'Change topic'
+  git switch -q main
+  mkdir bulk
+  for ((i = 1; i <= 5; i++)); do
+    for ((j = 0; j < 32; j++)); do printf 'Main %s %s\n' "$i" "$j" > "bulk/$i-$j"; done
+    if ((i == 5)); then printf '%s\n' 'Main version' > note.txt; fi
+    git add .
+    git commit -qm "Main change $i"
+  done
+  git push "$public" main topic > "$push_log" 2>&1 || fail 'could not seed the five-merge parents'
+  git switch -qc five topic
+  for i in 4 3 2 1; do git merge -q --no-ff --no-edit "main~$i" > "$push_log" 2>&1; done
+  if git merge --no-commit main > "$push_log" 2>&1; then fail 'the fifth merge did not conflict'; fi
+  [[ $(git diff --name-only --diff-filter=U) == note.txt ]] || fail 'the fifth merge did not conflict on note.txt'
+  printf '%s\n' 'Resolved version' > note.txt
+  git add note.txt
+  git commit -qm 'Resolve note'
+  tip=$(git rev-parse HEAD)
+  resolved=$(git rev-parse HEAD:note.txt)
+  first_parent=$(git rev-parse HEAD^1:note.txt)
+  old=$(git rev-parse topic)
+
+  git clone -q --filter=blob:none --no-checkout -b five "file://$seed" "$clone" > "$push_log" 2>&1 ||
+    fail 'could not make the five-merge cold clone'
+  cd -- "$clone"
+  git config core.hooksPath "$scratch/hooks"
+  git remote add guarded "$public"
+  git update-ref refs/remotes/guarded/main refs/remotes/origin/main
+  git update-ref refs/remotes/guarded/topic "$old"
+  [[ $(git rev-list --count --merges HEAD --not origin/topic origin/main) == 5 ]] ||
+    fail 'expected exactly five merges new to the destination'
+  for oid in "$resolved" "$first_parent"; do
+    if GIT_NO_LAZY_FETCH=1 git cat-file -e "$oid" > /dev/null 2>&1; then fail "cold clone already has $oid"; fi
+  done
+
+  # Trace the hook alone so pack generation cannot add unrelated fetch requests.
+  printf 'refs/heads/five %s refs/heads/topic %s\n' "$tip" "$old" |
+    GIT_TRACE_PACKET="$trace" "$scratch/hooks/pre-push" guarded "$public" > "$push_log" 2>&1 ||
+    fail 'the cold five-merge scan refused a clean push'
+  wants=$(awk '/fetch> want / { print $NF }' "$trace" | sort -u)
+  [[ $wants == "$(printf '%s\n' "$resolved" "$first_parent" | sort -u)" ]] ||
+    fail "the hook asked for the wrong blobs: $wants"
+  [[ $(grep -c 'fetch> command=fetch' "$trace") == 1 ]] ||
+    fail 'expected one batched fetch for the five merges'
+  git push guarded HEAD:refs/heads/topic > "$push_log" 2>&1 || fail 'the five clean merges did not push'
+  landed "$public" refs/heads/topic "$tip"
 )
 
 check_early_hook_exit() {
@@ -317,6 +578,11 @@ exercise() {
     check_early_hook_exit
   fi
   rm -f "$updates" "$args"
+  check_octopus_merge "$mode"
+  check_tags "$mode"
+  check_tracking_proof "$mode"
+  check_five_cold_merges "$mode"
+  check_cold_conflict_resolution "$mode"
   check_malformed_rules
   check_many_known_refs "$mode"
   check_unavailable_promisor "$mode"

@@ -87,8 +87,9 @@ It carries:
   `/opt/legion/githooks/private-names` runs `gitleaks` from `PATH`, with the deployment's rules file named by `PRIVATE_NAMES_GITLEAKS_CONFIG`.
   The image installs the Go module's version at `/opt/legion/bin/gitleaks`, but does not include the rules.
   Without that setting, the hook looks for `${XDG_CONFIG_HOME:-$HOME/.config}/gitleaks/private-names.toml`.
-  The check reads the lines added by the commits, their messages and touched paths, and the ref names.
-  It refuses the push on a match, unreadable rules, or an error from Git or Gitleaks during the scan.
+  The check reads added lines, commit messages, changed paths, pushed tag annotations, and ref names.
+  A merge contributes only paths that differ from every parent; the hook compares those paths with the first parent.
+  With a named remote, a finding wholly inside a commit that the hook verifies is already on a live branch is reported without blocking. The hook refuses other findings, unreadable rules, or errors from Git or Gitleaks.
   After this check clears, or for any other push destination, the hook runs `legion leak-check pre-push` as described below.
 
 - what `legion leak-check pre-push` clears with no check, a push that can only write to a local path:
