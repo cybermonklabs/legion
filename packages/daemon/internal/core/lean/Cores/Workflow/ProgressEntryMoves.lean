@@ -940,7 +940,7 @@ theorem implementationBefore_step (t : Task) (last : Bool) :
         · apply ih (p + 1) q
           simpa only [implementationBefore, hp, ↓reduceIte, hg, Bool.false_eq_true, Option.none_or] using h
         · apply ih (p + 1) q
-          simpa only [implementationBefore, hp, ↓reduceIte, hg, Option.or_none] using h
+          simpa only [implementationBefore, hp, ↓reduceIte, hg, Bool.false_eq_true, Option.or_none] using h
     · simp only [implementationBefore, hp, ↓reduceIte] at h
       cases h
 
@@ -1157,7 +1157,7 @@ info: 'Workflow.ProgressEntry.returnAttested_true_keeps' depends on axioms: [pro
 #guard_msgs in #print axioms implementationBefore_step
 /-- info: 'Workflow.ProgressEntry.isStepPlace_step' depends on axioms: [propext] -/
 #guard_msgs in #print axioms isStepPlace_step
-/-- info: 'Workflow.ProgressEntry.returnTarget_step' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Workflow.ProgressEntry.returnTarget_step' depends on axioms: [propext] -/
 #guard_msgs in #print axioms returnTarget_step
 /-- info: 'Workflow.ProgressEntry.returnWork_zero' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnWork_zero
