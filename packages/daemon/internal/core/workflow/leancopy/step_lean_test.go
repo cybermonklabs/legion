@@ -3196,6 +3196,22 @@ func stepCases() []stepCase {
 	joinedLead.Rows[3].Commit, joinedLead.Rows[3].Record = "h2", "rec-review"
 	joinedLead.Tasks[0].Line[4] = workflow.LineStep{Role: workflow.Tester, Phase: workflow.Testing, Together: true}
 
+	conflictingWithRound := conflicting
+	conflictingWithRound.Tasks = slices.Clone(conflicting.Tasks)
+	conflictingWithRound.Tasks[0].Round, conflictingWithRound.LastEffect = 2, 2
+	cleanExpiry := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}, reviewPull, false)
+	cleanExpiry.Rows[3].Commit, cleanExpiry.Rows[3].Record, cleanExpiry.Rows[3].Version = "h2", "rec-review", 1
+	cleanExpiry.Rows[3].Decision.Deferred = workflow.DeferredStuck{Repo: reviewPull.Repo, Number: reviewPull.Number,
+		Head: "h2", Record: "rec-review", Version: 1, Episode: 3}
+	cleanExpiry.TechnicalReadPull = reviewPull
+	cleanExpiry.TechnicalReads = []workflow.WorkPoint{{Kind: workflow.ObligationTechnicalRead, Subject: readSubject, Episode: 3}}
+	cleanExpiry.LastEffect = 3
+	finishedReview := readyObserved
+	finishedReview.Tasks = slices.Clone(readyObserved.Tasks)
+	finishedReview.Tasks[0].State = workflow.TaskPassed
+	mergeReadObservation := workflow.NewPullRequest(200, workflow.PullRequestEvent{
+		Task: "a", Cause: workflow.CauseReviewRequests, PullRequest: readyObserved.PullRequest})
+
 	merger := caseReport("merger", workflow.Merger, 1, "", "merged", "")
 	merger.Commit = "m1"
 	repeat := merger
@@ -3512,6 +3528,48 @@ func stepCases() []stepCase {
 				if got := states[0].Tasks[0].At; got != 4 {
 					t.Fatalf("the answer moved the joined review lead to %d, want 4", got)
 				}
+			},
+		},
+		{
+			name:   "technical_read_precedes_close_of_prior_round",
+			start:  conflictingWithRound,
+			events: []workflow.Event{workflow.NewReport(200, caseReviewer())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the deferred completion's old round closes last", effects[0],
+					workflow.EffectClose, workflow.EffectOpen, workflow.EffectReadMergeState, workflow.EffectClose)
+				open, close := effects[0][1].Open, effects[0][3].Close
+				if open.Kind != workflow.ObligationTechnicalRead || open.Episode != states[0].Rows[3].Decision.Deferred.Episode ||
+					close.Kind != workflow.ObligationRound || close.Episode != 2 || close.Outcome != core.Answered {
+					t.Fatalf("opened %+v and closed %+v; expected a technical read and the prior round's answered close", open, close)
+				}
+			},
+		},
+		{
+			name:   "clean_approval_expires_without_notice",
+			start:  cleanExpiry,
+			events: []workflow.Event{readExpiry},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the clean approval's work point only withdraws its wait", effects[0], workflow.EffectMoot)
+				if effects[0][0].Moot.Kind != workflow.ObligationTechnicalRead || effects[0][0].Moot.Episode != 3 ||
+					states[0].Rows[3].Decision.Deferred.Episode != 0 || len(states[0].TechnicalReads) != 0 {
+					t.Fatalf("the completed wait was not withdrawn: effects %+v, state %+v", effects[0], states[0])
+				}
+			},
+		},
+		{
+			name:   "passed_review_place_does_not_ask_read",
+			start:  finishedReview,
+			events: []workflow.Event{mergeReadObservation},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "a review-request observation after the review passed", effects[0])
+			},
+		},
+		{
+			name:   "running_review_place_asks_read",
+			start:  readyObserved,
+			events: []workflow.Event{mergeReadObservation},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "a review-request observation while the round still runs", effects[0], workflow.EffectReadMergeState)
 			},
 		},
 		{
