@@ -483,14 +483,27 @@ def engineMoveOn (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   st := { st with s.tasks := putTask st.s.tasks ti { t with «at» := t.«at» + 1, wait := "" } }
   return engineEnter (arrived st) ti
 
+/-- The failed inputs a hold keeps where they stand (Go's `returnAttested`, `attestation.go`, the inputs it would return):
+each of `failed` whose task passed. -/
+def heldInputs (st : Stepping) (failed : List String) : List String :=
+  failed.filter fun id => (st.s.tasks.getD (taskIndex st.s.tasks id).1 default).state == TaskPassed
+
+/-- The hold of the review path's failed inputs while a task verifies (Go's `returnAttested`, `attestation.go`): each
+input of `ids`, passed, records the verifying it waits for (`waitVerifying`, Go's `SetStepWait` of `verifying`), in
+order. -/
+def markHeld (st : Stepping) (ids : List String) : Stepping :=
+  ids.foldl (fun x id => waitVerifying x (taskIndex x.s.tasks id).1) st
+
 /-- The engine's `returnAttested` (`attestation.go:216-329`) on the attester at `ti`: no failed input of its reviewer's
 entry errs (`:254-256`); else it waits for its attestation (`:257-259`), each failed input's head is told
 (`tellInputHead`, the told marks the core loads), and each failed input whose record state is passed, and only such
 (`:285-288`, FactNext §5 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its
-start handed off; one with no implementation step errs (`:289-292`). The rejection reaches it only where the attester's
-own work is not on main (`engineRejectedAttestation`). The core's revocable returns (`input-return-for-go.md`,
-`rule-2-for-go.md`) change the core's `returnAttested`, not the review path's; the children's hold of a returned input
-(`:299-317`) is deleted by the holds' note. -/
+start handed off; one with no implementation step errs (`:289-292`). While a task verifies (`aTaskVerifies`, the issue's
+own state verifying) no input returns, LEGION's rule and ruling (a): each failed input that passed waits for that
+verifying (`markHeld`), and, where one did, so does the attester, in place of its attestation (`waitVerifying`). The
+rejection reaches it only where the attester's own work is not on main (`engineRejectedAttestation`). The core's
+revocable returns (`input-return-for-go.md`, `rule-2-for-go.md`) change the core's `returnAttested`, not the review
+path's; the children's hold of a returned input (`:299-317`) is deleted by the holds' note. -/
 def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
@@ -501,6 +514,11 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
+  if aTaskVerifies st.s.tasks then
+    let held := heldInputs st failed
+    if held.isEmpty then
+      return st
+    return waitVerifying (markHeld st held) ti
   for id in failed do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
@@ -613,10 +631,13 @@ rejected linked pull request with it (`r.other`), and returns the work (`engineR
 `:1766`); an approval attests (the copy's `approveAttestation`, whose engine twin's linger guard the holds' note
 deletes, `attestation.go:166-168`) and moves on (`engineMoveOn`, `review.go:1775`). The rejection's linger guard
 (`review.go:1754-1756`) is deleted by the holds' note (LEGION 2026-12-17 22:45Z). `none` where Go errs, so the fact's
-transaction rolls back. -/
+transaction rolls back. A task whose step waits for a verifying runs no round (`settleReview`'s first guard): nothing
+re-attests while a task verifies, LEGION's rule and ruling (a). -/
 def engineSettleReview (st : Stepping) (ti : Nat) (row : Row) (before : Round) (said : String) (answered : Bool) :
     Option Stepping := do
   let t := st.s.tasks.getD ti default
+  if t.wait == WaitVerifying then
+    return st
   let r := engineReviewRound st.s t row st.«at»
   if r.outcome == .roundRejected then
     let mut st := st
@@ -693,7 +714,8 @@ def reviewHandler (s : State) («at» : Core.Time) (v : ReviewFact) : State × L
     | some settled => return (settled.s, settled.effects)
     | none => return (s, [])
   st := seeReview st v
-  if !reviewRoundStands t then
+  -- A task whose step waits for a verifying runs no round (`review.go`'s guard beside `reviewRoundStands`).
+  if !reviewRoundStands t || t.wait == WaitVerifying then
     return (st.s, st.effects)
   let decision : ReviewDecision :=
     { (default : ReviewDecision) with state := v.state, head := v.head, body := v.body, person := !v.byApp }

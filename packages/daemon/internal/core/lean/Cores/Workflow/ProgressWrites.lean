@@ -1680,40 +1680,180 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
   · rw [getD_ge (by simp; omega)]
     rfl
 
+/-- Every passed task of `s` stands at its line's end (`Ledger`'s first clause, which holds of every task, exempt or
+not). -/
+def PassedAtEnd (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length
+
+theorem passedAtEnd_of_ledger {P : List (String × Int64)} {s : State} (h : Ledger P s) : PassedAtEnd s :=
+  fun t ht => (h t ht).1
+
+/-- A task a review write leaves passed stands at its line's end: as it stood in `s` (`Same`), or settled. -/
+theorem passed_end {s x : State} {k : Nat} (h : Moves s x) (hP : PassedAtEnd s)
+    (hp : (x.tasks.getD k default).state = TaskPassed) :
+    Int64.ofNat (x.tasks.getD k default).line.length < (x.tasks.getD k default).«at» + 1 ∧
+      0 < (x.tasks.getD k default).line.length := by
+  have hlt : k < x.tasks.length := by
+    by_contra hge
+    rw [getD_ge (by omega)] at hp
+    exact absurd hp (by decide)
+  obtain ⟨-, -, -, hc⟩ := h.tasks k
+  rcases hc with hS | hS | ⟨hi, -⟩
+  · obtain ⟨-, hl, hat, hst, -, -⟩ := hS
+    have hend := hP _ (getD_mem (by rw [← h.len]; exact hlt)) (hst.symm.trans hp)
+    rw [hl, hat]
+    exact hend
+  · exact hS.1.2.2.2.2.1 hp
+  · exact absurd (hi.1.symm.trans hp) (by decide)
+
+/-- A task passed at its line's end and waiting for a verifying, on a plan that attests, is settled. -/
+theorem settled_heldPassed {a : Bool} {t : Task} (hp : t.state = TaskPassed) (hw : t.wait = WaitVerifying)
+    (ha : a = true) (hend : Int64.ofNat t.line.length < t.«at» + 1) (hlen : 0 < t.line.length) : Settled a t := by
+  have hr : t.state ≠ TaskRunning := by rw [hp]; decide
+  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
+  exact ⟨⟨Or.inr (Or.inl hp), Or.inr (Or.inr ⟨Or.inr hp, hw⟩), fun h => absurd h hr, fun _ => ha,
+    fun _ => ⟨hend, hlen⟩, fun h => absurd h (not_or.2 ⟨hwa, fun h' => hr h'.1⟩)⟩, fun h => hr h.1, by rw [hw]; decide⟩
+
+/-- A task running at a step and waiting for a verifying, on a plan that attests, is settled where it merges if it
+implements. -/
+theorem settled_heldRunning {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitVerifying)
+    (hs : (stepAt t t.«at»).2 = true) (ha : a = true) (hm : implements t = true → merges t = true) :
+    Settled a t := by
+  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
+  exact ⟨⟨Or.inl hr, Or.inr (Or.inr ⟨Or.inl hr, hw⟩), fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
+    fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
+
+/-- The hold's mark of the task at `k` (`waitVerifying`): where it writes, it writes the wait of a holdable task alone,
+which `hS` says is settled. -/
+theorem moves_waitVerifying {s : State} {y : Stepping} {k : Nat} (h : Moves s y.s)
+    (hS : holdable (y.s.tasks.getD k default) = true →
+      Settled y.s.attests { y.s.tasks.getD k default with wait := WaitVerifying }) :
+    Moves s (waitVerifying y k).s := by
+  rcases waitVerifying_cases y k with he | ⟨hh, he⟩ <;> rw [he]
+  · exact h
+  · exact h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (hS hh))⟩
+
+/-- What the hold's marks keep of the stepping `x` they start from (`markHeld`): the number of tasks, the attests flag,
+each task's state, and every task that did not pass as it was. -/
+def MarkKept (x z : Stepping) : Prop :=
+  z.s.tasks.length = x.s.tasks.length ∧ z.s.attests = x.s.attests ∧
+    (∀ k, (z.s.tasks.getD k default).state = (x.s.tasks.getD k default).state) ∧
+    (∀ k, (x.s.tasks.getD k default).state ≠ TaskPassed → z.s.tasks.getD k default = x.s.tasks.getD k default)
+
+/-- One mark, of a task that passed in `x`, keeps `MarkKept`. -/
+theorem markKept_step {x z : Stepping} {i : Nat} (hK : MarkKept x z)
+    (hp : (x.s.tasks.getD i default).state = TaskPassed) : MarkKept x (waitVerifying z i) := by
+  obtain ⟨hl, ha, hs, ho⟩ := hK
+  rcases waitVerifying_cases z i with he | ⟨-, he⟩ <;> rw [he]
+  · exact ⟨hl, ha, hs, ho⟩
+  · refine ⟨by simp [putTask, hl], ha, fun k => ?_, fun k hk => ?_⟩
+    · show ((z.s.tasks.set i _).getD k default).state = _
+      by_cases hik : i = k
+      · subst hik
+        by_cases hlt : i < z.s.tasks.length
+        · rw [C5Frames.getD_set_self hlt]; exact hs i
+        · rw [getD_ge (by simp; omega)]; exact (getD_ge (by omega) default ▸ hs i)
+      · rw [getD_set_ne hik]; exact hs k
+    · show (z.s.tasks.set i _).getD k default = _
+      by_cases hik : i = k
+      · subst hik; exact absurd hp hk
+      · rw [getD_set_ne hik]; exact ho k hk
+
+/-- **The hold's marks of the failed inputs move as `Moves` says** (`markHeld`): each id names, in `x`, a task that
+passed, which stands at its line's end (`passed_end`), so its wait for the verifying is settled; and they keep
+`MarkKept`. -/
+theorem moves_markHeld {s : State} {x : Stepping} (hP : PassedAtEnd s) (ha : x.s.attests = true) :
+    ∀ (ids : List String) {z : Stepping}, Moves s z.s → Moves s x.s → MarkKept x z →
+      (∀ id ∈ ids, (x.s.tasks.getD (taskIndex x.s.tasks id).1 default).state = TaskPassed) →
+      Moves s (markHeld z ids).s ∧ MarkKept x (markHeld z ids)
+  | [], _, hz, _, hK, _ => ⟨hz, hK⟩
+  | id :: ids, z, hz, hx, hK, hids => by
+    show Moves s (markHeld (waitVerifying z (taskIndex z.s.tasks id).1) ids).s ∧
+      MarkKept x (markHeld (waitVerifying z (taskIndex z.s.tasks id).1) ids)
+    have hidx : taskIndex z.s.tasks id = taskIndex x.s.tasks id :=
+      C5Frames.taskIndex_ids (hz.ids.trans hx.ids.symm) id
+    have hpx := hids id List.mem_cons_self
+    rw [← hidx] at hpx
+    have hpz : (z.s.tasks.getD (taskIndex z.s.tasks id).1 default).state = TaskPassed := (hK.2.2.1 _).trans hpx
+    have hza : z.s.attests = true := hK.2.1.trans ha
+    have hw := moves_waitVerifying (k := (taskIndex z.s.tasks id).1) hz fun _ =>
+      settled_heldPassed hpz rfl hza (passed_end hz hP hpz).1 (passed_end hz hP hpz).2
+    exact moves_markHeld hP ha ids hw hx (markKept_step hK hpx) fun j hj => hids j (List.mem_cons_of_mem _ hj)
+
+/-- The engine's wait leaves the attester waiting for its attestation. -/
+theorem engineWait_wait {y : Stepping} {ti : Nat} (hlt : ti < y.s.tasks.length) :
+    ((engineWait y ti).s.tasks.getD ti default).wait = WaitAttestation := by
+  unfold engineWait
+  dsimp only
+  split
+  · rename_i hw
+    simpa using hw
+  · show ((y.s.tasks.set ti _).getD ti default).wait = _
+    rw [C5Frames.getD_set_self hlt]
+
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
-nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
-last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
-passed, at an index the attester's, running, is not (`return_task_ne`). -/
+nothing: it waits for its attestation, tells the failed inputs' heads, and, where no task verifies, returns each failed
+input that passed to its last implementation step, idle (`moves_return`). Each return writes the task of a failed input,
+which the walk took passed, at an index the attester's, running, is not (`return_task_ne`). While a task verifies it
+marks each failed input that passed (`moves_markHeld`: each stands at its line's end, `hP`) and the attester, running at
+its step, waits for the verifying (`settled_heldRunning`). -/
 theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
-    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hP : PassedAtEnd s)
+    (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
     (ha : y.s.attests = true) (hi : implements (y.s.tasks.getD ti default) = false) :
     Opt (fun z => Moves s z.s) (engineReturnAttested y ti row) := by
   have hm : implements (y.s.tasks.getD ti default) = true → merges (y.s.tasks.getD ti default) = true :=
     fun h' => absurd (hi.symm.trans h') (by decide)
   have hwait : Moves s (engineWait y ti).s := moves_engineWait h hr hs ha hm
+  have hlt := lt_of_running hr
+  obtain ⟨hWa, hWs, hWl, hWat⟩ := engineWait_task y ti
+  have hWw := engineWait_wait (y := y) hlt
   unfold engineReturnAttested
   dsimp only
   split
   · exact opt_failure_bind
-  generalize hT : engineWait y ti = x
-  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning := by
-    rw [← hT]
-    obtain ⟨-, hS, -, -⟩ := engineWait_task y ti
-    exact ⟨hwait, hS.trans hr⟩
-  obtain ⟨hxm, hxr⟩ := hx
+  generalize hT : engineWait y ti = x at hWa hWs hWl hWat hWw hwait
+  have hxr : (x.s.tasks.getD ti default).state = TaskRunning := hWs.trans hr
   refine opt_bind (J := fun z : Stepping =>
-      Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
-    (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
-      _ _ _ ⟨hxm, rfl⟩ fun id _ b hb => opt_pure ⟨hb.1.keepTell, by
+      Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default ∧ z.s.attests = x.s.attests ∧
+        z.s.tasks.map (·.state) = x.s.tasks.map (·.state))
+    (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default ∧
+        z.s.attests = x.s.attests ∧ z.s.tasks.map (·.state) = x.s.tasks.map (·.state))
+      _ _ _ ⟨hwait, rfl, rfl, rfl⟩ fun id _ b hb => opt_pure ⟨hb.1.keepTell, by
         show (keepCore b (tellInputHead b _ _ _ _)).s.tasks.getD ti default = _
         rw [keepTell_tasks]
-        exact hb.2⟩)
+        exact hb.2.1, by
+        show (keepCore b (tellInputHead b _ _ _ _)).s.attests = _
+        rw [keepTell_attests]
+        exact hb.2.2.1, by
+        show (keepCore b (tellInputHead b _ _ _ _)).s.tasks.map _ = _
+        rw [keepTell_tasks]
+        exact hb.2.2.2⟩)
     fun z hz => ?_
+  obtain ⟨hzm, hzt, hza, -⟩ := hz
+  have hzA : z.s.attests = true := hza.trans (hWa.trans ha)
+  split
+  · split
+    · exact opt_pure hzm
+    · refine opt_pure ?_
+      obtain ⟨hM, hK⟩ := moves_markHeld (x := z) hP hzA _ hzm hzm ⟨rfl, rfl, fun _ => rfl, fun _ _ => rfl⟩
+        fun id hid => by simpa using (List.mem_filter.1 hid).2
+      have hwt : ((markHeld z _).s.tasks.getD ti default) = x.s.tasks.getD ti default :=
+        (hK.2.2.2 ti (by rw [hzt, hxr]; decide)).trans hzt
+      refine moves_waitVerifying hM fun _ => ?_
+      refine settled_heldRunning (by rw [hwt]; exact hxr) rfl ?_ (hK.2.1.trans hzA) ?_
+      · show (stepAt ((markHeld z _).s.tasks.getD ti default) ((markHeld z _).s.tasks.getD ti default).«at»).2 = true
+        rw [hwt, stepAt_line hWl, hWat]
+        exact hs
+      · intro h'
+        rw [hwt] at h'
+        rw [implements_line hWl] at h'
+        exact absurd (hi.symm.trans h') (by decide)
   refine opt_bind (J := fun w : Stepping =>
       Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
     (opt_forIn (I := fun w : Stepping => Moves s w.s ∧ w.s.tasks.getD ti default = x.s.tasks.getD ti default)
-      _ _ _ hz fun id _ b hb => ?_) fun w hw => ?_
+      _ _ _ ⟨hzm, hzt⟩ fun id _ b hb => ?_) fun w hw => ?_
   · dsimp only [ForInStep.value]
     split
     · exact opt_pure hb
