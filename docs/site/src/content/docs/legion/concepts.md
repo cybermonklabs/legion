@@ -148,6 +148,9 @@ gate and asks you nothing. The architect above it reviews each version of the ch
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
+A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
+The child's dependencies, the tree's design gate and admission capacity still apply.
+
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
 first phase, the architect is told so once, with a notice naming each open child and the Dispatch
@@ -192,11 +195,12 @@ The table below lists the default steps. A role keeps its session between its as
 after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
-minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
-nor the working copy a change, and the next wake for one of its roles — a
-task, a notice, a message to the role or to its session, or a CI settlement on a pull request's
-head — brings the pod back and resumes the same sessions where they stopped. A commit that no
-working copy and no bookmark reaches, such as a side head, is not kept.
+minutes and its workspace read finds neither a working-copy change nor a commit that origin does
+not hold under a working copy, bookmark, local tag or locally made side head. A release that retains
+the disk follows its retained-volume rule. The next wake for one of its roles — a task, a notice, a
+message to the role or to its session, or a CI settlement on a pull request's head — brings the pod
+back and resumes the same sessions where they stopped. A commit that an origin fetch left visible
+after origin rewrote or deleted its branch may not be kept.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |

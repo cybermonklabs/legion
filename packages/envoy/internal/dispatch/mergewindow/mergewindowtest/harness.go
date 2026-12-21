@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -687,6 +688,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 		head := delivery.PullRequestHead{
 			Repo: Repo, Number: number, HeadSHA: fmt.Sprint(payload["head_sha"]), HeadRef: fmt.Sprint(payload["head_ref"]),
 			BaseRef: fmt.Sprint(payload["base_ref"]), State: "open", Title: fmt.Sprint(payload["title"]),
+			URL: fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
 		}
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
@@ -724,6 +726,14 @@ func (h *Harness) pr(n int, action string) map[string]any {
 func (h *Harness) Open(n int, issue, head, headRef, baseRef string) {
 	h.t.Helper()
 	h.OpenFrom(n, issue, head, headRef, baseRef, Repo)
+}
+
+// OpenLinked opens the pull request and stores the issue's exact external link to it.
+func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
+	h.t.Helper()
+	h.Open(n, issue, head, headRef, baseRef)
+	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n))
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
@@ -1291,7 +1301,7 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			Output                   struct{ Title, Summary string }
 			CompletedAt              time.Time `json:"completed_at"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || len(run.HeadSHA) != 40 {
+		if err := json.NewDecoder(r.Body).Decode(&run); err != nil || run.Name != mergewindow.CheckRunName || run.Status != "completed" || !commitid.Valid(run.HeadSHA) {
 			g.t.Errorf("a check run create the window should not make: %+v, %v", run, err)
 		}
 		var fault *CheckCreateFault

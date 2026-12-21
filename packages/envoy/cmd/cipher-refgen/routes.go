@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +28,7 @@ const varies = "(varies)"
 // …), with the type of the body it answers when that body carries more than code and error. The
 // NATS writer hold's routes answer every refusal through writeHoldRefusal, whose body names its
 // code in error, as the operator's client reads it.
-var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal"}
+var refusalWriters = map[string]string{"writeError": "", "writePageRefusal": "pageRefusal", "writeHoldRefusal": "holdRefusal", "writeLifetimeRefusal": "lifetimeRefusal", "writeSuccessorRefusal": "successorRefusal", "writeSessionRefusal": "sessionRefusal"}
 
 // pageAnswerers is each method of another of the broker's packages that answers a request the
 // API package is serving, with the directory of the package declaring it. A table is needed
@@ -340,7 +341,7 @@ type site struct {
 	callee    string
 	dir       string   // a pageAnswerers call's: the directory of the package declaring callee, "" for this one
 	sentinels []string // the messages of the errors.Is targets of the case clause around it
-	bodyType  string   // readJSON's or readCarriedBody's: the request body's type
+	bodyType  string   // readJSON's, readCarriedBody's, readHoldBody's or readIntrospectionBatchBody's: the request body's type
 	respType  string   // writeJSON's: the response body's type, "" when refgen cannot name it; a refusal writer's, the body it answers beyond code and error
 	query     string   // r.URL.Query().Get's, or r.URL.Query()[name]'s for a repeated one: the query parameter
 	guards    []guard  // the boolean conditions it runs under
@@ -520,7 +521,7 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 				}
 			case g.funcs.declares(fun.Name):
 				s.kind, s.callee = siteCall, fun.Name
-				if (fun.Name == "readJSON" || fun.Name == "readCarriedBody" || fun.Name == "readHoldBody") && len(call.Args) > 2 {
+				if slices.Contains([]string{"readJSON", "readCarriedBody", "readHoldBody", "readIntrospectionBatchBody"}, fun.Name) && len(call.Args) > 2 {
 					if u, ok := call.Args[2].(*ast.UnaryExpr); ok {
 						if id, ok := u.X.(*ast.Ident); ok {
 							s.bodyType = locals[id.Name]

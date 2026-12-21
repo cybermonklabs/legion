@@ -120,7 +120,7 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this
-      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 hwt
+      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 (Or.inl hwt)
       have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1
@@ -192,7 +192,7 @@ theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s
   · obtain ⟨i, hi, rfl⟩ := hline u hu
     exact (hk.task i).2.2.2.1
   · obtain ⟨i, hi, rfl⟩ := hline u hu
-    exact fun hp hw => (hk.task i).2.2.2.2.1 hw hp
+    exact fun hp => ⟨fun hw => (hk.task i).2.2.2.2.1 (Or.inl hw) hp, fun hw => (hk.task i).2.2.2.2.1 (Or.inr hw) hp⟩
 
 /-! ## A taken report: rule 17's writes, then at most one move of its own task, at a step of its line that is no
 merge -/
@@ -471,12 +471,13 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} {b : Bool} (h : ¬(!b || standing T != Implementing) = true) :
+/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
+first guard, which also holds every passed task). -/
+theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
   have e : standing T = Implementing := by
     simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-    exact h.2
+    exact h.1.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide
@@ -554,7 +555,8 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»))))))
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations
+        (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

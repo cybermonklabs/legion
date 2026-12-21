@@ -157,6 +157,10 @@ type Deps struct {
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks, the command bar's group's deployment
+	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
+	// operator compares deployments; "" where no model is configured.
+	AnswerModel string
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -231,6 +235,7 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -513,6 +518,8 @@ type DepsInput struct {
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
+	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
+	AnswerModel string
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -564,6 +571,7 @@ type DepsInput struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
+	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -712,6 +720,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Docs:                     input.Docs,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
+		AnswerModel:              input.AnswerModel,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
@@ -732,6 +741,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:             agentSecretsClient,
 		IssueCreateScope:         input.IssueCreateScope,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		ExclusionRosterReaders:   input.ExclusionRosterReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,

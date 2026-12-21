@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,17 +53,24 @@ type gateRig struct {
 // verification; the App's installation covers acme/widgets and each of more.
 func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
+	return newGateRigServing(t, verification, nil, more...)
+}
+
+// newGateRigServing is newGateRig whose GitHub also answers routes.
+func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, more ...string) gateRig {
+	t.Helper()
 	github := newCIEachHeadGitHub()
 	repos := map[string]bool{"acme/widgets": true}
 	for _, repo := range more {
 		repos[repo] = true
 	}
-	handler, database, served := resultsGitHubServed(t, repos, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, _, served := resultsGitHubServed(t, repos, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve, routes...)
 	issue := issueInRepository(t, handler, "GATE", "acme/widgets", "The gate's answer at a head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
-	writeHead(t, database, "acme/widgets", 70, headCommit, "open", issue.Key)
-	return gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), github: github, issue: issue.Key, repo: "acme/widgets"}
+	r.head(t, 70, "legion/work", headCommit, nil)
+	return r
 }
 
 // pass records a pass of check at commit, and answers its id.
@@ -85,14 +93,20 @@ func (r gateRig) head(t *testing.T, number int, branch, commit string, mergedAt 
 // headIn is head for a pull request of repo.
 func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit string, mergedAt *time.Time) {
 	t.Helper()
+	now := time.Now()
 	head := delivery.PullRequestHead{Repo: repo, Number: number, HeadRef: branch, HeadSHA: commit, BaseRef: "main",
 		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
-		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)}
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &now}
 	if mergedAt != nil {
 		head.State, head.MergedAt = "merged", mergedAt
 	}
 	if err := delivery.UpsertPullRequestHead(t.Context(), r.served.deps.Store.Pool, nil, head); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
+	}
+	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url') on conflict do nothing
+	`, r.issue, head.URL); err != nil {
+		t.Fatalf("link the head of %s#%d: %v", repo, number, err)
 	}
 }
 
@@ -221,9 +235,11 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
 			want:     resultsNotPassed, failing: []string{"c1"},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 is no longer attributed to the issue, so the issue holds no pull request head,
-				// and the gate reads no run of c1 anywhere (no_head).
+				// With no link or declaration, the issue holds no head for the gate to read.
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, headCommit, "open", "")
+				if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/widgets/pull/70'`, r.issue); err != nil {
+					t.Fatal(err)
+				}
 			}},
 		{name: "a check that names no branch, with no result at the issue's own head, after the part on a branch check's branch merged",
 			verification: gateBranchCheck + "\n:::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes at its head.\n:::\n",
@@ -290,6 +306,29 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate's answer of an issue that does not exist is %+v; want an error", results)
 		}
 	})
+}
+
+// TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
+// for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
+// it as it answers a 40-digit head: a pass of k1 recorded at that head makes the pull request
+// ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
+// where the gate's head check takes 40 digits alone, which refuses the SHA-256 head with
+// INVALID_QUERY, so the bot could never land a pull request of such a repository.
+func TestTheGateAnswerAtASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("c7", 32)
+	r := newGateRig(t, gateCheck)
+	writeHead(t, r.served.deps.Store, "acme/widgets", 70, head, "open", r.issue)
+	r.pass(t, "k1", head)
+	results, readiness := r.readinessAt(t, head, 70)
+	if !readiness.Ready || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("at the 64-digit head %s the gate answers %+v and the bot reads %+v; want the pull request ready", head, results, readiness)
+	}
+	for _, refused := range []string{head[:63], strings.ToUpper(head)} {
+		if got, err := r.gate.ResultsAt(t.Context(), r.issue, refused, r.repo, r.base, 70, mergebot.SnapshotChecks{}); err == nil {
+			t.Errorf("the gate's answer at %q is %+v; want a refusal", refused, got)
+		}
+	}
 }
 
 // TestTheGateAtAHeadReadsTheChecksOfItsBranches holds the gate to the ordinary read's branch
@@ -602,7 +641,12 @@ func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) 
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
 	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
-	r.head(t, 70, "part", headCommit, nil)
+	if err := delivery.UpsertPullRequestHead(t.Context(), served.deps.Store.Pool, nil, delivery.PullRequestHead{
+		Repo: r.repo, Number: 70, HeadRef: "part", HeadSHA: headCommit, BaseRef: "main",
+		IssueKey: &r.issue, AttributionSource: "title", AttributionComplete: true, State: "open",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	subjects := checkOf(t, readResults(t, handler, issue.Key), "p1").PassStands.Subjects
 	if len(subjects) != 1 || subjects[0].Basis.Repo != "" || subjects[0].Basis.PullRequest == nil ||
 		*subjects[0].Basis.PullRequest != 70 || subjects[0].Basis.Commit != headCommit {

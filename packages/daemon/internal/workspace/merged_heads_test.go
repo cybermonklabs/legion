@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ import (
 // read a shim and the launcher make, and the launcher's read of a disk a pause holds unused.
 var mergedReads = []struct {
 	name string
-	read func(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (string, bool, []string, error)
+	read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error)
 }{
 	{"ReadWork", ReadWork},
 	{"ReadAllWork", ReadAllWork},
@@ -73,11 +74,11 @@ func (f *mergedFixture) fetch() {
 
 // readIn is read in the issue's own working copy, given mergedHeads, through the runner a shim's
 // read uses (RunCommand under the fixture's environment): the working copy's change and the work.
-func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (string, bool, []string, error), mergedHeads ...string) (bool, []string) {
+func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error), jj, dir, tempDir string, mergedHeads []string, global ...string) (string, bool, []string, error), mergedHeads ...string) (bool, []string) {
 	f.t.Helper()
 	_, changed, work, err := read(func(args ...string) (string, error) {
 		return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
-	}, "jj", f.issue.Dir, mergedHeads)
+	}, "jj", f.issue.Dir, f.t.TempDir(), mergedHeads)
 	if err != nil {
 		f.t.Fatalf("the read given the merged heads %q: %v", mergedHeads, err)
 	}
@@ -86,6 +87,28 @@ func (f *mergedFixture) readIn(read func(run func(args ...string) (string, error
 
 func sameCommits(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
+}
+
+// The ordinary read cannot call a pod clean when it cannot learn which tags the clone fetched from
+// origin. The failure reaches the caller instead of becoming an empty list.
+func TestAnOriginTagReadFailureFailsTheWorkspaceRead(t *testing.T) {
+	t.Parallel()
+	runner := newLocalRunner(t)
+	f := newMergedFixture(t, runner, "")
+	runSetup(t, f.issue.Dir, "jj", "describe", "-m", "local work", "-R", f.issue.Dir)
+	if _, work := f.readIn(ReadWork); len(work) != 1 {
+		t.Fatalf("the control read lists %v, want the one local commit", work)
+	}
+	unavailable := errors.New("the origin tag query failed")
+	run := func(args ...string) (string, error) {
+		if slices.Contains(args, `remote_tags(remote=exact:"origin")`) {
+			return "", unavailable
+		}
+		return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), f.issue.Dir, nil, args)
+	}
+	if _, _, _, err := ReadWork(run, "jj", f.issue.Dir, t.TempDir(), nil); !errors.Is(err, unavailable) {
+		t.Fatalf("the ordinary read after the tag query fails = %v, want %v", err, unavailable)
+	}
 }
 
 // A pod whose working copy is an empty commit on its last pull request's final head H, after
@@ -308,7 +331,7 @@ func TestAReadRefusesAMergedHeadThatIsNoCommitIDBeforeAnyCommand(t *testing.T) {
 			_, _, _, err := read.read(func(...string) (string, error) {
 				ran++
 				return "", nil
-			}, "jj", "/legion/workspaces/acme/widgets/widgets-42", []string{head, bad})
+			}, "jj", "/legion/workspaces/acme/widgets/widgets-42", "", []string{head, bad})
 			if err == nil || !strings.Contains(err.Error(), `"`+bad+`" is not a commit id`) || ran != 0 {
 				t.Errorf("%s given the merged head %q: %v after %d commands, want it refused by name before any", read.name, bad, err, ran)
 			}

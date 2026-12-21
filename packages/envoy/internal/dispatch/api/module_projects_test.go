@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -17,6 +19,7 @@ var _ = moduleRoutes("dispatch-projects",
 	"GET /api/v2/access/projects/{key}/repositories",
 	"GET /api/v2/projects",
 	"GET /api/v2/projects/{key}/controller",
+	"GET /api/v2/projects/{key}/exclusion-roster",
 	"PATCH /api/v2/projects/{key}",
 	"POST /api/v2/projects",
 	"PUT /api/v1/projects/{key}/controller",
@@ -41,6 +44,11 @@ var _ = AddReadRowDrives(map[string]rowDrive{
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
 		status:     http.StatusForbidden,
 	},
+	"GET /api/v2/projects/{key}/exclusion-roster": {
+		target:     "/api/v2/projects/$project/exclusion-roster",
+		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
+		status:     http.StatusForbidden,
+	},
 })
 
 var _ = AddGoingMutatingRoutesWithNoTool([]string{
@@ -51,6 +59,7 @@ var _ = AddGoingMutatingRoutesWithNoTool([]string{
 var _ = AddRoutesNoSeedAnswers(map[string]string{
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
+	"GET /api/v2/projects/{key}/exclusion-roster":    "a configured read-only broker service, which the probe's person is not",
 })
 
 var _ = AddTourRefusals(map[string][]tourRefusal{
@@ -61,8 +70,8 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 
 var _ = AddTourSteps("misc-projects", miscProjectsTourSteps)
 
-// miscProjectsTourSteps is the route tour's step of a project's repositories, as their reader reads
-// them.
+// miscProjectsTourSteps are the route tour's steps of a project's repositories, as their reader reads
+// them, and of its exclusion roster, as its configured read-only service reads it.
 func miscProjectsTourSteps() []tourStep {
 	return []tourStep{
 		{
@@ -76,6 +85,19 @@ func miscProjectsTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				createTestProject(t, tour.handler, tourExclusionProject)
+				caller := newBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tourExclusionService, tourExclusionService
+				tour.brokerTokens.Says(token, answer)
+				return tourRequest{Path: map[string]string{"key": tourExclusionProject}, As: tourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
 		},
 	}
 }

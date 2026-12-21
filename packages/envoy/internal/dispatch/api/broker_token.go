@@ -106,10 +106,10 @@ var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 // it: every daemon's credential shares this one slice.
 var daemonTokenScopes = []string{model.ScopeLegionStatus}
 
-// issueCreateScopes is the scopes of a marked project controller's own broker token:
-// model.ScopeIssueCreate alone. It is a slice of its own, as brokerPersonScopes is, so no request
-// allocates one and nothing appends to another credential's scopes. Read it, never write it:
-// every marked controller's credential shares this one slice.
+// issueCreateScopes is the scopes of the broker token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS
+// names, such as a project's controller pod: model.ScopeIssueCreate alone. It is a slice of its
+// own, as brokerPersonScopes is, so no request allocates one and nothing appends to another
+// credential's scopes. Read it, never write it: every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
 // brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
@@ -178,7 +178,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
+//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -204,12 +205,18 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
-//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
-//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
-//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
-//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
-//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
-//     broker-provided wait, no Retry-After is supplied.
+//     infrastructure failed. No usable answer is no answer at all; a live answer that names no
+//     valid_for (a broker built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one
+//     that ran out before the request was admitted, which Dispatch counts from its own
+//     introspection's send, the second answer it asks for when the first runs out while the
+//     proof's replay record is written included (ciphertoken.Exhausted); or a live answer with a
+//     valid_for of 0 because its person's not-held deadline has passed
+//     (ciphertoken.ErrStandingLapsed). The token was then never judged. Replay-store errors can
+//     occur after the broker judged the token live. Like OIDC_ISSUER_UNAVAILABLE, a 503 asks
+//     callers to retry instead of discarding a possibly live token as refused. A broker-provided
+//     wait (ciphertoken.RetryAfter) is carried in Retry-After, rounded up to whole seconds. For
+//     example, the broker answers 503 with a wait when it cannot read the key set of Dispatch's
+//     own account token's issuer. Without a broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -307,8 +314,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// never holds legion-status.
 	//
 	// A token scoped to one project whose answer holds issue-create gets issueCreateScopes alone.
-	// The broker grants it only to an account entry marked by
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A named token that names no project, including the
+	// The broker grants it only to the token of the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names
+	// for its account. A named token that names no project, including the
 	// shared public-session account's token, gets no scope because oneProject is false. The
 	// broker never grants issue-create beside legion-status; an answer that held both would get
 	// daemonTokenScopes alone, since that case comes first below.

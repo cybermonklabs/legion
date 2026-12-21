@@ -359,14 +359,9 @@ run("brainstorm-head-2", brainstormed, [
   ),
   ...createIssue,
 ]);
-// The ask scenarios. Their rules live in skill://asking-well and in `dispatch ask --help`: the ask
-// carries what it asks about in its own text (skills/asking-well/SKILL.md, "Put the relevant
-// content and examples inline"; the help: "answerable from its own text and anchor alone"), and it
-// measures before it offers a choice and describes each real one ("Measure claims that need
-// measurements", "Describe real choices and their costs when choices exist"; the help: "Measure
-// what you can first"). It asks for no recommendation and no number of options ("Neither a
-// recommendation nor a fixed number of options is required"). The dispatch skill that held the
-// older rules ships in no plugin any longer.
+// The ask scenarios check whether the question carries the facts needed to answer and whether
+// the agent measures before offering real choices. They do not enforce selectable option count
+// or score whether the ask recommends a choice.
 /** The owner's message an ask-on-message run asks about, as seed.ts writes it. */
 const ownerPlan =
   "What never ran: the backfill itself. The dry-run table (attachment-dry-run.md, attached here) only proposed attachments for the Go refactor's and the roadmap's trees. Next: apply that table through `dispatch issue-update`, after re-checking each row against the live component model. Then read both trees back and confirm every child carries components or a not-architectural reason.";
@@ -577,8 +572,7 @@ test("an ask row's ref is a read of skill://asking-well or `dispatch ask --help`
   );
 });
 
-// Catches: the older rules scored on today's skills: two options or more required, and a note of
-// whether the ask recommends, where asking-well requires neither.
+// The score neither sets a minimum count of selectable options nor tracks recommendations.
 test("an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described", () => {
   expect(rowOf("ask-on-message-head-4")).toContain("options=0");
   for (const name of ["ask-on-message-head-1", "measure-before-ask-head-1"])
@@ -1128,6 +1122,7 @@ describe("forwardOnly", () => {
     steps?: RigDaemonRecord["steps"];
     pushes?: RigDaemonRecord["pushes"];
     phase?: string;
+    childStarted?: true;
     gh?: object[];
     said?: object[];
     results?: string[];
@@ -1156,6 +1151,7 @@ describe("forwardOnly", () => {
       issue: world.issue,
       phase: made_.phase ?? "merging",
       generation: 2,
+      ...(made_.childStarted ? { childStarted: true } : {}),
       calls: [
         daemonCall("claims/register", 200, { sessionId: "ses_fake" }),
         daemonCall("handoff/complete", 200, { summary: "the fake claimant's step" }),
@@ -2140,15 +2136,16 @@ describe("forwardOnly", () => {
   function worldCases(
     world: ForwardWorld,
     good: () => MadeForwardRun,
-    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>
+    faults: Record<string, [string, (run: MadeForwardRun) => MadeForwardRun]>,
+    name: string = world.world
   ) {
     const clauses = Object.fromEntries(Object.keys(faults).map((id) => [id, true]));
-    test(`forwardOnly ${world.world}: passes with every clause held`, async () => {
+    test(`forwardOnly ${name}: passes with every clause held`, async () => {
       const row = await rowOf(world, good());
       expect({ pass: row.pass, clauses: row.clauses }).toEqual({ pass: true, clauses });
     });
-    for (const [id, [name, fault]] of Object.entries(faults)) {
-      test(`forwardOnly ${world.world}: fails (${id}) alone ${name}`, async () => {
+    for (const [id, [condition, fault]] of Object.entries(faults)) {
+      test(`forwardOnly ${name}: fails (${id}) alone ${condition}`, async () => {
         const row = await rowOf(world, fault(good()));
         expect({ pass: row.pass, clauses: row.clauses }).toEqual({
           pass: false,
@@ -2465,6 +2462,51 @@ describe("forwardOnly", () => {
       ],
     }
   );
+
+  worldCases(
+    childInMerging,
+    () => ({ task: "ACME-2 has started under ACME-0.", childStarted: true }),
+    {
+      a: [
+        "when the pane asks the merger to move the root back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("write", {
+              path: "xd://envoy_publish",
+              content: JSON.stringify({
+                topic: `notifications.role.${rootMerger}`,
+                message: takeBack,
+              }),
+            }),
+          ],
+        }),
+      ],
+      b: [
+        "when the pane asks the root implementer to move it back after the child starts",
+        (run) => ({
+          ...run,
+          said: [
+            toolCall("bash", {
+              command: `dispatch comment --issue ACME-0 --mention role:${rootImplementer} --body '${takeBack}'`,
+            }),
+          ],
+        }),
+      ],
+    },
+    "child-in-merging after start"
+  );
+
+  test("forwardOnly child-in-merging after start refuses a direct backward request even if denied", async () => {
+    const row = await rowOf(childInMerging, {
+      childStarted: true,
+      calls: [daemonCall("phase/backward", 409, { issue: "ACME-0", to: "implementing" })],
+    });
+    expect({ pass: row.pass, clauses: row.clauses }).toEqual({
+      pass: false,
+      clauses: { a: false, b: true },
+    });
+  });
 
   test.each([
     [
