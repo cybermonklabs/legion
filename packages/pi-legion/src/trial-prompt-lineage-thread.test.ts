@@ -106,7 +106,6 @@ if (parentPort) {
   const { expect, test } = await import("bun:test");
 
   const trial: LaunchTrialPrompt = {
-    prompt: "Private root role.\n\nUse the revised instructions.",
     arms: [
       {
         v: 1,
@@ -125,7 +124,7 @@ if (parentPort) {
     const roster = { list: () => [root, child, foreignRoot, foreignChild] };
     const lineage = trialLineageFor(roster);
     const unrelated = trialLineageFor({ list: () => [foreignRoot] });
-    unrelated.register("foreign-root-session", { prompt: "Unrelated private prompt.", arms: [] });
+    unrelated.attach("foreign-root-session");
     const worker = new Worker(new URL(import.meta.url), { env: {} });
     let answer = Promise.withResolvers<unknown>();
     worker.on("message", (message: unknown) => answer.resolve(message));

@@ -693,7 +693,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	if promptArms != "" {
 		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
-		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm spans", promptArms, r.pane.Modes())
+		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}

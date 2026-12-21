@@ -10,38 +10,30 @@ const launch = {
   sessionID: "launch",
   issue: "DEMO-42",
 };
-const span = { experiment: "trial", arm: "old", start: 8, end: 17 };
+const arm = { experiment: "trial", arm: "old", text: "Rôle.\n\nKeep $& and  spaces.\n" };
 const binding = { claim: launch.claimToken, generation: launch.generation, issue: launch.issue };
 
 function withManifest(
   check: (read: () => LaunchTrialPrompt | undefined) => void,
-  {
-    prompt = "Rôle.\n\nOld text.",
-    spans = [span],
-    manifestBinding = binding,
-    alternatePath = false,
-  } = {}
+  { arms = [arm] as readonly unknown[], manifestBinding = binding, alternatePath = false } = {}
 ): void {
   const directory = mkdtempSync(join(tmpdir(), "legion-arm-prompt-"));
   try {
-    const promptPath = join(directory, `${launch.claimToken}-system-prompt.md`);
-    const manifestPath = alternatePath
-      ? join(directory, "other-system-prompt.md.arms.json")
-      : `${promptPath}.arms.json`;
-    writeFileSync(promptPath, prompt);
-    writeFileSync(manifestPath, JSON.stringify({ ...manifestBinding, spans }));
+    const manifestPath = join(
+      directory,
+      `${alternatePath ? "other" : launch.claimToken}-system-prompt.md.arms.json`
+    );
+    writeFileSync(manifestPath, JSON.stringify({ ...manifestBinding, arms }));
     check(() => readLaunchTrialPrompt(manifestPath, join(directory, launch.claimToken), launch));
   } finally {
     rmSync(directory, { recursive: true });
   }
 }
 
-test("reads trial passages at byte offsets and keeps ordinary text between them", () => {
+test("reads exact authenticated passages in manifest order without a prompt file", () => {
   withManifest(
     (read) => {
       expect(read()).toEqual({
-        prompt: "Rôle.\n\nOld text.\n\nKeep.\n\nSecond.",
-        ordinaryPrompt: "Rôle.\n\nKeep.",
         arms: [
           {
             v: 1,
@@ -49,7 +41,7 @@ test("reads trial passages at byte offsets and keeps ordinary text between them"
               experiment: "trial",
               arm: "old",
               issueKey: "DEMO-42",
-              intendedText: "Old text.",
+              intendedText: "Rôle.\n\nKeep $& and  spaces.\n",
               surface: "system_prompt",
             },
           },
@@ -66,10 +58,7 @@ test("reads trial passages at byte offsets and keeps ordinary text between them"
         ],
       });
     },
-    {
-      prompt: "Rôle.\n\nOld text.\n\nKeep.\n\nSecond.",
-      spans: [span, { experiment: "other", arm: "new", start: 26, end: 33 }],
-    }
+    { arms: [arm, { experiment: "other", arm: "new", text: "Second." }] }
   );
 });
 
@@ -88,21 +77,18 @@ test("rejects a correctly bound manifest at a different path", () => {
 });
 
 test.each([
-  ["negative", -1, 17],
-  ["fractional", 8.5, 17],
-  ["reversed", 9, 8],
-  ["past the prompt", 8, 18],
-] as const)("rejects %s span offsets", (_case, start, end) => {
-  withManifest((read) => expect(read).toThrow("invalid system prompt arm span"), {
-    spans: [{ ...span, start, end }],
-  });
+  ["missing text", { experiment: "trial", arm: "old" }],
+  ["non-string text", { ...arm, text: 17 }],
+  ["invalid experiment", { ...arm, experiment: "two words" }],
+  ["invalid arm", { ...arm, arm: "" }],
+] as const)("rejects an arm with %s", (_case, invalidArm) => {
+  withManifest((read) => expect(read).toThrow(), { arms: [invalidArm] });
 });
 
 test("preserves an authenticated arm with an explicit empty passage", () => {
   withManifest(
     (read) => {
-      expect(read()).toMatchObject({
-        prompt: "Rôle.",
+      expect(read()).toEqual({
         arms: [
           {
             v: 1,
@@ -117,6 +103,6 @@ test("preserves an authenticated arm with an explicit empty passage", () => {
         ],
       });
     },
-    { prompt: "Rôle.", spans: [{ ...span, arm: "remove", start: 6, end: 6 }] }
+    { arms: [{ ...arm, arm: "remove", text: "" }] }
   );
 });

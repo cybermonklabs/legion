@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
-import { prompt as ompPrompt } from "@oh-my-pi/pi-utils";
 
 const manifestSuffix = ".arms.json";
 
@@ -12,13 +11,6 @@ interface AuthenticatedLaunch {
   readonly generation: number;
   readonly issue: string;
   readonly sessionID: string;
-}
-
-interface PromptArmSpan {
-  readonly experiment: string;
-  readonly arm: string;
-  readonly start: number;
-  readonly end: number;
 }
 
 interface ArmExposure {
@@ -33,8 +25,6 @@ interface ArmExposure {
 }
 
 export interface LaunchTrialPrompt {
-  readonly prompt: string;
-  readonly ordinaryPrompt?: string;
   readonly arms: readonly ArmExposure[];
 }
 
@@ -241,45 +231,25 @@ export function readLaunchTrialPrompt(
     manifest?.claim !== launch.claimToken ||
     manifest.generation !== launch.generation ||
     manifest.issue !== launch.issue ||
-    !Array.isArray(manifest.spans)
+    !Array.isArray(manifest.arms)
   )
     return undefined;
-  const promptBytes = readFileSync(promptPath);
-  // Oh My Pi formats the appended file as part of rendering its project prompt.
-  const prompt = ompPrompt.format(promptBytes.toString("utf8"), { renderPhase: "post-render" });
-  const spans: readonly unknown[] = manifest.spans;
+  const arms: readonly unknown[] = manifest.arms;
   const records: ArmExposure[] = [];
-  const ordinary: Buffer[] = [];
-  let cursor = 0;
-  for (const span of spans) {
-    const { experiment, arm, start, end } = (recordOf(span) ?? {}) as Partial<PromptArmSpan>;
+  const seen = new Set<string>();
+  for (const candidate of arms) {
+    const { experiment, arm, text } = recordOf(candidate) ?? {};
     if (
       typeof experiment !== "string" ||
       typeof arm !== "string" ||
       !/^[a-zA-Z0-9_-]+$/.test(experiment) ||
       !/^[a-zA-Z0-9_-]+$/.test(arm) ||
-      typeof start !== "number" ||
-      !Number.isSafeInteger(start) ||
-      typeof end !== "number" ||
-      !Number.isSafeInteger(end) ||
-      start < 0 ||
-      end < start ||
-      end > promptBytes.length
+      typeof text !== "string" ||
+      seen.has(experiment)
     ) {
-      throw new Error("invalid system prompt arm span");
+      throw new Error("invalid system prompt arm");
     }
-    if (start < cursor) throw new Error("overlapping system prompt arm spans");
-    if (end > start) {
-      const beginsAfterSeparator =
-        start >= 2 && promptBytes.toString("utf8", start - 2, start) === "\n\n";
-      ordinary.push(
-        promptBytes.subarray(cursor, Math.max(cursor, start - (beginsAfterSeparator ? 2 : 0)))
-      );
-      cursor = end;
-    }
-    const text = ompPrompt.format(promptBytes.toString("utf8", start, end), {
-      renderPhase: "post-render",
-    });
+    seen.add(experiment);
     records.push({
       v: 1,
       live: {
@@ -291,10 +261,5 @@ export function readLaunchTrialPrompt(
       },
     });
   }
-  if (records.length === 0) return undefined;
-  ordinary.push(promptBytes.subarray(cursor));
-  const ordinaryPrompt = ompPrompt.format(Buffer.concat(ordinary).toString("utf8"), {
-    renderPhase: "post-render",
-  });
-  return { prompt, ordinaryPrompt, arms: records };
+  return records.length === 0 ? undefined : { arms: records };
 }

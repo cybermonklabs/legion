@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { type LaunchTrialPrompt, TrialPromptLineage } from "./arm-prompt-exposure";
 
 const oldTrial: LaunchTrialPrompt = {
-  prompt: "Worker role.\n\nRead the previous instructions.",
   arms: [
     {
       v: 1,
@@ -17,7 +16,6 @@ const oldTrial: LaunchTrialPrompt = {
   ],
 };
 const newTrial: LaunchTrialPrompt = {
-  prompt: "Worker role.\n\nRead the revised instructions.",
   arms: [
     {
       v: 1,

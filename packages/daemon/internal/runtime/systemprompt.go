@@ -28,20 +28,18 @@ const (
 	SystemPromptArmsVariable = "LEGION_SYSTEM_PROMPT_ARMS_FILE"
 )
 
-// Spans point into the exact bytes of the composed prompt. The source file can change before the
-// first request.
-type promptArmSpan struct {
+// A trial arm is prepared by the authenticated Oh My Pi extension, not loaded at boot.
+type promptArm struct {
 	Experiment string `json:"experiment"`
 	Arm        string `json:"arm"`
-	Start      int    `json:"start"`
-	End        int    `json:"end"`
+	Text       string `json:"text"`
 }
 
 type promptArmManifest struct {
-	Claim      claim.Token     `json:"claim"`
-	Generation uint64          `json:"generation"`
-	Issue      string          `json:"issue"`
-	Spans      []promptArmSpan `json:"spans"`
+	Claim      claim.Token `json:"claim"`
+	Generation uint64      `json:"generation"`
+	Issue      string      `json:"issue"`
+	Arms       []promptArm `json:"arms"`
 }
 
 // ComposePrompt is the one text a launch's agent is started with: the role prompt files
@@ -59,20 +57,20 @@ func ComposePrompt(parts PromptParts) (string, error) {
 	return prompt, err
 }
 
-// ComposeLaunchPrompt binds the eligible prompt spans to one launch. A tmux relaunch can reuse
-// the same path while the daemon issues a new generation for that claim.
+// ComposeLaunchPrompt keeps trial arms out of Oh My Pi's persistent boot prompt.
+// A tmux relaunch can reuse the same path while the daemon issues a new generation for that claim.
 func ComposeLaunchPrompt(spec *SpawnSpec) (prompt, armsFile string, err error) {
-	prompt, spans, err := composePrompt(&spec.Prompt, Of(spec.Backend) == BackendOmp)
-	if err != nil || len(spans) == 0 {
+	prompt, arms, err := composePrompt(&spec.Prompt, Of(spec.Backend) == BackendOmp)
+	if err != nil || len(arms) == 0 {
 		return prompt, "", err
 	}
 	data, err := json.Marshal(promptArmManifest{
-		Claim: spec.Claim, Generation: spec.Generation, Issue: spec.Issue, Spans: spans,
+		Claim: spec.Claim, Generation: spec.Generation, Issue: spec.Issue, Arms: arms,
 	})
 	return prompt, string(data), err
 }
 
-func composePrompt(parts *PromptParts, recordArms bool) (string, []promptArmSpan, error) {
+func composePrompt(parts *PromptParts, separateTrial bool) (string, []promptArm, error) {
 	var role strings.Builder
 	for _, path := range parts.RolePromptPaths {
 		text, err := os.ReadFile(path)
@@ -103,34 +101,25 @@ func composePrompt(parts *PromptParts, recordArms bool) (string, []promptArmSpan
 			}
 		}
 	}
-	var spans []promptArmSpan
-	offset := 0
-	if recordArms && len(parts.VariantInstructions) > 0 {
-		for _, fragment := range fragments {
-			offset += len(fragment) + 2
-		}
-	}
+	var arms []promptArm
 	for _, instruction := range parts.VariantInstructions {
-		if instruction.Path == "" {
-			if recordArms && instruction.LiveTrial {
-				// A recorded arm with no file deliberately supplies no passage.
-				spans = append(spans, promptArmSpan{instruction.Experiment, instruction.Arm, offset - 2, offset - 2})
+		if separateTrial && instruction.LiveTrial {
+			var passage string
+			if instruction.Path != "" {
+				text, err := os.ReadFile(instruction.Path)
+				if err != nil {
+					return "", nil, fmt.Errorf("prompt file: %w", err)
+				}
+				passage = strings.TrimRight(string(text), "\n")
 			}
-			continue
-		}
-		if err := appendFile(instruction.Path); err != nil {
-			return "", nil, err
-		}
-		if recordArms {
-			text := fragments[len(fragments)-1]
-			end := offset + len(text)
-			if instruction.LiveTrial && strings.TrimSpace(text) != "" {
-				spans = append(spans, promptArmSpan{instruction.Experiment, instruction.Arm, offset, end})
+			arms = append(arms, promptArm{instruction.Experiment, instruction.Arm, passage})
+		} else if instruction.Path != "" {
+			if err := appendFile(instruction.Path); err != nil {
+				return "", nil, err
 			}
-			offset = end + 2
 		}
 	}
-	return strings.Join(fragments, "\n\n"), spans, nil
+	return strings.Join(fragments, "\n\n"), arms, nil
 }
 
 // RepositoryRolePreamble is the daemon's own heading and sentence before a repository's role file

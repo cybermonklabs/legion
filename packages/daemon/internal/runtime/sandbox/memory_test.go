@@ -115,10 +115,10 @@ func TestTheMemoryInstructionsAreTheLastFragmentOfTheSystemPrompt(t *testing.T) 
 	if slices.ContainsFunc(start.Env, func(pair string) bool {
 		return strings.HasPrefix(pair, runtime.SystemPromptArmsVariable+"=")
 	}) {
-		t.Error("the legacy memory role was given an arm span manifest")
+		t.Error("the legacy memory role was given an arm manifest")
 	}
 	if _, ok := start.Files[name]; ok {
-		t.Error("the legacy memory launch carried an arm span manifest")
+		t.Error("the legacy memory launch carried an arm manifest")
 	}
 	spec.Prompt.VariantInstructions = nil
 	start = launcherCommand(launchOf(t, r, spec), r)
@@ -145,6 +145,10 @@ func TestTheSandboxLaunchBindsTheLiveTrialManifestToItsClaimGeneration(t *testin
 	}
 	start := launcherCommand(launchOf(t, r, spec), r)
 	path, prompt := systemPromptOf(t, spec.Role, start)
+	want := "You are the tester.\n\n" + spec.Prompt.Addressing + "\n\nDeployment instructions."
+	if prompt != want {
+		t.Errorf("the launch's system prompt = %q, want %q", prompt, want)
+	}
 	if !slices.Contains(start.Env, runtime.SystemPromptArmsVariable+"="+path+runtime.SystemPromptArmsSuffix) {
 		t.Fatal("the launch did not point to the manifest beside its system prompt")
 	}
@@ -153,9 +157,8 @@ func TestTheSandboxLaunchBindsTheLiveTrialManifestToItsClaimGeneration(t *testin
 		Claim      claim.Token
 		Generation uint64
 		Issue      string
-		Spans      []struct {
-			Experiment, Arm string
-			Start, End      int
+		Arms       []struct {
+			Experiment, Arm, Text string
 		}
 	}
 	if err := json.Unmarshal([]byte(manifest), &envelope); err != nil {
@@ -164,9 +167,9 @@ func TestTheSandboxLaunchBindsTheLiveTrialManifestToItsClaimGeneration(t *testin
 	if envelope.Claim != spec.Claim || envelope.Generation != 7 || envelope.Issue != spec.Issue {
 		t.Fatalf("manifest = %s, want claim %s, generation 7, issue %s", manifest, spec.Claim, spec.Issue)
 	}
-	if len(envelope.Spans) != 1 || envelope.Spans[0].Experiment != "trial" || envelope.Spans[0].Arm != "rewrite" ||
-		envelope.Spans[0].Start != len(prompt)-len(trialText) || envelope.Spans[0].End != len(prompt) {
-		t.Fatalf("manifest = %s, want only the trial rewrite at the end of %q", manifest, prompt)
+	if len(envelope.Arms) != 1 || envelope.Arms[0].Experiment != "trial" || envelope.Arms[0].Arm != "rewrite" ||
+		envelope.Arms[0].Text != trialText {
+		t.Fatalf("manifest = %s, want only the trial rewrite with text %q", manifest, trialText)
 	}
 }
 

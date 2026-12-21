@@ -84,29 +84,65 @@ func TestComposePrompt(t *testing.T) {
 	}
 }
 
-func TestComposePromptRecordsOnlyArmTextSpans(t *testing.T) {
+func TestComposeLaunchPromptSeparatesLiveTrialArmsForOhMyPi(t *testing.T) {
 	t.Parallel()
-	files := writePromptFiles(t, t.TempDir(), [2]string{"role.md", "Rôle.\n"},
-		[2]string{"old.md", "Old text.\n\n"}, [2]string{"blank.md", " \n"})
-	prompt, manifest, err := ComposeLaunchPrompt(&SpawnSpec{
-		Claim: "legion-demo-demo-2-tester", Generation: 3, Issue: "DEMO-2", Backend: BackendOmp,
-		Prompt: PromptParts{
-			RolePromptPaths: files[:1],
-			VariantInstructions: []VariantInstruction{
-				{Experiment: "trial", Arm: "old", Path: files[1], LiveTrial: true},
-				{Experiment: "control", Arm: "empty", Path: files[2], LiveTrial: true},
-			},
+	const passage = "  Rôle: \"keep this exactly\".\nSecond line. "
+	files := writePromptFiles(t, t.TempDir(),
+		[2]string{"common.md", "Common.\n"},
+		[2]string{"role.md", "Rôle.\n\n"},
+		[2]string{"guidance.md", "Guidance.\n"},
+		[2]string{"deployment.md", "Deployment.\n"},
+		[2]string{"first.md", "First nontrial variant.\n"},
+		[2]string{"trial.md", passage + "\n\n"},
+		[2]string{"last.md", "Last nontrial variant.\n"},
+	)
+	const ordinary = "Common.\nRôle.\n\n" + RepositoryRolePreamble +
+		"\n\nRepository.\n\nAddressing.\n\nGuidance.\n\nDeployment.\n\nFirst nontrial variant."
+	const last = "\n\nLast nontrial variant."
+	for _, tc := range []struct {
+		backend      Backend
+		wantPrompt   string
+		wantManifest string
+	}{
+		{
+			backend:    BackendOmp,
+			wantPrompt: ordinary + last,
+			wantManifest: `{"claim":"legion-demo-demo-2-tester","generation":3,"issue":"DEMO-2","arms":[` +
+				`{"experiment":"trial","arm":"rewrite","text":"  Rôle: \"keep this exactly\".\nSecond line. "},` +
+				`{"experiment":"trial-control","arm":"fileless","text":""}]}`,
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if prompt != "Rôle.\n\nOld text.\n\n " {
-		t.Fatalf("prompt = %q", prompt)
-	}
-	const want = `{"claim":"legion-demo-demo-2-tester","generation":3,"issue":"DEMO-2","spans":[{"experiment":"trial","arm":"old","start":8,"end":17}]}`
-	if manifest != want {
-		t.Fatalf("arm manifest = %s, want %s", manifest, want)
+		{
+			backend:    BackendClaude,
+			wantPrompt: ordinary + "\n\n" + passage + last,
+		},
+	} {
+		t.Run(string(tc.backend), func(t *testing.T) {
+			prompt, manifest, err := ComposeLaunchPrompt(&SpawnSpec{
+				Claim: "legion-demo-demo-2-tester", Generation: 3, Issue: "DEMO-2", Backend: tc.backend,
+				Prompt: PromptParts{
+					RolePromptPaths:            files[:2],
+					RepositoryRole:             "Repository.\n",
+					Addressing:                 "Addressing.",
+					PlanGuidancePath:           files[2],
+					DeploymentInstructionsPath: files[3],
+					VariantInstructions: []VariantInstruction{
+						{Experiment: "nontrial-first", Arm: "first", Path: files[4]},
+						{Experiment: "trial", Arm: "rewrite", Path: files[5], LiveTrial: true},
+						{Experiment: "trial-control", Arm: "fileless", LiveTrial: true},
+						{Experiment: "nontrial-last", Arm: "last", Path: files[6]},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if prompt != tc.wantPrompt {
+				t.Errorf("launch prompt = %q, want %q", prompt, tc.wantPrompt)
+			}
+			if manifest != tc.wantManifest {
+				t.Errorf("arm manifest = %q, want %q", manifest, tc.wantManifest)
+			}
+		})
 	}
 }
 

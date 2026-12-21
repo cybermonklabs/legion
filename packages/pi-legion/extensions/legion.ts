@@ -1001,34 +1001,19 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("before_agent_start", async (event, context) => {
     pendingChildTrial = undefined;
     const sessionID = context.sessionManager.getSessionId();
+    const base = event.systemPrompt;
+    const marker = "Live instruction trial claim is active.";
     if (context.agent?.kind !== "sub") {
-      if (!rootTrial) return undefined;
-      if (trialRootID === sessionID && claimSession.capability(sessionID)) {
-        if (!rootTrialRecorded) {
-          for (const record of rootTrial.arms) pi.appendEntry("experiments", record);
-          rootTrialRecorded = true;
-        }
-        return undefined;
+      if (!rootTrial || !base) return undefined;
+      if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
+        return { systemPrompt: base, replaceSystemPromptPrefix: true };
       }
-      const { prompt, ordinaryPrompt } = rootTrial;
-      if (
-        !event.systemPrompt ||
-        !prompt ||
-        ordinaryPrompt === undefined ||
-        ordinaryPrompt === prompt
-      )
-        return undefined;
-      // The host renders the launch append at the tail of its project block.
-      // A repository context file can quote the same bytes earlier in that block.
-      const systemPrompt = [...event.systemPrompt];
-      const appendAt = systemPrompt.findLastIndex(
-        (block) => block.startsWith("<project-context>\n") && block.endsWith(`\n\n${prompt}`)
-      );
-      const launchBlock = systemPrompt[appendAt];
-      if (launchBlock !== undefined) {
-        systemPrompt[appendAt] = launchBlock.slice(0, -prompt.length) + ordinaryPrompt;
+      if (!rootTrialRecorded) {
+        for (const record of rootTrial.arms) pi.appendEntry("experiments", record);
+        rootTrialRecorded = true;
       }
-      return { systemPrompt, replaceSystemPromptPrefix: true };
+      const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
+      return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
     }
     const roster = host.AgentRegistry?.global();
     if (!roster) return undefined;
@@ -1059,11 +1044,9 @@ export default function legionExtension(pi: PiApi): void {
         ? { systemPrompt: event.systemPrompt, replaceSystemPromptPrefix: true }
         : undefined;
     }
-    if (!event.systemPrompt) return undefined;
+    if (!base) return undefined;
     const records = answer.arms;
-    const additions = records
-      .map(({ live }) => live.intendedText)
-      .filter((text) => text !== "" && !event.systemPrompt?.some((block) => block.includes(text)));
+    const additions = records.map(({ live }) => live.intendedText).filter(Boolean);
     const rootSessionId = answer.rootSessionID;
     pendingChildTrial = {
       sessionID,
@@ -1073,9 +1056,7 @@ export default function legionExtension(pi: PiApi): void {
         live: { ...record.live, rootSessionId, ancestry: "verified" },
       })),
     };
-    const marker = "Live instruction trial claim is active.";
-    const systemPrompt = [...event.systemPrompt, ...additions];
-    if (!systemPrompt.includes(marker)) systemPrompt.push(marker);
+    const systemPrompt = [...base, ...additions, marker];
     priorPreparedChildSession = sessionID;
     return { systemPrompt, replaceSystemPromptPrefix: true };
   });

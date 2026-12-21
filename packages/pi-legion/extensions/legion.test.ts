@@ -1225,9 +1225,10 @@ async function bootPane(options: Parameters<typeof claimPane>[0]): Promise<Claim
 }
 
 describe("live arm launch", () => {
-  const prompt = "Role instructions.\n\nTrial instructions.";
-  const request = { payload: { instructions: prompt } };
-  const spans = [{ experiment: "trial", arm: "new", start: 20, end: 39 }];
+  const prompt = "Role instructions.";
+  const passage = "Trial instructions.";
+  const activeClaim = "Live instruction trial claim is active.";
+  const request = { payload: { instructions: passage } };
   const promptPath = (pane: ClaimPane, owner = pane.claimToken) =>
     path.join(pane.stateDir, "secrets", `${owner}-system-prompt.md`);
   const experimentEntries = (pane: Pick<ClaimPane, "entries">) =>
@@ -1242,7 +1243,8 @@ describe("live arm launch", () => {
   async function writeArmManifest(
     pane: ClaimPane,
     file: string,
-    override?: { claim?: string; generation?: number; issue?: IssueKey }
+    override?: { claim?: string; generation?: number; issue?: IssueKey },
+    arms = [{ experiment: "trial", arm: "new", text: passage }]
   ): Promise<void> {
     await writeFile(file, prompt);
     await writeFile(
@@ -1252,22 +1254,28 @@ describe("live arm launch", () => {
         generation: pane.registration.generation,
         issue: pane.registration.issue,
         ...override,
-        spans,
+        arms,
       })
     );
   }
 
-  test("journals root intent at preparation for the exact authenticated session and issue", async () => {
+  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
       sessionId: "ses_trial_claim",
       register: async () => {
-        await writeArmManifest(pane, promptPath(pane));
+        await writeArmManifest(pane, file);
         return Response.json(pane.registration);
       },
     });
-    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${promptPath(pane)}.arms.json`;
+    const nativeBootDir = path.join(pane.stateDir, `g${pane.registration.generation}`);
+    await mkdir(nativeBootDir, { mode: 0o700 });
+    const nativeBootToken = path.join(nativeBootDir, "LEGION_BOOT_TOKEN");
+    await cp(path.join(pane.stateDir, "secrets", pane.claimToken), nativeBootToken);
+    const file = path.join(nativeBootDir, "system-prompt.md");
+    process.env.LEGION_BOOT_TOKEN_FILE = nativeBootToken;
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
     process.env.LEGION_ISSUE = "REPO-99";
     await pane.start();
     expect(experimentEntries(pane)).toEqual([]);
@@ -1276,7 +1284,10 @@ describe("live arm launch", () => {
     await beforeAgentStart(preparation(), sessionContext("ses_trial_other"));
     expect(experimentEntries(pane)).toEqual([]);
 
-    await beforeAgentStart(preparation(), pane.context);
+    expect(await beforeAgentStart(preparation(), pane.context)).toEqual({
+      systemPrompt: ["Role instructions.", "Trial instructions.", activeClaim],
+      replaceSystemPromptPrefix: true,
+    });
     const withoutWireHook = experimentEntries(pane);
     const providerRequest = hook(pane.handlers, "before_provider_request");
     await providerRequest({ payload: { instructions: "Role instructions only." } }, pane.context);
@@ -1303,30 +1314,12 @@ describe("live arm launch", () => {
     expect(experimentEntries(pane)).toEqual(withoutWireHook);
   });
 
-  test("clears inherited trial text from a claimed worker's /new prompt", async () => {
+  test("prepares ordinary /new without a trial append and preserves the repository's quotation", async () => {
     const launchId = "ses_trial_before_new";
     const replacementId = "ses_trial_after_new";
     const pane = await claimPane({ role: "implementer", sessionId: launchId });
     const file = promptPath(pane);
-    const ordinary = "Role policy uses the literal $& notation.";
-    const inheritedLaunch = `${ordinary}\n\nTrial instructions.`;
-    await writeFile(file, inheritedLaunch);
-    await writeFile(
-      `${file}.arms.json`,
-      JSON.stringify({
-        claim: pane.claimToken,
-        generation: pane.registration.generation,
-        issue: pane.registration.issue,
-        spans: [
-          {
-            experiment: "trial",
-            arm: "new",
-            start: ordinary.length + 2,
-            end: inheritedLaunch.length,
-          },
-        ],
-      })
-    );
+    await writeArmManifest(pane, file);
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
 
     let currentId = launchId;
@@ -1339,6 +1332,8 @@ describe("live arm launch", () => {
       },
     };
     await hook(pane.handlers, "session_start")({ type: "session_start" }, context);
+    await hook(pane.handlers, "before_agent_start")(preparation(), context);
+    const beforeNew = experimentEntries(pane);
     const previousSessionFile = context.sessionManager.getSessionFile();
     const beforeSwitch = (await pane.handlers.get("session_before_switch")?.(
       { type: "session_before_switch", reason: "new" },
@@ -1351,19 +1346,20 @@ describe("live arm launch", () => {
       context
     );
 
-    // The host rebuilds the base prompt with the process's launch append, not the new session's.
-    const unrelated = "Runtime policy is independent. Trial instructions.";
-    const beforeLaunch = `<project-context>\nRepository policy quotes the original launch:\n\n${inheritedLaunch}\n</project-context>\n\n<critical>Runtime rules.</critical>\n\n`;
-    const inherited = ["Host policy.", beforeLaunch + inheritedLaunch, unrelated];
+    const ordinary = [
+      "Host policy.",
+      `<project-context>\nRepository policy quotes the trial:\n\n${passage}\n</project-context>\n\n${prompt}`,
+      "Runtime policy is independent.",
+    ];
     const prepared = (await hook(pane.handlers, "before_agent_start")(
-      preparation(inherited),
+      preparation(ordinary),
       context
     )) as { systemPrompt?: readonly string[]; replaceSystemPromptPrefix?: boolean } | undefined;
-    expect(experimentEntries(pane)).toEqual([]);
-    expect(prepared?.systemPrompt ?? inherited).toEqual([
+    expect(experimentEntries(pane)).toEqual(beforeNew);
+    expect(prepared?.systemPrompt ?? ordinary).toEqual([
       "Host policy.",
-      beforeLaunch + ordinary,
-      unrelated,
+      "<project-context>\nRepository policy quotes the trial:\n\nTrial instructions.\n</project-context>\n\nRole instructions.",
+      "Runtime policy is independent.",
     ]);
     expect(prepared?.replaceSystemPromptPrefix).toBe(true);
   });
@@ -1495,26 +1491,10 @@ describe("live arm launch", () => {
       );
 
       const file = promptPath(worker);
-      const rootPrefix = "Private worker instructions.\n\n";
-      await writeFile(file, `${rootPrefix}${passage}\n\nPrivate worker suffix.`);
-      const manifest = `${file}.arms.json`;
-      await writeFile(
-        manifest,
-        JSON.stringify({
-          claim: worker.claimToken,
-          generation: worker.registration.generation,
-          issue: "REPO-43",
-          spans: [
-            {
-              experiment: "trial",
-              arm,
-              start: rootPrefix.length,
-              end: rootPrefix.length + passage.length,
-            },
-          ],
-        })
-      );
-      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = manifest;
+      await writeArmManifest(worker, file, undefined, [
+        { experiment: "trial", arm, text: passage },
+      ]);
+      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
       await worker.start();
       await hook(child.handlers, "session_start")({}, childContext);
 
