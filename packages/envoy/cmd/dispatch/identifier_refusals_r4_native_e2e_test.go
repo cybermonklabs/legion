@@ -295,8 +295,8 @@ func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation
 }
 
 // r4NativeWindowValueSources is each id column, table.column, of a row delta's window wrote whose
-// image after the window holds value there, a table's own id column first: an id the window's
-// request drew.
+// image after the window holds value there, a table's own id or key column first: an id the
+// window's request drew, as an issue's key is.
 func r4NativeWindowValueSources(delta *identifierRequestEffectDelta, value string) []string {
 	if delta == nil {
 		return nil
@@ -306,14 +306,15 @@ func r4NativeWindowValueSources(delta *identifierRequestEffectDelta, value strin
 		for _, row := range rows {
 			after, _ := row.Columns["after"].(map[string]any)
 			for column, held := range after {
-				if (column == "id" || strings.HasSuffix(column, "_id")) && fmt.Sprint(held) == value {
+				if (column == "id" || column == "key" || strings.HasSuffix(column, "_id") || strings.HasSuffix(column, "_key")) && fmt.Sprint(held) == value {
 					sources = append(sources, table+"."+column)
 				}
 			}
 		}
 	}
+	own := func(source string) bool { return strings.HasSuffix(source, ".id") || strings.HasSuffix(source, ".key") }
 	slices.SortFunc(sources, func(a, b string) int {
-		if aOwn, bOwn := strings.HasSuffix(a, ".id"), strings.HasSuffix(b, ".id"); aOwn != bOwn {
+		if aOwn, bOwn := own(a), own(b); aOwn != bOwn {
 			if aOwn {
 				return -1
 			}

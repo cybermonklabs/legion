@@ -531,7 +531,9 @@ func r4NativeScrapeMetricLine(t *testing.T, s *identifierRoleStack, prefix strin
 }
 
 // r4NativeCreateIssueForced files an issue past the near-copy gate: a form loop files the same
-// title on one stack once per form, which the gate refuses as POSSIBLE_DUPLICATE.
+// title on one stack once per form, which the gate refuses as POSSIBLE_DUPLICATE. As
+// r4NativeCreateIssue does, it runs in an R4 window of its own, fails t by the step's name where
+// Dispatch answers other than 201, and records the answer whole for its case's comparison.
 func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title string) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
@@ -540,15 +542,17 @@ func r4NativeCreateIssueForced(t *testing.T, stack *identifierRoleStack, title s
 		"force":   true,
 		"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 	})
-	ans, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
+	step := "forced create issue " + title
+	ans, observed := r4NativeSetupSend(t, stack, step, http.StatusCreated, identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),
 		Credential: credPersonalPerson, UserAgent: stack.nextUserAgent("r4-create-issue-forced-" + stack.Role),
 	})
+	r4NativeRecordHelper(t, stack, step, observed)
 	var out struct {
 		Key string `json:"key"`
 	}
-	if ans.status != http.StatusCreated || json.Unmarshal(ans.body, &out) != nil || out.Key == "" {
-		t.Fatalf("%s forced create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
+	if json.Unmarshal(ans.body, &out) != nil || out.Key == "" {
+		t.Fatalf("%s forced create issue: body_sha256=%s names no key", stack.Role, sha256HexString(string(ans.body))[:12])
 	}
 	return out.Key
 }
