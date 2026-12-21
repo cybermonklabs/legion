@@ -176,6 +176,8 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 		fallthrough
 	case phase.Merging:
 		r.merge()
+		// The checks read can still be outstanding when the merge returns.
+		r.waitPhase(phase.Done)
 	}
 }
 

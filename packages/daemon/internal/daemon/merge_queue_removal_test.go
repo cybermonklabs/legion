@@ -511,13 +511,17 @@ func TestFailedMergerDeliveryEndsUndelivered(t *testing.T) {
 	const issue = "LEGION-208"
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token := mustClaimToken(t, issue, claim.RoleMerger)
-	if _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
-		Role: claim.RoleMerger, Generation: 1, State: supervise.StateFailed}, ""); err != nil {
+	_, release, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		Role: claim.RoleMerger, Generation: 1, State: supervise.StateFailed}, "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if release != nil {
+		release()
 	}
 	runner := &outbox{log: quietLogger(), supervisor: sup}
 	ended := false
-	err := runner.deliverHeld(t.Context(), record.OutboxRow{Issue: issue}, heldMessage{token: token, role: claim.RoleMerger,
+	err = runner.deliverHeld(t.Context(), record.OutboxRow{Issue: issue}, heldMessage{token: token, role: claim.RoleMerger,
 		end: func(_ context.Context, delivered bool, launch uint64) error {
 			ended = !delivered && launch == 0
 			return nil

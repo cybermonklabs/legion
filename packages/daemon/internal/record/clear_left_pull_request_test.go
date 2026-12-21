@@ -32,12 +32,10 @@ func TestAClearKeepsAPullRequestItsIssueLeftWhoseEndWasWrittenAlone(t *testing.T
 		clear func(tx pgx.Tx, issue Issue) error
 	}{
 		{"the issue's clear", func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
-			return err
+			return records.ClearGeneration(ctx, tx, issue, forgetNothing)
 		}},
 		{"the tree's clear", func(tx pgx.Tx, issue Issue) error {
-			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
-			return err
+			return records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 		}},
 		{"the clear of a next change", func(tx pgx.Tx, issue Issue) error {
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
