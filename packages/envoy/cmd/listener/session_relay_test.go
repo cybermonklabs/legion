@@ -1213,6 +1213,17 @@ func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
 		t.Fatalf("age the pinned Send attempt: %v", err)
 	}
 
+	path := "/api/v1/messages/" + message.ID + "/deliveries/1/accept"
+	actor := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionID}}
+	type refusal struct {
+		Code string `json:"code"`
+	}
+	premature := dispatch.asSession(t, http.MethodPost, path, actor)
+	if premature.Code != http.StatusConflict || decodeRigBody[refusal](t, premature).Code != "ACCEPT_STALE" {
+		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
+			premature.Code, premature.Body.String())
+	}
+
 	fake.Set(resume)
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, blocker)
@@ -1244,11 +1255,6 @@ func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
 	}
 	standIn.reply(frame, relayReplyReceived)
 
-	path := fmt.Sprintf("/api/v1/messages/%s/deliveries/%d/accept", payload.Event.Payload.ID, payload.Delivery.Attempt)
-	actor := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionID}}
-	type refusal struct {
-		Code string `json:"code"`
-	}
 	accepted := dispatch.asSession(t, http.MethodPost, path, actor)
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
