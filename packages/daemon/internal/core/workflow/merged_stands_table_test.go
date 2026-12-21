@@ -477,7 +477,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=1 state=running wait= pass=0 pull= joinAttempt=0",
 				"effect refuse 409 HANDOFF_NO_PULL_REQUEST"},
 			also: msRefusedUnchanged("pull request o/r#12 of task m is merged at head m0, not at this completion's commit m1, so this completion cannot move the task; nothing was recorded. " +
-				"If m0 holds your work, complete again with a report whose head is m0; otherwise your architect decides this issue's phase.")},
+				"If m0 holds your work, complete again with a report whose head is m0; otherwise tell your architect what m0 lacks: it stops task m with stop_task, then gives a plan version with a new task in its place for that work.")},
 		{name: "site_i_go_only_merged_into_issue_branch_own_head_applies", start: msImplementer(msIntoIssue(msOwnPull(PullRequestMerged, "m", "m1")), ""),
 			event: NewReport(200, msImplementerReport()),
 			want: []string{"task m: at=2 state=running wait= pass=0 pull= joinAttempt=0",

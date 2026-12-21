@@ -109,7 +109,8 @@ type Decorator func(Conn) Conn
 type PoolOption func(*poolOptions)
 
 type poolOptions struct {
-	decorators []Decorator
+	decorators         []Decorator
+	textTreeVersionsOf *Pool
 }
 
 // WithDecorator wraps the Pool's Conn in decorate. Each decorator wraps the Conn the ones given
@@ -126,6 +127,16 @@ func WithDecorator(decorate Decorator) PoolOption {
 func WithSameDecorators(base *Pool) PoolOption {
 	return func(options *poolOptions) {
 		options.decorators = append(options.decorators, base.decorators...)
+	}
+}
+
+// WithTextTreeVersionsOf gives the Pool base's set of the display-tree versions known to have a
+// partition of text_trees (textTreeVersionsOf): a pool opened beside base on its database, as the
+// display tree fill's is, then makes no catalog read before a store at a version base has ensured,
+// so the set is one per database a process opens, not one per pool.
+func WithTextTreeVersionsOf(base *Pool) PoolOption {
+	return func(options *poolOptions) {
+		options.textTreeVersionsOf = base
 	}
 }
 
@@ -150,6 +161,9 @@ func NewPool(pool *pgxpool.Pool, opts ...PoolOption) *Pool {
 		if checker, ok := p.conn.(contextChecker); ok {
 			p.checkers = append(p.checkers, checker)
 		}
+	}
+	if options.textTreeVersionsOf != nil {
+		shareTextTreeVersions(p, options.textTreeVersionsOf)
 	}
 	return p
 }
