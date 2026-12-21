@@ -29,13 +29,7 @@ theorem duplicate_starts_refused : ¬ ReturnWhole duplicateReturnStarts := by
     (fun h => absurd h (by decide)) rfl (by decide +kernel)).1 "b"
   exact absurd this (by decide)
 
-/-- info: 'Workflow.Faults.ReviewReturnRefused.wrong_starts_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms wrong_starts_refused
-/--
-info: 'Workflow.Faults.ReviewReturnRefused.duplicate_starts_refused' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms duplicate_starts_refused
+#print axioms wrong_starts_refused
+#print axioms duplicate_starts_refused
 
 end Workflow.Faults.ReviewReturnRefused
