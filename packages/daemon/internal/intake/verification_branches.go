@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -13,9 +14,14 @@ import (
 
 // ciRepoScope is the repository a check's `ci_repo` scopes it to, read as Dispatch and the
 // daemon's close read (record.CloseFacts.CheckMerge) read it, so `Acme/Widgets.GIT` scopes to
-// `acme/widgets`; "" is no scope.
+// `acme/widgets`; "" is no scope. A value that is only `.git` stays a scope naming no repository,
+// as in Dispatch, rather than becoming no scope.
 func ciRepoScope(raw string) string {
-	return ghconfig.RepositoryName(strings.TrimSpace(raw))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	return cmp.Or(ghconfig.RepositoryName(trimmed), strings.ToLower(trimmed))
 }
 
 // ReadVerificationBranches reads a numbered version so a concurrent draft cannot supply its checks.

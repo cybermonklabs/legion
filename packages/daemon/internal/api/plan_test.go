@@ -265,6 +265,7 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 		{name: "check scoped to the issue's repository", branches: "legion/LEGION-209.a", ciRepo: " ACME/widgets ", wantRefusal: true},
 		{name: "check scoped to the issue's repository with a trailing .GIT", branches: "legion/LEGION-209.a", ciRepo: "Acme/Widgets.GIT", wantRefusal: true},
 		{name: "check scoped to a value naming no repository", branches: "legion/LEGION-209.a", ciRepo: "acme/widgets.git/x"},
+		{name: "check scoped to only .git", branches: "legion/LEGION-209.a", ciRepo: " .git "},
 		{name: "check scoped to another repository", branches: "legion/LEGION-209.a", ciRepo: "other/widgets"},
 		{name: "repository scoped check with unknown repository", branches: "legion/LEGION-209.a", ciRepo: "acme/widgets", unrecorded: true},
 		{name: "qualified with the renamed repository", branches: "acme/widgets-v2:legion/LEGION-209.a", wantRefusal: true},

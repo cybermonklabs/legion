@@ -129,12 +129,13 @@ func TestOutboxReadsOnlyTheNewestPersonApprovedVerification(t *testing.T) {
 func TestVerificationBranchesReadEndsOnlyOnPermanentDispatchRefusal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		status   int
-		code     string
-		wantKept bool
+		status      int
+		code        string
+		fromReviews bool
+		wantKept    bool
 	}{
 		{status: http.StatusNotFound, code: dispatch.IssueNotFound},
-		{status: http.StatusNotFound, code: dispatch.ArtifactNotFound},
+		{status: http.StatusNotFound, code: dispatch.ArtifactNotFound, fromReviews: true},
 		{status: http.StatusNotFound, code: "NOT_FOUND", wantKept: true},
 		{status: http.StatusBadRequest, code: "INVALID_REQUEST", wantKept: true},
 		{status: http.StatusServiceUnavailable, code: "UNAVAILABLE", wantKept: true},
@@ -145,13 +146,23 @@ func TestVerificationBranchesReadEndsOnlyOnPermanentDispatchRefusal(t *testing.T
 			records := record.NewStore()
 			issue := taskBranchIssue
 			putOutboxIssue(t, pool, records, issue)
+			artifactsPath := "/api/v1/issues/" + issue.Key + "/artifacts"
+			refusedPath := artifactsPath
+			if tc.fromReviews {
+				refusedPath = "/api/v1/artifacts/verification-art/reviews"
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+issue.Key+"/artifacts" {
-					t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
-				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				fmt.Fprintf(w, `{"code":%q,"error":"cannot list artifacts"}`, tc.code)
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == refusedPath:
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"code":%q,"error":"cannot read"}`, tc.code)
+				case r.Method == http.MethodGet && r.URL.Path == artifactsPath:
+					fmt.Fprint(w, `[{"id":"verification-art","slug":"verification-md","kind":"doc","role":"verification","versions":[{"number":1}]}]`)
+				default:
+					t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+				}
 			}))
 			t.Cleanup(server.Close)
 			now := time.Now()
@@ -162,6 +173,9 @@ func TestVerificationBranchesReadEndsOnlyOnPermanentDispatchRefusal(t *testing.T
 			var refusal *dispatch.Error
 			if !errors.As(err, &refusal) || refusal.Status != tc.status || refusal.Code != tc.code {
 				t.Fatalf("execute = %v, want Dispatch's %d %s", err, tc.status, tc.code)
+			}
+			if tc.fromReviews && !errors.Is(err, dispatch.ErrDocumentNotFound) {
+				t.Fatalf("execute = %v, want the reviews read's ErrDocumentNotFound", err)
 			}
 			runner.settle(ctx, row, err)
 			var kept bool
