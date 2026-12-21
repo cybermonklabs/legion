@@ -1937,8 +1937,11 @@ func (e *Engine) settleByReport(ctx context.Context, tx pgx.Tx, s TaskScope, row
 	// settle reads that state as a rejection that joins the task again
 	// (core/workflow/attest.go:1225-1227: requested, rejected, rejoinAttester), so the step waits for
 	// attestation here and the core's settle of this fact joins it again; the fresh review on main
-	// reports, and that report decides. Evidence beside no request is the report's own.
-	if len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
+	// reports, and that report decides. Evidence beside no request is the report's own. Only a task
+	// that implements nothing joins again so: the core never puts an implementer in the attestation
+	// wait outside its merge gate (rejoinAttester returns for one, core/workflow/attest.go:1345), and
+	// an implementer's own report decides its own work.
+	if !s.plan.Implements(task.Task) && len(step.named) > 0 && row.Decision != nil && row.Decision.State == "changes_requested" {
 		return true, e.waitAttestation(ctx, tx, s, TriggerReviewRejected, row)
 	}
 	var fails []joinedFailure

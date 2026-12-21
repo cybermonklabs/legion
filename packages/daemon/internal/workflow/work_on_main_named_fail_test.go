@@ -182,3 +182,38 @@ func TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail(t *testing.T) {
 		})
 	}
 }
+
+// C implements and then reviews, and its review attests its own work (AttestedInputs answers [c]
+// past its implementation). Its own pull request merged, so its work is on main and the report alone
+// decides its review step. Its reviewer completed with no verdict, with fail evidence of C itself at
+// the run's entry and join attempt, beside a request for changes on GitHub. An implementer is never
+// put in the attestation wait outside its merge gate (the core's rejoinAttester returns for one,
+// core/workflow/attest.go:1345; the copy's Progress.lean:396), so its own report decides its own
+// work: the fail of work on main stands, recording one defect of the issue for C, and C goes on, in
+// no attestation wait. The control is the attester's arm of
+// TestAReviewThatNamesAFailedInputOfWorkOnMainIsAFail, which joins again.
+//
+// The fault it catches is the request-beside-evidence branch taken for a task that implements,
+// which puts an implementer in the attestation wait.
+func TestAnImplementersReviewOfItsOwnWorkOnMainNeverWaitsForAttestation(t *testing.T) {
+	t.Parallel()
+	f, pr := attesterReported(t, attesterReport{steps: []string{"implementer", "reviewer"}, failed: []string{"c"}, ownMerged: true,
+		decision: &record.ReviewDecision{State: "changes_requested", Head: headOne, Body: "c is wrong", Person: true}})
+	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleReviewer)
+	mustTake(t, "a maintainer's comment", applyFactsRaw(t, f.pool, f.engine)("note", aNoteOn(pr)))
+	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.StepWait == record.StepWaitAttestation {
+		t.Fatalf("after the comment C, which implements, waits for attestation (place %+v); want no attestation wait: its own report decides its own work", c.Place)
+	}
+	source := "record c-review"
+	if run.Entry.Entry == 0 {
+		source += ", no run of the step was open"
+	}
+	wantDefects(t, f.pool, f.issue.Key, mergedDefect{kind: record.DefectKindDefect, role: claim.RoleReviewer, head: headOne,
+		text: fmt.Sprintf("Step 2 (reviewer) of task c of %s failed task c, whose work is already on main, so no return can take it back. Its report (%s): a breaks",
+			f.issue.Key, source)})
+	if c.State == before.State && c.Place == before.Place && c.StepWait == before.StepWait {
+		t.Fatalf("after the comment C = state %s, place %+v, wait %q; want it gone on: the fail of its own work on main stands", c.State, c.Place, c.StepWait)
+	}
+}
