@@ -96,7 +96,8 @@ func run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			if seedFile == file.Syntax && statement.Function == seedMethod &&
-				strings.HasPrefix(strings.TrimSpace(statement.Text), "insert into issues (") && !strings.Contains(statement.Text, ";") {
+				strings.HasPrefix(strings.TrimSpace(statement.Text), "insert into issues (") &&
+				!strings.Contains(statement.Text, " on conflict") && !strings.Contains(statement.Text, ";") {
 				seedInserts++
 				if seedInserts == 1 {
 					continue
