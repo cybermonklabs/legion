@@ -6,10 +6,9 @@ body: |-
   its issue and role) of the `legion` tool, `replace_pod`, which opens the daemon's update round on
   one issue's pod, a restart of the project's daemon, a re-run of a CI run's failed jobs for an
   infrastructure failure with the implement App token the secrets broker lends, and a
-  `dispatch ask` to lift the operator's suspension of an agent. The controller replaces an issue
-  pod through that round, which asks each role in the pod to push and replaces the pod at its end
-  or its bound, and not by a delete of the pod or its Sandbox, which takes unpushed work with the
-  disk, even where its deployment grants that delete. Before any `kubectl` operation it reads
-  `kubectl auth can-i` for pod delete, and it names an operation it lacks in its daily report
-  rather than ask another session. It pushes no commit, and it sends a request another tree owns
-  to that tree's architect by a mention.
+  `dispatch ask` to lift the operator's suspension of an agent. The controller has no exec into a
+  pod and deletes no issue pod itself: the round asks each role in the pod to push and replaces
+  the pod at its end or its bound. Before any `kubectl` operation it reads `kubectl auth can-i`
+  for pod delete, and it names an operation it lacks in its daily report rather than ask another
+  session. It pushes no commit, and it sends a request another tree owns to that tree's
+  architect by a mention.

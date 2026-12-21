@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The controller's operations no longer hold that it has no exec into a pod and deletes no issue
+  pod: a deployment may grant it the exec into its own project's pods and the delete of its own
+  project's Sandboxes. It still replaces an issue pod through the round `replace_pod` opens, since
+  a Sandbox delete takes the pod's disk and its unpushed work.
+time: 2026-12-21T23:33:44Z
+custom:
+    Issue: INFRA-3570
