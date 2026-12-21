@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -32,7 +34,7 @@ func UnkeptTaskCommits(ctx context.Context, github githubrest.Client, joins map[
 	var oldNeeds []string
 	firstJoinSeen := false
 	for _, commit := range extras {
-		if !record.IsCommitID(commit.SHA) {
+		if !commitid.Valid(commit.SHA) {
 			return nil, ErrTaskComparisonIncomplete
 		}
 		merge, recorded := joins[commit.SHA]
@@ -53,7 +55,7 @@ func UnkeptTaskCommits(ctx context.Context, github githubrest.Client, joins map[
 		if merge.JoinsNeed {
 			// The second parent of a merge of the whole join ref can contain a repair.
 			for _, parent := range commit.Parents[1:] {
-				if !record.IsCommitID(parent.SHA) {
+				if !commitid.Valid(parent.SHA) {
 					return nil, ErrTaskComparisonIncomplete
 				}
 				oldNeeds = append(oldNeeds, parent.SHA)
@@ -83,7 +85,7 @@ func UnkeptTaskCommits(ctx context.Context, github githubrest.Client, joins map[
 			}
 			// A commit in tip but not in head...tip is already held by head.
 			for _, commit := range ahead {
-				if !record.IsCommitID(commit.SHA) {
+				if !commitid.Valid(commit.SHA) {
 					return nil, ErrTaskComparisonIncomplete
 				}
 				if _, ok := pending[commit.SHA]; ok {

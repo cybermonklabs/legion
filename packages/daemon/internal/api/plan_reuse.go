@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -134,7 +136,7 @@ func (s *server) readReaddedTask(ctx context.Context, github githubrest.Client, 
 		p.Head, err = ghbranch.Head(ctx, github, repo, ref)
 		if ghbranch.NoBranch(err) {
 			p.Unread = false
-		} else if err != nil || !record.IsCommitID(p.Head) {
+		} else if err != nil || !commitid.Valid(p.Head) {
 			continue
 		}
 		refs[ref] = p
@@ -165,7 +167,7 @@ func readdedTaskBase(ctx context.Context, github githubrest.Client, repo ghrepo.
 	var first string
 	for i, need := range task.needs {
 		head := need
-		if !record.IsCommitID(head) {
+		if !commitid.Valid(head) {
 			var err error
 			head, err = ghbranch.Head(ctx, github, repo, need)
 			if ghbranch.NoBranch(err) {
@@ -175,7 +177,7 @@ func readdedTaskBase(ctx context.Context, github githubrest.Client, repo ghrepo.
 				return nil, "", err
 			}
 		}
-		if !record.IsCommitID(head) {
+		if !commitid.Valid(head) {
 			return nil, "", fmt.Errorf("GitHub gave no commit for %s", need)
 		}
 		heads = append(heads, head)
@@ -188,7 +190,7 @@ func readdedTaskBase(ctx context.Context, github githubrest.Client, repo ghrepo.
 	}
 	// A new need may not have a ref yet. The executor checks again against the actual start.
 	base, err := ghbranch.TaskStartHead(ctx, github, repo, issue, task.refs[0], issue.DefaultBranch)
-	if err == nil && !record.IsCommitID(base) {
+	if err == nil && !commitid.Valid(base) {
 		err = fmt.Errorf("GitHub gave no commit for %s", issue.DefaultBranch)
 	}
 	return heads, base, err

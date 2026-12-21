@@ -18,6 +18,7 @@ go_library(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 

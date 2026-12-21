@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -361,7 +363,7 @@ func serveTaskRefReuse(t *testing.T, rig *taskBranchRig, truncated bool, updates
 			err := json.NewDecoder(r.Body).Decode(&request)
 			v := request.Variables
 			if err != nil || !strings.Contains(request.Query, "updateRefs") || v.RepositoryID != "test-repo" ||
-				!strings.HasPrefix(v.Name, "refs/heads/") || !record.IsCommitID(v.Before) || !record.IsCommitID(v.After) || !v.Force {
+				!strings.HasPrefix(v.Name, "refs/heads/") || !commitid.Valid(v.Before) || !commitid.Valid(v.After) || !v.Force {
 				t.Errorf("invalid conditional ref update: %+v (%v)", request, err)
 				w.WriteHeader(http.StatusBadRequest)
 				return true
@@ -381,7 +383,7 @@ func serveTaskRefReuse(t *testing.T, rig *taskBranchRig, truncated bool, updates
 			return false
 		}
 		base, head, ok := strings.Cut(rangePath, "...")
-		if !ok || !record.IsCommitID(base) || !record.IsCommitID(head) {
+		if !ok || !commitid.Valid(base) || !commitid.Valid(head) {
 			t.Errorf("compare range = %q, want two immutable commit IDs", rangePath)
 			w.WriteHeader(http.StatusBadRequest)
 			return true
