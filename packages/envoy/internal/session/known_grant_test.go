@@ -242,7 +242,7 @@ func TestAKnownSessionStoreOpensItsDeniedBucketOnceTheGrantArrives(t *testing.T)
 	// Opened is the watcher's first pass delivered, and the line is written by the goroutine that
 	// waited for it, so the two are not ordered: wait for the line before counting it.
 	logtest.AwaitLogged(t, logs, "the store's line that it opened its bucket once the grant arrived", "the known-session bucket is open")
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: denied, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record once the grant arrived: %v", err)
 	}
 	record, ok := known.Get(denied)
