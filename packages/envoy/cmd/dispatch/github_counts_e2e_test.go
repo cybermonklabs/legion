@@ -81,6 +81,7 @@ const (
 	countsHeadSHA         = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
 	countsCheckRunsPath   = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
 	countsResultCommit    = "4d0b1e7f2a3c5b6d9e8f7a1b2c3d4e5f6a7b8c9d"
+	countsResultsRepoPath = "/repos/acme/results"
 	countsResultPullsPath = "/repos/acme/results/commits/" + countsResultCommit + "/pulls"
 	countsPullPath        = "/repos/acme/widgets/pulls/1"
 	countsProxyPath       = "/api/github/rest" + countsPullPath
@@ -137,6 +138,8 @@ func (g *countsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.reads[r.URL.Path]++
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == countsResultsRepoPath:
+		_, _ = fmt.Fprint(w, `{"full_name":"acme/results","default_branch":"main"}`)
 	case r.Method == http.MethodGet && r.URL.Path == countsResultPullsPath:
 		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet && r.URL.Path == countsPullPath:
@@ -422,14 +425,23 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				t.Logf("/metrics: %s", strings.TrimSpace(line))
 			}
 		}
-		for _, caller := range []struct{ kind, path string }{{"results", countsResultPullsPath}, {"proxy", countsPullPath}} {
-			sent := github.readsOf(caller.path)
+		// The results read's calls are its read of acme/results, whose default branch tells it where
+		// c2's commit can stand, and its read of that commit's pull requests; the proxy's is the one
+		// pull request a person read.
+		for _, caller := range []struct {
+			kind  string
+			paths []string
+		}{{"results", []string{countsResultsRepoPath, countsResultPullsPath}}, {"proxy", []string{countsPullPath}}} {
+			sent := 0
+			for _, path := range caller.paths {
+				sent += github.readsOf(path)
+			}
 			requests := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": caller.kind, "installation": countsInstallation})
 			timed := counted(samples, "envoy_dispatch_github_request_seconds_count", map[string]string{"caller": caller.kind})
-			t.Logf("caller %s: GitHub was sent %d reads of %s under installation %s's token; envoy_dispatch_github_requests_total{caller=%q,installation=%q} sums %v, envoy_dispatch_github_request_seconds_count{caller=%q} %v",
-				caller.kind, sent, caller.path, countsInstallation, caller.kind, countsInstallation, requests, caller.kind, timed)
+			t.Logf("caller %s: GitHub was sent %d reads of %v under installation %s's token; envoy_dispatch_github_requests_total{caller=%q,installation=%q} sums %v, envoy_dispatch_github_request_seconds_count{caller=%q} %v",
+				caller.kind, sent, caller.paths, countsInstallation, caller.kind, countsInstallation, requests, caller.kind, timed)
 			if sent == 0 || requests != float64(sent) {
-				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %s GitHub was sent; it was sent %s", requests, countsInstallation, caller.kind, sent, caller.path, github.sent())
+				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %v GitHub was sent; it was sent %s", requests, countsInstallation, caller.kind, sent, caller.paths, github.sent())
 			}
 			if timed < max(requests, 1) {
 				t.Errorf("envoy_dispatch_github_request_seconds counts %v calls under caller %q, want at least one and no fewer than the %v of installation %s its requests count", timed, caller.kind, requests, countsInstallation)
