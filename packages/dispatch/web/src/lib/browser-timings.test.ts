@@ -1718,6 +1718,45 @@ test.each([
   }
 );
 
+// A record that cannot be made costs the open no end: where support is unknown the open still ends
+// at its estimate, with no record, and the failure is reported as the frame's own.
+test("an Inbox open whose missed-paint record throws where support is unknown still ends at its estimate, and reports the failure", async () => {
+  await withNativeInboxOpen(
+    ({ timings, press, screen, frame }) => {
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      // Only the record reads the page's count of layout changes once the watch has armed.
+      const counted = Object.getOwnPropertyDescriptor(BrowserDraws.prototype, "layoutChanges");
+      Object.defineProperty(BrowserDraws.prototype, "layoutChanges", {
+        configurable: true,
+        get() {
+          throw new Error("the record's count failed");
+        },
+      });
+      try {
+        expect(() => frame(232)).toThrow("the record's count failed");
+      } finally {
+        if (counted !== undefined) {
+          Object.defineProperty(BrowserDraws.prototype, "layoutChanges", counted);
+        }
+      }
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 132,
+            element_timing: "unknown",
+            press_to_mark_ms: 132,
+            render_bound_ms: 16,
+            render_source: "frame_bound",
+          },
+        ],
+      ]);
+    },
+    { entries: undefined }
+  );
+});
+
 // A watch takes its frame estimate only once its result is complete but for its native paint, so
 // an open that stops being current while the watch waits for that paint ends at its estimate, with
 // the record of why no native paint ended it: when the watch next looks, or at once where the page

@@ -39,6 +39,7 @@ import {
   type InboxOpenWatchRecord,
   type InboxTargetChange,
   inboxOpenRecordId,
+  KEPT_VIEW,
   PRESS_LIMIT_MS,
   RENDER_SOURCE,
 } from "./timing-contract";
@@ -81,22 +82,6 @@ const INBOX_OPEN_ATTRIBUTES = [
   "style",
 ];
 const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
-
-/** Whether a pass stopped at each completion check keeps that part of the result from being shown,
- *  rather than only delaying the mark: a body still formatting, a picture still loading and a
- *  stand-in in view show less than the result will; a byline its registry may still rename, a
- *  body with no timed element in view and no body in view show, as far as the watch can tell,
- *  what the result will. */
-const KEPT_VIEW: Readonly<Record<InboxOpenIncomplete, boolean>> = {
-  [INBOX_OPEN_INCOMPLETE.pendingMarkdown]: true,
-  [INBOX_OPEN_INCOMPLETE.pictureLoading]: true,
-  [INBOX_OPEN_INCOMPLETE.laterShown]: true,
-  [INBOX_OPEN_INCOMPLETE.namesPending]: false,
-  [INBOX_OPEN_INCOMPLETE.bodyWithoutTarget]: false,
-  [INBOX_OPEN_INCOMPLETE.noBody]: false,
-  [INBOX_OPEN_INCOMPLETE.targetUnpainted]: false,
-  [INBOX_OPEN_INCOMPLETE.nothingInView]: false,
-};
 
 /** Whether Chromium painted the entry's element out of view. Chromium makes no later entry for
  *  the same box, so such a paint never stands for the element coming into view. */
@@ -783,6 +768,17 @@ export function waitForInboxOpen(
     output(end.draw, end.record);
     return true;
   };
+  /** Ends the open at `draw` with the record of why no native paint ended it: a record that cannot
+   *  be made costs the open no end, and its failure is thrown once the open has ended. */
+  const outputMissed = (draw: Draw) => {
+    const { attempt, rethrow } = failuresCollected("An Inbox open's missed-paint record failed");
+    let missed: InboxOpenWatchRecord | undefined;
+    attempt(() => {
+      missed = missedPaint(open);
+    });
+    output(draw, missed);
+    rethrow();
+  };
   /** Ends the open at the watch's estimate where it took one, with the record of why no native
    *  paint ended it where that record can be made: the result was then complete but for its
    *  native paint. A result drawing again since ends there only where the open ends with the watch
@@ -793,13 +789,7 @@ export function waitForInboxOpen(
     const draw = frameBound;
     if (draw === undefined || !draws.isWatching(receive)) return false;
     if (open.drawing && !ends && isCurrent()) return false;
-    const { attempt, rethrow } = failuresCollected("An Inbox open's missed-paint record failed");
-    let missed: InboxOpenWatchRecord | undefined;
-    attempt(() => {
-      missed = missedPaint(open);
-    });
-    output(draw, missed);
-    rethrow();
+    outputMissed(draw);
     return true;
   };
   const drawn = (entry: ElementPaint) => {
@@ -844,7 +834,8 @@ export function waitForInboxOpen(
     if (inboxOpen.support !== "supported") {
       // An estimate where support is unknown is a missing observation, which carries its lower
       // bound; one where Element Timing is unsupported is unknown time.
-      output(draw, inboxOpen.support === "unknown" ? missedPaint(open) : undefined);
+      if (inboxOpen.support === "unknown") outputMissed(draw);
+      else output(draw);
       return;
     }
     frameBound = draw;

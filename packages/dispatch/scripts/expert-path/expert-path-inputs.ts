@@ -44,7 +44,7 @@ function projectInboxContext(
   const version = text(browser?.version, /^[A-Za-z0-9 ._-]{1,40}$/);
   const missedPaint =
     context.render_source === RENDER_SOURCE.frameBound && context.element_timing !== "unsupported"
-      ? projectMissedPaint(context.missed_paint)
+      ? projectMissedPaint(context.missed_paint, number(context.press_to_mark_ms))
       : undefined;
   const credited =
     context.render_source === RENDER_SOURCE.element &&

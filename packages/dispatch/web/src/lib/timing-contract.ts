@@ -107,6 +107,23 @@ export const INBOX_OPEN_INCOMPLETE = {
 } as const;
 export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
+/** Whether a pass of an Inbox open's watch stopped at each completion check keeps that part of
+ *  the result from being shown, rather than only delaying the mark: a body still formatting, a
+ *  picture still loading and a stand-in in view show less than the result will; a byline its
+ *  registry may still rename, a body with no timed element in view and no body in view show, as
+ *  far as the watch can tell, what the result will. A missed paint's `lower_bound.kept_view` is
+ *  this for its `hold`. */
+export const KEPT_VIEW: Readonly<Record<InboxOpenIncomplete, boolean>> = {
+  [INBOX_OPEN_INCOMPLETE.pendingMarkdown]: true,
+  [INBOX_OPEN_INCOMPLETE.pictureLoading]: true,
+  [INBOX_OPEN_INCOMPLETE.laterShown]: true,
+  [INBOX_OPEN_INCOMPLETE.namesPending]: false,
+  [INBOX_OPEN_INCOMPLETE.bodyWithoutTarget]: false,
+  [INBOX_OPEN_INCOMPLETE.noBody]: false,
+  [INBOX_OPEN_INCOMPLETE.targetUnpainted]: false,
+  [INBOX_OPEN_INCOMPLETE.nothingInView]: false,
+};
+
 export const INBOX_TARGET_CHANGES = ["added", "removed", "tagged", "untagged"] as const;
 export type InboxTargetChange = (typeof INBOX_TARGET_CHANGES)[number];
 /** Why the watch could not tell a scroll of the reading column, which the page did not write,

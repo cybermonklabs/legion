@@ -10,6 +10,7 @@ import {
   type InboxOpenMovedIntoView,
   type InboxOpenReaderAct,
   type InboxOpenWatchRecord,
+  KEPT_VIEW,
 } from "../../web/src/lib/timing-contract";
 
 const missedPaintId = /^[^\r\n]{0,200}$/;
@@ -135,8 +136,10 @@ function readerAct(value: unknown): InboxOpenReaderAct | undefined {
 }
 
 /** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
- *  it, or none: a record with any field out of its shape names nothing. */
-export function projectMissedPaint(value: unknown): MissedPaint | undefined {
+ *  it, or none: a record with any field out of its shape names nothing. Its lower bound's
+ *  `kept_view` is its hold's (`KEPT_VIEW`), and the bound lies at or after the press and, where
+ *  the caller has the mark's time from the press (`pressToMark`), at or before the mark. */
+export function projectMissedPaint(value: unknown, pressToMark?: number): MissedPaint | undefined {
   const raw = record(value);
   if (raw === undefined) return;
   const fields = missedPaintFields(raw);
@@ -155,7 +158,10 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     fields === undefined ||
     ms === undefined ||
     hold === undefined ||
-    typeof keptView !== "boolean" ||
+    keptView !== KEPT_VIEW[hold] ||
+    ms < 0 ||
+    // The page rounds the record's times to a tenth of a millisecond, and not the mark's.
+    (pressToMark !== undefined && ms > Math.round(pressToMark * 10) / 10) ||
     (raw.reader_scroll !== undefined && scroll === undefined) ||
     (raw.reader_resize !== undefined && resize === undefined) ||
     (raw.ambiguous_scroll !== undefined && (ambiguous === undefined || limit === undefined))
@@ -166,7 +172,7 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
     ...(ambiguous === undefined || limit === undefined
       ? {}
       : { ambiguous_scroll: { ...ambiguous, limit } }),
-    lower_bound: { hold, kept_view: keptView, ms },
+    lower_bound: { hold, kept_view: KEPT_VIEW[hold], ms },
     ...(resize === undefined ? {} : { reader_resize: resize }),
     ...(scroll === undefined ? {} : { reader_scroll: scroll }),
   };
