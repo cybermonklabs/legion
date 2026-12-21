@@ -91,6 +91,19 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	}
 	old, bearer, frame, send := store(alice, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a")
 	_, _, other, _ := store(bob, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4b")
+	proofOf := func(frame relayFrameRead, sessionID string) string {
+		t.Helper()
+		header := frame.Headers[relayHeaderFirstHandlingReply]
+		if len(header) != 1 || !relayProofOf(header[0], sessionID) {
+			t.Fatal("the enrolled frame did not name its session's proof subject")
+		}
+		return header[0]
+	}
+	proof, otherProof := proofOf(frame, alice), proofOf(other, bob)
+	old.pub(frame.Reply, claim)
+	if got := old.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
+		t.Fatal("the socket accepted a first claim on the forwarded transport reply")
+	}
 	before := rig.owner.sessionConsumer(t, alice)
 	if err := old.conn.Close(); err != nil {
 		t.Fatal(err)
@@ -101,14 +114,15 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		subject, word, what string
 	}{
 		{frame.Reply, relayReplyDone, "ordinary reply on an unforwarded subject"},
-		{other.Reply, claim, "another session's exact first claim"},
+		{proof, relayReplyDone, "ordinary reply on the proof subject"},
+		{otherProof, claim, "another session's exact first claim"},
 	} {
 		socket.pub(denied.subject, denied.word)
 		if got := socket.next(5 * time.Second); got.Op != "err" || got.Code != relayErrPublishNotGranted {
 			t.Fatalf("the socket did not deny %s", denied.what)
 		}
 	}
-	socket.pub(frame.Reply, claim)
+	socket.pub(proof, claim)
 	socket.ping()
 	testwait.Receive(t, "the socket to process the outstanding first claim", socket.pongs)
 	select {
@@ -116,7 +130,7 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 		t.Fatalf("the new socket refused its own outstanding first claim: op %q, code %q", got.Op, got.Code)
 	default:
 	}
-	token := frame.Reply[strings.LastIndexByte(frame.Reply, '.')+1:]
+	token := replyLastToken(proof)
 	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
 	defer cancel()
 	at, event, err := rig.owner.harness.client.DirectSendReceivedAt(lookup, alice, send.message, 1, key, token)

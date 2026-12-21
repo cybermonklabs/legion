@@ -331,6 +331,21 @@ func (s *sessionStandIn) reply(frame relayedFrame, word string) {
 	}
 }
 
+func (f relayedFrame) proofSubject() string { return f.msg.Header.Get(relayHeaderFirstHandlingReply) }
+
+func (s *sessionStandIn) replyOn(subject, word string) {
+	s.reply(relayedFrame{msg: &natsgo.Msg{Reply: subject}}, word)
+}
+
+func (s *sessionStandIn) claim(frame relayedFrame, key string) {
+	s.t.Helper()
+	subject := frame.proofSubject()
+	if subject == "" {
+		s.t.Fatal("the Send frame did not carry a stable first-handling reply subject")
+	}
+	s.replyOn(subject, relayFirstHandlingPrefix+key)
+}
+
 // collect returns the next n frames, failing the test when they do not all arrive within the bound.
 func (s *sessionStandIn) collect(t *testing.T, n int, within time.Duration) []relayedFrame {
 	t.Helper()
@@ -1315,9 +1330,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		t.Fatal("the first live Send frame offers no first-handling receipt")
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	standIn.reply(frame, relayFirstHandlingPrefix+key)
+	standIn.claim(frame, key)
+	standIn.reply(frame, relayReplyReceived)
 	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
-		"actor": actor["actor"], "first_handling": frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:],
+		"actor": actor["actor"], "first_handling": replyLastToken(frame.proofSubject()),
 	})
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
@@ -1385,11 +1401,13 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 			t.Fatalf("Send at sequence %d did not offer first handling for the registered epoch", frame.seq)
 		}
 	}
-	tokenOf := func(frame relayedFrame) string {
-		return frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
-	}
+	proofSubject := frames[1].proofSubject()
+	// Neither direction can substitute one subject family for the other.
+	standIn.reply(frames[0], relayFirstHandlingPrefix+otherKey)
+	standIn.reply(frames[1], relayFirstHandlingPrefix+otherKey)
+	standIn.replyOn(proofSubject, relayReplyDone)
 	standIn.reply(frames[2], relayReplyReceived)
-	standIn.reply(frames[2], relayFirstHandlingPrefix+otherKey)
+	standIn.claim(frames[2], otherKey)
 	// The summary runs on the same callback as both replies and does not answer the blocker.
 	standIn.reply(frames[0], "refusal:taken:0:0:1:busy")
 	testwait.Until(t, "the relay to process both replies to the answered Send", func() (bool, bool) {
@@ -1413,18 +1431,14 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	}
 	requireRelayStillPaused(t, fake, resume, standIn)
 	before := rig.sessionConsumer(t, sessionID)
-	reject := func(replySubject string) {
-		t.Helper()
-		standIn.reply(relayedFrame{msg: &natsgo.Msg{Reply: replySubject}}, relayFirstHandlingPrefix+otherKey)
-	}
-	replyPrefix := frames[1].listener() + "."
-	targetToken := tokenOf(frames[1])
-	reject(replyPrefix + "ses_other." + targetToken)
-	reject(replyPrefix + sessionID + ".ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-	reject(frames[2].msg.Reply)
+	proofPrefix, _, _ := strings.Cut(proofSubject, "."+sessionID+".first.")
+	targetToken := replyLastToken(proofSubject)
+	standIn.replyOn(proofPrefix+".ses_other.first."+targetToken, relayFirstHandlingPrefix+otherKey)
+	standIn.replyOn(proofPrefix+"."+sessionID+".first.ABCDEFGHIJKLMNOPQRSTUVWXYZ", relayFirstHandlingPrefix+otherKey)
+	standIn.claim(frames[2], otherKey)
 	standIn.reply(frames[4], relayReplyDone)
-	reject(frames[4].msg.Reply)
-	standIn.reply(frames[1], relayFirstHandlingPrefix+claimKey)
+	standIn.claim(frames[4], otherKey)
+	standIn.claim(frames[1], claimKey)
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
 	at, event, err := client.DirectSendReceivedAt(lookup, sessionID, target.message, 1, claimKey, targetToken)
 	cancel()
@@ -1442,7 +1456,7 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	fake.Set(resume)
 	probe := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{probe}, blocker)
-	reject(frames[1].msg.Reply)
+	standIn.claim(frames[1], otherKey)
 	standIn.reply(probe, relayReplyDone)
 	replacement := standIn.receive(t, 1)[0]
 	if replacement.item.EventID == blocker.EventID {
@@ -1453,18 +1467,21 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	if replacement.msg.Reply == frames[1].msg.Reply {
 		t.Fatal("the rewound relay reused the retired frame's reply subject")
 	}
-	standIn.reply(replacement, relayFirstHandlingPrefix+otherKey)
+	if replacement.proofSubject() != proofSubject {
+		t.Fatal("the rewound relay changed the stable proof subject")
+	}
+	standIn.claim(replacement, otherKey)
 	tail := standIn.receive(t, 3)
 	requireFrames(t, tail, answered.item, replacementFirst.item, answeredAfterPause.item)
 	// An ordinary reply on the replacement wins before the original token claims.
 	standIn.reply(tail[1], relayReplyReceived)
-	reject(frames[3].msg.Reply)
+	standIn.claim(frames[3], otherKey)
 	standIn.reply(replacement, relayReplyDone)
 	awaitAckState(t, rig.consumers, sessionID, 3, target.seq)
 	if !rig.relays.lines.wait(ctx) {
 		t.Fatal("the relay's receipt writes did not finish")
 	}
-	if wrongAt, _, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, tokenOf(frames[3])); err != nil || !wrongAt.IsZero() {
+	if wrongAt, _, err := client.DirectSendReceivedAt(ctx, sessionID, target.message, 1, claimKey, replyLastToken(frames[3].proofSubject())); err != nil || !wrongAt.IsZero() {
 		t.Fatalf("the Send at sequence %d accepted another frame's token from the same session: %v", target.seq, err)
 	}
 	for _, item := range []relayEnrolledSend{answered, replacementFirst, answeredAfterPause} {
@@ -1539,6 +1556,7 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	rig.relays.setOwned(true)
 	var buffered relayedFrame
 	var replies [3]string
+	var proofSubject string
 	for i := range replies {
 		frames := standIn.receive(t, 2)
 		requireFrames(t, frames, blocker, send.item)
@@ -1548,6 +1566,11 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 		replies[i] = frames[1].msg.Reply
 		if slices.Contains(replies[:i], replies[i]) {
 			t.Fatal("rewind did not issue a distinct transport reply")
+		}
+		if i == 0 {
+			proofSubject = frames[1].proofSubject()
+		} else if frames[1].proofSubject() != proofSubject {
+			t.Fatal("rewind changed the publication's proof subject")
 		}
 		if i == 1 {
 			buffered = frames[1]
@@ -1564,8 +1587,8 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 			standIn.reply(probe, relayReplyReceived)
 		}
 	}
-	standIn.reply(buffered, relayFirstHandlingPrefix+claimKey)
-	token := buffered.msg.Reply[strings.LastIndexByte(buffered.msg.Reply, '.')+1:]
+	standIn.claim(buffered, claimKey)
+	token := replyLastToken(buffered.proofSubject())
 	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
 	defer cancel()
 	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
@@ -1575,24 +1598,45 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 }
 
 func TestUnrelatedRelayReceiptsCannotEvictAPendingClaim(t *testing.T) {
-	var receipts relayRetiredReceipts
-	pending := relayReceiptPublication{
-		attempt:     bus.DirectSendAttempt{Session: "ses_waiting", Attempt: 1},
-		publication: bus.DirectSendPublication{Sequence: 1},
+	t.Parallel()
+	rig, _ := newRelayRigOnFakeClock(t)
+	const waiting, other = "ses_proof_waiting", "ses_proof_other"
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	streams := make(map[string]string, 2)
+	for _, sessionID := range []string{waiting, other} {
+		standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+		rig.subscribe(t, consumerRegistration(sessionID, epoch))
+		marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		frame := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{frame}, marker)
+		streams[sessionID] = frame.msg.Header.Get(relayHeaderStreamID)
 	}
-	const token = "pending"
-	receipts.retire(relayReceiptAlias{token: token, run: 1, seq: 1}, pending)
-	for i := 1; i <= bus.SessionConsumerMaxAckPending; i++ {
-		ordinary := relayReceiptPublication{
-			attempt:     bus.DirectSendAttempt{Session: "ses_other", Attempt: 1},
-			publication: bus.DirectSendPublication{Sequence: uint64(i)},
-		}
-		if !receipts.answer(receipts.slot(ordinary)) {
-			t.Fatalf("first reply for unrelated publication %d was already decided", i)
+	ctx := testwait.Context(t)
+	pendingRun, otherRun := &relayRun{sessionID: waiting}, &relayRun{sessionID: other}
+	key := func(sessionID string, seq uint64) relayReceiptPublication {
+		return relayReceiptPublication{
+			attempt:     bus.DirectSendAttempt{Session: sessionID, Attempt: 1},
+			publication: bus.DirectSendPublication{StreamID: streams[sessionID], Sequence: seq, Epoch: epoch},
 		}
 	}
-	slot, found := receipts.byToken[token]
-	if !found || !receipts.answer(slot) {
+	m := rig.relays
+	pending := m.proofForFrame(ctx, pendingRun, key(waiting, 1))
+	if pending == "" {
+		t.Fatal("the waiting session did not obtain its pending proof")
+	}
+	for i := 1; i <= relayProofLimit; i++ {
+		subject := m.proofForFrame(ctx, otherRun, key(other, uint64(i)))
+		m.framesMu.Lock()
+		decided := m.settleProofLocked(other, replyLastToken(subject))
+		m.framesMu.Unlock()
+		if subject == "" || decided == nil {
+			t.Fatalf("ordinary reply %d did not close the other session's proof", i)
+		}
+	}
+	m.framesMu.Lock()
+	claimed := m.settleProofLocked(waiting, replyLastToken(pending))
+	m.framesMu.Unlock()
+	if claimed == nil {
 		t.Fatal("ordinary replies for another session evicted the pending first-handling claim")
 	}
 }
@@ -1642,11 +1686,11 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	testwait.Receive(t, "the replacement relay to reach its held consumer read", restarting)
 
 	if originalFirst {
-		standIn.reply(original, relayFirstHandlingPrefix+claimKey)
+		standIn.claim(original, claimKey)
 	}
 	wantProof := sameReceiver && originalFirst
 	if wantProof {
-		token := original.msg.Reply[strings.LastIndexByte(original.msg.Reply, '.')+1:]
+		token := replyLastToken(original.proofSubject())
 		lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
 		at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, claimKey, token)
 		cancel()
@@ -1661,10 +1705,13 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 		t.Fatal("the replacement run reused the original reply subject")
 	}
 	if !sameReceiver {
+		if replacement.proofSubject() != "" {
+			t.Fatal("the different receiver was offered a first-handling proof")
+		}
 		standIn.reply(replacement, relayFirstHandlingPrefix+claimKey)
 	} else if !originalFirst {
 		standIn.reply(replacement, relayReplyReceived)
-		standIn.reply(original, relayFirstHandlingPrefix+claimKey)
+		standIn.claim(original, claimKey)
 	}
 	standIn.reply(replacement, relayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, send.seq)
@@ -1678,7 +1725,7 @@ func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	rig, fake := newRelayRigUnownedOnFakeClock(t)
 	sessionID := "ses_lost_receipt_" + id.New()
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	const claim = relayFirstHandlingPrefix + "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	rig.subscribe(t, consumerRegistration(sessionID, epoch))
 	blocker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -1691,23 +1738,19 @@ func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, fake)
 	fake.AwaitArmedAt(t, "the relay to retire the Send on pause", fake.Now().Add(relayPauseFirst))
-	token := frames[1].msg.Reply[strings.LastIndexByte(frames[1].msg.Reply, '.')+1:]
-	rig.relays.framesMu.Lock()
-	_, retained := rig.relays.retiredReceipts.byToken[token]
-	rig.relays.framesMu.Unlock()
-	if !retained {
-		t.Fatal("the Send must have a retired token before the relay loses its binding")
+	if frames[1].proofSubject() == "" {
+		t.Fatal("the Send must offer a first-handling proof before the relay loses its binding")
 	}
 
 	rig.relays.setOwned(false)
 	testwait.Receive(t, "the run to end after the binding was lost", run.done)
-	standIn.reply(frames[1], claim)
+	standIn.claim(frames[1], claimKey)
 
 	// The same listener can regain the binding, but the earlier token must stay invalid.
 	rig.relays.setOwned(true)
 	replacements := standIn.receive(t, 2)
 	requireFrames(t, replacements, blocker, send.item)
-	standIn.reply(frames[1], claim)
+	standIn.claim(frames[1], claimKey)
 	for _, frame := range replacements {
 		standIn.reply(frame, relayReplyDone)
 	}
@@ -1728,31 +1771,56 @@ func (rig *relayRig) requireNoRelayHandling(t *testing.T, sessionID string, fram
 	}
 }
 
-func TestRetiredRelayReceiptsKeepOnlyTheOldestAndLatestAliases(t *testing.T) {
-	var receipts relayRetiredReceipts
-	key := relayReceiptPublication{
-		attempt:     bus.DirectSendAttempt{Session: "ses_retired", Attempt: 1},
-		publication: bus.DirectSendPublication{Sequence: 1},
+func TestRelayRefreshesTheConfirmedFloorWhenItsProofStateFills(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRelayRigUnownedOnFakeClock(t)
+	sessionID := "ses_proof_floor_" + id.New()
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, epoch))
+	rig.relays.setOwned(true)
+	marker, floor := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	frame := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{frame}, marker)
+	standIn.reply(frame, relayReplyDone)
+	awaitAcked(t, rig.consumers, sessionID, floor)
+
+	// Seed the proof state at capacity without sending a consumer window of extra frames.
+	// Every entry stands at the floor the real consumer already confirmed.
+	streamID := frame.msg.Header.Get(relayHeaderStreamID)
+	proofs := newRelaySessionProofs(receiptEpochReceiver(epoch), streamID)
+	for i := range relayProofLimit {
+		proof := proofs.add(rig.relays.inbox, relayReceiptPublication{
+			attempt:     bus.DirectSendAttempt{Session: sessionID, Attempt: 1},
+			publication: bus.DirectSendPublication{StreamID: streamID, Sequence: floor, EventID: strconv.Itoa(i), Epoch: epoch},
+		})
+		proof.settled = true
 	}
-	for _, alias := range []relayReceiptAlias{
-		{token: "middle", run: 1, seq: 8}, {token: "oldest", run: 1, seq: 1},
-		{token: "latest", run: 2, seq: 1}, {token: "later-in-old-run", run: 1, seq: 10},
-	} {
-		receipts.retire(alias, key)
+	overflow := relayReceiptPublication{
+		attempt:     bus.DirectSendAttempt{Session: sessionID, Attempt: 1},
+		publication: bus.DirectSendPublication{StreamID: streamID, Sequence: floor, EventID: "overflow", Epoch: epoch},
 	}
-	if _, ok := receipts.byToken["oldest"]; !ok {
-		t.Fatal("rewinding lost the oldest token")
+	if proof := proofs.add(rig.relays.inbox, overflow); proof != nil ||
+		len(proofs.byPublication) != relayProofLimit || len(proofs.byToken) != relayProofLimit {
+		t.Fatal("a full session should refuse new proof state rather than evicting a decision")
 	}
-	if _, ok := receipts.byToken["latest"]; !ok || len(receipts.byToken) != 2 || len(receipts.publications) != 1 {
-		t.Fatal("rewinding did not retain exactly the oldest and latest tokens for one publication")
+	rig.relays.framesMu.Lock()
+	if rig.relays.proofs == nil {
+		rig.relays.proofs = make(map[string]*relaySessionProofs)
 	}
-	slot := receipts.publications[key]
-	if !receipts.answer(slot) || receipts.answer(slot) {
-		t.Fatal("a publication must have exactly one first reply")
-	}
-	receipts.retire(relayReceiptAlias{token: "another", run: 3, seq: 1}, key)
-	if len(receipts.byToken) != 0 {
-		t.Fatal("a retired token can still claim after the publication was answered")
+	rig.relays.proofs[sessionID] = proofs
+	rig.relays.framesMu.Unlock()
+
+	send := rig.storeEnrolledSend(t, sessionID, epoch, "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4f")
+	next := standIn.receive(t, 1)[0]
+	requireFrames(t, []relayedFrame{next}, send.item)
+	standIn.claim(next, key)
+	lookup, cancel := context.WithTimeout(testwait.Context(t), time.Second)
+	defer cancel()
+	at, event, err := rig.harness.client.DirectSendReceivedAt(lookup, sessionID, send.message, 1, key, replyLastToken(next.proofSubject()))
+	if err != nil || at.IsZero() || event != send.item.EventID {
+		t.Fatalf("the full proof state did not reclaim the confirmed floor: %q, %v", event, err)
 	}
 }
 
@@ -3690,7 +3758,8 @@ func TestARefusedFrameIsRelayedAtMost8644TimesOverTheStreamsRetention(t *testing
 // withHeldRelayFrame inspects or instruments the frame the live relay is waiting to hear about.
 func withHeldRelayFrame(t *testing.T, rig *relayRig, frame relayedFrame, use func(*relayFrame)) {
 	t.Helper()
-	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
+	rest, _ := strings.CutPrefix(frame.msg.Reply, rig.relays.replyPrefix)
+	_, token, _ := strings.Cut(rest, ".")
 	rig.relays.framesMu.Lock()
 	defer rig.relays.framesMu.Unlock()
 	held := rig.relays.frames[token]
