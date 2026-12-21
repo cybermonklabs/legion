@@ -17,6 +17,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
@@ -329,5 +330,82 @@ func TestEachRouteGetsItsOwnRequest(t *testing.T) {
 		if strings.Contains(string(body), "m1-signature") {
 			t.Errorf("m2's request holds m1's signed thinking: %s", body)
 		}
+	}
+}
+
+// TestCallSkipsUnrenderableRoute limits a call to two of its three tools over a route whose model
+// has neither tool-change feature, then one whose deployment entry says it takes tool changes: the
+// first attempt fails with the refusal's text before its model gets any request, and the second
+// answers with the limit sent as a system message. On the first route alone the turn ends
+// provider_error with that text.
+func TestCallSkipsUnrenderableRoute(t *testing.T) {
+	t.Parallel()
+	req := request()
+	for _, name := range []string{"read", "write"} {
+		req.Tools = append(req.Tools, agentloop.ToolSpec{Name: name, Description: "Touches a file.",
+			Schema: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)})
+	}
+	req.ToolChanges = []agentloop.ToolChange{{After: 0, Allowed: []string{"read", "write"}}}
+	const refusal = "model m1 (anthropic-messages) has neither mid-conversation tool changes nor allowed tools, so it cannot limit its tools to [read write] without changing the tools array"
+
+	plain, takes := newStandIn(t, textAndCall("m1")), newStandIn(t, textAndCall("m2"))
+	d, _ := deployment(t, plain, takes)
+	p := d.Providers["p2"]
+	p.Models = map[string]agentdef.ModelEntry{"m2": {ToolChanges: true}}
+	d.Providers["p2"] = p
+	routes, err := Routes(d, agentdef.Definition{Name: "worker", Models: []string{"p1/m1", "p2/m2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded []event.Event
+	out, err := Client{}.Call(t.Context(), routes, 0, same(req), func(a Attempt) error {
+		ev, err := ReplyEvent(1, 1, 1, a)
+		recorded = append(recorded, ev)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Answer == nil || out.Answer.Route.Model.ID != "m2" || len(out.Attempts) != 2 {
+		t.Fatalf("outcome %+v; want m2's reply after one failed attempt", out)
+	}
+	first := out.Attempts[0]
+	if first.Code != event.CodeProviderError || !errors.Is(first.Err, agentloop.ErrToolChangeUnsupported) || first.Err.Error() != refusal {
+		t.Errorf("the first attempt's code %q, error %v; want provider_error and %q", first.Code, first.Err, refusal)
+	}
+	if failed, err := event.Decode[event.ModelReply](recorded[0].Body); err != nil || failed.Fault == nil || failed.Fault.Detail != refusal {
+		t.Errorf("the first attempt's record %+v, %v; want its fault to say %q", failed, err, refusal)
+	}
+	if n := plain.requests(); n != 0 {
+		t.Errorf("m1 got %d requests; want none", n)
+	}
+	takes.mu.Lock()
+	body := takes.bodies[0]
+	takes.mu.Unlock()
+	var sent struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Tool struct {
+					Name string `json:"name"`
+				} `json:"tool"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &sent); err != nil || len(sent.Messages) != 2 || sent.Messages[1].Role != "system" ||
+		len(sent.Messages[1].Content) != 1 || sent.Messages[1].Content[0].Type != "tool_removal" || sent.Messages[1].Content[0].Tool.Name != "bash" {
+		t.Errorf("m2's request does not withdraw bash in a system message after the question (%v): %s", err, body)
+	}
+
+	out, err = Client{}.Call(t.Context(), routes[:1], 0, same(req), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Answer != nil || out.Code != event.CodeProviderError || len(out.Attempts) != 1 || out.Attempts[0].Err == nil || out.Attempts[0].Err.Error() != refusal {
+		t.Errorf("outcome on m1 alone %+v; want the turn to end provider_error with %q", out, refusal)
+	}
+	if n := plain.requests(); n != 0 {
+		t.Errorf("m1 got %d requests; want none", n)
 	}
 }

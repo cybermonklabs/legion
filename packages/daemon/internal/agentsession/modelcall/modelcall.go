@@ -27,13 +27,15 @@ import (
 
 // Request is what one model call sends to one route: History is the previous request's messages in
 // this window and Input what was added since, so the provider's cache mark falls where the previous
-// request wrote its entry.
+// request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
+// a route whose model cannot render them fails its attempt (Call).
 type Request struct {
 	System       string
 	History      []agentloop.Message
 	Input        []agentloop.Message
 	Tools        []agentloop.ToolSpec
 	ToolChoice   agentloop.ToolChoice
+	ToolChanges  []agentloop.ToolChange
 	OutputTokens int
 	// Time bounds each attempt, its one retry included.
 	Time time.Duration
@@ -133,8 +135,10 @@ var ErrContextWindow = errors.New("the request is larger than this model's conte
 // record, so the attempt is in the log before another model is called; an error from build or
 // record ends the call with that error, since a driver that lost its lease must call no more. A
 // context overflow a model answers and a cancelled context end the call at once: another model
-// would not fit the context either, and nobody waits for the reply. A refusal and a provider
-// failure fall through to the next route, and the last attempt's code is the turn's.
+// would not fit the context either, and nobody waits for the reply. A refusal, a provider failure
+// and a request the route's model cannot take, such as tool changes it cannot render
+// (agentloop.ErrToolChangeUnsupported), fall through to the next route as provider_error, and the
+// last attempt's code is the turn's.
 func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build func(Route) (Request, error), record func(Attempt) error) (Outcome, error) {
 	if len(routes) == 0 {
 		return Outcome{}, errors.New("modelcall: no route to call")
@@ -190,7 +194,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 			attribute.String("legion.session.id", c.Session.ID.String()),
 			attribute.String("legion.session.root_id", c.Session.Root.String()),
 			attribute.String("legion.agent", c.Session.Agent),
-			attribute.String("legion.model.route", route.Route.String()),
+			attribute.String("legion.model.route", route.String()),
 			attribute.String("legion.account", route.Account),
 		))
 	defer span.End()
@@ -201,6 +205,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		Input:        req.Input,
 		Tools:        req.Tools,
 		ToolChoice:   req.ToolChoice,
+		ToolChanges:  req.ToolChanges,
 		OutputTokens: req.OutputTokens,
 		Time:         req.Time,
 		OnText:       req.OnText,

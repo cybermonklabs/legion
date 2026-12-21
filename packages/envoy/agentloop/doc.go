@@ -123,13 +123,15 @@
 // FaultCalls is a Run's. Check, AskAgain, LastCall, CallAgainWhenCut and the drop of a reply out
 // of form are a Run's loop, and a Call does none of them.
 //
-// The tool choice comes from CallRequest.ToolChoice alone, and no call is forced to answer. A
-// model that answers a forced choice with a 400 (claude-opus-5-5 among them) is sent the
-// provider's default choice instead, offered every tool for ToolChoiceRequired and the named tool
-// alone for ToolChoiceTool, so its reply may call none. A reply that calls no tool on a forced
-// choice the provider was sent is FaultProviderError: the SDK holds the reply to the choice. A
-// change of the tool choice, as of the thinking settings or the effort, invalidates Anthropic's
-// cache of the message blocks, so a caller that keeps a conversation's cache keeps them fixed.
+// The tool choice comes from CallRequest.ToolChoice and its tool changes (see "Fewer tools"), and
+// no call is forced to answer. A model that answers a forced choice with a 400 (claude-opus-5-5
+// among them) is sent the provider's default choice instead and every tool: for
+// ToolChoiceRequired as they are, and for ToolChoiceTool with every other tool withdrawn after the
+// newest message, which needs Model.ToolChanges (ErrToolChangeUnsupported without it). Either way
+// its reply may call none. A reply that calls no tool on a forced choice the provider was sent is
+// FaultProviderError: the SDK holds the reply to the choice. A change of the tool choice, as of
+// the thinking settings or the effort, invalidates Anthropic's cache of the message blocks, so a
+// caller that keeps a conversation's cache keeps them fixed.
 //
 // Final is sent and read back as on a Run, with the same rule for a Messages API call that offers
 // a tool, and a reply that calls no tool is read against it into CallResult.Value, or
@@ -145,6 +147,32 @@
 // runs none of its tools. So is a stream that ends with output but no finish reason, which the
 // SDK marks Other with no raw reason, as an openai-responses stream that ends before
 // response.completed is: Call decides on the raw reason, not on Other alone.
+//
+// # Fewer tools
+//
+// A Call never offers fewer tools by changing its tools array, which comes first in the
+// provider's cached prefix, so that a change of it reads nothing of the conversation from the
+// cache. CallRequest.ToolChanges limits the tools the model may call from a message on instead;
+// the newest change decides, and a change that keeps every tool ends the limit. On a model whose
+// deployment sets Model.ToolChanges, anthropic-messages and azure-anthropic take a "system"
+// message right after the change's message, with a tool_removal block for each tool the change
+// withdraws and a tool_addition block for each it offers again, under the anthropic-beta header
+// InlineToolsBeta, and Call refuses, as the API would, a system message that would not directly
+// follow a user message and come before an assistant message or the end of the request.
+// openai-responses and openai-chat take the limit as the tool_choice none, or as allowed tools in
+// the kind's own shape, which the model must call one of where the call's own choice requires a
+// tool call. On a model with neither feature the tool choice alone carries the limit: none for no
+// tool, and one tool forced until an assistant message follows the change, so that the model
+// makes its one call and then answers; every other limit is ErrToolChangeUnsupported before any
+// request. Each such change of the tool choice invalidates the cache of the message blocks once.
+//
+// Each Anthropic system message is the SDK's own mid-conversation system message, with the tool
+// changes in its options and no text, which carries no cache mark, so the user turn before it
+// keeps the bytes and the mark it has without the change. The SDK sends it under its own betas,
+// mid-conversation-system-2026-04-07 and mid-conversation-tool-changes-2026-07-01, where
+// Anthropic's document asks for InlineToolsBeta on every platform that takes both and shows
+// InlineToolsBeta alone in its example; the transport sends InlineToolsBeta in their place, and
+// fails the call before it is sent where the SDK sent neither, having dropped the changes.
 //
 // # Cache marks
 //

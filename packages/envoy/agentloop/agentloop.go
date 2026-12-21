@@ -114,6 +114,12 @@ type Model struct {
 	ID, Effort string
 	// Price is what the model charges, and is what every Usage.CostUSD is computed from.
 	Price Price
+	// ToolChanges is whether the model takes mid-conversation tool changes (Anthropic's inline
+	// tool changes on anthropic-messages and azure-anthropic) or allowed tools (OpenAI's, on
+	// openai-responses and openai-chat), which limit a Call's tools without changing its tools
+	// array (ToolChange). The deployment says so: the feature depends on the model and on the
+	// platform that serves it.
+	ToolChanges bool
 }
 
 // validate is whether the model is one this package can call at all: it names a model and its
