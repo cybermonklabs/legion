@@ -115,12 +115,19 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { aboveByLowerBound } from "../../scripts/expert-path/expert-path-inbox-open";
 import {
   type Mark,
   projectMark,
   stamp,
   TimingError,
 } from "../../scripts/expert-path/expert-path-inputs";
+import {
+  type AccessLine,
+  accessLinesOf,
+  pressLines,
+  serverLog,
+} from "../../scripts/inbox-open-access-log";
 import { INBOX_OPEN_HOLDER_KINDS, INBOX_OPEN_MISSING } from "../../web/src/lib/inbox-open-end";
 import {
   type InboxOpenIncomplete,
@@ -1147,13 +1154,12 @@ function judgePress(
     noFigure === null &&
     (probe === null ? markClass === "estimate" : probe.ms === null);
   const missed = mark?.missedPaint;
-  const bound = missed?.lower_bound;
   return {
     attemptEvidence: attempt?.evidence ?? null,
     boundCause,
     boundClass,
     boundOffence: boundOffence(press, mark, boundClass, boundCause, base),
-    byLowerBound: missingObservation && bound?.kept_view === true && bound.ms > GATE_P90_MS,
+    byLowerBound: missingObservation && mark !== undefined && aboveByLowerBound(mark, GATE_P90_MS),
     completeness,
     credit,
     endedOn,
@@ -1804,102 +1810,6 @@ function readRun(out: string): StoredRun {
 }
 
 // --- the access log ----------------------------------------------------------------------------
-
-/** One access log line; a figure the line does not give is null. */
-interface AccessLine {
-  readonly time: string;
-  readonly path: string;
-  readonly userAgent: string;
-  readonly requestId: string | undefined;
-  readonly elapsedMs: number | null;
-  readonly dbMs: number | null;
-  readonly dbCalls: number | null;
-  readonly dbWaitMs: number | null;
-  readonly bytes: number | null;
-}
-
-function field(line: string, name: string): string | undefined {
-  const match = new RegExp(`(?:^| )${name}=("(?:[^"\\\\]|\\\\.)*"|\\S+)`).exec(line);
-  if (match?.[1] === undefined) return undefined;
-  return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
-}
-
-function figure(line: string, name: string): number | null {
-  const value = Number(field(line, name));
-  return Number.isFinite(value) ? value : null;
-}
-
-/** The access log's lines of the run's presses, from the text of `server.log`. */
-function accessLinesOf(log: string): AccessLine[] {
-  return log
-    .split("\n")
-    .filter(
-      (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
-    )
-    .map((line) => ({
-      bytes: figure(line, "bytes"),
-      dbCalls: figure(line, "db_calls"),
-      dbMs: figure(line, "db_ms"),
-      dbWaitMs: figure(line, "db_wait_ms"),
-      elapsedMs: figure(line, "elapsed_ms"),
-      path: field(line, "path") ?? "",
-      requestId: field(line, "request_id"),
-      time: field(line, "time") ?? "",
-      userAgent: field(line, "user_agent") ?? "",
-    }));
-}
-
-/** The text of the run's access log, empty where the run kept none. */
-function serverLog(out: string): string {
-  const path = join(out, "server.log");
-  return existsSync(path) ? readFileSync(path, "utf8") : "";
-}
-
-/** The access line of each request the press made, before its input and from it: by the timing
- *  ID of its response, else by the press's user agent, the path and the request's time, around the
- *  read itself for one before the input and from the press to past its bound for one after.
- *  Responses pair with the press's resources, those before the input first, by URL in order. */
-function pressLines(
-  press: PressRecord,
-  access: readonly AccessLine[],
-  used: Set<AccessLine>
-): Map<ResourceEntry, AccessLine> {
-  const responses = [...press.responses];
-  const timingIds = new Map<ResourceEntry, string | null>();
-  for (const resource of [...press.prePress, ...press.resources]) {
-    const at = responses.findIndex((response) => response.url === resource.name);
-    if (at === -1) continue;
-    timingIds.set(resource, responses[at]?.timingId ?? null);
-    responses.splice(at, 1);
-  }
-  // A read's page-clock time on the driver's clock, where the input stands just after `clickedAt`.
-  const epoch = (at: number) => press.clickedAt + at - (press.inputAt ?? at);
-  const lines = new Map<ResourceEntry, AccessLine>();
-  const joinLine = (resource: ResourceEntry, from: number, to: number) => {
-    const timingId = timingIds.get(resource);
-    const path = new URL(resource.name).pathname;
-    const line =
-      (timingId ? access.find((entry) => entry.requestId === timingId) : undefined) ??
-      access.find(
-        (entry) =>
-          !used.has(entry) &&
-          entry.userAgent === press.userAgent &&
-          entry.path === path &&
-          Date.parse(entry.time) >= from &&
-          Date.parse(entry.time) <= to
-      );
-    if (line === undefined) return;
-    used.add(line);
-    lines.set(resource, line);
-  };
-  for (const resource of press.prePress) {
-    joinLine(resource, epoch(resource.startTime) - 1_000, epoch(resource.responseEnd) + 1_000);
-  }
-  for (const resource of press.resources) {
-    joinLine(resource, press.clickedAt - 1_000, press.clickedAt + BOUND_MS + 5_000);
-  }
-  return lines;
-}
 
 interface PressUsage {
   readonly layout: Layout;

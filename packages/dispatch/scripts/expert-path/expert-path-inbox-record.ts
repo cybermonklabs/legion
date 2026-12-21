@@ -23,6 +23,7 @@ import {
   type InboxRepair,
   type InboxReport,
   MINIMUM,
+  OVER_BOUND,
   PER_BUILD_LABEL,
   PRIMARY,
   type ReportRow,
@@ -35,7 +36,7 @@ const FENCE = "```inbox-open-evidence";
 const figure = (value: unknown) =>
   value === undefined
     ? "not available"
-    : value === "over the bound"
+    : value === OVER_BOUND
       ? "over 15 s"
       : value === "unbounded"
         ? "unknown or over bound"

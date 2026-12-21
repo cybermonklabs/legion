@@ -20,20 +20,21 @@ import {
   timestamp,
   type Window,
 } from "./expert-path-inputs";
-import type {
-  BoundEvidence,
-  ClientAsset,
-  ClientFigures,
-  Cohort,
-  EarlierWindow,
-  ExternalCause,
-  InboxCohort,
-  InboxEvent,
-  InboxObservation,
-  InboxRepair,
-  InboxReport,
-  InboxVerdict,
-  Selection,
+import {
+  type BoundEvidence,
+  type ClientAsset,
+  type ClientFigures,
+  type Cohort,
+  type EarlierWindow,
+  type ExternalCause,
+  type InboxCohort,
+  type InboxEvent,
+  type InboxObservation,
+  type InboxRepair,
+  type InboxReport,
+  type InboxVerdict,
+  rankedFigures,
+  type Selection,
 } from "./expert-path-schema";
 
 export const INBOX_DIAGNOSTICS = {
@@ -135,7 +136,7 @@ export function inboxJudged(event: InboxEvent): boolean {
 
 /** Whether a missing observation's page recorded that a hold kept part of its result from being
  *  shown until past `target`: its open is then above the target, though its time stays unknown. */
-export function aboveByLowerBound(event: InboxEvent, target: number): boolean {
+export function aboveByLowerBound(event: Pick<InboxEvent, "missedPaint">, target: number): boolean {
   const bound = event.missedPaint?.lower_bound;
   return bound?.kept_view === true && bound.ms > target;
 }
@@ -155,31 +156,18 @@ function reported(value: number | undefined): number | "unbounded" | undefined {
   return value === Infinity ? "unbounded" : value;
 }
 function measured(events: readonly InboxEvent[], minimum: number): ClientFigures {
-  const values = events
+  const runs = events
     .filter(inboxJudged)
-    .map((event) => time(event, Infinity))
-    .sort((a, b) => a - b);
-  const count = values.length;
+    .map((event) => {
+      const ms = time(event, Infinity);
+      return { ms, overBound: ms === Infinity };
+    })
+    .sort((a, b) => a.ms - b.ms);
+  const count = runs.length;
   if (count < minimum || count === 0)
     return { count, median: undefined, p90: undefined, max: undefined };
-  const lo = values[Math.floor((count - 1) / 2)];
-  const hi = values[Math.floor(count / 2)];
-  const ranked = values[Math.ceil(0.9 * count) - 1];
-  const max = values[count - 1];
-  if (lo === undefined || hi === undefined || ranked === undefined || max === undefined)
-    fail("Cannot rank Inbox client readings.");
-  const meanWithBound = (lo + PRESS_LIMIT_MS) / 2;
-  return {
-    count,
-    median:
-      lo === Infinity || (hi === Infinity && meanWithBound >= PRESS_LIMIT_MS)
-        ? "over the bound"
-        : hi === Infinity
-          ? { atLeast: meanWithBound }
-          : lo + (hi - lo) / 2,
-    p90: ranked === Infinity ? "over the bound" : ranked,
-    max: max === Infinity ? "over the bound" : max,
-  };
+  const { median, p90, max } = rankedFigures(runs);
+  return { count, median, p90, max };
 }
 
 function thresholdExtremeP90(

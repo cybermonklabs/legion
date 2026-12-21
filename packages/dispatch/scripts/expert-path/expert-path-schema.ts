@@ -7,6 +7,7 @@ import {
   type RequestRow,
   ROUTES,
   stamp,
+  TimingError,
   type Turn,
   type Window,
 } from "./expert-path-inputs";
@@ -281,6 +282,46 @@ export function figureRank(figure: Figure): number {
   return typeof figure === "number" ? figure : figure.atLeast;
 }
 
+/** What the ranking reads of a run: its time, or that it ran over the bound, which ranks it above
+ *  every measured run whatever its `ms`. */
+export interface RankedRun {
+  readonly ms: number;
+  readonly overBound?: boolean | undefined;
+}
+
+/** The median, p90 and max of `sorted`, at least one run in ascending order with the runs over the
+ *  bound on top, and the run at the p90's rank. */
+export function rankedFigures<T extends RankedRun>(
+  sorted: readonly T[]
+): {
+  median: Figure;
+  p90: number | typeof OVER_BOUND;
+  max: number | typeof OVER_BOUND;
+  ranked: T;
+} {
+  const count = sorted.length;
+  const lo = sorted[Math.floor((count - 1) / 2)];
+  const hi = sorted[Math.floor(count / 2)];
+  const max = sorted[count - 1];
+  const ranked = sorted[Math.ceil(0.9 * count) - 1];
+  if (lo === undefined || hi === undefined || max === undefined || ranked === undefined) {
+    throw new TimingError("Cannot rank timing samples.");
+  }
+  const meanWithBound = (lo.ms + PRESS_LIMIT_MS) / 2;
+  return {
+    // Floating-point rounding can make this mean reach the bound even when lo.ms is below it.
+    median:
+      lo.overBound || (hi.overBound && meanWithBound >= PRESS_LIMIT_MS)
+        ? OVER_BOUND
+        : hi.overBound
+          ? { atLeast: meanWithBound }
+          : lo.ms + (hi.ms - lo.ms) / 2,
+    p90: ranked.overBound ? OVER_BOUND : ranked.ms,
+    max: max.overBound ? OVER_BOUND : max.ms,
+    ranked,
+  };
+}
+
 export type StepKind = "first" | "press" | "delivery" | "display";
 
 export function stepKind(step: Step): StepKind {
@@ -484,8 +525,8 @@ export interface InboxRepair {
 export interface ClientFigures {
   count: number;
   median: Figure | undefined;
-  p90: number | "over the bound" | undefined;
-  max: number | "over the bound" | undefined;
+  p90: number | typeof OVER_BOUND | undefined;
+  max: number | typeof OVER_BOUND | undefined;
 }
 export interface InboxEvent {
   id: string;
@@ -535,7 +576,7 @@ export interface InboxCohort {
   withoutServer: number;
   unexplainedBounds: number;
   ownerListReads: number;
-  measuredP90?: number | "over the bound" | undefined;
+  measuredP90?: number | typeof OVER_BOUND | undefined;
   favourableP90: number | "unbounded" | undefined;
   unfavourableP90: number | "unbounded" | undefined;
   verdict: InboxVerdict;
