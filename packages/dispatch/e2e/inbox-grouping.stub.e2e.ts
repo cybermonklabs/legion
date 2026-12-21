@@ -84,7 +84,7 @@ async function inboxRows(page: Page): Promise<string[]> {
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row") ?? ""));
 }
 
-test("the list bands by priority and by whose turn it is, and its rows stay one flat keyboard list @pr", async ({
+test("the list bands by priority and by whose turn it is, and its rows stay one flat keyboard list", async ({
   page,
   scene,
 }) => {

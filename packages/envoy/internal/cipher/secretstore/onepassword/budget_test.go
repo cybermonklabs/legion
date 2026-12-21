@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -32,8 +33,11 @@ type budgetRig struct {
 	fake  *onepasswordtest.Fake
 	// db is the broker's database as cipherd hands it to a store, and pool the test's own reads
 	// of the count beside it.
-	db    secretstore.Database
-	pool  *pgxpool.Pool
+	db   secretstore.Database
+	pool *pgxpool.Pool
+	// st is the broker's store on that database, whose policy head every replica's policy binds
+	// to (policy.Loader.Revisions).
+	st    *store.Store
 	log   *logtest.Buffer
 	limit int
 	// titles and ids are the vault's items under testPrefix, in one order.
@@ -58,7 +62,7 @@ func newBudgetRig(t *testing.T, limit int) *budgetRig {
 		fake: &onepasswordtest.Fake{Now: at.Now, Cost: map[string]int{
 			onepasswordtest.CallList: measuredList, onepasswordtest.CallGet: measuredGet,
 		}},
-		db: st.SecretStoreDatabase(), pool: st.Pool, log: &logtest.Buffer{}, limit: limit,
+		db: st.SecretStoreDatabase(), pool: st.Pool, st: st, log: &logtest.Buffer{}, limit: limit,
 	}
 	for _, slug := range []string{"a-key", "b-key", "c-key", "d-key", "e-key", "f-key", "g-key", "h-key", "i-key", "j-key"} {
 		item := r.fake.Hold(onepassword.Item{Title: testPrefix + slug, Credential: slug + "-value", Cipher: owned()})

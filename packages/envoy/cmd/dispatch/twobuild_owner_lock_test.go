@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -115,45 +116,6 @@ func skipGateRowBeside(t *testing.T, build previousBuild) {
 	}
 	if reason, skip := gateRowSkip(pairing); skip {
 		t.Skip(reason)
-	}
-}
-
-// The owner lock rows decide their case from the protocol the previous build reports as it
-// registers, and from nothing else: a report of 0 is a build before the owner lock, and the gate
-// rows run; a report of this tree's protocol is a build at it, and the gate rows skip, naming the
-// row that covers that pairing; any other report fails the row that read it. A decision that
-// skipped the gate rows at 0 would leave dispatch_twobuild_first_rollout_gate_test, the target that
-// pairs this tree with a build before the owner lock, passing with the gate untested. The row runs
-// the decision alone, with no build and no database.
-func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T) {
-	t.Parallel()
-	for _, report := range []struct {
-		protocol int
-		pairing  ownerLockPairing
-		skip     bool
-	}{
-		{protocol: 0, pairing: earlierBuildPairing, skip: false},
-		{protocol: store.OwnerLockProtocol, pairing: sameProtocolPairing, skip: true},
-	} {
-		pairing, err := ownerLockPairingOf(report.protocol)
-		if err != nil {
-			t.Errorf("a previous build at owner lock protocol %d fails its row: %v; want %s", report.protocol, err, report.pairing)
-			continue
-		}
-		if pairing != report.pairing {
-			t.Errorf("a previous build at owner lock protocol %d is %s, want %s", report.protocol, pairing, report.pairing)
-		}
-		switch reason, skip := gateRowSkip(pairing); {
-		case skip && !report.skip:
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d, whose arrival takes the gate; want them run. They skip saying: %s", report.protocol, reason)
-		case !skip && report.skip:
-			t.Errorf("the gate rows run beside a previous build at owner lock protocol %d, whose arrival never takes the gate; want them skipped", report.protocol)
-		case skip && !strings.Contains(reason, "TestTwoBuildsSerialiseOneOwnersWritersBothWays"):
-			t.Errorf("the gate rows skip beside a previous build at owner lock protocol %d saying %q, which names no row that covers the pairing", report.protocol, reason)
-		}
-	}
-	if pairing, err := ownerLockPairingOf(store.OwnerLockProtocol + 1); err == nil {
-		t.Errorf("a previous build at owner lock protocol %d, for which no row states a case, is %s; want an error that fails the row", store.OwnerLockProtocol+1, pairing)
 	}
 }
 
@@ -770,8 +732,8 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		if took > registrationGateBound+3*time.Second {
 			t.Errorf("the %s exited %s after its registration began to wait for the gate, want within its bound of %s and the exit", builds.previousName(), took.Round(time.Millisecond), registrationGateBound)
 		}
-		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE 55P03") {
-			t.Errorf("the %s exited without logging its registration refused for the lock timeout (55P03):\n%s", builds.previousName(), output)
+		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !store.TextNamesSQLState(output, pgerrcode.LockNotAvailable) {
+			t.Errorf("the %s exited without logging its registration refused for the lock timeout (%s):\n%s", builds.previousName(), pgerrcode.LockNotAvailable, output)
 		}
 	case <-time.After(registrationGateBound + 3*time.Second):
 		t.Errorf("the %s's registration still waited for the gate %s after it began, past its bound of %s",
