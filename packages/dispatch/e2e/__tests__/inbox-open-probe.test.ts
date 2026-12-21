@@ -526,6 +526,10 @@ const MAIN_MARKUP: Readonly<Record<string, { readonly html: string; readonly wor
     html: MAIN_CHIP("holder"),
     words: "Approved v4",
   },
+  "citation-title": {
+    html: `<section aria-label="Referenced by" class="space-y-2 mt-2"><ul class="space-y-2"><li><div class="text-xs font-medium"><a href="/issues/OPS-1">OPS-1</a></div><ul class="space-y-2"><li><div class="flex flex-wrap items-center gap-x-1 text-xs"><time>2 months ago</time></div><p class="mt-1 whitespace-pre-wrap text-sm" id="holder">Roll out the release train</p></li></ul></li></ul></section>`,
+    words: "Roll out the release train",
+  },
   composer: {
     html: `<form><fieldset class="flex flex-col"><textarea aria-label="Reply"></textarea><p class="text-xs">Paste or drop a picture to show it inline.</p><button class="rounded" id="holder" type="submit">Send</button></fieldset></form>`,
     words: "Send",
@@ -588,6 +592,7 @@ const CANDIDATE_MARKUP: Readonly<Record<string, string>> = {
   byline: `<span data-agent-name="planner"><a href="/agents/planner"><span class="inline-block" data-inbox-open-text="">Planner</span></a></span>`,
   "card-title": `<a class="block rounded-lg border px-3 py-2 text-sm" href="/issues/CORE-1?message=message-1"><span class="block font-medium" data-inbox-open-text="">Ship the release<span class="font-normal"> · edited</span></span></a>`,
   chip: `<div class="inline-flex flex-wrap"><button aria-haspopup="dialog" class="inline-flex rounded-full" type="button"><span class="block" data-approval-chip-label="" data-inbox-open-text="">Approved v4</span></button></div>`,
+  "citation-title": `<section aria-label="Referenced by" class="space-y-2 mt-2"><ul class="space-y-2"><li><div class="flex flex-wrap items-center gap-x-1 text-xs"><time>2 months ago</time></div><div class="mt-1 whitespace-pre-wrap text-sm" data-inbox-open-text="">Roll out the release train</div></li></ul></section>`,
   composer: `<fieldset><button type="submit"><span class="block" data-inbox-open-text="">Send</span></button></fieldset>`,
   deletion: `<div data-inbox-open-body=""><div class="italic" data-post-deleted="" data-inbox-open-text="">Deleted · <time>yesterday</time></div></div>`,
   earlier: `<div class="mt-1 text-xs"><p><span class="relative" data-earlier-approval="" data-inbox-open-text="">Approved at version 3 on <time>2026-10-01</time> by </span>alice</p><button aria-expanded="false" type="button">Show diff</button></div>`,

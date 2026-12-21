@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -314,6 +315,28 @@ function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     : textSourceOf(textSourceKind(holder.kind), holder.id, node.issue_key);
 }
 
+/** A citing node's title or name, the line it is, as a paragraph of its own in its row. Inside an
+ *  Inbox result it is a text box (`InboxOpenTextBox`) built again for each identifier and each
+ *  line it `shows`, so the open times the paint of the line as it stands. */
+function ExcerptTitle({
+  children,
+  className,
+  shows,
+}: {
+  children: ReactNode;
+  className: string;
+  shows: string;
+}): ReactNode {
+  const identifier = useInboxOpenElementTiming();
+  return identifier === undefined ? (
+    <p className={className}>{children}</p>
+  ) : (
+    <InboxOpenTextBox className={className} element="div" identifier={identifier} shows={[shows]}>
+      {children}
+    </InboxOpenTextBox>
+  );
+}
+
 function Excerpt({
   rendered,
   source,
@@ -355,10 +378,13 @@ function Excerpt({
         />
       </div>
     ) : (
-      <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
+      <ExcerptTitle
+        className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}
+        shows={text}
+      >
         {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
         {text}
-      </p>
+      </ExcerptTitle>
     );
   }
   const clampable = text.split("\n").length > CLAMP_LINES || text.length > CLAMP_CHARACTERS;
@@ -396,12 +422,13 @@ function Excerpt({
           </div>
         )
       ) : (
-        <p
+        <ExcerptTitle
           className={`mt-1 whitespace-pre-wrap text-sm ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
+          shows={text}
         >
           {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
           {text}
-        </p>
+        </ExcerptTitle>
       )}
       {clampable ? (
         <button
