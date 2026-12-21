@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -15,13 +16,14 @@ import (
 )
 
 type legionOutageInput struct {
-	Action    string `json:"action" required:"true"`
-	Item      int64  `json:"item" required:"true"`
-	Effect    int64  `json:"effect" required:"true"`
-	Kind      string `json:"kind"`
-	Subject   string `json:"subject"`
-	Episode   int64  `json:"episode"`
-	LastError string `json:"last_error"`
+	Action    string   `json:"action" required:"true"`
+	Item      int64    `json:"item" required:"true"`
+	Effect    int64    `json:"effect" required:"true"`
+	Kind      string   `json:"kind"`
+	Subject   string   `json:"subject"`
+	Episode   int64    `json:"episode"`
+	LastError string   `json:"last_error"`
+	Labels    []string `json:"labels"`
 }
 
 type legionOutageRecord struct {
@@ -53,6 +55,7 @@ func (s *server) callerIsProjectDaemon(r *http.Request, key string) bool {
 
 func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[legionOutageInput](r)
+	slog.Info("dispatch: legion outage labels", "labels", strings.Join(input.Labels, ","))
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
