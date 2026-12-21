@@ -22,12 +22,10 @@
  *     prompt the claim refuses is blocked and writes nothing. `claimAdmission`, the PostToolUse
  *     hook's claim, stands in for the prompt hook's own (`admitPrompt`): both refuse a Send whose
  *     row the rollout holds or whose claim a live host holds, and claim it otherwise. They part
- *     only where the store or the rollout changes while one decides, or the store is busy:
- *     `admitPrompt` answers a claim that came meanwhile with an error, and stops on a dead claim
- *     it could not read through a busy store, which `claimAdmission` waits for and takes over;
- *     and `claimAdmission`, which reads the rollout before the claimant's liveness, misses the row
- *     of a claimant that writes it and dies between the two reads. No order here makes any of
- *     these, since this driver claims once at a time and holds no store busy. `admitPrompt`
+ *     only where the store changes while one decides, or the store is busy: `admitPrompt`
+ *     answers a claim that came meanwhile with an error, and stops on a dead claim it could not
+ *     read through a busy store, which `claimAdmission` waits for and takes over. No order here
+ *     makes either, since this driver claims once at a time and holds no store busy. `admitPrompt`
  *     also records the hook's run against the plugin's install and configuration, which this
  *     fixture has none of. codex-admission.test.ts runs the shipped prompt hook's claim itself.
  *     The row's events, its marker rows (`receiptEvents`) and the rows the reader names from the
